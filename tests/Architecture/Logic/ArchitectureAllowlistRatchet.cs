@@ -404,9 +404,7 @@ namespace SyntheticTests.Architecture
             Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "MaterialLibrarySettings", "BoyScout"),
             Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "MaterialLibraryViewModel", "BoyScout"),
             Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectMaterialSettings", "BoyScout"),
-            Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectMaterialsViewModel", "BoyScout"),
-            Dormant("MaterialManagement", FitnessRule.TransactionFailureGuard, "MaterialsRepathAll", "BoyScout"),
-            Dormant("MaterialManagement", FitnessRule.TransactionFailureGuard, "PaintElements", "BoyScout")
+            Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectMaterialsViewModel", "BoyScout")
         };
 
         public static IReadOnlyList<AllowlistEntry> AllEntries { get; } =
