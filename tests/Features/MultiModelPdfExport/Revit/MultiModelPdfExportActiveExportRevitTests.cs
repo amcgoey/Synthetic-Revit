@@ -6,6 +6,7 @@ using NUnit.Framework;
 using Synthetic.Features.MultiModelPdfExport.Adapters;
 using Synthetic.Features.MultiModelPdfExport.Models;
 using Synthetic.Features.MultiModelPdfExport.Services;
+using Synthetic.Platform.Revit;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.Features.MultiModelPdfExport
@@ -258,7 +259,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
                 outputFolder: Path.Combine(CurrentTestTempDirectory, "Out"),
                 outputFileToken: "ModifiableGuard");
 
-            using (var tx = new Transaction(doc, "Open Modifiable Transaction"))
+            using (Transaction tx = doc.CreateTransaction("Open Modifiable Transaction", FailurePipelines.ObserveOnly()))
             {
                 tx.Start();
                 Assert.IsTrue(doc.IsModifiable);
