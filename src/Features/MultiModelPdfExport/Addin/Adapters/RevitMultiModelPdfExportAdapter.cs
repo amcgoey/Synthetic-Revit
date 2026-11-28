@@ -656,7 +656,7 @@ namespace Synthetic.Features.MultiModelPdfExport.Adapters
         {
             string copyRoot = Path.Combine(
                 Path.GetTempPath(),
-                "SyntheticPdfLinkCopy_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                $"SyntheticPdfLinkCopy_{Process.GetCurrentProcess().Id}_{Guid.NewGuid().ToString("N").Substring(0, 8)}");
             Directory.CreateDirectory(copyRoot);
             tempLinkCopyDir = copyRoot;
 
