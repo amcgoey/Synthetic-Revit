@@ -4,9 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using Autodesk.Revit.DB;
-using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.DB.Events;
-using Autodesk.Revit.UI;
 using Newtonsoft.Json;
 using NUnit.Framework;
 using Synthetic.Features.MultiModelPdfExport.Adapters;
@@ -15,368 +13,30 @@ using Synthetic.Features.MultiModelPdfExport.Services;
 using Synthetic.Platform.Host;
 using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
-using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
-using View = Autodesk.Revit.DB.View;
 
 namespace SyntheticTests.Features.MultiModelPdfExport
 {
     /// <summary>
     /// Executing live Revit isolated-document integration tests for <see cref="RevitMultiModelPdfExportAdapter"/>
-    /// covering Print Set discovery (OrderedViewList + fallback + skip diagnostics), native PDF export,
-    /// temp-staging atomic promotion/failure preservation, modifiable-doc guards, and family-doc filtering.
+    /// covering open-tab discovery, detached workshared keys, custom naming-rule remapping, fault isolation,
+    /// federated link harvesting, and linked-model export/cleanup behavior.
     /// </summary>
     [TestFixture]
     [RevitIsolatedDocTest]
     public class RevitMultiModelPdfExportAdapterRevitTests : RevitIsolatedDocumentFixture
     {
-        private bool _previousSuppressUi;
-
-        protected override void OnTestSetUp()
-        {
-            _previousSuppressUi = ProgressCoordinator.SuppressUI;
-            ProgressCoordinator.SuppressUI = true;
-        }
-
-        protected override void OnTestTearDown()
-        {
-            ProgressCoordinator.SuppressUI = _previousSuppressUi;
-        }
-
-        [Test]
-        public void CaptureSessionSnapshot_HarvestsActivePrintSetsOrderedAndFallbackViewsSkippedItemsAndPdfSetups()
-        {
-            Document doc = OpenIsolatedTestTemplateCopy();
-            ExportFixtureSuite suite = SeedExportFixtureSuite(doc);
-
-            string baselinePath = GetTempFilePath("SnapshotBaseline.rvt");
-            doc.SaveAs(baselinePath, new SaveAsOptions { OverwriteExistingFile = true });
-            Assert.IsFalse(doc.IsModified, "Fixture SaveAs should clear IsModified.");
-
-            var adapter = new RevitMultiModelPdfExportAdapter(doc, UiApp);
-            MultiModelPdfSessionSnapshot snapshot = adapter.CaptureSessionSnapshot();
-
-            Assert.IsFalse(doc.IsModified, "CaptureSessionSnapshot must not mutate the active Revit document.");
-            Assert.AreEqual(1, snapshot.Documents.Count, "Tracer bullet must discover exactly 1 active project document.");
-
-            MultiModelPdfDocumentSnapshot activeDoc = snapshot.Documents[0];
-            Assert.AreEqual(MultiModelPdfDocumentOrigin.Active, activeDoc.Origin);
-            Assert.IsFalse(activeDoc.IsUnloadedLink);
-            Assert.AreEqual(MultiModelPdfStorageKind.Local, activeDoc.Storage);
-            Assert.Greater(activeDoc.PrintSets.Count, 0);
-
-            MultiModelPdfSetSnapshot orderedSet = activeDoc.PrintSets.FirstOrDefault(s => s.Name == "CD Ordered Set")
-                ?? throw new AssertionException("Expected 'CD Ordered Set' in harvested Print Sets.");
-            Assert.AreEqual(2, orderedSet.PrintableViewCount, "Expected both Sheet A101 and Sheet A201 to be printable.");
-            Assert.AreEqual(0, orderedSet.SkippedViews.Count);
-
-            MultiModelPdfSetSnapshot mixedSet = activeDoc.PrintSets.FirstOrDefault(s => s.Name == "Mixed Skip Set")
-                ?? throw new AssertionException("Expected 'Mixed Skip Set' in harvested Print Sets.");
-            Assert.AreEqual(1, mixedSet.PrintableViewCount, "Expected only Sheet PDF-101 to be printable in Mixed Skip Set.");
-            Assert.AreEqual(2, mixedSet.SkippedViews.Count, "Expected Placeholder sheet and non-printable Wall Schedule to be recorded as skipped.");
-
-            MultiModelPdfSkippedViewInfo? placeholderInfo = mixedSet.SkippedViews
-                .FirstOrDefault(s => string.Equals(s.ViewName, suite.PlaceholderSheet.Name, StringComparison.Ordinal));
-            Assert.IsNotNull(placeholderInfo, "Expected placeholder sheet in SkippedViews diagnostics.");
-            Assert.AreEqual("PDF-900", placeholderInfo!.DisplayCode);
-            Assert.AreEqual("Placeholder sheet", placeholderInfo.SkipReason);
-
-            MultiModelPdfSkippedViewInfo? scheduleInfo = mixedSet.SkippedViews
-                .FirstOrDefault(s => string.Equals(s.ViewName, suite.WallSchedule.Name, StringComparison.Ordinal));
-            Assert.IsNotNull(scheduleInfo, "Expected non-printable Wall Schedule in SkippedViews diagnostics.");
-            Assert.AreEqual("Schedule", scheduleInfo!.DisplayCode);
-            Assert.AreEqual("Schedule — not printable", scheduleInfo.SkipReason);
-
-            Assert.IsTrue(
-                snapshot.PdfSetups.Any(s => s.IsDefault && s.Id == MultiModelPdfSetupOption.DefaultSetupId),
-                "Expected <Default — Use Sheet Size> setup option first.");
-            Assert.IsTrue(
-                snapshot.PdfSetups.Any(s => !s.IsDefault && s.Id == "INC_SmokeSetup"),
-                "Expected seeded ExportPDFSettings 'INC_SmokeSetup' in PdfSetups.");
-        }
-
-        [Test]
-        public void ExportDocument_CombinedMode_DefaultAndSavedPdfSetup_CreatesValidPdfsWithoutMutatingDoc()
-        {
-            Document doc = OpenIsolatedTestTemplateCopy();
-            SeedExportFixtureSuite(doc);
-
-            string baselinePath = GetTempFilePath("ExportBaseline.rvt");
-            doc.SaveAs(baselinePath, new SaveAsOptions { OverwriteExistingFile = true });
-            Assert.IsFalse(doc.IsModified);
-
-            var adapter = new RevitMultiModelPdfExportAdapter(doc, UiApp);
-            MultiModelPdfSessionSnapshot snapshot = adapter.CaptureSessionSnapshot();
-            MultiModelPdfDocumentSnapshot activeDoc = snapshot.Documents.Single();
-
-            string defaultOutFolder = Path.Combine(CurrentTestTempDirectory, "DefaultOut");
-            var defaultJob = new MultiModelPdfDocumentJob(
-                documentKey: activeDoc.DocumentKey,
-                documentTitle: activeDoc.DocumentTitle,
-                origin: activeDoc.Origin,
-                storage: activeDoc.Storage,
-                printSetName: "CD Ordered Set",
-                pdfSetupId: MultiModelPdfSetupOption.DefaultSetupId,
-                fileMode: MultiModelPdfFileMode.CombinedPerDocument,
-                outputFolder: defaultOutFolder,
-                outputFileToken: "HostDefault");
-
-            MultiModelPdfDocumentOutcome defaultOutcome = adapter.ExportDocument(defaultJob);
-
-            Assert.IsTrue(defaultOutcome.Succeeded, defaultOutcome.ErrorMessage ?? "Expected Default setup PDF export to succeed.");
-            Assert.AreEqual(1, defaultOutcome.GeneratedFilePaths.Count);
-            AssertPdfHeaderValid(defaultOutcome.GeneratedFilePaths[0]);
-            Assert.IsFalse(doc.IsModified, "Default PDF export must not dirty the Revit document.");
-
-            string savedOutFolder = Path.Combine(CurrentTestTempDirectory, "SavedSetupOut");
-            var savedJob = new MultiModelPdfDocumentJob(
-                documentKey: activeDoc.DocumentKey,
-                documentTitle: activeDoc.DocumentTitle,
-                origin: activeDoc.Origin,
-                storage: activeDoc.Storage,
-                printSetName: "Mixed Skip Set",
-                pdfSetupId: "INC_SmokeSetup",
-                fileMode: MultiModelPdfFileMode.CombinedPerDocument,
-                outputFolder: savedOutFolder,
-                outputFileToken: "HostSavedSetup");
-
-            MultiModelPdfDocumentOutcome savedOutcome = adapter.ExportDocument(savedJob);
-
-            Assert.IsTrue(savedOutcome.Succeeded, savedOutcome.ErrorMessage ?? "Expected saved ExportPDFSettings PDF export to succeed.");
-            Assert.AreEqual(1, savedOutcome.GeneratedFilePaths.Count);
-            AssertPdfHeaderValid(savedOutcome.GeneratedFilePaths[0]);
-            Assert.IsTrue(savedOutcome.Warnings.Count > 0, "Expected skipped-view warning notice when exporting Mixed Skip Set.");
-            StringAssert.Contains("PDF-900", savedOutcome.Warnings[0]);
-            StringAssert.Contains("Placeholder sheet", savedOutcome.Warnings[0]);
-            Assert.IsFalse(doc.IsModified, "Saved-setup PDF export must not dirty the Revit document.");
-        }
-
-        [Test]
-        public void ExportDocument_SeparateMode_CreatesPerViewPdfsInSubfolder_PropagatesSkipNotices_AndPreservesLockedFiles()
-        {
-            Document doc = OpenIsolatedTestTemplateCopy();
-            SeedExportFixtureSuite(doc);
-
-            string baselinePath = GetTempFilePath("SeparateBaseline.rvt");
-            doc.SaveAs(baselinePath, new SaveAsOptions { OverwriteExistingFile = true });
-            Assert.IsFalse(doc.IsModified);
-
-            var adapter = new RevitMultiModelPdfExportAdapter(doc, UiApp);
-            MultiModelPdfSessionSnapshot snapshot = adapter.CaptureSessionSnapshot();
-            MultiModelPdfDocumentSnapshot activeDoc = snapshot.Documents.Single();
-
-            // 1. Two-sheet CD Ordered Set exported in Separate mode into <OutRoot>\<Token>\
-            string outRoot = Path.Combine(CurrentTestTempDirectory, "SeparateOut");
-            var separateJob = new MultiModelPdfDocumentJob(
-                documentKey: activeDoc.DocumentKey,
-                documentTitle: activeDoc.DocumentTitle,
-                origin: activeDoc.Origin,
-                storage: activeDoc.Storage,
-                printSetName: "CD Ordered Set",
-                pdfSetupId: MultiModelPdfSetupOption.DefaultSetupId,
-                fileMode: MultiModelPdfFileMode.SeparatePerViewSheet,
-                outputFolder: outRoot,
-                outputFileToken: "TowerA_Core");
-
-            MultiModelPdfDocumentOutcome outcome = adapter.ExportDocument(separateJob);
-
-            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage ?? "Expected Separate-mode PDF export to succeed.");
-            Assert.AreEqual(2, outcome.GeneratedCount, "Expected one PDF per printable sheet in Separate mode.");
-            Assert.AreEqual(2, outcome.GeneratedFilePaths.Count);
-            Assert.IsNotNull(outcome.PrimaryFilePath);
-            Assert.AreEqual(outcome.GeneratedFilePaths[0], outcome.PrimaryFilePath);
-
-            string expectedSubfolder = Path.Combine(outRoot, "TowerA_Core");
-            Assert.IsTrue(Directory.Exists(expectedSubfolder), $"Expected document subfolder '{expectedSubfolder}'.");
-            Assert.IsFalse(File.Exists(Path.Combine(outRoot, "TowerA_Core.pdf")), "Separate mode must not create a combined PDF in OutputFolder root.");
-            Assert.IsEmpty(Directory.GetFiles(expectedSubfolder, ".syn_*.tmp"), "Temp promotion artifacts must be cleaned up.");
-
-            foreach (string pdfPath in outcome.GeneratedFilePaths)
-            {
-                Assert.AreEqual(expectedSubfolder, Path.GetDirectoryName(pdfPath));
-                AssertPdfHeaderValid(pdfPath);
-            }
-            Assert.AreNotEqual(outcome.GeneratedFilePaths[0], outcome.GeneratedFilePaths[1]);
-            Assert.IsFalse(doc.IsModified, "Separate PDF export must not dirty the Revit document.");
-
-            // 2. Pipeline execution on Mixed Skip Set in Separate mode aggregates skip diagnostics into CompletionNotices
-            string mixedOutRoot = Path.Combine(CurrentTestTempDirectory, "SeparateMixedOut");
-            var pipeline = new MultiModelPdfExportPipeline(adapter);
-            var mixedJob = new MultiModelPdfDocumentJob(
-                documentKey: activeDoc.DocumentKey,
-                documentTitle: activeDoc.DocumentTitle,
-                origin: activeDoc.Origin,
-                storage: activeDoc.Storage,
-                printSetName: "Mixed Skip Set",
-                pdfSetupId: "INC_SmokeSetup",
-                fileMode: MultiModelPdfFileMode.SeparatePerViewSheet,
-                outputFolder: mixedOutRoot,
-                outputFileToken: "HostMixed");
-            var request = new MultiModelPdfRunRequest(
-                new[] { mixedJob },
-                mixedOutRoot,
-                "INC_SmokeSetup",
-                MultiModelPdfFileMode.SeparatePerViewSheet);
-
-            MultiModelPdfRunSummary summary = pipeline.Execute(request);
-            Assert.AreEqual(1, summary.CompletedDocumentCount);
-            Assert.AreEqual(1, summary.GeneratedCount);
-            Assert.AreEqual(Path.Combine(mixedOutRoot, "HostMixed"), Path.GetDirectoryName(summary.PrimaryFilePath!));
-            AssertPdfHeaderValid(summary.PrimaryFilePath!);
-            Assert.IsNotEmpty(summary.Warnings);
-            StringAssert.Contains("PDF-900", summary.CompletionNotices[0]);
-            StringAssert.Contains("UNPLACED PLACEHOLDER", summary.CompletionNotices[0]);
-            StringAssert.Contains("Placeholder sheet", summary.CompletionNotices[0]);
-            StringAssert.Contains("WALL SCHEDULE", summary.CompletionNotices[0]);
-            StringAssert.Contains("Schedule — not printable", summary.CompletionNotices[0]);
-
-            // 3. Locked target file in Separate subfolder fails cleanly without corrupting existing PDFs
-            string firstExistingPdf = outcome.GeneratedFilePaths[0];
-            string secondExistingPdf = outcome.GeneratedFilePaths[1];
-            byte[] firstOriginalBytes = File.ReadAllBytes(firstExistingPdf);
-            byte[] secondOriginalBytes = File.ReadAllBytes(secondExistingPdf);
-
-            MultiModelPdfDocumentOutcome lockedOutcome;
-            using (new FileStream(secondExistingPdf, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            {
-                lockedOutcome = adapter.ExportDocument(separateJob);
-            }
-
-            Assert.IsFalse(lockedOutcome.Succeeded, "Expected failure when a Separate target PDF is locked.");
-            Assert.IsFalse(string.IsNullOrWhiteSpace(lockedOutcome.ErrorMessage));
-            CollectionAssert.AreEqual(firstOriginalBytes, File.ReadAllBytes(firstExistingPdf), "Sibling PDF must remain untouched when another file is locked.");
-            CollectionAssert.AreEqual(secondOriginalBytes, File.ReadAllBytes(secondExistingPdf), "Locked PDF must remain untouched.");
-            Assert.IsEmpty(Directory.GetFiles(expectedSubfolder, ".syn_*.tmp"));
-        }
-
-        [Test]
-        public void ExportDocument_PreservesPreExistingPdf_OnMissingPrintSetAndLockedTargetFailure()
-        {
-            Document doc = OpenIsolatedTestTemplateCopy();
-            SeedExportFixtureSuite(doc);
-
-            string baselinePath = GetTempFilePath("PreservePdfBaseline.rvt");
-            doc.SaveAs(baselinePath, new SaveAsOptions { OverwriteExistingFile = true });
-
-            var adapter = new RevitMultiModelPdfExportAdapter(doc, UiApp);
-            MultiModelPdfSessionSnapshot snapshot = adapter.CaptureSessionSnapshot();
-            MultiModelPdfDocumentSnapshot activeDoc = snapshot.Documents.Single();
-
-            string outFolder = Path.Combine(CurrentTestTempDirectory, "Out");
-            Directory.CreateDirectory(outFolder);
-
-            // 1. Missing Print Set must fail cleanly before export without touching existing destination PDF.
-            string missingTargetPdf = Path.Combine(outFolder, "KeepOnMissing.pdf");
-            byte[] sentinelMissingBytes = Encoding.ASCII.GetBytes("%PDF-1.4 SENTINEL-MISSING\n");
-            File.WriteAllBytes(missingTargetPdf, sentinelMissingBytes);
-
-            var missingSetJob = new MultiModelPdfDocumentJob(
-                documentKey: activeDoc.DocumentKey,
-                documentTitle: activeDoc.DocumentTitle,
-                origin: activeDoc.Origin,
-                storage: activeDoc.Storage,
-                printSetName: "DoesNotExistSet",
-                pdfSetupId: MultiModelPdfSetupOption.DefaultSetupId,
-                fileMode: MultiModelPdfFileMode.CombinedPerDocument,
-                outputFolder: outFolder,
-                outputFileToken: "KeepOnMissing");
-
-            MultiModelPdfDocumentOutcome missingOutcome = adapter.ExportDocument(missingSetJob);
-            Assert.IsFalse(missingOutcome.Succeeded);
-            Assert.IsTrue(missingOutcome.ErrorMessage!.Contains("DoesNotExistSet"));
-            CollectionAssert.AreEqual(sentinelMissingBytes, File.ReadAllBytes(missingTargetPdf));
-
-            // 2. File-lock during promotion must return clean failure and keep original PDF intact.
-            string lockedTargetPdf = Path.Combine(outFolder, "KeepOnLocked.pdf");
-            byte[] sentinelLockedBytes = Encoding.ASCII.GetBytes("%PDF-1.4 SENTINEL-LOCKED\n");
-            File.WriteAllBytes(lockedTargetPdf, sentinelLockedBytes);
-
-            MultiModelPdfDocumentOutcome lockedOutcome;
-            using (new FileStream(lockedTargetPdf, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            {
-                var lockedJob = new MultiModelPdfDocumentJob(
-                    documentKey: activeDoc.DocumentKey,
-                    documentTitle: activeDoc.DocumentTitle,
-                    origin: activeDoc.Origin,
-                    storage: activeDoc.Storage,
-                    printSetName: "CD Ordered Set",
-                    pdfSetupId: MultiModelPdfSetupOption.DefaultSetupId,
-                    fileMode: MultiModelPdfFileMode.CombinedPerDocument,
-                    outputFolder: outFolder,
-                    outputFileToken: "KeepOnLocked");
-
-                lockedOutcome = adapter.ExportDocument(lockedJob);
-            }
-
-            Assert.IsFalse(lockedOutcome.Succeeded, "Expected failure when destination PDF is locked by another process.");
-            Assert.IsFalse(string.IsNullOrWhiteSpace(lockedOutcome.ErrorMessage));
-            CollectionAssert.AreEqual(sentinelLockedBytes, File.ReadAllBytes(lockedTargetPdf));
-        }
-
-        [Test]
-        public void ExportDocument_WhenDocumentIsModifiable_ReturnsFailureCleanly()
-        {
-            Document doc = OpenIsolatedTestTemplateCopy();
-            SeedExportFixtureSuite(doc);
-
-            var adapter = new RevitMultiModelPdfExportAdapter(doc, UiApp);
-            MultiModelPdfSessionSnapshot snapshot = adapter.CaptureSessionSnapshot();
-            MultiModelPdfDocumentSnapshot activeDoc = snapshot.Documents.Single();
-
-            var job = new MultiModelPdfDocumentJob(
-                documentKey: activeDoc.DocumentKey,
-                documentTitle: activeDoc.DocumentTitle,
-                origin: activeDoc.Origin,
-                storage: activeDoc.Storage,
-                printSetName: "CD Ordered Set",
-                pdfSetupId: MultiModelPdfSetupOption.DefaultSetupId,
-                fileMode: MultiModelPdfFileMode.CombinedPerDocument,
-                outputFolder: Path.Combine(CurrentTestTempDirectory, "Out"),
-                outputFileToken: "ModifiableGuard");
-
-            using (var tx = new Transaction(doc, "Open Modifiable Transaction"))
-            {
-                tx.Start();
-                Assert.IsTrue(doc.IsModifiable);
-
-                MultiModelPdfDocumentOutcome outcome = adapter.ExportDocument(job);
-                Assert.IsFalse(outcome.Succeeded);
-                Assert.IsTrue(outcome.ErrorMessage!.Contains("open transaction"));
-
-                tx.RollBack();
-            }
-        }
-
-        [Test]
-        public void CaptureSessionSnapshot_OnFamilyDocument_ReturnsZeroProjectDocuments()
-        {
-            Document projectDoc = OpenIsolatedTestTemplateCopy();
-            Family editableFamily = new FilteredElementCollector(projectDoc)
-                .OfClass(typeof(Family))
-                .Cast<Family>()
-                .FirstOrDefault(f => f.IsEditable)
-                ?? throw new AssertionException("Expected at least one editable family in isolated test template.");
-
-            Document familyDoc = TrackDocument(projectDoc.EditFamily(editableFamily));
-            Assert.IsTrue(familyDoc.IsFamilyDocument);
-
-            var familyAdapter = new RevitMultiModelPdfExportAdapter(familyDoc, UiApp);
-            MultiModelPdfSessionSnapshot snapshot = familyAdapter.CaptureSessionSnapshot();
-
-            Assert.AreEqual(0, snapshot.Documents.Count, "Family documents must yield 0 project rows.");
-        }
-
         [Test]
         public void CaptureSessionSnapshot_DiscoversOpenStandaloneTabs_ExcludesFamilyDocs_AndAvoidsUnsavedDetachedKeyThrow()
         {
             Document activeDoc = OpenIsolatedTestTemplateCopy();
-            SeedExportFixtureSuite(activeDoc);
+            MultiModelPdfExportRevitTestHelper.SeedExportFixtureSuite(activeDoc);
             string dirA = Path.Combine(CurrentTestTempDirectory, "TabA");
             Directory.CreateDirectory(dirA);
             activeDoc.SaveAs(Path.Combine(dirA, "SharedTitle.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
 
             Document openTab = OpenIsolatedTestTemplateCopy();
-            SeedSimpleSheetAndSet(openTab, "TAB-101", "OPEN TAB SHEET", "Tab Print Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(openTab, "TAB-101", "OPEN TAB SHEET", "Tab Print Set");
             string dirB = Path.Combine(CurrentTestTempDirectory, "TabB");
             Directory.CreateDirectory(dirB);
             openTab.SaveAs(Path.Combine(dirB, "SharedTitle.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
@@ -492,7 +152,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
                 // 1. Active Doc: has SynPdfTag (guidPrimary) + ExportPDFSettings "SynCustomNamingSetup"
                 Document activeDoc = OpenIsolatedTestTemplateCopy();
-                SeedSimpleSheetAndSet(activeDoc, "ACT-101", "ACTIVE SHEET", "Tab Set");
+                MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(activeDoc, "ACT-101", "ACTIVE SHEET", "Tab Set");
                 SharedParameterElement activeParam = BindSheetSharedParamAndSetValue(activeDoc, extDefPrimary, "ACT-101", "ACTVAL");
                 SeedCustomNamingPdfSetup(activeDoc, "SynCustomNamingSetup", activeParam.Id);
                 string dirActive = Path.Combine(CurrentTestTempDirectory, "ProjActive");
@@ -501,7 +161,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
                 // 2. Open Tab (GUID Match): binds dummy first so ElementId differs from activeDoc, then extDefPrimary (same GUID)
                 Document guidTab = OpenIsolatedTestTemplateCopy();
-                SeedSimpleSheetAndSet(guidTab, "GM-101", "GUID SHEET", "Tab Set");
+                MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(guidTab, "GM-101", "GUID SHEET", "Tab Set");
                 BindSheetSharedParamAndSetValue(guidTab, extDefDummy, "GM-101", "IGNORED");
                 SharedParameterElement guidTabParam = BindSheetSharedParamAndSetValue(guidTab, extDefPrimary, "GM-101", "GUIDREMAPPED");
                 Assert.AreNotEqual(activeParam.Id, guidTabParam.Id, "Test requires distinct ElementId across documents to verify real remapping.");
@@ -511,7 +171,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
                 // 3. Open Tab (Name Match fallback): binds extDefSameNameDiffGuid (different GUID, same Definition.Name "SynPdfTag")
                 Document nameTab = OpenIsolatedTestTemplateCopy();
-                SeedSimpleSheetAndSet(nameTab, "NM-101", "NAME SHEET", "Tab Set");
+                MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(nameTab, "NM-101", "NAME SHEET", "Tab Set");
                 BindSheetSharedParamAndSetValue(nameTab, extDefSameNameDiffGuid, "NM-101", "NAMEREMAPPED");
                 string dirName = Path.Combine(CurrentTestTempDirectory, "ProjName");
                 Directory.CreateDirectory(dirName);
@@ -519,7 +179,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
                 // 4. Open Tab (Missing Parameter): lacks SynPdfTag completely -> must fall back cleanly to default naming rule + warning
                 Document missingTab = OpenIsolatedTestTemplateCopy();
-                SeedSimpleSheetAndSet(missingTab, "MS-101", "MISSING FALLBACK SHEET", "Tab Set");
+                MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(missingTab, "MS-101", "MISSING FALLBACK SHEET", "Tab Set");
                 string dirMissing = Path.Combine(CurrentTestTempDirectory, "ProjMissing");
                 Directory.CreateDirectory(dirMissing);
                 missingTab.SaveAs(Path.Combine(dirMissing, "MissingParamDoc.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
@@ -549,10 +209,10 @@ namespace SyntheticTests.Features.MultiModelPdfExport
                 string separateOut = Path.Combine(CurrentTestTempDirectory, "MultiTabSeparateOut");
                 var separateJobs = new[]
                 {
-                    CreateJob(activeSnap, "Tab Set", "SynCustomNamingSetup", MultiModelPdfFileMode.SeparatePerViewSheet, separateOut, tokens[activeSnap.DocumentKey].FinalToken),
-                    CreateJob(guidSnap, "Tab Set", "SynCustomNamingSetup", MultiModelPdfFileMode.SeparatePerViewSheet, separateOut, tokens[guidSnap.DocumentKey].FinalToken),
-                    CreateJob(nameSnap, "Tab Set", "SynCustomNamingSetup", MultiModelPdfFileMode.SeparatePerViewSheet, separateOut, tokens[nameSnap.DocumentKey].FinalToken),
-                    CreateJob(missingSnap, "Tab Set", "SynCustomNamingSetup", MultiModelPdfFileMode.SeparatePerViewSheet, separateOut, tokens[missingSnap.DocumentKey].FinalToken)
+                    MultiModelPdfExportRevitTestHelper.CreateJob(activeSnap, "Tab Set", "SynCustomNamingSetup", MultiModelPdfFileMode.SeparatePerViewSheet, separateOut, tokens[activeSnap.DocumentKey].FinalToken),
+                    MultiModelPdfExportRevitTestHelper.CreateJob(guidSnap, "Tab Set", "SynCustomNamingSetup", MultiModelPdfFileMode.SeparatePerViewSheet, separateOut, tokens[guidSnap.DocumentKey].FinalToken),
+                    MultiModelPdfExportRevitTestHelper.CreateJob(nameSnap, "Tab Set", "SynCustomNamingSetup", MultiModelPdfFileMode.SeparatePerViewSheet, separateOut, tokens[nameSnap.DocumentKey].FinalToken),
+                    MultiModelPdfExportRevitTestHelper.CreateJob(missingSnap, "Tab Set", "SynCustomNamingSetup", MultiModelPdfFileMode.SeparatePerViewSheet, separateOut, tokens[missingSnap.DocumentKey].FinalToken)
                 };
 
                 var pipeline = new MultiModelPdfExportPipeline(adapter);
@@ -563,12 +223,12 @@ namespace SyntheticTests.Features.MultiModelPdfExport
                 Assert.AreEqual(4, separateSummary.CompletedDocumentCount);
                 Assert.AreEqual(4, separateSummary.GeneratedCount);
 
-                AssertPdfHeaderValid(Path.Combine(separateOut, "SameTitle", "ACT-101_ACTVAL.pdf"));
-                AssertPdfHeaderValid(Path.Combine(separateOut, "SameTitle_2", "GM-101_GUIDREMAPPED.pdf"));
-                AssertPdfHeaderValid(Path.Combine(separateOut, "NameMatchDoc", "NM-101_NAMEREMAPPED.pdf"));
+                MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(separateOut, "SameTitle", "ACT-101_ACTVAL.pdf"));
+                MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(separateOut, "SameTitle_2", "GM-101_GUIDREMAPPED.pdf"));
+                MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(separateOut, "NameMatchDoc", "NM-101_NAMEREMAPPED.pdf"));
 
                 string missingPdf = separateSummary.DocumentOutcomes.Single(o => o.DocumentKey == missingSnap.DocumentKey).GeneratedFilePaths.Single();
-                AssertPdfHeaderValid(missingPdf);
+                MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(missingPdf);
                 Assert.AreEqual(
                     "Sheet-MISSING FALLBACK SHEET.pdf",
                     Path.GetFileName(missingPdf),
@@ -583,16 +243,16 @@ namespace SyntheticTests.Features.MultiModelPdfExport
                 string combinedOut = Path.Combine(CurrentTestTempDirectory, "MultiTabCombinedOut");
                 var combinedJobs = new[]
                 {
-                    CreateJob(activeSnap, "Tab Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, combinedOut, tokens[activeSnap.DocumentKey].FinalToken),
-                    CreateJob(guidSnap, "Tab Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, combinedOut, tokens[guidSnap.DocumentKey].FinalToken)
+                    MultiModelPdfExportRevitTestHelper.CreateJob(activeSnap, "Tab Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, combinedOut, tokens[activeSnap.DocumentKey].FinalToken),
+                    MultiModelPdfExportRevitTestHelper.CreateJob(guidSnap, "Tab Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, combinedOut, tokens[guidSnap.DocumentKey].FinalToken)
                 };
                 MultiModelPdfRunSummary combinedSummary = pipeline.Execute(
                     new MultiModelPdfRunRequest(combinedJobs, combinedOut, MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument));
 
                 Assert.AreEqual(2, combinedSummary.CompletedDocumentCount);
                 Assert.AreEqual(0, combinedSummary.FailedDocumentCount);
-                AssertPdfHeaderValid(Path.Combine(combinedOut, "SameTitle.pdf"));
-                AssertPdfHeaderValid(Path.Combine(combinedOut, "SameTitle_2.pdf"));
+                MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(combinedOut, "SameTitle.pdf"));
+                MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(combinedOut, "SameTitle_2.pdf"));
 
                 // Zero accidental closure of pre-existing open standalone tabs
                 Assert.AreEqual(openDocsBeforeExport, App.Documents.Size, "Open standalone tabs must NEVER be closed by Multi-Model PDF Export.");
@@ -611,19 +271,19 @@ namespace SyntheticTests.Features.MultiModelPdfExport
         public void ExportDocument_MultiTabFaultIsolation_ContinuesWhenLockedPdfOrMissingPrintSetOccurs()
         {
             Document activeDoc = OpenIsolatedTestTemplateCopy();
-            SeedSimpleSheetAndSet(activeDoc, "A-101", "ACTIVE", "Batch Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(activeDoc, "A-101", "ACTIVE", "Batch Set");
             activeDoc.SaveAs(GetTempFilePath("FaultActive.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
 
             Document missingSetTab = OpenIsolatedTestTemplateCopy();
-            SeedSimpleSheetAndSet(missingSetTab, "B-101", "OTHER", "Different Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(missingSetTab, "B-101", "OTHER", "Different Set");
             missingSetTab.SaveAs(GetTempFilePath("FaultMissingSet.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
 
             Document lockedTab = OpenIsolatedTestTemplateCopy();
-            SeedSimpleSheetAndSet(lockedTab, "C-101", "LOCKED", "Batch Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(lockedTab, "C-101", "LOCKED", "Batch Set");
             lockedTab.SaveAs(GetTempFilePath("FaultLocked.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
 
             Document healthyTab = OpenIsolatedTestTemplateCopy();
-            SeedSimpleSheetAndSet(healthyTab, "D-101", "HEALTHY", "Batch Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(healthyTab, "D-101", "HEALTHY", "Batch Set");
             healthyTab.SaveAs(GetTempFilePath("FaultHealthy.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
 
             int docsBefore = App.Documents.Size;
@@ -644,10 +304,10 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
             var jobs = new[]
             {
-                CreateJob(activeSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outFolder, "FaultActive"),
-                CreateJob(missingSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outFolder, "FaultMissingSet"),
-                CreateJob(lockedSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outFolder, "FaultLocked"),
-                CreateJob(healthySnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outFolder, "FaultHealthy")
+                MultiModelPdfExportRevitTestHelper.CreateJob(activeSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outFolder, "FaultActive"),
+                MultiModelPdfExportRevitTestHelper.CreateJob(missingSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outFolder, "FaultMissingSet"),
+                MultiModelPdfExportRevitTestHelper.CreateJob(lockedSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outFolder, "FaultLocked"),
+                MultiModelPdfExportRevitTestHelper.CreateJob(healthySnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outFolder, "FaultHealthy")
             };
 
             MultiModelPdfRunSummary summary;
@@ -663,8 +323,8 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
             Assert.AreEqual(2, summary.CompletedDocumentCount, "Healthy open tabs must finish even when sibling tabs fail.");
             Assert.AreEqual(2, summary.FailedDocumentCount);
-            AssertPdfHeaderValid(Path.Combine(outFolder, "FaultActive.pdf"));
-            AssertPdfHeaderValid(Path.Combine(outFolder, "FaultHealthy.pdf"));
+            MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(outFolder, "FaultActive.pdf"));
+            MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(outFolder, "FaultHealthy.pdf"));
             CollectionAssert.AreEqual(sentinelBytes, File.ReadAllBytes(lockedPdfPath), "Locked target PDF must stay intact.");
             Assert.AreEqual(2, summary.Errors.Count);
             Assert.IsTrue(summary.Errors.Any(e => e.Contains("Batch Set")));
@@ -680,14 +340,14 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             // 1. Nested link model (attached inside LoadedLocalLink so IsNestedLink == true in Host)
             string nestedPath = Path.Combine(linksDir, "NestedChild.rvt");
             Document nestedDoc = OpenIsolatedTestTemplateCopy(targetFileName: "NestedSeed.rvt");
-            SeedSimpleSheetAndSet(nestedDoc, "N-101", "NESTED SHEET", "Shared Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(nestedDoc, "N-101", "NESTED SHEET", "Shared Set");
             nestedDoc.SaveAs(nestedPath, new SaveAsOptions { OverwriteExistingFile = true });
             nestedDoc.Close(false);
 
             // 2. Loaded local non-workshared link (attaches NestedChild)
             string localLinkPath = Path.Combine(linksDir, "LoadedLocalLink.rvt");
             Document localLinkDoc = OpenIsolatedTestTemplateCopy(targetFileName: "LoadedLocalSeed.rvt");
-            SeedSimpleSheetAndSet(localLinkDoc, "LL-101", "LOCAL LINK SHEET", "Shared Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(localLinkDoc, "LL-101", "LOCAL LINK SHEET", "Shared Set");
             localLinkDoc.ExecuteTransaction("Attach Nested Link", FailurePipelines.ObserveOnly(), () =>
             {
                 ModelPath nestedMp = ModelPathUtils.ConvertUserVisiblePathToModelPath(nestedPath);
@@ -704,7 +364,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             Document centralSeed = OpenIsolatedTestTemplateCopy(targetFileName: "WorksharedSeed.rvt");
             Assert.IsTrue(centralSeed.CanEnableWorksharing());
             centralSeed.EnableWorksharing("Shared Levels and Grids", "Workset1");
-            SeedSimpleSheetAndSet(centralSeed, "WS-101", "WORKSHARED LINK SHEET", "Shared Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(centralSeed, "WS-101", "WORKSHARED LINK SHEET", "Shared Set");
             var saveCentralOpts = new SaveAsOptions { OverwriteExistingFile = true };
             saveCentralOpts.SetWorksharingOptions(new WorksharingSaveAsOptions { SaveAsCentral = true });
             centralSeed.SaveAs(centralLinkPath, saveCentralOpts);
@@ -714,7 +374,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             string overlapCentralPath = Path.Combine(linksDir, "OverlapModel.rvt");
             Document overlapSeed = OpenIsolatedTestTemplateCopy(targetFileName: "OverlapSeed.rvt");
             overlapSeed.EnableWorksharing("Shared Levels and Grids", "Workset1");
-            SeedSimpleSheetAndSet(overlapSeed, "OV-101", "OVERLAP SHEET", "Shared Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(overlapSeed, "OV-101", "OVERLAP SHEET", "Shared Set");
             overlapSeed.SaveAs(overlapCentralPath, saveCentralOpts);
             overlapSeed.Close(false);
 
@@ -727,14 +387,14 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             // 5. Unloaded local link
             string unloadedPath = Path.Combine(linksDir, "UnloadedSite.rvt");
             Document unloadedSeed = OpenIsolatedTestTemplateCopy(targetFileName: "UnloadedSeed.rvt");
-            SeedSimpleSheetAndSet(unloadedSeed, "UL-101", "UNLOADED SHEET", "Shared Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(unloadedSeed, "UL-101", "UNLOADED SHEET", "Shared Set");
             unloadedSeed.SaveAs(unloadedPath, new SaveAsOptions { OverwriteExistingFile = true });
             unloadedSeed.Close(false);
 
             // 6. Active Host document
             string hostPath = Path.Combine(CurrentTestTempDirectory, "FederatedHost.rvt");
             Document hostSeed = OpenIsolatedTestTemplateCopy(targetFileName: "FederatedHostSeed.rvt");
-            SeedSimpleSheetAndSet(hostSeed, "H-101", "HOST SHEET", "Shared Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(hostSeed, "H-101", "HOST SHEET", "Shared Set");
             ElementId unloadedTypeId = ElementId.InvalidElementId;
             hostSeed.ExecuteTransaction("Link Federated Models", FailurePipelines.ObserveOnly(), () =>
             {
@@ -858,7 +518,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             string wsCentralPath = Path.Combine(linksDir, "WorksharedChildCentral.rvt");
             Document wsSeed = OpenIsolatedTestTemplateCopy(targetFileName: "WorksharedChildSeed.rvt");
             wsSeed.EnableWorksharing("Shared Levels and Grids", "Workset1");
-            SeedSimpleSheetAndSet(wsSeed, "W-101", "WORKSHARED SHEET", "Batch Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(wsSeed, "W-101", "WORKSHARED SHEET", "Batch Set");
             wsSeed.ExecuteTransaction("Seed WS SyncSettings", FailurePipelines.ObserveOnly(), () =>
             {
                 SettingsManager.Save(wsSeed, new SyncSettings { LinkedFilePath = driftedSettingsJson });
@@ -872,7 +532,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             string overlapCentralPath = Path.Combine(linksDir, "OverlapCentralBatch.rvt");
             Document overlapSeed = OpenIsolatedTestTemplateCopy(targetFileName: "OverlapBatchSeed.rvt");
             overlapSeed.EnableWorksharing("Shared Levels and Grids", "Workset1");
-            SeedSimpleSheetAndSet(overlapSeed, "O-101", "OVERLAP BATCH SHEET", "Batch Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(overlapSeed, "O-101", "OVERLAP BATCH SHEET", "Batch Set");
             overlapSeed.SaveAs(overlapCentralPath, saveCentralOpts);
             overlapSeed.Close(false);
 
@@ -885,7 +545,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             // 4. Host model linking all 3
             string hostPath = Path.Combine(CurrentTestTempDirectory, "HostBatch.rvt");
             Document hostSeed = OpenIsolatedTestTemplateCopy(targetFileName: "HostBatchSeed.rvt");
-            SeedSimpleSheetAndSet(hostSeed, "A-101", "HOST BATCH SHEET", "Batch Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(hostSeed, "A-101", "HOST BATCH SHEET", "Batch Set");
             hostSeed.ExecuteTransaction("Link Batch Models", FailurePipelines.ObserveOnly(), () =>
             {
                 LinkLoadResult localRes = RevitLinkType.Create(hostSeed, ModelPathUtils.ConvertUserVisiblePathToModelPath(localLinkPath), new RevitLinkOptions(false));
@@ -930,10 +590,10 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             string outDir = Path.Combine(CurrentTestTempDirectory, "FederatedOut");
             var jobs = new[]
             {
-                CreateJob(activeSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "HostBatch"),
-                CreateJob(localLinkSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "LocalWithRoomsAndRefs"),
-                CreateJob(wsLinkSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "WorksharedChildCentral"),
-                CreateJob(openTabSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "OverlapLocalBatchTab")
+                MultiModelPdfExportRevitTestHelper.CreateJob(activeSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "HostBatch"),
+                MultiModelPdfExportRevitTestHelper.CreateJob(localLinkSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "LocalWithRoomsAndRefs"),
+                MultiModelPdfExportRevitTestHelper.CreateJob(wsLinkSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "WorksharedChildCentral"),
+                MultiModelPdfExportRevitTestHelper.CreateJob(openTabSnap, "Batch Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "OverlapLocalBatchTab")
             };
 
             int docsBeforeExport = App.Documents.Size;
@@ -993,10 +653,10 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             Assert.AreEqual(4, summary.CompletedDocumentCount);
             Assert.AreEqual(4, summary.GeneratedCount);
 
-            AssertPdfHeaderValid(Path.Combine(outDir, "HostBatch.pdf"));
-            AssertPdfHeaderValid(Path.Combine(outDir, "LocalWithRoomsAndRefs.pdf"));
-            AssertPdfHeaderValid(Path.Combine(outDir, "WorksharedChildCentral.pdf"));
-            AssertPdfHeaderValid(Path.Combine(outDir, "OverlapLocalBatchTab.pdf"));
+            MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(outDir, "HostBatch.pdf"));
+            MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(outDir, "LocalWithRoomsAndRefs.pdf"));
+            MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(outDir, "WorksharedChildCentral.pdf"));
+            MultiModelPdfExportRevitTestHelper.AssertPdfHeaderValid(Path.Combine(outDir, "OverlapLocalBatchTab.pdf"));
 
             Assert.AreEqual(0, spawnedToastCount, "Background linked-model opens must spawn 0 SyncToastNotification windows.");
             Assert.IsFalse(SettingsRuntimeOptions.SuppressSyncDriftNotifications);
@@ -1020,13 +680,13 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
             string localLinkPath = Path.Combine(linksDir, "FailLocalLink.rvt");
             Document localSeed = OpenIsolatedTestTemplateCopy(targetFileName: "FailLocalSeed.rvt");
-            SeedSimpleSheetAndSet(localSeed, "FL-101", "FAIL LOCAL SHEET", "Real Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(localSeed, "FL-101", "FAIL LOCAL SHEET", "Real Set");
             localSeed.SaveAs(localLinkPath, new SaveAsOptions { OverwriteExistingFile = true });
             localSeed.Close(false);
 
             string unloadedLinkPath = Path.Combine(linksDir, "FailUnloadedLink.rvt");
             Document unloadedSeed = OpenIsolatedTestTemplateCopy(targetFileName: "FailUnloadedSeed.rvt");
-            SeedSimpleSheetAndSet(unloadedSeed, "FU-101", "FAIL UNLOADED SHEET", "Real Set");
+            MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(unloadedSeed, "FU-101", "FAIL UNLOADED SHEET", "Real Set");
             unloadedSeed.SaveAs(unloadedLinkPath, new SaveAsOptions { OverwriteExistingFile = true });
             unloadedSeed.Close(false);
 
@@ -1062,7 +722,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
             // 1. Missing Print Set on loaded linked model -> closes opened standalone doc in finally
             MultiModelPdfDocumentOutcome missingSetOutcome = adapter.ExportDocument(
-                CreateJob(loadedLinkSnap, "NonExistentSet", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "FailLocalLink"));
+                MultiModelPdfExportRevitTestHelper.CreateJob(loadedLinkSnap, "NonExistentSet", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "FailLocalLink"));
             Assert.IsFalse(missingSetOutcome.Succeeded);
             StringAssert.Contains("NonExistentSet", missingSetOutcome.ErrorMessage!);
             Assert.AreEqual(docsBefore, App.Documents.Size, "Opened linked standalone doc must close when Print Set is missing.");
@@ -1079,7 +739,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             using (new FileStream(lockedPdfPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 lockedOutcome = adapter.ExportDocument(
-                    CreateJob(loadedLinkSnap, "Real Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "FailLocalLink"));
+                    MultiModelPdfExportRevitTestHelper.CreateJob(loadedLinkSnap, "Real Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "FailLocalLink"));
             }
 
             Assert.IsFalse(lockedOutcome.Succeeded);
@@ -1091,7 +751,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
 
             // 3. Unloaded link job -> fails cleanly without opening or leaking
             MultiModelPdfDocumentOutcome unloadedOutcome = adapter.ExportDocument(
-                CreateJob(unloadedLinkSnap, "Real Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "FailUnloadedLink"));
+                MultiModelPdfExportRevitTestHelper.CreateJob(unloadedLinkSnap, "Real Set", MultiModelPdfSetupOption.DefaultSetupId, MultiModelPdfFileMode.CombinedPerDocument, outDir, "FailUnloadedLink"));
             Assert.IsFalse(unloadedOutcome.Succeeded);
             Assert.AreEqual(docsBefore, App.Documents.Size);
             Assert.IsEmpty(Directory.GetDirectories(Path.GetTempPath(), "SyntheticPdfLinkCopy_*").Where(d => !linkCopyDirsBefore.Contains(d)).ToList(),
@@ -1142,51 +802,6 @@ namespace SyntheticTests.Features.MultiModelPdfExport
                 {
                     Viewport.Create(doc, sheet.Id, plan.Id, XYZ.Zero);
                 }
-
-                PrintManager pm = doc.PrintManager;
-                pm.PrintRange = PrintRange.Select;
-                pm.Apply();
-                ViewSheetSetting setting = pm.ViewSheetSetting;
-                var viewSet = new ViewSet();
-                viewSet.Insert(sheet);
-                setting.CurrentViewSheetSet = setting.InSession;
-                setting.CurrentViewSheetSet.Views = viewSet;
-                Assert.IsTrue(setting.SaveAs(printSetName), $"Failed to save Print Set '{printSetName}'.");
-            });
-        }
-
-        private static MultiModelPdfDocumentJob CreateJob(
-            MultiModelPdfDocumentSnapshot docSnapshot,
-            string printSetName,
-            string pdfSetupId,
-            MultiModelPdfFileMode fileMode,
-            string outputFolder,
-            string outputFileToken)
-        {
-            return new MultiModelPdfDocumentJob(
-                documentKey: docSnapshot.DocumentKey,
-                documentTitle: docSnapshot.DocumentTitle,
-                origin: docSnapshot.Origin,
-                storage: docSnapshot.Storage,
-                printSetName: printSetName,
-                pdfSetupId: pdfSetupId,
-                fileMode: fileMode,
-                outputFolder: outputFolder,
-                outputFileToken: outputFileToken);
-        }
-
-        private static void SeedSimpleSheetAndSet(Document doc, string sheetNumber, string sheetName, string printSetName)
-        {
-            doc.ExecuteTransaction("Seed Sheet and Print Set", FailurePipelines.ObserveOnly(), () =>
-            {
-                ElementId titleBlockId = new FilteredElementCollector(doc)
-                    .OfCategory(BuiltInCategory.OST_TitleBlocks)
-                    .WhereElementIsElementType()
-                    .FirstElementId() ?? ElementId.InvalidElementId;
-
-                ViewSheet sheet = ViewSheet.Create(doc, titleBlockId);
-                sheet.SheetNumber = sheetNumber;
-                sheet.Name = sheetName;
 
                 PrintManager pm = doc.PrintManager;
                 pm.PrintRange = PrintRange.Select;
@@ -1261,102 +876,6 @@ namespace SyntheticTests.Features.MultiModelPdfExport
                 opts.SetNamingRule(rule);
                 ExportPDFSettings.Create(doc, setupName, opts);
             });
-        }
-
-        private static ExportFixtureSuite SeedExportFixtureSuite(Document doc)
-        {
-            ExportFixtureSuite? suite = null;
-            doc.ExecuteTransaction("Seed MultiModelPdfExport Fixture", FailurePipelines.ObserveOnly(), () =>
-            {
-                ElementId titleBlockId = new FilteredElementCollector(doc)
-                    .OfCategory(BuiltInCategory.OST_TitleBlocks)
-                    .WhereElementIsElementType()
-                    .FirstElementId() ?? ElementId.InvalidElementId;
-
-                ViewSheet sheetA101 = ViewSheet.Create(doc, titleBlockId);
-                sheetA101.SheetNumber = "PDF-101";
-                sheetA101.Name = "FLOOR PLAN LEVEL 1";
-
-                ViewSheet sheetA201 = ViewSheet.Create(doc, titleBlockId);
-                sheetA201.SheetNumber = "PDF-201";
-                sheetA201.Name = "EXTERIOR ELEVATIONS";
-
-                ViewSheet placeholderSheet = ViewSheet.CreatePlaceholder(doc);
-                placeholderSheet.SheetNumber = "PDF-900";
-                placeholderSheet.Name = "UNPLACED PLACEHOLDER";
-
-                ViewSchedule wallSchedule = ViewSchedule.CreateSchedule(doc, new ElementId(BuiltInCategory.OST_Walls));
-                wallSchedule.Name = "WALL SCHEDULE";
-
-                PrintManager printManager = doc.PrintManager;
-                printManager.PrintRange = PrintRange.Select;
-                printManager.Apply();
-                ViewSheetSetting setting = printManager.ViewSheetSetting;
-
-                // 1. Ordered manual Print Set: Sheet PDF-201 then Sheet PDF-101
-                var orderedSet = new ViewSet();
-                orderedSet.Insert(sheetA201);
-                orderedSet.Insert(sheetA101);
-                setting.CurrentViewSheetSet = setting.InSession;
-                setting.CurrentViewSheetSet.Views = orderedSet;
-                Assert.IsTrue(setting.SaveAs("CD Ordered Set"), "Failed to seed 'CD Ordered Set'.");
-
-                ViewSheetSet savedOrdered = new FilteredElementCollector(doc)
-                    .OfClass(typeof(ViewSheetSet))
-                    .Cast<ViewSheetSet>()
-                    .First(s => string.Equals(s.Name, "CD Ordered Set", StringComparison.Ordinal));
-                savedOrdered.IsAutomatic = false;
-                savedOrdered.OrderedViewList = new List<View> { sheetA201, sheetA101 };
-
-                // 2. Mixed Print Set with printable sheet + unplaced placeholder sheet + non-printable schedule
-                var mixedSet = new ViewSet();
-                mixedSet.Insert(sheetA101);
-                mixedSet.Insert(placeholderSheet);
-                if (!wallSchedule.CanBePrinted)
-                {
-                    mixedSet.Insert(wallSchedule);
-                }
-                setting.CurrentViewSheetSet = setting.InSession;
-                setting.CurrentViewSheetSet.Views = mixedSet;
-                Assert.IsTrue(setting.SaveAs("Mixed Skip Set"), "Failed to seed 'Mixed Skip Set'.");
-
-                // 3. Named ExportPDFSettings option
-                var pdfOpts = new PDFExportOptions
-                {
-                    PaperFormat = ExportPaperFormat.ARCH_D,
-                    ZoomType = ZoomType.Zoom,
-                    ZoomPercentage = 100,
-                    Combine = true
-                };
-                ExportPDFSettings.Create(doc, "INC_SmokeSetup", pdfOpts);
-
-                suite = new ExportFixtureSuite
-                {
-                    SheetA101 = sheetA101,
-                    SheetA201 = sheetA201,
-                    PlaceholderSheet = placeholderSheet,
-                    WallSchedule = wallSchedule
-                };
-            });
-
-            return suite!;
-        }
-
-        private static void AssertPdfHeaderValid(string pdfPath)
-        {
-            Assert.IsTrue(File.Exists(pdfPath), $"Expected generated PDF at '{pdfPath}'.");
-            byte[] bytes = File.ReadAllBytes(pdfPath);
-            Assert.Greater(bytes.Length, 100, $"Expected non-trivial PDF size at '{pdfPath}'.");
-            string header = Encoding.ASCII.GetString(bytes, 0, Math.Min(5, bytes.Length));
-            Assert.AreEqual("%PDF-", header, $"Expected valid %PDF- magic header in '{pdfPath}'.");
-        }
-
-        private sealed class ExportFixtureSuite
-        {
-            public ViewSheet SheetA101 { get; set; } = null!;
-            public ViewSheet SheetA201 { get; set; } = null!;
-            public ViewSheet PlaceholderSheet { get; set; } = null!;
-            public ViewSchedule WallSchedule { get; set; } = null!;
         }
     }
 }
