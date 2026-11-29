@@ -672,25 +672,15 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
                         continue;
                     }
 
-                    ElementId dupId = dupItem.RevitElementId.ToElementId();
-                    Element? dupElement = _doc.GetElement(dupId);
-                    if (dupElement == null || !dupElement.IsValidObject)
+                    if (TryDeleteElement(
+                        dupItem.RevitElementId.ToElementId(),
+                        $"Duplicate element '{dupItem.ItemName}' is missing or invalid before deletion.",
+                        $"Element deletion failed for '{dupItem.ItemName}'",
+                        ref clusterHasError,
+                        ref step2Error,
+                        ref deletionErrorLogPath))
                     {
-                        clusterHasError = true;
-                        step2Error = AppendError(step2Error, $"Duplicate element '{dupItem.ItemName}' is missing or invalid before deletion.");
-                        continue;
-                    }
-
-                    try
-                    {
-                        _doc.Delete(dupId);
                         purgedCount++;
-                    }
-                    catch (Exception ex)
-                    {
-                        clusterHasError = true;
-                        step2Error = AppendError(step2Error, $"Element deletion failed for '{dupItem.ItemName}': {ex.Message}");
-                        deletionErrorLogPath = WriteDeletionErrorLog(ex);
                     }
                 }
                 else if (primElement is Family || primElement is GroupType || primElement is AssemblyType)
@@ -704,31 +694,51 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
                             continue;
                         }
 
-                        ElementId typeId = t.RevitTypeId.ToElementId();
-                        Element? typeElement = _doc.GetElement(typeId);
-                        if (typeElement == null || !typeElement.IsValidObject)
+                        if (TryDeleteElement(
+                            t.RevitTypeId.ToElementId(),
+                            $"Duplicate symbol '{t.Name}' is missing or invalid before deletion.",
+                            $"Symbol deletion failed for '{t.Name}'",
+                            ref clusterHasError,
+                            ref step2Error,
+                            ref deletionErrorLogPath))
                         {
-                            clusterHasError = true;
-                            step2Error = AppendError(step2Error, $"Duplicate symbol '{t.Name}' is missing or invalid before deletion.");
-                            continue;
-                        }
-
-                        try
-                        {
-                            _doc.Delete(typeId);
                             purgedCount++;
-                        }
-                        catch (Exception ex)
-                        {
-                            clusterHasError = true;
-                            step2Error = AppendError(step2Error, $"Symbol deletion failed for '{t.Name}': {ex.Message}");
-                            deletionErrorLogPath = WriteDeletionErrorLog(ex);
                         }
                     }
                 }
             }
 
             return purgedCount;
+        }
+
+        private bool TryDeleteElement(
+            ElementId elementId,
+            string missingMessage,
+            string failurePrefix,
+            ref bool clusterHasError,
+            ref string? step2Error,
+            ref string? deletionErrorLogPath)
+        {
+            Element? element = _doc.GetElement(elementId);
+            if (element == null || !element.IsValidObject)
+            {
+                clusterHasError = true;
+                step2Error = AppendError(step2Error, missingMessage);
+                return false;
+            }
+
+            try
+            {
+                _doc.Delete(elementId);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                clusterHasError = true;
+                step2Error = AppendError(step2Error, $"{failurePrefix}: {ex.Message}");
+                deletionErrorLogPath = WriteDeletionErrorLog(ex);
+                return false;
+            }
         }
 
         private string? WriteDeletionErrorLog(Exception ex)

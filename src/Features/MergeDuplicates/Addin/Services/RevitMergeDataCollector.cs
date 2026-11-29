@@ -483,45 +483,13 @@ namespace Synthetic.Features.MergeDuplicates.Services
             IReadOnlyCollection<string> existingUniqueIds,
             CancellationToken token)
         {
-            token.ThrowIfCancellationRequested();
             var existingSet = new HashSet<string>(existingUniqueIds ?? Array.Empty<string>(), StringComparer.Ordinal);
-            var options = new List<StragglerOption>();
-
-            var classes = new List<Type> { typeof(Family), typeof(GroupType), typeof(AssemblyType) };
-            var filter = new ElementMulticlassFilter(classes);
-            var collector = new FilteredElementCollector(doc)
-                .WherePasses(filter);
-
-            foreach (var elem in collector)
-            {
-                token.ThrowIfCancellationRequested();
-                if (string.IsNullOrWhiteSpace(elem.UniqueId) || existingSet.Contains(elem.UniqueId)) continue;
-                if (elem is Family fam && fam.IsInPlace) continue;
-
-                string cat = GetElementCategoryName(doc, elem);
-                if (cat.Equals(categoryName, StringComparison.OrdinalIgnoreCase))
-                {
-                    options.Add(new StragglerOption($"{elem.Name} ({elem.GetType().Name})", elem.UniqueId));
-                }
-            }
-
-            var elementTypes = new FilteredElementCollector(doc)
-                .WhereElementIsElementType()
-                .Cast<ElementType>();
-            foreach (var et in elementTypes)
-            {
-                token.ThrowIfCancellationRequested();
-                if (string.IsNullOrWhiteSpace(et.UniqueId) || existingSet.Contains(et.UniqueId)) continue;
-                if (et is GroupType || et is AssemblyType || et is FamilySymbol) continue;
-
-                string cat = GetElementCategoryName(doc, et);
-                if (cat.Equals(categoryName, StringComparison.OrdinalIgnoreCase))
-                {
-                    options.Add(new StragglerOption($"{et.Name} ({et.GetType().Name})", et.UniqueId));
-                }
-            }
-
-            return options;
+            return CollectStragglerMatches(
+                doc,
+                categoryName,
+                elem => string.IsNullOrWhiteSpace(elem.UniqueId) || existingSet.Contains(elem.UniqueId),
+                elem => new StragglerOption($"{elem.Name} ({elem.GetType().Name})", elem.UniqueId),
+                token);
         }
 
         /// <summary>
@@ -556,7 +524,23 @@ namespace Synthetic.Features.MergeDuplicates.Services
         /// </summary>
         public static List<Tuple<string, ElementId>> GetCandidateStragglers(Document doc, string categoryName, HashSet<ElementId> existingIds)
         {
-            var candidateList = new List<Tuple<string, ElementId>>();
+            return CollectStragglerMatches(
+                doc,
+                categoryName,
+                elem => existingIds.Contains(elem.Id),
+                elem => Tuple.Create($"{elem.Name} ({elem.GetType().Name})", elem.Id),
+                CancellationToken.None);
+        }
+
+        private static List<T> CollectStragglerMatches<T>(
+            Document doc,
+            string categoryName,
+            Func<Element, bool> shouldSkip,
+            Func<Element, T> selector,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var results = new List<T>();
 
             // Use ElementMulticlassFilter to collect Families, GroupTypes, and AssemblyTypes
             var classes = new List<Type> { typeof(Family), typeof(GroupType), typeof(AssemblyType) };
@@ -566,13 +550,14 @@ namespace Synthetic.Features.MergeDuplicates.Services
 
             foreach (var elem in collector)
             {
-                if (existingIds.Contains(elem.Id)) continue;
+                token.ThrowIfCancellationRequested();
+                if (shouldSkip(elem)) continue;
                 if (elem is Family fam && fam.IsInPlace) continue;
 
                 string cat = GetElementCategoryName(doc, elem);
                 if (cat.Equals(categoryName, StringComparison.OrdinalIgnoreCase))
                 {
-                    candidateList.Add(Tuple.Create($"{elem.Name} ({elem.GetType().Name})", elem.Id));
+                    results.Add(selector(elem));
                 }
             }
 
@@ -582,17 +567,18 @@ namespace Synthetic.Features.MergeDuplicates.Services
                 .Cast<ElementType>();
             foreach (var et in elementTypes)
             {
-                if (existingIds.Contains(et.Id)) continue;
+                token.ThrowIfCancellationRequested();
+                if (shouldSkip(et)) continue;
                 if (et is GroupType || et is AssemblyType || et is FamilySymbol) continue; // Exclude since already handled or nested in families
 
                 string cat = GetElementCategoryName(doc, et);
                 if (cat.Equals(categoryName, StringComparison.OrdinalIgnoreCase))
                 {
-                    candidateList.Add(Tuple.Create($"{et.Name} ({et.GetType().Name})", et.Id));
+                    results.Add(selector(et));
                 }
             }
 
-            return candidateList;
+            return results;
         }
     }
 }
