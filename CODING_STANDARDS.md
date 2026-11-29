@@ -4,8 +4,10 @@ Authoritative architecture, design, and review rules across `Synthetic.Core` (`n
 
 ## 1. Canonical Patterns (9)
 
+For 4-category Revit dependency deepening and worked C# seam examples (`Harvest -> Pure Plan -> Atomic Apply`, `Seam CQS`, `Typed Outcome Object`), read [seam-patterns.md](docs/agents/seam-patterns.md).
+
 ### 1. Vertical Slice + Single-Seam Adapter
-([ADR 0027](docs/adrs/0027-tiered-vertical-slice-architecture-and-seam-cqs.md), [ADR 0028](docs/adrs/0028-hybrid-synthetic-core-assembly-and-colocated-partitions.md), [revit-multi-versions](.agents/skills/revit-multi-versions/SKILL.md))
+([ADR 0027](docs/adr/0027-tiered-vertical-slice-architecture-and-seam-cqs.md), [ADR 0028](docs/adr/0028-hybrid-synthetic-core-assembly-and-colocated-partitions.md), [revit-multi-versions](.agents/plugins/revit-development/skills/revit-multi-versions/SKILL.md))
 
 - Co-locate pure C# in `Core/` (`Synthetic.Core`) and Revit/XAML in `Addin/` (`Synthetic<Year>`) under `src/{Features/<Slice>, RevitDOM, Platform/<Submodule>}/`.
 - Omit `.Core`/`.Addin` from slice namespaces (`Synthetic.<Root>.<Slice>`), use distinct cross-assembly static names (`CS0433` prevention), and keep `CURRENT_LATEST_VERSION` ([revit-config.md](docs/agents/revit-config.md)) in unconditioned `#else` blocks.
@@ -14,53 +16,53 @@ Authoritative architecture, design, and review rules across `Synthetic.Core` (`n
 - Enforce the 4-band acyclic DAG (`Features` -> `Domain` -> `RevitDOM` -> `Platform/{Settings, UI, Revit, IO}`), isolate `Platform/Host`, and graduate shared code to `src/Domain/` only when `>= 2` sub-modules each serve `>= 2` slices.
 
 ### 2. Harvest -> Pure Plan -> Atomic Apply
-([ADR 0021](docs/adrs/0021-decouple-mergeanalysisengine-into-pure-poco-engine-and-duplicate-candidate-harvesting.md), [ADR 0023](docs/adrs/0023-transform-based-shared-site-link-repositioning-and-single-adapter-seam.md), [ADR 0025](docs/adrs/0025-non-mutating-shadow-study-export-and-base-ratio-multiply-compositing.md))
+([ADR 0021](docs/adr/0021-decouple-mergeanalysisengine-into-pure-poco-engine-and-duplicate-candidate-harvesting.md), [ADR 0023](docs/adr/0023-transform-based-shared-site-link-repositioning-and-single-adapter-seam.md), [ADR 0025](docs/adr/0025-non-mutating-shadow-study-export-and-base-ratio-multiply-compositing.md))
 
 - Harvest live Revit state at `I<Slice>Adapter` into immutable `Core/` snapshots/POCOs (e.g., `SheetIndexSnapshot`, **Duplicate Candidate Harvesting**).
 - Compute schedules, coordinate transforms, matrices, or diffs headlessly in `Core/` (**Logic Tests** across `net48`, `net8.0-windows8.0`, and `net10.0-windows8.0`).
 - Apply the resulting plan atomically at the adapter seam.
 
 ### 3. Seam CQS (Command–Query Separation)
-([ADR 0027](docs/adrs/0027-tiered-vertical-slice-architecture-and-seam-cqs.md))
+([ADR 0027](docs/adr/0027-tiered-vertical-slice-architecture-and-seam-cqs.md))
 
 - Keep `I<Slice>Adapter` queries side-effect-free, returning immutable DTOs or snapshots (`LoadProjectSnapshot`, `GetLoadedLinkedModels`, `GetEligibleViews`).
 - Pass pure request objects/plans to adapter commands and mutate Revit solely inside guarded `DocumentTransactionExtensions` scopes.
 
 ### 4. Typed Outcome Object
-([ADR 0027](docs/adrs/0027-tiered-vertical-slice-architecture-and-seam-cqs.md))
+([ADR 0027](docs/adr/0027-tiered-vertical-slice-architecture-and-seam-cqs.md))
 
 - Return structured outcome POCOs (`SheetIndexExportOutcome`, `SyncSharedSitesSummary`, `RepositionLinksSummary`, `RawFrameExportResult`, `RedirectionResultModel`, `FailureProcessingReport`) from workflows and adapters.
 - Keep presentation decisions (`ExportCompletionWindow`, summary windows, NUnit assertions) in callers (`IExternalCommand` or ViewModels), never in adapters or handlers.
 
 ### 5. Pure DI at Entry Points
-([ADR 0027](docs/adrs/0027-tiered-vertical-slice-architecture-and-seam-cqs.md), [revit-wpf-mvvm](.agents/skills/revit-wpf-mvvm/SKILL.md))
+([ADR 0027](docs/adr/0027-tiered-vertical-slice-architecture-and-seam-cqs.md), [revit-wpf-mvvm](.agents/plugins/revit-development/skills/revit-wpf-mvvm/SKILL.md))
 
 - Construct concrete adapters, `Platform/UI` prompt/dialog adapters, and ViewModels via plain constructors inside `IExternalCommand.Execute` and `HostSettingsRegistrar.EnsureRegistered()`.
-- Use explicit `ViewModelBase` and `RelayCommand` (`src/Platform/UI/Core/`) across `net48` C# 9.0 and `net8.0+` without IoC containers or source-generator MVVM packages.
+- Use explicit `ViewModelBase` and `RelayCommand` (`src/Platform/UI/Core/`) across `net48` C# 9.0 and `net8.0+` without IoC containers or source-generator MVVM packages; when authoring or reviewing WPF `.xaml` views, follow [Synthetic_UI_Theme_Specification.md](docs/Synthetic_UI_Theme_Specification.md).
 
 ### 6. Transaction + Failure Guard
-([revit-transactions](.agents/skills/revit-transactions/SKILL.md), [revit-failure-handling](.agents/skills/revit-failure-handling/SKILL.md))
+([revit-transactions](.agents/plugins/revit-development/skills/revit-transactions/SKILL.md), [revit-failure-handling](.agents/plugins/revit-development/skills/revit-failure-handling/SKILL.md))
 
 - Elevate `DocumentTransactionExtensions.ExecuteCommittedBatchGroup` (supports `Func<bool>` / `Func<Document, bool>` returning `false` for clean rollback) or `ExecuteRolledBackGroup` (unconditional `finally` rollback for exports/probes) to `IExternalCommand`, `IExternalEventHandler`, or `Revit<Slice>Adapter`; keep helper modules transaction-agnostic.
 - Pass an explicit non-null `IFailuresPreprocessor` (`FailurePipelines.ObserveOnly()`, `Purge()`, or `SuppressConstraints()`) to every `ExecuteTransaction` / `CreateTransaction`.
 - Reserve `FailurePipelines.DeleteAllWarningsRecorded()` strictly for explicitly approved specs/ADRs, surfacing `FailureProcessingReport` in the **Typed Outcome Object**.
 
 ### 7. Coalesced `ExternalEvent` Dispatcher Contract
-([ADR 0027](docs/adrs/0027-tiered-vertical-slice-architecture-and-seam-cqs.md), [revit-external-events](.agents/skills/revit-external-events/SKILL.md))
+([ADR 0027](docs/adr/0027-tiered-vertical-slice-architecture-and-seam-cqs.md), [revit-external-events](.agents/plugins/revit-development/skills/revit-external-events/SKILL.md))
 
 - For modeless windows (exemplified by [CmdMergeDuplicates.cs](src/Features/MergeDuplicates/Addin/Commands/CmdMergeDuplicates.cs)), `IExternalCommand.Execute` tracks one `_windowInstance` (`Focus()` if `IsLoaded`, cleared on `Closed`), constructs one `CoalescedExternalEventDispatcher<TAdapter>` (`Platform/UI/Addin/`) with `DocumentBindingMode.PinnedDocument` (or `ActiveDocument`), injects `ICoalescedRevitDispatcher<TAdapter>` into the `Core/` ViewModel, and disposes it deterministically on `window.Closed` (transitional Specs 6–7 slices such as [CmdProjectStandards.cs](src/Features/StandardsManagement/Addin/Commands/CmdProjectStandards.cs) and `SyncToastNotification` still use window/toast-scoped `IExternalEventHandler` until migrated).
 - `ICoalescedRevitDispatcher<TAdapter>` enforces single-active-turn + single-pending-slot coalescing (`RevitDispatchMode.RejectIfBusy` for writes, `RevitDispatchMode.CoalesceLatest` for reads), validates document binding before binding `TAdapter`, marshals `RevitDispatchOutcome<TOutcome>` back to WPF, and logs unhandled turn faults as single-line `[DISPATCH_FAULT]` journal comments.
 - Keep zero modal dialogs inside handlers or ViewModels; for modal workflows (`ShowDialog()`), run synchronously in `IExternalCommand.Execute` with `ProgressCoordinator` instead of `ExternalEvent`.
 
 ### 8. Explicit Descriptor Registry (`N >= 4`)
-([ADR 0024](docs/adrs/0024-unified-internal-standardtyperegistry-and-composite-class-routing.md), [ADR 0028](docs/adrs/0028-hybrid-synthetic-core-assembly-and-colocated-partitions.md))
+([ADR 0024](docs/adr/0024-unified-internal-standardtyperegistry-and-composite-class-routing.md), [ADR 0028](docs/adr/0028-hybrid-synthetic-core-assembly-and-colocated-partitions.md))
 
 - Centralize `>= 4` peer dispatch, metadata, or filtering variants in explicit descriptor tables instead of parallel switches or reflection discovery:
   - **RevitDOM** type metadata & Revit bindings: `StandardTypeMetadataRegistry` (`Core`) + `StandardTypeRegistry` (`Addin`).
   - Ribbon & **Settings Dashboard** descriptors: `ribbon_config.json` + `RibbonItemFilter`, and `SettingsModuleRegistry` + `SettingsTabRegistry`.
 
 ### 9. Single-Field JSON Settings + Local User Prefs
-([ADR 0025](docs/adrs/0025-non-mutating-shadow-study-export-and-base-ratio-multiply-compositing.md), [revit-extensible-storage](.agents/skills/revit-extensible-storage/SKILL.md))
+([ADR 0025](docs/adr/0025-non-mutating-shadow-study-export-and-base-ratio-multiply-compositing.md), [revit-extensible-storage](.agents/plugins/revit-development/skills/revit-extensible-storage/SKILL.md))
 
 - Persist project-stored **Firmwide Settings** (`ISettingModule`, using parameterless `IsValid()` on migrated slices such as `ShadowStudySettings` and `DetailItemFactorySettings`; remaining modules migrate from `IsValid(Document)` in Spec 6) through `SyntheticSettingsJsonSchema` (`JsonData` + `ModuleKey` string fields on `DataStorage`).
 - Maintain 1-to-1 `ModuleKey` parity across concrete `ISettingModule` types, `HostSettingsRegistrar`, and `SyntheticSettings.template.json` (`SyncSettings` excluded from template).
@@ -83,7 +85,7 @@ Authoritative architecture, design, and review rules across `Synthetic.Core` (`n
 
 ## 3. Architecture Fitness Gates (`12` `FitnessRule`s)
 
-Enforced in **Logic Tests** (`python .agents/skills/revit-tests/scripts/test_executor.py --version Logic`) via single-parse Roslyn + XML/JSON **Architecture Fitness Tests** ([FitnessRule.cs](tests/Architecture/Logic/FitnessRule.cs), [ArchitectureFitnessRules.cs](tests/Architecture/Logic/ArchitectureFitnessRules.cs), [ArchitectureAllowlistRatchet.cs](tests/Architecture/Logic/ArchitectureAllowlistRatchet.cs)).
+Enforced in **Logic Tests** (`python .agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py --version Logic`) via single-parse Roslyn + XML/JSON **Architecture Fitness Tests** ([FitnessRule.cs](tests/Architecture/Logic/FitnessRule.cs), [ArchitectureFitnessRules.cs](tests/Architecture/Logic/ArchitectureFitnessRules.cs), [ArchitectureAllowlistRatchet.cs](tests/Architecture/Logic/ArchitectureAllowlistRatchet.cs)).
 
 | # | `FitnessRule` | Scope | Enforced Invariant |
 | :--- | :--- | :--- | :--- |
@@ -101,6 +103,7 @@ Enforced in **Logic Tests** (`python .agents/skills/revit-tests/scripts/test_exe
 | 12 | `SingleSchemaExtensibleStorage` | Ratcheted | `new SchemaBuilder(...)` permitted only in `Platform/Settings/Addin`. |
 
 - **Global vs. Ratcheted Enforcement:** Rules `1–7` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `Diagnostics`, `MergeDuplicates`, `MultiModelPdfExport`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, `Platform/Revit`, and `RevitDOM`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
+- **Deterministic Gates Over Prose:** Encode mechanical review or `/retro` findings (banned APIs, file locations, syntactic patterns) as deterministic `FitnessRule` checks in `ArchitectureFitnessTests.cs` rather than prose rules.
 
 ## 4. 3-Tier Boy-Scout Trigger Rule
 
@@ -114,14 +117,14 @@ Applies to allowlisted legacy types in `TransitionalSpecBacklog` (`SettingsDashb
 
 ## 5. Cross-Cutting ADR Rules
 
-- **`ADR 0020` (`ElementIdModel` 5-Step Value Equality):** Compare and dictionary-key headless BIM references via `ElementIdModel` / `IPocoIdentityService.AreSameIdentity()` (`UniqueId` -> `Id` -> `Class` guard -> `Name` + `Class`/`Category` -> `Aliases`), never reference equality or raw integers ([ADR 0020](docs/adrs/0020-5-step-identity-fallback-for-elementidmodel-value-equality.md)).
+- **`ADR 0020` (`ElementIdModel` 5-Step Value Equality):** Compare and dictionary-key headless BIM references via `ElementIdModel` / `IPocoIdentityService.AreSameIdentity()` (`UniqueId` -> `Id` -> `Class` guard -> `Name` + `Class`/`Category` -> `Aliases`), never reference equality or raw integers ([ADR 0020](docs/adr/0020-5-step-identity-fallback-for-elementidmodel-value-equality.md)).
 
-- **`ADR 0022` (6-Phase `AliasSwapEngine`):** Route cross-category reference redirection through **RevitDOM**'s transaction-agnostic 6-phase `AliasSwapEngine` inside a caller-owned `DocumentTransactionExtensions` guarded transaction (`doc.IsModifiable` fail-fast) rather than ad-hoc `ChangeTypeId` loops ([ADR 0022](docs/adrs/0022-unified-6-phase-alias-swap-and-reference-redirection-engine-architecture.md)).
+- **`ADR 0022` (6-Phase `AliasSwapEngine`):** Route cross-category reference redirection through **RevitDOM**'s transaction-agnostic 6-phase `AliasSwapEngine` inside a caller-owned `DocumentTransactionExtensions` guarded transaction (`doc.IsModifiable` fail-fast) rather than ad-hoc `ChangeTypeId` loops ([ADR 0022](docs/adr/0022-unified-6-phase-alias-swap-and-reference-redirection-engine-architecture.md)).
 
-- **`ADR 0025` (`BitmapCacheOption.OnLoad`):** Decode WPF images with `BitmapCacheOption.OnLoad` over closed `FileStream`s (`FileShare.Read`) and `Freeze()` cross-thread `BitmapSource`s so Windows/WIC never locks `.png` files ([ADR 0025](docs/adrs/0025-non-mutating-shadow-study-export-and-base-ratio-multiply-compositing.md)).
+- **`ADR 0025` (`BitmapCacheOption.OnLoad`):** Decode WPF images with `BitmapCacheOption.OnLoad` over closed `FileStream`s (`FileShare.Read`) and `Freeze()` cross-thread `BitmapSource`s so Windows/WIC never locks `.png` files ([ADR 0025](docs/adr/0025-non-mutating-shadow-study-export-and-base-ratio-multiply-compositing.md)).
 
-- **`ADR 0001` & `ADR 0026` (Fixture Isolation & Journal Cleanliness):** Inherit `RevitTemplateRollbackFixture` (`[RevitAdapterTest]`) or `RevitIsolatedDocumentFixture` (`[RevitIsolatedDocTest]`) so tracked `.rvt`/`.rfa` fixtures stay untouched and `app.Documents.Size` never leaks; enforce clean **Revit Journals** via `--assert-clean` ([ADR 0001](docs/adrs/0001-hybrid-state-management-for-revit-tests.md), [ADR 0026](docs/adrs/0026-revit-journal-telemetry-strategy.md)).
+- **`ADR 0001` & `ADR 0026` (Fixture Isolation & Journal Cleanliness):** Inherit `RevitTemplateRollbackFixture` (`[RevitAdapterTest]`) or `RevitIsolatedDocumentFixture` (`[RevitIsolatedDocTest]`) so tracked `.rvt`/`.rfa` fixtures stay untouched and `app.Documents.Size` never leaks; enforce clean **Revit Journals** via `--assert-clean` ([ADR 0001](docs/adr/0001-hybrid-state-management-for-revit-tests.md), [ADR 0026](docs/adr/0026-revit-journal-telemetry-strategy.md)).
 
 ## 6. RevitDOM Serialization (Rung 3)
 
-Read [revitdom-serialization.md](docs/agents/revitdom-serialization.md) when modifying `src/RevitDOM/`, translators, topological sorting, or JSON serialization schemas. It consolidates [ADR 0019](docs/adrs/0019-cross-slice-revitdom-scope-and-engine-eviction.md) and the `10` surviving serialization ADRs (`0003`, `0009`–`0015`, `0017`, `0024`), the `StandardTypeMetadataRegistry` / `StandardTypeRegistry` split, and cross-assembly extension naming.
+Read [revitdom-serialization.md](docs/agents/revitdom-serialization.md) when modifying `src/RevitDOM/`, translators, topological sorting, or JSON serialization schemas. It consolidates [ADR 0019](docs/adr/0019-cross-slice-revitdom-scope-and-engine-eviction.md) and the `10` surviving serialization ADRs (`0003`, `0009`–`0015`, `0017`, `0024`), the `StandardTypeMetadataRegistry` / `StandardTypeRegistry` split, and cross-assembly extension naming.

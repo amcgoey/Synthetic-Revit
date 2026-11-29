@@ -60,6 +60,10 @@ Always post the explanation comment first, then close the issue. (On an already-
   1. Comment: `gh issue comment <number> --body "..."`
   2. Close: `gh issue close <number>`
 
+### Ticket implementation hygiene (`implement-spec`)
+- **Claim before starting:** Assign frontier tickets to yourself before editing (`gh issue edit <n> --add-assignee @me`, or MCP `get_me` + `issue_write` with `assignees: ["<username>"]`).
+- **Walkthrough comment when done:** Post a concise walkthrough comment on the ticket (`gh issue comment <number> --body "..."` or MCP `add_issue_comment`) summarizing verified changes, redacting any secrets or local paths.
+
 ---
 
 ## Pull requests as a triage surface
