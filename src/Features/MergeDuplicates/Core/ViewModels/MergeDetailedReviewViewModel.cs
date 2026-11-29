@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
 using System.Windows.Input;
 using Newtonsoft.Json;
@@ -14,10 +15,11 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
     /// <summary>
     /// ViewModel for the detailed merge review view.
     /// </summary>
-    public class MergeDetailedReviewViewModel : ViewModelBase
+    public class MergeDetailedReviewViewModel : ViewModelBase, IDisposable
     {
         private DuplicateClusterModel _cluster;
         private TypeMappingModel? _selectedTypeMapping;
+        private DuplicateClusterModel? _subscribedCluster;
 
         private readonly Action<DuplicateClusterModel>? _commitCallback;
         private readonly Action<DuplicateClusterModel>? _moveItemCallback;
@@ -48,29 +50,46 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
                 }
 
                 // Subscribe to SelectedPrimary changes to re-evaluate recommendations
-                cluster.PropertyChanged += (s, e) =>
-                {
-                    if (e.PropertyName == nameof(DuplicateClusterModel.SelectedPrimary) || e.PropertyName == nameof(DuplicateClusterModel.IsBlocked))
-                    {
-                        MergeAnalysisEngine.GenerateRecommendations(cluster);
-                        if (cluster.TypeMappings!.Count > 0)
-                        {
-                            SelectedTypeMapping = cluster.TypeMappings[0];
-                        }
-                        else
-                        {
-                            SelectedTypeMapping = null;
-                        }
-                        OnPropertyChanged(nameof(Rows));
-                        OnPropertyChanged(nameof(IsBlockedMessageVisible));
-                        OnPropertyChanged(nameof(BlockedReasonMessage));
-                    }
-                };
+                _subscribedCluster = cluster;
+                _subscribedCluster.PropertyChanged += OnClusterPropertyChanged;
 
                 if (cluster.TypeMappings != null && cluster.TypeMappings.Count > 0)
                 {
                     SelectedTypeMapping = cluster.TypeMappings[0];
                 }
+            }
+        }
+
+        private void OnClusterPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (_subscribedCluster == null) return;
+
+            if (e.PropertyName == nameof(DuplicateClusterModel.SelectedPrimary) || e.PropertyName == nameof(DuplicateClusterModel.IsBlocked))
+            {
+                MergeAnalysisEngine.GenerateRecommendations(_subscribedCluster);
+                if (_subscribedCluster.TypeMappings!.Count > 0)
+                {
+                    SelectedTypeMapping = _subscribedCluster.TypeMappings[0];
+                }
+                else
+                {
+                    SelectedTypeMapping = null;
+                }
+                OnPropertyChanged(nameof(Rows));
+                OnPropertyChanged(nameof(IsBlockedMessageVisible));
+                OnPropertyChanged(nameof(BlockedReasonMessage));
+            }
+        }
+
+        /// <summary>
+        /// Unsubscribes from <see cref="DuplicateClusterModel.PropertyChanged"/> to prevent memory leaks.
+        /// </summary>
+        public void Dispose()
+        {
+            if (_subscribedCluster != null)
+            {
+                _subscribedCluster.PropertyChanged -= OnClusterPropertyChanged;
+                _subscribedCluster = null;
             }
         }
 

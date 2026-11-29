@@ -258,6 +258,7 @@ namespace SyntheticTests.Architecture
         {
             "DetailItemFactory",
             "Diagnostics",
+            "MergeDuplicates",
             "MultiModelPdfExport",
             "ShadowStudy",
             "SharedCoordinates",
@@ -268,7 +269,6 @@ namespace SyntheticTests.Architecture
 
         public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
         {
-            "MergeDuplicates",
             "SettingsDashboard",
             "StandardsManagement",
             "ViewManagement",
@@ -289,13 +289,6 @@ namespace SyntheticTests.Architecture
         /// </summary>
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
-            // MergeDuplicates (Spec 5)
-            Transitional("MergeDuplicates", FitnessRule.InteractiveSliceSeamPurity, "MergeDuplicatesViewModel", "Spec 5"),
-            Transitional("MergeDuplicates", FitnessRule.TransactionPlacement, "ProcessMergeEventHandler", "Spec 5"),
-            Transitional("MergeDuplicates", FitnessRule.TransactionFailureGuard, "ProcessMergeEventHandler", "Spec 5"),
-            Transitional("MergeDuplicates", FitnessRule.ExternalEventAndDialogPurity, "MergeDuplicatesViewModel", "Spec 5"),
-            Transitional("MergeDuplicates", FitnessRule.ExternalEventAndDialogPurity, "ProcessMergeEventHandler", "Spec 5"),
-
             // SettingsDashboard (Spec 6)
             Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "FileUtilitySettingsViewModel", "Spec 6"),
             Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "NetworkPathsWizardViewModel", "Spec 6"),

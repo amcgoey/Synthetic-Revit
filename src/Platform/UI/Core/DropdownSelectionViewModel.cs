@@ -16,6 +16,7 @@ namespace Synthetic.Platform.UI
         private IEnumerable<string> _items = new List<string>();
         private string? _selectedItem;
         private bool _isSorted;
+        private Dictionary<string, string>? _displayToKeyMap;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="DropdownSelectionViewModel"/> class.
@@ -61,18 +62,72 @@ namespace Synthetic.Platform.UI
             get => _items;
             set
             {
-                var list = value ?? new List<string>();
-                if (_isSorted)
+                _displayToKeyMap = null;
+                SetItemsInternal(value);
+            }
+        }
+
+        /// <summary>
+        /// Populates the dropdown from keyed items, disambiguating duplicate display names using their unique keys.
+        /// </summary>
+        /// <param name="items">The display name and unique key pairs.</param>
+        public void SetKeyedItems(IEnumerable<(string DisplayName, string Key)> items)
+        {
+            var source = (items ?? Enumerable.Empty<(string DisplayName, string Key)>()).ToList();
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach ((string displayName, _) in source)
+            {
+                string safeName = displayName ?? string.Empty;
+                counts[safeName] = counts.TryGetValue(safeName, out int c) ? c + 1 : 1;
+            }
+
+            var displayToKey = new Dictionary<string, string>(StringComparer.Ordinal);
+            var displayNames = new List<string>(source.Count);
+            foreach ((string displayName, string key) in source)
+            {
+                string safeName = displayName ?? string.Empty;
+                string safeKey = key ?? string.Empty;
+                string candidate = counts[safeName] > 1
+                    ? $"{safeName} ({safeKey})"
+                    : safeName;
+
+                if (displayToKey.ContainsKey(candidate))
                 {
-                    list = list.OrderBy(x => x).ToList();
+                    int suffix = 2;
+                    while (displayToKey.ContainsKey($"{candidate} #{suffix}"))
+                    {
+                        suffix++;
+                    }
+
+                    candidate = $"{candidate} #{suffix}";
                 }
-                SetProperty(ref _items, list);
-                
-                // Select first item by default if there are items
-                if (list.Any())
-                {
-                    SelectedItem = list.First();
-                }
+
+                displayToKey[candidate] = safeKey;
+                displayNames.Add(candidate);
+            }
+
+            _displayToKeyMap = displayToKey;
+            SetItemsInternal(displayNames);
+        }
+
+        private void SetItemsInternal(IEnumerable<string>? value)
+        {
+            var list = value ?? new List<string>();
+            if (_isSorted)
+            {
+                list = list.OrderBy(x => x).ToList();
+            }
+
+            SetProperty(ref _items, list, nameof(Items));
+
+            // Select first item by default if there are items
+            if (list.Any())
+            {
+                SelectedItem = list.First();
+            }
+            else
+            {
+                SelectedItem = null;
             }
         }
 
@@ -82,7 +137,34 @@ namespace Synthetic.Platform.UI
         public string? SelectedItem
         {
             get => _selectedItem;
-            set => SetProperty(ref _selectedItem, value);
+            set
+            {
+                if (SetProperty(ref _selectedItem, value))
+                {
+                    OnPropertyChanged(nameof(SelectedKey));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets the unique key associated with <see cref="SelectedItem"/>, or <see cref="SelectedItem"/> for unkeyed lists.
+        /// </summary>
+        public string? SelectedKey
+        {
+            get
+            {
+                if (_selectedItem == null)
+                {
+                    return null;
+                }
+
+                if (_displayToKeyMap != null && _displayToKeyMap.TryGetValue(_selectedItem, out string? key))
+                {
+                    return key;
+                }
+
+                return _selectedItem;
+            }
         }
 
         /// <summary>
@@ -95,7 +177,7 @@ namespace Synthetic.Platform.UI
             {
                 if (SetProperty(ref _isSorted, value) && _items != null)
                 {
-                    Items = _items; // Trigger re-sorting
+                    SetItemsInternal(_items); // Trigger re-sorting without clearing _displayToKeyMap
                 }
             }
         }
