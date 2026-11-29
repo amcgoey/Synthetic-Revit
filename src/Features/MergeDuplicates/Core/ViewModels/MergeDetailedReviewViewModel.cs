@@ -19,8 +19,8 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
         private DuplicateClusterModel _cluster;
         private TypeMappingModel? _selectedTypeMapping;
 
-        private Action<DuplicateClusterModel>? _commitCallback;
-        private Action<DuplicateClusterModel>? _moveItemCallback;
+        private readonly Action<DuplicateClusterModel>? _commitCallback;
+        private readonly Action<DuplicateClusterModel>? _moveItemCallback;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="MergeDetailedReviewViewModel"/> class.
@@ -29,7 +29,7 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
         /// <param name="commitCallback">Optional callback when committing a cluster.</param>
         /// <param name="moveItemCallback">Optional callback when moving an item.</param>
         public MergeDetailedReviewViewModel(
-            DuplicateClusterModel cluster, 
+            DuplicateClusterModel cluster,
             Action<DuplicateClusterModel>? commitCallback = null,
             Action<DuplicateClusterModel>? moveItemCallback = null)
         {
@@ -46,13 +46,6 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
                 {
                     MergeAnalysisEngine.GenerateRecommendations(cluster);
                 }
-                // Set up default view grouping by Family
-                var view = System.Windows.Data.CollectionViewSource.GetDefaultView(cluster.TypeMappings);
-                if (view != null)
-                {
-                    view.GroupDescriptions.Clear();
-                    view.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription("SourceFamily.ItemName"));
-                }
 
                 // Subscribe to SelectedPrimary changes to re-evaluate recommendations
                 cluster.PropertyChanged += (s, e) =>
@@ -60,7 +53,7 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
                     if (e.PropertyName == nameof(DuplicateClusterModel.SelectedPrimary) || e.PropertyName == nameof(DuplicateClusterModel.IsBlocked))
                     {
                         MergeAnalysisEngine.GenerateRecommendations(cluster);
-                        if (cluster.TypeMappings.Count > 0)
+                        if (cluster.TypeMappings!.Count > 0)
                         {
                             SelectedTypeMapping = cluster.TypeMappings[0];
                         }
@@ -68,14 +61,13 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
                         {
                             SelectedTypeMapping = null;
                         }
-                        System.Windows.Data.CollectionViewSource.GetDefaultView(cluster.TypeMappings)?.Refresh();
                         OnPropertyChanged(nameof(Rows));
                         OnPropertyChanged(nameof(IsBlockedMessageVisible));
                         OnPropertyChanged(nameof(BlockedReasonMessage));
                     }
                 };
 
-                if (cluster.TypeMappings.Count > 0)
+                if (cluster.TypeMappings != null && cluster.TypeMappings.Count > 0)
                 {
                     SelectedTypeMapping = cluster.TypeMappings[0];
                 }
@@ -284,7 +276,6 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
                 {
                     SelectedTypeMapping = null;
                 }
-                System.Windows.Data.CollectionViewSource.GetDefaultView(Cluster.TypeMappings)?.Refresh();
                 OnPropertyChanged(nameof(Rows));
             }
         }
