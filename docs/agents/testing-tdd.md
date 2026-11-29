@@ -67,7 +67,7 @@ public class StandardSerializationEngineRevitTests : RevitTemplateRollbackFixtur
 }
 ```
 
-### Red Flags: Implementation Coupling & Tautologies
+### Seam & Assertion Discipline
 
-- **Avoid private reflection or collaborator verification:** Verify observable state on the public ViewModel/module surface rather than `GetField("_allProjectSheets", BindingFlags.NonPublic | ...)` or `mockPurge.Verify(...)`.
-- **Avoid tautological assertions:** Assert against independent, known-good literals (`Assert.That(IdentityUtility.ComputeKey(model), Is.EqualTo("WallType::Exterior 8in"))`), never recomputing `$"{model.Class}::{model.Name}"` in the test.
+- **Test through public interfaces:** Verify observable state on the public ViewModel/module surface rather than reflecting on private fields (`GetField("_allProjectSheets", BindingFlags.NonPublic | ...)`) or asserting internal collaborator calls (`mockPurge.Verify(...)`).
+- **Use independent expected values:** Assert against independent, known-good literals (`Assert.That(IdentityUtility.ComputeKey(model), Is.EqualTo("WallType::Exterior 8in"))`) rather than recomputing the implementation's expression (`$"{model.Class}::{model.Name}"`).

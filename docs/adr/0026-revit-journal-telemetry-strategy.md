@@ -12,7 +12,7 @@ Autodesk Revit generates a **Revit Journal** (`journal.XXXX.txt`) for every run.
 4. Troubleshooting failures requires knowing the exact user UI commands preceding a failure, verifying that **Transaction seams** were committed or rolled back cleanly, and providing a strict machine-checkable post-run cleanliness gate.
 
 ## Decision
-We implement the [revit-journal-telemetry](../../.agents/skills/revit-journal-telemetry/SKILL.md) skill and [revit_journal_tool.py](../../.agents/skills/revit-journal-telemetry/scripts/revit_journal_tool.py) using the following strategy:
+We implement the [revit-journal-telemetry](../../.agents/plugins/revit-development/skills/revit-journal-telemetry/SKILL.md) skill and [revit_journal_tool.py](../../.agents/plugins/revit-development/skills/revit-journal-telemetry/scripts/revit_journal_tool.py) using the following strategy:
 
 1. **Version Table Defaults & Deterministic Worker Attribution:**
    - Default `--version` parses `CURRENT_LATEST_VERSION` from the markdown table in [revit-config.md](../agents/revit-config.md) (falling back to legacy `=` syntax or `"2027"`), targeting `%LOCALAPPDATA%\Autodesk\Revit\Autodesk Revit <Version>\Journals` unless overridden by `--journals-dir`.
