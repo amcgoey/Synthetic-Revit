@@ -314,8 +314,12 @@ namespace Synthetic.RevitDOM.Operations
 
                             if (aliasId != primaryId)
                             {
-                                // Deep-swap references using AliasSwapEngine (retains internal transaction boundaries)
-                                RedirectionResultModel swapResult = AliasSwapEngine.SwapElementReferences(doc, aliasId, primaryId);
+                                // Deep-swap references using AliasSwapEngine inside a caller-owned guarded transaction
+                                RedirectionResultModel swapResult = null;
+                                doc.ExecuteTransaction("Swap Element References", effectivePreprocessor, () =>
+                                {
+                                    swapResult = AliasSwapEngine.SwapElementReferences(doc, aliasId, primaryId);
+                                });
 
                                 // Delete the redundant alias element wrapped in a transaction
                                 doc.ExecuteTransaction("Purge Alias Element", effectivePreprocessor, () =>

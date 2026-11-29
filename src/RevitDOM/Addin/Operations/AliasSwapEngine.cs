@@ -27,6 +27,7 @@ namespace Synthetic.RevitDOM.Operations
 
         /// <summary>
         /// Swaps references from an old element ID to a new element ID across parameters, category styles, compound structures, and view overrides.
+        /// Must be called within an active caller-owned transaction (<see cref="Document.IsModifiable"/> must be <c>true</c>).
         /// </summary>
         /// <param name="doc">The Revit document.</param>
         /// <param name="oldId">The old element ID (alias to replace).</param>
@@ -34,69 +35,35 @@ namespace Synthetic.RevitDOM.Operations
         /// <returns>A <see cref="RedirectionResultModel"/> capturing count metrics and telemetry logs.</returns>
         public static RedirectionResultModel SwapElementReferences(Document doc, ElementId oldId, ElementId newId)
         {
-            return SwapElementReferences(doc, oldId, newId, null);
-        }
-
-        /// <summary>
-        /// Swaps references from an old element ID to a new element ID across parameters, category styles, compound structures, and view overrides.
-        /// </summary>
-        /// <param name="doc">The Revit document.</param>
-        /// <param name="oldId">The old element ID (alias to replace).</param>
-        /// <param name="newId">The new element ID (standard to use).</param>
-        /// <param name="trans">Optional caller-managed active transaction handle. If null, discrete internal transactions will be used.</param>
-        /// <returns>A <see cref="RedirectionResultModel"/> capturing count metrics and telemetry logs.</returns>
-        public static RedirectionResultModel SwapElementReferences(Document doc, ElementId oldId, ElementId newId, Transaction trans = null)
-        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
             if (oldId == null) throw new ArgumentNullException(nameof(oldId));
             if (newId == null) throw new ArgumentNullException(nameof(newId));
 
             var map = new Dictionary<ElementId, ElementId> { { oldId, newId } };
-            return SwapElementReferences(doc, map, trans);
+            return SwapElementReferences(doc, map);
         }
 
         /// <summary>
         /// Swaps references for a batch of element IDs across parameters, category styles, compound structures, and view overrides in a single pass.
+        /// Must be called within an active caller-owned transaction (<see cref="Document.IsModifiable"/> must be <c>true</c>).
         /// </summary>
         /// <param name="doc">The Revit document.</param>
         /// <param name="oldIdToNewIdMap">Dictionary mapping old element IDs (aliases) to new element IDs (standards).</param>
         /// <returns>A <see cref="RedirectionResultModel"/> capturing count metrics and telemetry logs.</returns>
         public static RedirectionResultModel SwapElementReferences(Document doc, IDictionary<ElementId, ElementId> oldIdToNewIdMap)
         {
-            return SwapElementReferences(doc, oldIdToNewIdMap, null);
-        }
-
-        /// <summary>
-        /// Swaps references for a batch of element IDs across parameters, category styles, compound structures, and view overrides in a single pass.
-        /// </summary>
-        /// <param name="doc">The Revit document.</param>
-        /// <param name="oldIdToNewIdMap">Dictionary mapping old element IDs (aliases) to new element IDs (standards).</param>
-        /// <param name="trans">Optional caller-managed active transaction handle. If null, discrete internal transactions will be used.</param>
-        /// <returns>A <see cref="RedirectionResultModel"/> capturing count metrics and telemetry logs.</returns>
-        public static RedirectionResultModel SwapElementReferences(Document doc, IDictionary<ElementId, ElementId> oldIdToNewIdMap, Transaction trans = null)
-        {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             if (oldIdToNewIdMap == null) throw new ArgumentNullException(nameof(oldIdToNewIdMap));
+            if (!doc.IsModifiable)
+            {
+                throw new InvalidOperationException("AliasSwapEngine.SwapElementReferences must be called within an active modifiable transaction.");
+            }
 
             RedirectionResultModel result = new RedirectionResultModel();
             if (oldIdToNewIdMap.Count == 0) return result;
 
             List<Category> allCats = GetAllCategories(doc);
-
-            bool isCallerManaged = doc.IsModifiable || (trans != null && trans.GetStatus() == TransactionStatus.Started);
-
-            if (isCallerManaged)
-            {
-                ExecuteSwapPhases(doc, oldIdToNewIdMap, allCats, result);
-            }
-            else
-            {
-                using (Transaction internalTrans = new Transaction(doc, "Swap Element References"))
-                {
-                    internalTrans.Start();
-                    ExecuteSwapPhases(doc, oldIdToNewIdMap, allCats, result);
-                    internalTrans.Commit();
-                }
-            }
+            ExecuteSwapPhases(doc, oldIdToNewIdMap, allCats, result);
 
             return result;
         }
