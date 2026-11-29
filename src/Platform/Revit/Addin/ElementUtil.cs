@@ -254,78 +254,141 @@ namespace Synthetic.Platform.Revit
         }
 
         /// <summary>
-        /// Paints every face in an element with a material.
+        /// Paints each direct top-level solid or face on <paramref name="element"/> once with <paramref name="materialId"/>.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Only direct top-level <see cref="Solid"/> and <see cref="Face"/> objects are collected;
+        /// <see cref="GeometryInstance"/> geometry (such as nested family instances or curtain walls) is intentionally skipped.
+        /// </para>
+        /// <para>
+        /// This operation is non-atomic across faces unless executed inside a caller-managed element-scoped transaction.
+        /// </para>
+        /// </remarks>
+        /// <param name="element">The Revit element whose direct faces will be painted.</param>
+        /// <param name="materialId">The material ID to apply to each direct face.</param>
+        /// <returns>An <see cref="ElementFacePaintOutcome"/> describing geometry availability and applied face counts.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="element"/> or <paramref name="materialId"/> is <c>null</c>.</exception>
+        public static ElementFacePaintOutcome PaintElementFaces(RevitElem element, RevitElemId materialId)
+        {
+            if (element == null) throw new ArgumentNullException(nameof(element));
+            if (materialId == null) throw new ArgumentNullException(nameof(materialId));
+
+            return ApplyToDirectFaces(element, (doc, id, face) => doc.Paint(id, face, materialId));
+        }
+
+        /// <summary>
+        /// Removes paint from each direct top-level solid or face on <paramref name="element"/> once.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Only direct top-level <see cref="Solid"/> and <see cref="Face"/> objects are collected;
+        /// <see cref="GeometryInstance"/> geometry is intentionally skipped.
+        /// </para>
+        /// <para>
+        /// <see cref="ElementFacePaintOutcome.AppliedFaceCount"/> reports the invocation count
+        /// (<see cref="ElementFacePaintOutcome.CollectedFaceCount"/>), because <see cref="Autodesk.Revit.DB.Document.RemovePaint"/>
+        /// is a no-op on unpainted faces. This operation is non-atomic across faces unless wrapped in a caller-managed transaction.
+        /// </para>
+        /// </remarks>
+        /// <param name="element">The Revit element whose direct painted faces will be cleared.</param>
+        /// <returns>An <see cref="ElementFacePaintOutcome"/> describing geometry availability and invoked face counts.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="element"/> is <c>null</c>.</exception>
+        public static ElementFacePaintOutcome RemovePaintElementFaces(RevitElem element)
+        {
+            if (element == null) throw new ArgumentNullException(nameof(element));
+
+            return ApplyToDirectFaces(element, (doc, id, face) => doc.RemovePaint(id, face));
+        }
+
+        /// <summary>
+        /// Paints every direct face in an element with a material.
+        /// Delegates to <see cref="PaintElementFaces"/>; non-throwing when element geometry is <c>null</c>.
+        /// </summary>
+        /// <param name="Element">The Revit element to paint.</param>
+        /// <param name="MaterialId">The material ID to apply.</param>
+        /// <returns>The passed <paramref name="Element"/>.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="Element"/> or <paramref name="MaterialId"/> is <c>null</c>.</exception>
         public static RevitElem PaintElement(RevitElem Element, RevitElemId MaterialId)
         {
-            RevitDoc document = Element.Document;
-            RevitElemId elementId = Element.Id;
-
-            Options op = new Options();
-            GeometryElement geoElem = Element.get_Geometry(op);
-
-            IList<Face> faces = new List<Face>();
-
-            foreach (GeometryObject geo in geoElem)
-            {
-                if (geo is Solid solid)
-                {
-                    foreach (Face face in solid.Faces)
-                    {
-                        faces.Add(face);
-                    }
-                }
-                else if (geo is Face face)
-                {
-                    faces.Add(face);
-                }
-
-                foreach (Face faceToPaint in faces)
-                {
-                    document.Paint(elementId, faceToPaint, MaterialId);
-                }
-            }
-
+            PaintElementFaces(Element, MaterialId);
             return Element;
         }
 
         /// <summary>
-        /// Removes all painted faces on an element.
+        /// Removes all painted direct faces on an element.
+        /// Delegates to <see cref="RemovePaintElementFaces"/>; non-throwing when element geometry is <c>null</c>.
         /// </summary>
+        /// <param name="Element">The Revit element to clear paint from.</param>
+        /// <returns>The passed <paramref name="Element"/>.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="Element"/> is <c>null</c>.</exception>
         public static RevitElem RemovePaintElement(RevitElem Element)
         {
-            RevitDoc document = Element.Document;
-            RevitElemId elementId = Element.Id;
-
-            Options op = new Options();
-            GeometryElement geoElem = Element.get_Geometry(op);
-
-            IList<Face> faces = new List<Face>();
-
-            foreach (GeometryObject geo in geoElem)
-            {
-                if (geo is Solid solid)
-                {
-                    foreach (Face face in solid.Faces)
-                    {
-                        faces.Add(face);
-                    }
-                }
-                else if (geo is Face face)
-                {
-                    faces.Add(face);
-                }
-
-                foreach (Face faceToClean in faces)
-                {
-                    document.RemovePaint(elementId, faceToClean);
-                }
-            }
-
+            RemovePaintElementFaces(Element);
             return Element;
         }
 
         #region Helper Functions
+
+        private static IReadOnlyList<Face> CollectDirectFaces(RevitElem element, out bool hasGeometry)
+        {
+            if (element == null) throw new ArgumentNullException(nameof(element));
+
+            var faces = new List<Face>();
+            using (Options op = new Options())
+            {
+                GeometryElement? geoElem = element.get_Geometry(op);
+                if (geoElem == null)
+                {
+                    hasGeometry = false;
+                    return faces;
+                }
+
+                hasGeometry = true;
+                foreach (GeometryObject geo in geoElem)
+                {
+                    if (geo is Solid solid)
+                    {
+                        foreach (Face face in solid.Faces)
+                        {
+                            faces.Add(face);
+                        }
+                    }
+                    else if (geo is Face face)
+                    {
+                        faces.Add(face);
+                    }
+                }
+            }
+
+            return faces;
+        }
+
+        private static ElementFacePaintOutcome ApplyToDirectFaces(
+            RevitElem element,
+            Action<RevitDoc, RevitElemId, Face> applyFace)
+        {
+            if (element == null) throw new ArgumentNullException(nameof(element));
+            if (applyFace == null) throw new ArgumentNullException(nameof(applyFace));
+
+            IReadOnlyList<Face> faces = CollectDirectFaces(element, out bool hasGeometry);
+            if (!hasGeometry || faces.Count == 0)
+            {
+                return new ElementFacePaintOutcome(hasGeometry, faces.Count, 0);
+            }
+
+            RevitDoc document = element.Document;
+            RevitElemId elementId = element.Id;
+            int appliedCount = 0;
+
+            foreach (Face face in faces)
+            {
+                applyFace(document, elementId, face);
+                appliedCount++;
+            }
+
+            return new ElementFacePaintOutcome(hasGeometry, faces.Count, appliedCount);
+        }
 
         private static void _transferParameters(RevitElem SourceElement, RevitElem DestinationElement)
         {

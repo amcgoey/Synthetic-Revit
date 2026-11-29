@@ -66,12 +66,13 @@ namespace Synthetic.Features.MaterialManagement.Commands
                 if (selectedMaterials != null && selectedMaterials.Count > 0)
                 {
                     string transactionName = "Replace Bitmap Paths on Materials";
-                    using (Autodesk.Revit.DB.Transaction trans = new Autodesk.Revit.DB.Transaction(doc))
-                    {
-                        trans.Start(transactionName);
-                        resutls = MaterialUtil.ReplaceBitmapPaths(selectedMaterials, searchPaths, true, false);
-                        trans.Commit();
-                    }
+                    doc.ExecuteTransaction(
+                        transactionName,
+                        FailurePipelines.ObserveOnly(),
+                        () =>
+                        {
+                            resutls = MaterialUtil.ReplaceBitmapPaths(selectedMaterials, searchPaths, true, false);
+                        });
                 }
                 else { commandResult = Result.Failed; }
             }

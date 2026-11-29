@@ -1,20 +1,14 @@
-using Synthetic.Features.MaterialManagement.Commands;
-using Synthetic.Features.MaterialManagement.Utilities;
-
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
-using System.IO;
-using System.Text;
-using System.Threading.Tasks;
-
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Visual;
+using Synthetic.Platform.IO;
 using revitDB = Autodesk.Revit.DB;
 using revitDoc = Autodesk.Revit.DB.Document;
 using revitMaterial = Autodesk.Revit.DB.Material;
-using Autodesk.Revit.DB.Visual;
-using Autodesk.Revit.DB;
-using System.Globalization;
-using Synthetic.Platform.IO;
 
 namespace Synthetic.Features.MaterialManagement.Utilities
 {
@@ -107,161 +101,227 @@ namespace Synthetic.Features.MaterialManagement.Utilities
         }
 
         /// <summary>
-        /// Given a material list and a SearchPaths object, the method will replace the path of any bitmaps in the material based on the SearchPaths.
+        /// Given a material list and a <see cref="SearchPaths"/> object, replaces the path of any bitmaps in the materials based on the search paths.
         /// </summary>
-        /// <param name="Materials">A list of Autodesk.Revit.DB.Material elements</param>
-        /// <param name="searchPaths">A SearchPaths object that includes a prioritzed list of search paths</param>
-        /// <param name="ReplaceRelativePaths">If True, replace files that are Relative Paths, otherwise don't replace.</param>
-        /// <param name="RunTest">If False, replace the paths. If True, the method runs a test replacement instead but doesn't actually edit the material.</param>
-        /// <returns name="Paths Replaced">A list of the paths replaced</returns>
-        /// <returns name="Paths NOT Replaced">A list of the paths that were left unchanged.</returns>
-        public static Dictionary<string, object> ReplaceBitmapPaths(List<revitMaterial> Materials,
+        /// <param name="Materials">A list of <see cref="revitMaterial"/> elements.</param>
+        /// <param name="searchPaths">A <see cref="SearchPaths"/> object that includes a prioritized list of search paths.</param>
+        /// <param name="ReplaceRelativePaths">If <c>true</c>, replaces files that are relative or pipe-delimited library paths; otherwise only fully qualified paths.</param>
+        /// <param name="RunTest">If <c>false</c>, replaces the paths inside <see cref="AppearanceAssetEditScope"/>. If <c>true</c>, evaluates replacements without editing any material.</param>
+        /// <returns>
+        /// A dictionary containing <c>"Paths Replaced"</c> and <c>"Paths NOT Replaced"</c> string lists accumulated across all materials.
+        /// </returns>
+        public static Dictionary<string, object> ReplaceBitmapPaths(
+            List<revitMaterial> Materials,
             SearchPaths searchPaths,
             bool ReplaceRelativePaths = false,
-            bool RunTest = false
-            )
+            bool RunTest = false)
         {
-            List<List<string>>? results = null;
+            return ReplaceBitmapPaths(Materials, searchPaths, ReplaceRelativePaths, RunTest, resolver: null);
+        }
+
+        internal static Dictionary<string, object> ReplaceBitmapPaths(
+            List<revitMaterial> Materials,
+            SearchPaths searchPaths,
+            bool ReplaceRelativePaths,
+            bool RunTest,
+            Func<string?, SearchPaths, bool, BitmapPathResolution>? resolver)
+        {
+            var pathsReplaced = new List<string>();
+            var pathsNotReplaced = new List<string>();
 
             if (searchPaths != null && Materials != null && Materials.Count > 0)
             {
+                Func<string?, SearchPaths, bool, BitmapPathResolution> resolveBitmapPath =
+                    resolver ?? MaterialBitmapPathResolver.Resolve;
+                var visitedAssets = new HashSet<(revitDoc Document, revitDB.ElementId AssetId)>();
+
                 foreach (revitMaterial Material in Materials)
                 {
-                    revitDB.ElementId appearanceAssetID = Material.AppearanceAssetId;
-
-
-#if REVIT2023
-                    if (appearanceAssetID.IntegerValue != -1)
-#else
-                    if (appearanceAssetID.Value != -1)
-#endif
-
+                    if (Material == null || !Material.IsValidObject)
                     {
-                        revitDB.AppearanceAssetElement? assetElem 
-                            = Material.Document.GetElement(appearanceAssetID) as revitDB.AppearanceAssetElement;
+                        continue;
+                    }
 
-                        if (assetElem != null)
-                        {
-                            revitDoc document = Material.Document;
+                    revitDB.ElementId appearanceAssetId = Material.AppearanceAssetId;
+                    if (appearanceAssetId == null || appearanceAssetId == revitDB.ElementId.InvalidElementId)
+                    {
+                        continue;
+                    }
 
-                            if (!RunTest)
-                            {
-                                results = _ReplaceBitmapPaths(assetElem, searchPaths, ReplaceRelativePaths, RunTest);
-                            }
-                        }
+                    revitDoc document = Material.Document;
+                    if (!visitedAssets.Add((document, appearanceAssetId)))
+                    {
+                        continue;
+                    }
+
+                    revitDB.AppearanceAssetElement? assetElem =
+                        document.GetElement(appearanceAssetId) as revitDB.AppearanceAssetElement;
+
+                    if (assetElem != null)
+                    {
+                        _ReplaceBitmapPaths(
+                            assetElem,
+                            searchPaths,
+                            ReplaceRelativePaths,
+                            RunTest,
+                            resolveBitmapPath,
+                            pathsReplaced,
+                            pathsNotReplaced);
                     }
                 }
             }
-            if (results != null)
+
+            return new Dictionary<string, object>
             {
-                return new Dictionary<string, object>
-            {
-                {"Paths Replaced", results[0]},
-                {"Paths NOT Replaced", results[1] }
+                { "Paths Replaced", pathsReplaced },
+                { "Paths NOT Replaced", pathsNotReplaced }
             };
-            }
-            else
-            {
-                return new Dictionary<string, object>
-            {
-                {"Paths Replaced", new List<string>()},
-                {"Paths NOT Replaced", new List<string>()}
-            };
-            }
         }
 
-        private static List<List<string>> _ReplaceBitmapPaths(
+        private static void _ReplaceBitmapPaths(
             revitDB.AppearanceAssetElement assetElem,
             SearchPaths searchPaths,
             bool ReplaceRelativePaths,
-            bool RunTest
-            )
+            bool RunTest,
+            Func<string?, SearchPaths, bool, BitmapPathResolution> resolver,
+            List<string> pathsReplaced,
+            List<string> pathsNotReplaced)
         {
-            List<string> pathsReplaced = new List<string>();
-            List<string> pathsNotReplaced = new List<string>();
-            string? file = null;
-            string? filePath = null;
-            string? newFilePath = null;
+            if (RunTest)
+            {
+                Asset? readOnlyAsset = assetElem.GetRenderingAsset();
+                ProcessRenderAssetBitmaps(
+                    readOnlyAsset,
+                    searchPaths,
+                    ReplaceRelativePaths,
+                    applyChanges: false,
+                    resolver,
+                    pathsReplaced,
+                    pathsNotReplaced);
+                return;
+            }
+
+            if (assetElem.Document.IsReadOnly || !assetElem.Document.IsModifiable)
+            {
+                throw new InvalidOperationException(
+                    "ReplaceBitmapPaths requires an open writable transaction when RunTest is false.");
+            }
 
             using (AppearanceAssetEditScope editScope = new AppearanceAssetEditScope(assetElem.Document))
             {
-                Asset? renderAsset = null;
+                try
+                {
+                    // Returns an editable copy of the appearance asset.
+                    Asset? renderAsset = editScope.Start(assetElem.Id);
+                    ProcessRenderAssetBitmaps(
+                        renderAsset,
+                        searchPaths,
+                        ReplaceRelativePaths,
+                        applyChanges: true,
+                        resolver,
+                        pathsReplaced,
+                        pathsNotReplaced);
 
-                if (!RunTest)
-                {
-                    // returns an editable copy of the appearance asset
-                    renderAsset = editScope.Start(assetElem.Id);
-                }
-                else
-                {
-                    renderAsset = assetElem.GetRenderingAsset();
-                }
-
-                if (renderAsset != null)
-                {
-                    for (int idx = 0; idx < renderAsset.Size; idx++)
+                    if (editScope.IsActive)
                     {
-                        AssetProperty? property = renderAsset.Get(idx);
-                        Asset? connectedAsset = property?.GetSingleConnectedAsset();
-
-                        if (connectedAsset != null)
-                        {
-                            AssetPropertyString? bitmapProperty = connectedAsset.FindByName(UnifiedBitmap.UnifiedbitmapBitmap) as AssetPropertyString;
-
-                            if (bitmapProperty == null)
-                            {
-                                bitmapProperty = connectedAsset.FindByName(BumpMap.BumpmapBitmap) as AssetPropertyString;
-                            }
-                            if (bitmapProperty != null)
-                            {
-                                char[] separator = { '|' };
-
-                                filePath = bitmapProperty.Value;
-
-                                if (filePath != null && filePath != String.Empty)
-                                {
-                                    // If the Path is from the Revit Library it will contain a '|' character.
-                                    // If ReplaceRelativePaths is True, then generate a new path
-                                    // Otherwise, if the path is absolute, then generate a new path
-                                    if (filePath.Contains(separator[0]) && ReplaceRelativePaths)
-                                    {
-                                        filePath = filePath.Split(separator).Last();
-                                        file = Path.GetFileName(filePath);
-                                        newFilePath = searchPaths.GetFilePath(file);
-                                    }
-                                    else if ((MaterialUtil.IsPathFullyQualified(filePath)
-                                        && Uri.IsWellFormedUriString(filePath, UriKind.RelativeOrAbsolute))
-                                        || ReplaceRelativePaths)
-                                    {
-                                        file = Path.GetFileName(filePath);
-                                        newFilePath = searchPaths.GetFilePath(file);
-                                    }
-
-                                    // If a new path is found and it is a valid property value, then edit the path.
-                                    // Else, record that the path was not changed.
-                                    if (newFilePath != null && bitmapProperty.Value != newFilePath)
-                                    {
-                                        // Only make the change is Execute is True
-                                        if (!RunTest && bitmapProperty.IsValidValue(newFilePath))
-                                        { bitmapProperty.Value = newFilePath; }
-
-                                        pathsReplaced.Add(newFilePath);
-                                    }
-                                    else
-                                    {
-                                        pathsNotReplaced.Add(filePath);
-                                    }
-                                }
-                            }
-                        }
+                        editScope.Commit(true);
                     }
                 }
-                if (!RunTest)
+                catch
                 {
-                    editScope.Commit(true);
+                    if (editScope.IsActive && assetElem.Document.IsModifiable)
+                    {
+                        try
+                        {
+                            editScope.Cancel();
+                        }
+                        catch (Exception cancelEx)
+                        {
+                            Debug.WriteLine($"[MaterialUtil] Failed to cancel AppearanceAssetEditScope: {cancelEx.Message}");
+                        }
+                    }
+
+                    throw;
                 }
             }
-            return new List<List<string>> { { pathsReplaced }, { pathsNotReplaced } };
+        }
+
+        private static void ProcessRenderAssetBitmaps(
+            Asset? renderAsset,
+            SearchPaths searchPaths,
+            bool replaceRelativePaths,
+            bool applyChanges,
+            Func<string?, SearchPaths, bool, BitmapPathResolution> resolver,
+            List<string> pathsReplaced,
+            List<string> pathsNotReplaced)
+        {
+            if (renderAsset == null)
+            {
+                return;
+            }
+
+            for (int idx = 0; idx < renderAsset.Size; idx++)
+            {
+                AssetProperty? property = renderAsset.Get(idx);
+                if (property == null || property.NumberOfConnectedProperties != 1)
+                {
+                    continue;
+                }
+
+                Asset? connectedAsset = property.GetSingleConnectedAsset();
+                if (connectedAsset == null)
+                {
+                    continue;
+                }
+
+                AssetPropertyString? bitmapProperty =
+                    connectedAsset.FindByName(UnifiedBitmap.UnifiedbitmapBitmap) as AssetPropertyString
+                    ?? connectedAsset.FindByName(BumpMap.BumpmapBitmap) as AssetPropertyString;
+
+                if (bitmapProperty == null)
+                {
+                    continue;
+                }
+
+                BitmapPathResolution resolution = resolver(bitmapProperty.Value, searchPaths, replaceRelativePaths);
+                switch (resolution.Status)
+                {
+                    case BitmapPathResolutionStatus.SkippedEmpty:
+                        continue;
+
+                    case BitmapPathResolutionStatus.CandidateFound:
+                        if (string.IsNullOrEmpty(resolution.ResolvedPath))
+                        {
+                            pathsNotReplaced.Add(resolution.OriginalPath);
+                            break;
+                        }
+
+                        if (applyChanges)
+                        {
+                            if (!bitmapProperty.IsReadOnly && bitmapProperty.IsValidValue(resolution.ResolvedPath!))
+                            {
+                                bitmapProperty.Value = resolution.ResolvedPath!;
+                                pathsReplaced.Add(resolution.ResolvedPath!);
+                            }
+                            else
+                            {
+                                pathsNotReplaced.Add(resolution.OriginalPath);
+                            }
+                        }
+                        else
+                        {
+                            pathsReplaced.Add(resolution.ResolvedPath!);
+                        }
+                        break;
+
+                    case BitmapPathResolutionStatus.AlreadyMatches:
+                    case BitmapPathResolutionStatus.NotEligible:
+                    case BitmapPathResolutionStatus.NotFoundInSearchPaths:
+                    default:
+                        pathsNotReplaced.Add(resolution.OriginalPath);
+                        break;
+                }
+            }
         }
 
         /// <summary>
@@ -308,18 +368,5 @@ namespace Synthetic.Features.MaterialManagement.Utilities
 
             return paths;
         }
-
-        private static bool IsPathFullyQualified(string path)
-        {
-            if (path == null) throw new ArgumentNullException(nameof(path));
-            if (path.Length < 2) return false; //There is no way to specify a fixed path with one character (or less).
-            if (path.Length == 2 && IsValidDriveChar(path[0]) && path[1] == System.IO.Path.VolumeSeparatorChar) return true; //Drive Root C:
-            if (path.Length >= 3 && IsValidDriveChar(path[0]) && path[1] == System.IO.Path.VolumeSeparatorChar && IsDirectorySeperator(path[2])) return true; //Check for standard paths. C:\
-            if (path.Length >= 3 && IsDirectorySeperator(path[0]) && IsDirectorySeperator(path[1])) return true; //This is start of a UNC path
-            return false; //Default
-        }
-
-        private static bool IsDirectorySeperator(char c) => c == System.IO.Path.DirectorySeparatorChar | c == System.IO.Path.AltDirectorySeparatorChar;
-        private static bool IsValidDriveChar(char c) => c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z';
     }
 }
