@@ -173,6 +173,55 @@ namespace SyntheticTests.Platform.Revit
             });
         }
 
+        [Test]
+        public void Purge_WithReportOverloads_DeletesTargetedPurgeWarnings_AndPassesThroughUnmatchedWarnings()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                Level level = FindFirstLevel(doc);
+                var phase2ObservedIds = new List<Guid>();
+
+                WithPhase2WarningCaptureCleanup(UiApp, phase2ObservedIds, () =>
+                {
+                    doc.ExecuteRolledBackGroup("Purge Report Overloads", () =>
+                    {
+                        // 1. Unmatched warning passes through without tripping WarningTripped
+                        var unmatchedReport = new FailureProcessingReport();
+                        CompositeFailuresPreprocessor unmatchedPreprocessor = FailurePipelines.Purge(unmatchedReport);
+                        doc.ExecuteTransaction("Unmatched Overlap Warning", unmatchedPreprocessor, () =>
+                        {
+                            CreateOverlappingWalls(doc, level.Id);
+                        });
+
+                        Assert.IsFalse(unmatchedReport.WarningTripped, "Purge must not delete unrelated warnings.");
+                        Assert.IsTrue(unmatchedReport.Records.Any(r =>
+                            r.FailureDefinitionId == BuiltInFailures.OverlapFailures.WallsOverlap.Guid &&
+                            r.ActionTaken == FailureHandlingAction.PassedThrough));
+                        CollectionAssert.Contains(
+                            phase2ObservedIds,
+                            BuiltInFailures.OverlapFailures.WallsOverlap.Guid,
+                            "Unmatched warning should reach Phase 2 FailuresProcessing untouched.");
+
+                        // 2. Targeted ElementsDeleted warning is deleted and captured via out report overload
+                        phase2ObservedIds.Clear();
+                        CompositeFailuresPreprocessor purgePreprocessor = FailurePipelines.Purge(out FailureProcessingReport purgeReport);
+                        doc.ExecuteTransaction("Post ElementsDeleted Warning", purgePreprocessor, () =>
+                        {
+                            doc.PostFailure(new FailureMessage(BuiltInFailures.EditingFailures.ElementsDeleted));
+                        });
+
+                        Assert.IsTrue(purgeReport.WarningTripped, "Purge must suppress ElementsDeleted and set WarningTripped.");
+                        Assert.IsTrue(
+                            purgeReport.Records.Any(r =>
+                                r.FailureDefinitionId == BuiltInFailures.EditingFailures.ElementsDeleted.Guid &&
+                                r.ActionTaken == FailureHandlingAction.Deleted),
+                            "Purge must record ElementsDeleted as Deleted.");
+                        Assert.IsEmpty(phase2ObservedIds, "Suppressed purge warning must not leak to Phase 2 FailuresProcessing.");
+                    });
+                });
+            });
+        }
+
         private static void WithPhase2WarningCaptureCleanup(
             UIApplication uiapp,
             List<Guid> phase2ObservedIds,
