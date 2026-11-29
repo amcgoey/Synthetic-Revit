@@ -77,7 +77,7 @@ python .agents/skills/revit-journal-telemetry/scripts/revit_journal_tool.py --wa
 - **Orphaned Lock:** Any open API transaction still active at EOF is flagged as locked.
 
 ### Scoped Exceptions & Benign Noise Filters
-- **Benign lines skipped before exception/warning extraction:** `API_ERROR { : Assembly version conflict`, `CallbackFilter`, `API_SUCCESS`, `GetPreferences`, `LoadLatestEpoch`, `SYNTHETIC_TEST_RUN:`, `SYNTHETIC_WORKER_ID:`, `[MERGE_WARNING]`, and `[MERGE_ERROR]`.
+- **Benign lines skipped before exception/warning extraction:** `API_ERROR { : Assembly version conflict`, `CallbackFilter`, `API_SUCCESS`, `GetPreferences`, `LoadLatestEpoch`, `SYNTHETIC_TEST_RUN:`, `SYNTHETIC_WORKER_ID:`, `[DISPATCH_FAULT]`, `[MERGE_WARNING]`, and `[MERGE_ERROR]`.
 - **Excluded exception headers:** `ricaun.RevitTest: FilterName:`, `ricaun.RevitTest:` lines containing `Passed` or `Execute Total:`, `DBG_WARN`, and `DBG_INFO` (the latter two are still recorded under `[WARNINGS]`).
 - **Scoped failure attribution:** Managed exception blocks (header plus `at ...(...)`, `--->`, `--- End of stack trace`, `Parameter name:` frames) are counted in `synthetic_exceptions` when any line references `Synthetic.<Member>` or `SyntheticTests.<Member>` (excluding `.dll`, `.exe`, `.addin`, `.json`, `.xlsx`, `.rvt`, `.rfa` filenames).
 

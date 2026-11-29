@@ -16,11 +16,11 @@ Dependencies with deterministic local stand-ins: JSON serialization (`PocoJsonSe
 
 ### 3. Remote but owned (Ports & Adapters)
 
-Revit database access across the unmanaged C++ boundary (`Document`, `FilteredElementCollector`, `DocumentTransactionExtensions`, `ExtensibleStorage`, `ModelDispatcher`). Define **one** narrow port `I<Slice>Adapter` in `src/Features/<Slice>/Core/Adapters/` (`IMultiModelPdfExportAdapter`, `ISheetIndexAdapter`, `ISharedCoordinatesAdapter`, `IShadowStudyAdapter`), implement `Revit<Slice>Adapter` in `Addin/Adapters/`, and implement `Fake<Slice>Adapter` in [`tests/Fixtures/Shared/`](../../../tests/Fixtures/Shared/). Verify `Core/` orchestration in **Logic Tests** and verify `Revit<Slice>Adapter` in live **Revit Tests** (`RevitTemplateRollbackFixture` / `RevitIsolatedDocumentFixture`).
+Revit database access across the unmanaged C++ boundary (`Document`, `FilteredElementCollector`, `DocumentTransactionExtensions`, `ExtensibleStorage`, `ModelDispatcher`). Define **one** narrow port `I<Slice>Adapter` in `src/Features/<Slice>/Core/Adapters/` (`IMergeDuplicatesAdapter`, `IMultiModelPdfExportAdapter`, `ISheetIndexAdapter`, `ISharedCoordinatesAdapter`, `IShadowStudyAdapter`), implement `Revit<Slice>Adapter` in `Addin/Adapters/`, and implement `Fake<Slice>Adapter` in [`tests/Fixtures/Shared/`](../../../tests/Fixtures/Shared/). Verify `Core/` orchestration in **Logic Tests** and verify `Revit<Slice>Adapter` in live **Revit Tests** (`RevitTemplateRollbackFixture` / `RevitIsolatedDocumentFixture`).
 
 ### 4. True external / Thread boundary (Port / Entry Injection)
 
-External UI prompts (`IFileDialogService`, `IFolderDialogService`, `IUserPromptService` in `Synthetic.Platform.UI`) and Revit's modeless UI thread (`UIApplication`, `IExternalEventHandler` / `ExternalEvent`, WPF `Dispatcher`). Inject `Platform/UI` prompt ports and `ExternalEvent` + `IExternalEventHandler` from `IExternalCommand.Execute` (`CmdProjectStandards.cs` window-scoped single-instance contract until `ICoalescedRevitDispatcher<TAdapter>` ships in Spec 5 per [ADR 0027](../../../docs/adrs/0027-tiered-vertical-slice-architecture-and-seam-cqs.md)); marshal UI updates back via `Dispatcher.Invoke` with zero modal dialogs inside handlers or ViewModels.
+External UI prompts (`IFileDialogService`, `IFolderDialogService`, `IUserPromptService` in `Synthetic.Platform.UI`) and Revit's modeless UI thread (`UIApplication`, `ExternalEvent`, WPF `Dispatcher`). Inject `Platform/UI` prompt ports and [`ICoalescedRevitDispatcher<TAdapter>`](../../../src/Platform/UI/Core/ICoalescedRevitDispatcher.cs) (`CoalescedExternalEventDispatcher<TAdapter>` in [`CmdMergeDuplicates.cs`](../../../src/Features/MergeDuplicates/Addin/Commands/CmdMergeDuplicates.cs), with [`SynchronousRevitDispatcher<TAdapter>`](../../../tests/Fixtures/Shared/SynchronousRevitDispatcher.cs) for headless **Logic Tests**; `CmdProjectStandards.cs` retains direct `IExternalEventHandler` injection until Spec 7 per [ADR 0027](../../../docs/adrs/0027-tiered-vertical-slice-architecture-and-seam-cqs.md)).
 
 ## Canonical Seam Patterns (Worked Examples)
 
@@ -97,4 +97,4 @@ if (!outcome.Succeeded)
 ## Testing strategy: replace, don't layer
 
 - Delete obsolete unit tests on collapsed shallow helpers once tests at the deepened module's interface exist.
-- Write new tests at the deepened module's interface (`IMultiModelPdfExportAdapter`, `SheetIndexExporter.Export`, `ISharedCoordinatesAdapter`, `IShadowStudyAdapter`); assert observable outcomes and survive internal refactors.
+- Write new tests at the deepened module's interface (`IMergeDuplicatesAdapter`, `IMultiModelPdfExportAdapter`, `SheetIndexExporter.Export`, `ISharedCoordinatesAdapter`, `IShadowStudyAdapter`); assert observable outcomes and survive internal refactors.

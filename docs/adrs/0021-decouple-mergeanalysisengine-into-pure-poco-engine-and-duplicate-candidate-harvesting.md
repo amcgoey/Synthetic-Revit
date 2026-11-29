@@ -33,6 +33,6 @@ To decouple duplicate analysis from the Autodesk Revit API, enable fast headless
 
 ## Consequences
 
-- **Logic Tests** (`Synthetic.LogicTests`, [`tests/Features/MergeDuplicates/Logic/`](../../tests/Features/MergeDuplicates/Logic/)) execute `MergeAnalysisEngine` headlessly with zero Revit API dependencies.
-- `MergeDuplicatesViewModel` delegates all Revit document harvesting to `RevitMergeDataCollector`.
+- **Logic Tests** (`Synthetic.LogicTests`, [`tests/Features/MergeDuplicates/Logic/`](../../tests/Features/MergeDuplicates/Logic/)) execute `MergeAnalysisEngine` and `MergeDuplicatesViewModel` headlessly with zero Revit API dependencies.
+- `MergeDuplicatesViewModel` (`src/Features/MergeDuplicates/Core/ViewModels/`) delegates all Revit harvesting and merge execution through [`IMergeDuplicatesAdapter`](../../src/Features/MergeDuplicates/Core/Adapters/IMergeDuplicatesAdapter.cs) + `ICoalescedRevitDispatcher<IMergeDuplicatesAdapter>`, implemented in `Addin/` by [`RevitMergeDuplicatesAdapter`](../../src/Features/MergeDuplicates/Addin/Adapters/RevitMergeDuplicatesAdapter.cs) over `RevitMergeDataCollector` (retiring `ProcessMergeEventHandler`).
 - [`GLOSSARY.md`](../../GLOSSARY.md) defines **Duplicate Candidate Harvesting** for this domain operation.
