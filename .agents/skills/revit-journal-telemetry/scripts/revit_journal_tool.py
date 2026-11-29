@@ -21,6 +21,7 @@ BENIGN_LOG_PATTERNS = (
     "SYNTHETIC_WORKER_ID:",
     "[MERGE_WARNING]",
     "[MERGE_ERROR]",
+    "[DISPATCH_FAULT]",
 )
 
 # Verified 2023-2027 journal transaction patterns

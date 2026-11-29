@@ -408,13 +408,30 @@ namespace Synthetic.Features.MergeDuplicates.Handlers
                             continue;
                         }
                     }
-                    // 3.5 AliasSwapEngine deep scan and swap (outside any active transaction!)
+                    // 3.5 AliasSwapEngine deep scan and swap (caller-owned transaction until #274 retires ProcessMergeEventHandler)
                     try
                     {
                         int totalInstancesSwapped = 0;
                         if (typeMap != null && typeMap.Count > 0)
                         {
-                            var redirectionResult = AliasSwapEngine.SwapElementReferences(doc, typeMap);
+                            RedirectionResultModel redirectionResult;
+                            using (var swapTrans = new Transaction(doc, $"Swap Alias References: {cluster.ClusterName}"))
+                            {
+                                swapTrans.Start();
+                                try
+                                {
+                                    redirectionResult = AliasSwapEngine.SwapElementReferences(doc, typeMap);
+                                    swapTrans.Commit();
+                                }
+                                catch
+                                {
+                                    if (swapTrans.GetStatus() == TransactionStatus.Started)
+                                    {
+                                        swapTrans.RollBack();
+                                    }
+                                    throw;
+                                }
+                            }
                             if (redirectionResult != null)
                             {
                                 totalInstancesSwapped += redirectionResult.InstancesCount;

@@ -4,6 +4,7 @@ using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -63,6 +64,26 @@ namespace SyntheticTests.RevitDOM
             return (Material)doc.GetElement(matId);
         }
 
+        private static RedirectionResultModel SwapInTransaction(Document doc, ElementId oldId, ElementId newId)
+        {
+            RedirectionResultModel result = null!;
+            doc.ExecuteTransaction("Swap Element References", FailurePipelines.ObserveOnly(), () =>
+            {
+                result = AliasSwapEngine.SwapElementReferences(doc, oldId, newId);
+            });
+            return result;
+        }
+
+        private static RedirectionResultModel SwapInTransaction(Document doc, IDictionary<ElementId, ElementId> map)
+        {
+            RedirectionResultModel result = null!;
+            doc.ExecuteTransaction("Swap Element References", FailurePipelines.ObserveOnly(), () =>
+            {
+                result = AliasSwapEngine.SwapElementReferences(doc, map);
+            });
+            return result;
+        }
+
         #endregion
 
         [Test]
@@ -105,7 +126,7 @@ namespace SyntheticTests.RevitDOM
                     }
 
                     // Swap using AliasSwapEngine
-                    var result = AliasSwapEngine.SwapElementReferences(doc, sourceLinePattern.Id, targetLinePattern.Id);
+                    var result = SwapInTransaction(doc, sourceLinePattern.Id, targetLinePattern.Id);
 
                     // Assert
                     var settings = view.GetElementOverrides(wall.Id);
@@ -143,7 +164,7 @@ namespace SyntheticTests.RevitDOM
                     Assert.AreEqual(level1.Id, baseConstraintParam.AsElementId());
 
                     // Act - swap Level 1 ID with Level 2 ID using AliasSwapEngine
-                    AliasSwapEngine.SwapElementReferences(doc, level1.Id, level2.Id);
+                    SwapInTransaction(doc, level1.Id, level2.Id);
 
                     // Assert
                     Assert.AreEqual(level2.Id, baseConstraintParam.AsElementId());
@@ -190,8 +211,8 @@ namespace SyntheticTests.RevitDOM
                     Assert.AreEqual(mat1.Id, subCat.Material.Id);
 
                     // Swap using AliasSwapEngine
-                    AliasSwapEngine.SwapElementReferences(doc, lp1.Id, lp2.Id);
-                    AliasSwapEngine.SwapElementReferences(doc, mat1.Id, mat2.Id);
+                    SwapInTransaction(doc, lp1.Id, lp2.Id);
+                    SwapInTransaction(doc, mat1.Id, mat2.Id);
 
                     // Assert
                     Assert.AreEqual(lp2.Id, subCat.GetLinePatternId(GraphicsStyleType.Projection));
@@ -252,7 +273,7 @@ namespace SyntheticTests.RevitDOM
                     }
 
                     // Swap using AliasSwapEngine
-                    AliasSwapEngine.SwapElementReferences(doc, mat1.Id, mat2.Id);
+                    SwapInTransaction(doc, mat1.Id, mat2.Id);
 
                     // Assert
                     CompoundStructure csChecked = newWallType.GetCompoundStructure();
@@ -302,7 +323,7 @@ namespace SyntheticTests.RevitDOM
                     }
 
                     // Swap using AliasSwapEngine
-                    var result = AliasSwapEngine.SwapElementReferences(doc, lp1.Id, lp2.Id);
+                    var result = SwapInTransaction(doc, lp1.Id, lp2.Id);
 
                     // Assert
                     var settings = view.GetCategoryOverrides(wallsCat.Id);
@@ -334,7 +355,7 @@ namespace SyntheticTests.RevitDOM
                     }
 
                     // Act
-                    RedirectionResultModel result = AliasSwapEngine.SwapElementReferences(doc, level1.Id, level2.Id);
+                    RedirectionResultModel result = SwapInTransaction(doc, level1.Id, level2.Id);
 
                     // Assert
                     Assert.IsNotNull(result, "RedirectionResultModel should not be null.");
@@ -368,14 +389,12 @@ namespace SyntheticTests.RevitDOM
                     var baseConstraintParam = wall.get_Parameter(BuiltInParameter.WALL_BASE_CONSTRAINT);
                     Assert.AreEqual(level1.Id, baseConstraintParam.AsElementId());
 
-                    // Act - Pass active caller-managed transaction
-                    RedirectionResultModel result;
-                    using (var callerTrans = new Transaction(doc, "Caller Active Trans"))
+                    // Act - Execute inside active caller-managed transaction
+                    RedirectionResultModel result = null!;
+                    doc.ExecuteTransaction("Caller Active Trans", FailurePipelines.ObserveOnly(), () =>
                     {
-                        callerTrans.Start();
-                        result = AliasSwapEngine.SwapElementReferences(doc, level1.Id, level2.Id, callerTrans);
-                        callerTrans.Commit();
-                    }
+                        result = AliasSwapEngine.SwapElementReferences(doc, level1.Id, level2.Id);
+                    });
 
                     // Assert
                     Assert.IsNotNull(result, "RedirectionResultModel should not be null.");
@@ -416,7 +435,7 @@ namespace SyntheticTests.RevitDOM
                     Assert.AreEqual(oldGroupType.Id, group1.GroupType.Id);
 
                     // Act
-                    RedirectionResultModel result = AliasSwapEngine.SwapElementReferences(doc, oldGroupType.Id, newGroupType.Id);
+                    RedirectionResultModel result = SwapInTransaction(doc, oldGroupType.Id, newGroupType.Id);
 
                     // Assert
                     Assert.IsNotNull(result, "RedirectionResultModel should not be null.");
@@ -467,7 +486,7 @@ namespace SyntheticTests.RevitDOM
                     Assert.IsNotNull(textType2, "Target TextNoteType should exist.");
 
                     // Act - Swap textType1.Id to textType2.Id while note is inside a group
-                    RedirectionResultModel result = AliasSwapEngine.SwapElementReferences(doc, textType1.Id, textType2.Id);
+                    RedirectionResultModel result = SwapInTransaction(doc, textType1.Id, textType2.Id);
 
                     // Assert
                     Assert.IsNotNull(result, "RedirectionResultModel should not be null.");
@@ -511,7 +530,7 @@ namespace SyntheticTests.RevitDOM
                     Assert.AreEqual(wallType1.Id, wall.GetTypeId());
 
                     // Act - Swap wallType1.Id with wallType2.Id
-                    RedirectionResultModel result = AliasSwapEngine.SwapElementReferences(doc, wallType1.Id, wallType2.Id);
+                    RedirectionResultModel result = SwapInTransaction(doc, wallType1.Id, wallType2.Id);
 
                     // Assert
                     Assert.IsNotNull(result);
@@ -576,7 +595,7 @@ namespace SyntheticTests.RevitDOM
                     ElementId newAssemblyTypeId = assembly2.GetTypeId();
 
                     // Act
-                    RedirectionResultModel result = AliasSwapEngine.SwapElementReferences(doc, oldAssemblyTypeId, newAssemblyTypeId);
+                    RedirectionResultModel result = SwapInTransaction(doc, oldAssemblyTypeId, newAssemblyTypeId);
 
                     // Assert
                     Assert.IsNotNull(result, "RedirectionResultModel should not be null.");
@@ -624,7 +643,7 @@ namespace SyntheticTests.RevitDOM
                     Assert.AreEqual(textType1.Id, textNote.GetTypeId());
 
                     // Act - Swap textType1.Id with textType2.Id
-                    RedirectionResultModel result = AliasSwapEngine.SwapElementReferences(doc, textType1.Id, textType2.Id);
+                    RedirectionResultModel result = SwapInTransaction(doc, textType1.Id, textType2.Id);
 
                     // Assert
                     Assert.IsNotNull(result);
@@ -696,7 +715,7 @@ namespace SyntheticTests.RevitDOM
                     }
 
                     // Swap Line Pattern using AliasSwapEngine
-                    var resultLine = AliasSwapEngine.SwapElementReferences(doc, sourceLinePattern.Id, targetLinePattern.Id);
+                    var resultLine = SwapInTransaction(doc, sourceLinePattern.Id, targetLinePattern.Id);
 
                     // Assert Line Pattern swap
                     var updatedSettings = view.GetFilterOverrides(filter.Id);
@@ -706,7 +725,7 @@ namespace SyntheticTests.RevitDOM
                     // Swap Fill Pattern if available
                     if (sourceFillPattern != null && targetFillPattern != null)
                     {
-                        var resultFill = AliasSwapEngine.SwapElementReferences(doc, sourceFillPattern.Id, targetFillPattern.Id);
+                        var resultFill = SwapInTransaction(doc, sourceFillPattern.Id, targetFillPattern.Id);
                         updatedSettings = view.GetFilterOverrides(filter.Id);
                         Assert.AreEqual(targetFillPattern.Id, updatedSettings.SurfaceForegroundPatternId);
                         Assert.IsTrue(resultFill.ViewGraphicOverridesCount > 0, "ViewGraphicOverridesCount should be incremented for fill pattern swap.");
@@ -752,7 +771,7 @@ namespace SyntheticTests.RevitDOM
                     RedirectionResultModel result = null!;
                     Assert.DoesNotThrow(() =>
                     {
-                        result = AliasSwapEngine.SwapElementReferences(doc, sourcePattern.Id, targetPattern.Id);
+                        result = SwapInTransaction(doc, sourcePattern.Id, targetPattern.Id);
                     });
 
                     Assert.IsNotNull(result);
@@ -784,7 +803,7 @@ namespace SyntheticTests.RevitDOM
                     RedirectionResultModel result = null!;
                     Assert.DoesNotThrow(() =>
                     {
-                        result = AliasSwapEngine.SwapElementReferences(doc, sourcePattern.Id, targetPattern.Id);
+                        result = SwapInTransaction(doc, sourcePattern.Id, targetPattern.Id);
                     });
 
                     Assert.IsNotNull(result);
@@ -826,7 +845,7 @@ namespace SyntheticTests.RevitDOM
                     RedirectionResultModel result = null!;
                     Assert.DoesNotThrow(() =>
                     {
-                        result = AliasSwapEngine.SwapElementReferences(doc, map);
+                        result = SwapInTransaction(doc, map);
                     });
 
                     Assert.IsNotNull(result);
@@ -846,7 +865,7 @@ namespace SyntheticTests.RevitDOM
                 RedirectionResultModel emptyResult = null!;
                 Assert.DoesNotThrow(() =>
                 {
-                    emptyResult = AliasSwapEngine.SwapElementReferences(doc, emptyMap);
+                    emptyResult = SwapInTransaction(doc, emptyMap);
                 });
                 Assert.IsNotNull(emptyResult);
                 Assert.AreEqual(0, emptyResult.InstancesCount);
@@ -855,6 +874,21 @@ namespace SyntheticTests.RevitDOM
                 {
                     AliasSwapEngine.SwapElementReferences(doc, (IDictionary<ElementId, ElementId>)null!);
                 });
+            });
+        }
+
+        [Test]
+        public void SwapElementReferences_OutsideTransaction_ThrowsInvalidOperationException_EvenOnEmptyMap()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                Assert.IsFalse(doc.IsModifiable, "Precondition: document must not have an active transaction.");
+
+                Assert.Throws<InvalidOperationException>(() =>
+                    AliasSwapEngine.SwapElementReferences(doc, new Dictionary<ElementId, ElementId>()));
+
+                Assert.Throws<InvalidOperationException>(() =>
+                    AliasSwapEngine.SwapElementReferences(doc, new ElementId(BuiltInCategory.OST_Walls), new ElementId(BuiltInCategory.OST_Doors)));
             });
         }
 

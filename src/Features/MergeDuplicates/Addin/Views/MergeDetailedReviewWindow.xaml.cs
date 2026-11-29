@@ -27,32 +27,13 @@ namespace Synthetic.Features.MergeDuplicates.Views
             {
                 if (DataContext is MergeDetailedReviewViewModel vm)
                 {
-                    vm.CloseAction = () =>
-                    {
-                        try
-                        {
-                            this.DialogResult = true;
-                        }
-                        catch (InvalidOperationException)
-                        {
-                            // Window was not shown as a dialog (modeless)
-                        }
-                        this.Close();
-                    };
+                    vm.CloseAction = () => this.Close();
                 }
             };
         }
 
         private void BtnCancel_Click(object sender, RoutedEventArgs e)
         {
-            try
-            {
-                this.DialogResult = false;
-            }
-            catch (InvalidOperationException)
-            {
-                // Window was not shown as a dialog (modeless)
-            }
             this.Close();
         }
 

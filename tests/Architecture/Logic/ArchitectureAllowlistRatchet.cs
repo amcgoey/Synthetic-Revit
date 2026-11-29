@@ -262,7 +262,8 @@ namespace SyntheticTests.Architecture
             "ShadowStudy",
             "SharedCoordinates",
             "SheetIndex",
-            "Platform/Revit"
+            "Platform/Revit",
+            "RevitDOM"
         };
 
         public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
@@ -272,8 +273,7 @@ namespace SyntheticTests.Architecture
             "StandardsManagement",
             "ViewManagement",
             "Worksets",
-            "Platform/Settings",
-            "RevitDOM"
+            "Platform/Settings"
         };
 
         public static readonly IReadOnlyCollection<string> ExpectedDormantSlices = new[]
@@ -365,11 +365,7 @@ namespace SyntheticTests.Architecture
             Transitional("Platform/Settings", FitnessRule.TransactionPlacement, "LegacySettingsMigration", "Spec 6"),
             Transitional("Platform/Settings", FitnessRule.TransactionPlacement, "SettingsManager", "Spec 6"),
             Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "LegacySettingsMigration", "Spec 6"),
-            Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "SettingsManager", "Spec 6"),
-
-            // RevitDOM (Spec 5)
-            Transitional("RevitDOM", FitnessRule.TransactionPlacement, "AliasSwapEngine", "Spec 5"),
-            Transitional("RevitDOM", FitnessRule.TransactionFailureGuard, "AliasSwapEngine", "Spec 5")
+            Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "SettingsManager", "Spec 6")
         };
 
         /// <summary>
