@@ -333,6 +333,113 @@ namespace SyntheticTests.Platform.Revit
             });
         }
 
+        [Test]
+        public void ExecuteTransaction_WithCaptureReport_PreservesCapturedFailureRecordsWhenCommitThrows()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                Level level = FindFirstLevel(doc);
+                var captureReport = new FailureProcessingReport();
+
+                // Clean up Phase 2 warning so Revit does not open a modal Error dialog during the inner commit.
+                EventHandler<global::Autodesk.Revit.DB.Events.FailuresProcessingEventArgs> phase2Cleanup = (_, e) =>
+                {
+                    FailuresAccessor fa = e.GetFailuresAccessor();
+                    bool deleted = false;
+                    foreach (FailureMessageAccessor msg in fa.GetFailureMessages())
+                    {
+                        if (msg.GetSeverity() == FailureSeverity.Warning)
+                        {
+                            fa.DeleteWarning(msg);
+                            deleted = true;
+                        }
+                    }
+
+                    if (deleted)
+                    {
+                        e.SetProcessingResult(FailureProcessingResult.ProceedWithCommit);
+                    }
+                };
+
+                UiApp.Application.FailuresProcessing += phase2Cleanup;
+                try
+                {
+                    // Inner tx.Commit() triggers Phase 1 preprocessor capture; outer tx.Commit() then throws InvalidOperationException.
+                    Assert.Throws<global::Autodesk.Revit.Exceptions.InvalidOperationException>(() =>
+                    {
+                        doc.ExecuteTransaction(
+                            "Failing Commit With Capture",
+                            FailurePipelines.ObserveOnly(),
+                            (Transaction tx) =>
+                            {
+                                Line line = Line.CreateBound(XYZ.Zero, new XYZ(10, 0, 0));
+                                Wall.Create(doc, line, level.Id, false);
+                                Wall.Create(doc, line, level.Id, false);
+                                tx.Commit();
+                            },
+                            captureReport);
+                    });
+                }
+                finally
+                {
+                    UiApp.Application.FailuresProcessing -= phase2Cleanup;
+                }
+
+                Assert.IsFalse(doc.IsModifiable, "Failed commit must leave document non-modifiable.");
+                Assert.IsTrue(
+                    captureReport.Records.Any(r =>
+                        r.FailureDefinitionId == BuiltInFailures.OverlapFailures.WallsOverlap.Guid &&
+                        r.Severity == FailureSeverityLevel.Warning &&
+                        r.ActionTaken == FailureHandlingAction.PassedThrough),
+                    "Captured FailureRecord from Phase 1 must be preserved in caller's FailureProcessingReport when tx.Commit() throws.");
+
+                // Verify Action<Document> and Action capture overloads + non-duplication when sharing the same report instance.
+                var sharedReport = new FailureProcessingReport();
+                CompositeFailuresPreprocessor sharedPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(sharedReport);
+
+                UiApp.Application.FailuresProcessing += phase2Cleanup;
+                try
+                {
+                    FailureProcessingReport returnedByDocOverload = doc.ExecuteTransaction(
+                        "Doc Overload Capture",
+                        sharedPreprocessor,
+                        d =>
+                        {
+                            Line line = Line.CreateBound(new XYZ(0, 20, 0), new XYZ(10, 20, 0));
+                            Wall.Create(d, line, level.Id, false);
+                            Wall.Create(d, line, level.Id, false);
+                        },
+                        sharedReport);
+
+                    Assert.AreSame(sharedReport, returnedByDocOverload);
+                    Assert.AreEqual(1, sharedReport.Records.Count, "Sharing the same FailureProcessingReport must not duplicate records.");
+
+                    var separateReport = new FailureProcessingReport();
+                    FailureProcessingReport returnedByActionOverload = doc.ExecuteTransaction(
+                        "Action Overload Capture",
+                        FailurePipelines.DeleteAllWarningsRecorded(),
+                        () =>
+                        {
+                            Line line = Line.CreateBound(new XYZ(0, 40, 0), new XYZ(10, 40, 0));
+                            Wall.Create(doc, line, level.Id, false);
+                            Wall.Create(doc, line, level.Id, false);
+                        },
+                        separateReport);
+
+                    Assert.AreSame(separateReport, returnedByActionOverload);
+                    Assert.IsTrue(separateReport.WarningTripped);
+                    Assert.AreEqual(1, separateReport.Records.Count);
+                }
+                finally
+                {
+                    UiApp.Application.FailuresProcessing -= phase2Cleanup;
+                }
+
+                Assert.Throws<ArgumentNullException>(() =>
+                    doc.ExecuteTransaction("Null Report", FailurePipelines.ObserveOnly(), () => { }, (FailureProcessingReport)null!));
+            });
+        }
+
         private static IReadOnlyList<string> GetProjectLocationNames(Document doc)
         {
             return new FilteredElementCollector(doc)

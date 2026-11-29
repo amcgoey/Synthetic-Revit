@@ -62,7 +62,18 @@ namespace Synthetic.Platform.Revit
         /// <returns>A configured <see cref="CompositeFailuresPreprocessor"/> instance.</returns>
         public static CompositeFailuresPreprocessor Purge()
         {
-            var preprocessor = new CompositeFailuresPreprocessor();
+            return Purge(new FailureProcessingReport());
+        }
+
+        /// <summary>
+        /// Creates a failure preprocessor preset configured for purge and element deletion operations
+        /// with a diagnostic report.
+        /// </summary>
+        /// <param name="report">The failure processing report to record handled failures.</param>
+        /// <returns>A configured <see cref="CompositeFailuresPreprocessor"/> instance.</returns>
+        public static CompositeFailuresPreprocessor Purge(FailureProcessingReport report)
+        {
+            var preprocessor = new CompositeFailuresPreprocessor(report);
             var targetIds = new List<FailureDefinitionId>();
 
             if (BuiltInFailures.EditingFailures.ElementsWillBeDeleted != null)
@@ -81,6 +92,18 @@ namespace Synthetic.Platform.Revit
             }
 
             return preprocessor;
+        }
+
+        /// <summary>
+        /// Creates a failure preprocessor preset configured for purge and element deletion operations
+        /// and exposes its diagnostic report.
+        /// </summary>
+        /// <param name="report">Output failure processing report.</param>
+        /// <returns>A configured <see cref="CompositeFailuresPreprocessor"/> instance.</returns>
+        public static CompositeFailuresPreprocessor Purge(out FailureProcessingReport report)
+        {
+            report = new FailureProcessingReport();
+            return Purge(report);
         }
 
         /// <summary>
