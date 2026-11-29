@@ -122,6 +122,17 @@ namespace Synthetic.Platform.UI
         }
 
         /// <summary>
+        /// Gets the list of string keys (<c>UniqueId</c>s) of items that are checked.
+        /// </summary>
+        public List<string> CheckedKeys
+        {
+            get
+            {
+                return Items.Where(i => i.IsChecked && !string.IsNullOrEmpty(i.Key)).Select(i => i.Key!).ToList();
+            }
+        }
+
+        /// <summary>
         /// Sets the checkable items from a list of item names.
         /// </summary>
         /// <param name="itemNames">The collection of item names.</param>
@@ -163,6 +174,29 @@ namespace Synthetic.Platform.UI
             foreach (var item in list)
             {
                 Items.Add(new CheckableItem(item.Item1, item.Item2, checkAll, OnItemCheckChanged));
+            }
+            _isUpdating = false;
+        }
+
+        /// <summary>
+        /// Sets the checkable items from a sequence of display names and stable string keys (<c>UniqueId</c>s).
+        /// </summary>
+        /// <param name="items">The collection of display name and key pairs.</param>
+        /// <param name="checkAll">Whether to check all items by default.</param>
+        public void SetItems(IEnumerable<(string DisplayName, string Key)> items, bool checkAll = false)
+        {
+            _isUpdating = true;
+            Items.Clear();
+
+            var list = items ?? Enumerable.Empty<(string DisplayName, string Key)>();
+            if (IsSorted)
+            {
+                list = list.OrderBy(x => x.DisplayName).ToList();
+            }
+
+            foreach ((string displayName, string key) in list)
+            {
+                Items.Add(new CheckableItem(displayName, key, checkAll, OnItemCheckChanged));
             }
             _isUpdating = false;
         }
@@ -255,6 +289,7 @@ namespace Synthetic.Platform.UI
     {
         private string _name = string.Empty;
         private ElementId? _value;
+        private string? _key;
         private bool _isChecked;
         private readonly Action<CheckableItem>? _onCheckChanged;
 
@@ -287,6 +322,21 @@ namespace Synthetic.Platform.UI
         }
 
         /// <summary>
+        /// Initializes a new instance of the <see cref="CheckableItem"/> class.
+        /// </summary>
+        /// <param name="name">The display name of the item.</param>
+        /// <param name="key">The stable string key (<c>UniqueId</c>) associated with the item.</param>
+        /// <param name="isChecked">The initial check state of the item.</param>
+        /// <param name="onCheckChanged">Action to invoke when checked status changes.</param>
+        public CheckableItem(string name, string? key, bool isChecked = false, Action<CheckableItem>? onCheckChanged = null)
+        {
+            _name = name;
+            _key = key;
+            _isChecked = isChecked;
+            _onCheckChanged = onCheckChanged;
+        }
+
+        /// <summary>
         /// Gets or sets the display name of the item.
         /// </summary>
         public string Name
@@ -302,6 +352,15 @@ namespace Synthetic.Platform.UI
         {
             get => _value;
             set => SetProperty(ref _value, value);
+        }
+
+        /// <summary>
+        /// Gets or sets the stable string key (<c>UniqueId</c>) associated with the item.
+        /// </summary>
+        public string? Key
+        {
+            get => _key;
+            set => SetProperty(ref _key, value);
         }
 
         /// <summary>

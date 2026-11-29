@@ -9,6 +9,7 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using Synthetic.Features.MergeDuplicates.Adapters;
 using Synthetic.Features.MergeDuplicates.Commands;
 using Synthetic.Features.MergeDuplicates.Services;
 using Synthetic.Features.MergeDuplicates.ViewModels;
@@ -100,14 +101,18 @@ namespace SyntheticTests.Features.MergeDuplicates
                     DuplicateClusterModel sampleCluster = BuildSampleCluster();
 
                     // 1. MergeDuplicatesWindow
-                    var mergeVm = new MergeDuplicatesViewModel
-                    {
-                        MainWindowHandle = ownerHandle,
-                        Document = doc,
-                        ScannedClusters = new ObservableCollection<DuplicateClusterModel> { sampleCluster }
-                    };
+                    var fakeAdapter = new FakeMergeDuplicatesAdapter();
+                    var syncDispatcher = new SynchronousRevitDispatcher<IMergeDuplicatesAdapter>(fakeAdapter);
+                    var fakeDialogs = new FakeMergeDuplicatesDialogService();
+                    var fakePrompts = new FakeUserPromptService();
+                    var mergeVm = new MergeDuplicatesViewModel(
+                        syncDispatcher,
+                        fakeDialogs,
+                        fakePrompts,
+                        new[] { sampleCluster });
                     mergeVm.QueueVM.QueuedClusters.Add(sampleCluster);
                     WpfBindingSmokeHarness.ExerciseWindow(new MergeDuplicatesWindow(ownerHandle) { DataContext = mergeVm }, clearDataContextOnClose: true);
+                    mergeVm.Dispose();
 
                     // 2. MergeDetailedReviewWindow
                     var detailVm = new MergeDetailedReviewViewModel(sampleCluster);

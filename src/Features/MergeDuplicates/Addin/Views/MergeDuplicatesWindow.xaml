@@ -314,7 +314,6 @@
 
                 <Button Content="Process Merge"
                         Command="{Binding CmdProcessMerge}"
-                        CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}"
                         Style="{DynamicResource Synthetic.Styles.PrimaryButton.Right}"/>
             </StackPanel>
         </Grid>
