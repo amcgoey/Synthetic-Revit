@@ -19,7 +19,7 @@ Keep WPF presentation cleanly partitioned across `Synthetic.Core` (`Core/`) and 
 
 ## 2. UI Thread Dispatching
 
-Modifying bound ViewModel properties or `ObservableCollection<T>` instances from a background thread or Revit API `ExternalEvent` turn throws a cross-thread `NotSupportedException`. Delegate UI state updates to the WPF UI thread via the dispatcher:
+Modifying bound ViewModel properties or `ObservableCollection<T>` instances from a background thread or Revit API `ExternalEvent` turn throws a cross-thread `NotSupportedException`. [`CoalescedExternalEventDispatcher<TAdapter>`](../../../src/Platform/UI/Addin/CoalescedExternalEventDispatcher.cs) automatically marshals [`RevitDispatchOutcome<TOutcome>`](../../../src/Platform/UI/Core/RevitDispatchOutcome.cs) continuations onto the captured WPF `Dispatcher`; for transitional direct `IExternalEventHandler` callbacks, marshal UI state updates explicitly:
 
 ```csharp
 System.Windows.Application.Current?.Dispatcher.Invoke(() =>
@@ -33,4 +33,4 @@ System.Windows.Application.Current?.Dispatcher.Invoke(() =>
 
 * **Theme & XAML Merge ([Synthetic_UI_Theme_Specification.md](../../../docs/Synthetic_UI_Theme_Specification.md)):** Declare `xmlns:theme="clr-namespace:Synthetic.Platform.UI"`, merge `<theme:SyntheticThemeDictionary />` inside each `Window`/`UserControl` resource dictionary, add `xmlns:local="clr-namespace:Synthetic.Platform.UI;assembly=Synthetic.Core"` for [`WindowChromeBehavior`](../../../src/Platform/UI/Core/WindowChromeBehavior.cs) or core converters, and bind colors via `{DynamicResource Synthetic.Brushes.*}`.
 * **Modal Windows (`window.ShowDialog()`):** Run synchronously inside `IExternalCommand.Execute` (blocking Revit's UI thread) using [`ProgressCoordinator`](../../../src/Platform/UI/Addin/ProgressCoordinator.cs) rather than dispatching through `ExternalEvent`.
-* **Modeless Windows (`window.Show()`):** Keep Revit API execution out of code-behind/ViewModel button events; marshal operations onto Revit's main thread via the window-scoped `IExternalEventHandler` contract in [`revit-external-events`](../revit-external-events/SKILL.md).
+* **Modeless Windows (`window.Show()`):** Keep Revit API execution out of code-behind/ViewModel button events and never pass `Window` instances into commands; inject [`ICoalescedRevitDispatcher<TAdapter>`](../../../src/Platform/UI/Core/ICoalescedRevitDispatcher.cs) (constructed in `IExternalCommand.Execute` and disposed on `window.Closed`) per [`revit-external-events`](../revit-external-events/SKILL.md).

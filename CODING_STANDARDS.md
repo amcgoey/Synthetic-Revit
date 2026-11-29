@@ -10,7 +10,7 @@ Authoritative architecture, design, and review rules across `Synthetic.Core` (`n
 - Co-locate pure C# in `Core/` (`Synthetic.Core`) and Revit/XAML in `Addin/` (`Synthetic<Year>`) under `src/{Features/<Slice>, RevitDOM, Platform/<Submodule>}/`.
 - Omit `.Core`/`.Addin` from slice namespaces (`Synthetic.<Root>.<Slice>`), use distinct cross-assembly static names (`CS0433` prevention), and keep `CURRENT_LATEST_VERSION` ([revit-config.md](docs/agents/revit-config.md)) in unconditioned `#else` blocks.
 - **Direct Slices** (`Diagnostics`, `ViewManagement`, `Worksets`, `FamilyManagement`, `MaterialManagement`) execute in `Addin/Commands/` + `Addin/Utilities/` (plus slice settings tabs in `Addin/Settings/`) without pass-through adapters.
-- **Interactive Slices** (`DetailItemFactory`, `MultiModelPdfExport`, `SheetIndex`, `SharedCoordinates`, `ShadowStudy`, migrating slices) isolate all Revit API access behind one narrow `I<Slice>Adapter` in `Core/Adapters/`, implemented by `Revit<Slice>Adapter` (`Addin/`) and `Fake<Slice>Adapter` (`tests/Fixtures/Shared/`).
+- **Interactive Slices** (`DetailItemFactory`, `MergeDuplicates`, `MultiModelPdfExport`, `SheetIndex`, `SharedCoordinates`, `ShadowStudy`, migrating slices) isolate all Revit API access behind one narrow `I<Slice>Adapter` in `Core/Adapters/`, implemented by `Revit<Slice>Adapter` (`Addin/`) and `Fake<Slice>Adapter` (`tests/Fixtures/Shared/`).
 - Enforce the 4-band acyclic DAG (`Features` -> `Domain` -> `RevitDOM` -> `Platform/{Settings, UI, Revit, IO}`), isolate `Platform/Host`, and graduate shared code to `src/Domain/` only when `>= 2` sub-modules each serve `>= 2` slices.
 
 ### 2. Harvest -> Pure Plan -> Atomic Apply
@@ -45,12 +45,12 @@ Authoritative architecture, design, and review rules across `Synthetic.Core` (`n
 - Pass an explicit non-null `IFailuresPreprocessor` (`FailurePipelines.ObserveOnly()`, `Purge()`, or `SuppressConstraints()`) to every `ExecuteTransaction` / `CreateTransaction`.
 - Reserve `FailurePipelines.DeleteAllWarningsRecorded()` strictly for explicitly approved specs/ADRs, surfacing `FailureProcessingReport` in the **Typed Outcome Object**.
 
-### 7. Window-Scoped Single-Instance `ExternalEvent` Contract
+### 7. Coalesced `ExternalEvent` Dispatcher Contract
 ([ADR 0027](docs/adrs/0027-tiered-vertical-slice-architecture-and-seam-cqs.md), [revit-external-events](.agents/skills/revit-external-events/SKILL.md))
 
-- Current implemented contract (`ICoalescedRevitDispatcher<TAdapter>` is deferred until Spec 5): for modeless windows (e.g., [CmdProjectStandards.cs](src/Features/StandardsManagement/Addin/Commands/CmdProjectStandards.cs)), `IExternalCommand.Execute` tracks one `_windowInstance` (`Focus()` if `IsLoaded`, cleared on `Closed`), creates one `IExternalEventHandler` + `ExternalEvent.Create(handler)` per session, and injects both into the window/ViewModel (`App.OnDocumentOpen` creates per-toast handlers for `SyncToastNotification`).
-- Gate re-entrancy via `IsRunning` + UI busy state, clearing busy state immediately if `ExternalEvent.Raise()` returns `Denied` or `TimedOut`.
-- Marshal UI updates back via WPF `Dispatcher.Invoke` with zero modal dialogs inside handlers or ViewModels; for modal workflows (`ShowDialog()`), run synchronously in `IExternalCommand.Execute` with `ProgressCoordinator` instead of `ExternalEvent`.
+- For modeless windows (exemplified by [CmdMergeDuplicates.cs](src/Features/MergeDuplicates/Addin/Commands/CmdMergeDuplicates.cs)), `IExternalCommand.Execute` tracks one `_windowInstance` (`Focus()` if `IsLoaded`, cleared on `Closed`), constructs one `CoalescedExternalEventDispatcher<TAdapter>` (`Platform/UI/Addin/`) with `DocumentBindingMode.PinnedDocument` (or `ActiveDocument`), injects `ICoalescedRevitDispatcher<TAdapter>` into the `Core/` ViewModel, and disposes it deterministically on `window.Closed` (transitional Specs 6–7 slices such as [CmdProjectStandards.cs](src/Features/StandardsManagement/Addin/Commands/CmdProjectStandards.cs) and `SyncToastNotification` still use window/toast-scoped `IExternalEventHandler` until migrated).
+- `ICoalescedRevitDispatcher<TAdapter>` enforces single-active-turn + single-pending-slot coalescing (`RevitDispatchMode.RejectIfBusy` for writes, `RevitDispatchMode.CoalesceLatest` for reads), validates document binding before binding `TAdapter`, marshals `RevitDispatchOutcome<TOutcome>` back to WPF, and logs unhandled turn faults as single-line `[DISPATCH_FAULT]` journal comments.
+- Keep zero modal dialogs inside handlers or ViewModels; for modal workflows (`ShowDialog()`), run synchronously in `IExternalCommand.Execute` with `ProgressCoordinator` instead of `ExternalEvent`.
 
 ### 8. Explicit Descriptor Registry (`N >= 4`)
 ([ADR 0024](docs/adrs/0024-unified-internal-standardtyperegistry-and-composite-class-routing.md), [ADR 0028](docs/adrs/0028-hybrid-synthetic-core-assembly-and-colocated-partitions.md))
@@ -75,7 +75,7 @@ Authoritative architecture, design, and review rules across `Synthetic.Core` (`n
 5. **Speculative Category-1 Internal Seams:** Avoid `N = 1` pass-through interfaces around pure `Core/` classes—test deterministic modules directly in **Logic Tests**.
 6. **Modal Dialogs Inside Logic/Seams:** Avoid `TaskDialog.Show`, `new TaskDialog`, `MessageBox.Show`, or `.ShowDialog()` in `ViewModels/`, `Views/`, `Adapters/`, `Handlers/`, `ExternalEvents/`, `Settings/`, or `RevitDOM/`—return **Typed Outcome Objects** or inject `Platform/UI` prompt ports at entry points.
 7. **Live Revit SDK Types Across Interactive Seams:** Avoid `Autodesk.Revit.*` (`Element`, `Document`, `Parameter`, `ElementId`) in `Core/`, `ViewModels/`, `Views/`, `Models/`, or `Settings/`—exchange `string` `UniqueId`s and pure POCOs.
-8. **Static or ViewModel-Created `ExternalEvent`s:** Avoid `static ExternalEvent` fields anywhere or `ExternalEvent.Create(...)` inside `ViewModels/`—create window-scoped instances in `IExternalCommand.Execute` (or `App`).
+8. **Static or ViewModel-Created `ExternalEvent`s:** Avoid `static ExternalEvent` fields anywhere or `ExternalEvent.Create(...)` inside `ViewModels/`—construct `CoalescedExternalEventDispatcher<TAdapter>` (or window-scoped `IExternalEventHandler` on transitional Specs 6–7 slices) in `IExternalCommand.Execute` (or `App`).
 9. **One-Shot Post-Modal `ExternalEvent`s:** Avoid closing a modal dialog solely to loop via `ExternalEvent`—run synchronously inside `IExternalCommand.Execute` with `ProgressCoordinator`.
 10. **Silent `catch {}`, Unguarded Transactions, or Blanket Warning Deletion:** Never swallow exceptions silently, instantiate raw `Transaction`s without `FailurePipelines`, call raw `FailuresAccessor.DeleteAllWarnings()`, or invoke `DeleteAllWarningsRecorded()` without explicit spec/ADR authorization.
 11. **Reflection Assembly Scanning or `CURRENT_LATEST_VERSION` `#if` Guards:** Avoid `Assembly.GetTypes()` discovery, `#if REVIT<CURRENT_LATEST_VERSION>` directives, duplicate cross-assembly static names (`CS0433`), or relative `SyntheticTheme.xaml` URIs—place the latest **Revit Version** in `#else` and merge `<theme:SyntheticThemeDictionary />`.
@@ -93,18 +93,18 @@ Enforced in **Logic Tests** (`python .agents/skills/revit-tests/scripts/test_exe
 | 4 | `DomainGraduationThreshold` | Global `0%` | Passes vacuously while `src/Domain/` is absent; otherwise requires `>= 2` sub-modules each used by `>= 2` slices, zero sibling `Domain` imports. |
 | 5 | `RibbonConfigIntegrity` | Global `0%` | Every `ribbon_config.json` `class` and `availability_class` resolves via Roslyn in `src/**/Addin/**`, and all `.png` icons exist in `src/Assets/`. |
 | 6 | `SettingsRegistryTemplateParity` | Global `0%` | 1-to-1 `ModuleKey` parity across concrete `ISettingModule` types (excluding `SyncSettings`), `HostSettingsRegistrar`, and `SyntheticSettings.template.json`. |
-| 7 | `TestCategoryAndLegacyMockRatchet` | Global `0%` | Typed `[Category]` on every test class or 100% of test methods, zero `Tier1_*`/`Tier2_*` or retired symbols, exact `25`-file `Synthetic.LegacyMockTests` lock. |
+| 7 | `TestCategoryAndLegacyMockRatchet` | Global `0%` | Typed `[Category]` on every test class or 100% of test methods, zero `Tier1_*`/`Tier2_*` or retired symbols, exact `23`-file `Synthetic.LegacyMockTests` lock. |
 | 8 | `InteractiveSliceSeamPurity` | Ratcheted | Zero `Autodesk.Revit.*` inside `{ViewModels, Views, Models, Settings}` across all `14` feature slices. |
 | 9 | `TransactionPlacement` | Ratcheted | Raw `new Transaction` permitted only in `IExternalCommand`, `IExternalEventHandler`, `I*Adapter`, or `Platform/Revit/Addin`; raw `new TransactionGroup` permitted only in `Platform/Revit/Addin` (`DocumentTransactionExtensions`). |
 | 10 | `TransactionFailureGuard` | Ratcheted | Every `new Transaction` outside `Platform/Revit/Addin` must attach `FailurePipelines` / `IFailuresPreprocessor` / `SetFailuresPreprocessor`. |
 | 11 | `ExternalEventAndDialogPurity` | Ratcheted | Zero `static ExternalEvent`, zero raw `DeleteAllWarnings()`, zero `ExternalEvent.Create` in `ViewModels/`, zero modal dialogs in restricted scopes. |
 | 12 | `SingleSchemaExtensibleStorage` | Ratcheted | `new SchemaBuilder(...)` permitted only in `Platform/Settings/Addin`. |
 
-- **Global vs. Ratcheted Enforcement:** Rules `1–7` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `MultiModelPdfExport`, `Diagnostics`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, and `Platform/Revit`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
+- **Global vs. Ratcheted Enforcement:** Rules `1–7` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `Diagnostics`, `MergeDuplicates`, `MultiModelPdfExport`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, `Platform/Revit`, and `RevitDOM`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
 
 ## 4. 3-Tier Boy-Scout Trigger Rule
 
-Applies to allowlisted legacy types in `TransitionalSpecBacklog` (`MergeDuplicates`, `SettingsDashboard`, `StandardsManagement`, `ViewManagement`, `Worksets`, `Platform/Settings`, `RevitDOM`; plus the Spec 6 prose note on `Diagnostics`/`StorageUtil.PurgeSchema` silent-catch hardening) and `DormantBoyScoutAllowlist` (`AutoTagger`, `FamilyManagement`, `MaterialManagement`):
+Applies to allowlisted legacy types in `TransitionalSpecBacklog` (`SettingsDashboard`, `StandardsManagement`, `ViewManagement`, `Worksets`, `Platform/Settings`; plus the Spec 6 prose note on `Diagnostics`/`StorageUtil.PurgeSchema` silent-catch hardening) and `DormantBoyScoutAllowlist` (`AutoTagger`, `FamilyManagement`, `MaterialManagement`):
 
 - **Tier A — Mechanical Sweeps (Exempt):** Folder/namespace moves, unused `using` sweeps, Revit version/`#if` updates, or `Platform` helper renames require zero architectural rewrites.
 
@@ -116,7 +116,7 @@ Applies to allowlisted legacy types in `TransitionalSpecBacklog` (`MergeDuplicat
 
 - **`ADR 0020` (`ElementIdModel` 5-Step Value Equality):** Compare and dictionary-key headless BIM references via `ElementIdModel` / `IPocoIdentityService.AreSameIdentity()` (`UniqueId` -> `Id` -> `Class` guard -> `Name` + `Class`/`Category` -> `Aliases`), never reference equality or raw integers ([ADR 0020](docs/adrs/0020-5-step-identity-fallback-for-elementidmodel-value-equality.md)).
 
-- **`ADR 0022` (6-Phase `AliasSwapEngine`):** Route cross-category reference redirection through **RevitDOM**'s 6-phase `AliasSwapEngine` rather than ad-hoc `ChangeTypeId` loops ([ADR 0022](docs/adrs/0022-unified-6-phase-alias-swap-and-reference-redirection-engine-architecture.md)).
+- **`ADR 0022` (6-Phase `AliasSwapEngine`):** Route cross-category reference redirection through **RevitDOM**'s transaction-agnostic 6-phase `AliasSwapEngine` inside a caller-owned `DocumentTransactionExtensions` guarded transaction (`doc.IsModifiable` fail-fast) rather than ad-hoc `ChangeTypeId` loops ([ADR 0022](docs/adrs/0022-unified-6-phase-alias-swap-and-reference-redirection-engine-architecture.md)).
 
 - **`ADR 0025` (`BitmapCacheOption.OnLoad`):** Decode WPF images with `BitmapCacheOption.OnLoad` over closed `FileStream`s (`FileShare.Read`) and `Freeze()` cross-thread `BitmapSource`s so Windows/WIC never locks `.png` files ([ADR 0025](docs/adrs/0025-non-mutating-shadow-study-export-and-base-ratio-multiply-compositing.md)).
 
