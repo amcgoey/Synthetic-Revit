@@ -231,6 +231,10 @@ namespace SyntheticTests.Features.MergeDuplicates
             Assert.IsFalse(vm.IsExecutingMutation);
             Assert.IsTrue(vm.CmdScanModel.CanExecute(null), "CoalesceLatest read trigger must stay enabled during read turns.");
             Assert.IsTrue(vm.CmdLoadSelection.CanExecute(null), "CoalesceLatest read trigger must stay enabled during read turns.");
+            Assert.IsFalse(vm.CmdAddToQueue.CanExecute(cluster), "Queue mutation must be locked while busy.");
+            Assert.IsFalse(vm.CmdRemoveFromQueue.CanExecute(cluster), "Queue mutation must be locked while busy.");
+            Assert.IsFalse(vm.CmdMoveItem.CanExecute(cluster), "Cluster item move must be locked while busy.");
+            Assert.IsFalse(vm.CmdAddStragglers.CanExecute(cluster), "Straggler addition must be locked while busy.");
             Assert.IsFalse(vm.CmdProcessMerge.CanExecute(null), "Mutation must be locked while busy.");
             Assert.IsTrue(vm.CmdCancelScan.CanExecute(null), "Cancel must stay enabled while busy.");
 

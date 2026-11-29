@@ -64,13 +64,13 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
 
             CmdScanModel = new RelayCommand(_ => _ = ExecuteScanModelAsync(), _ => !IsExecutingMutation);
             CmdLoadSelection = new RelayCommand(_ => _ = ExecuteLoadSelectionAsync(), _ => !IsExecutingMutation);
-            CmdAddToQueue = new RelayCommand(ExecuteAddToQueue, _ => !IsExecutingMutation);
+            CmdAddToQueue = new RelayCommand(ExecuteAddToQueue, _ => !IsBusy && !IsExecutingMutation);
             CmdProcessMerge = new RelayCommand(_ => _ = ExecuteProcessMergeAsync(), _ => !IsBusy && !IsExecutingMutation);
             CmdCancelScan = new RelayCommand(_ => ExecuteCancelScan(), _ => IsBusy);
-            CmdMoveItem = new RelayCommand(ExecuteMoveItem, _ => !IsExecutingMutation);
+            CmdMoveItem = new RelayCommand(ExecuteMoveItem, _ => !IsBusy && !IsExecutingMutation);
             CmdDetailedReview = new RelayCommand(ExecuteDetailedReview, _ => !IsExecutingMutation);
             CmdAddStragglers = new RelayCommand(p => _ = ExecuteAddStragglersAsync(p), _ => !IsBusy && !IsExecutingMutation);
-            CmdRemoveFromQueue = new RelayCommand(ExecuteRemoveFromQueue, _ => !IsExecutingMutation);
+            CmdRemoveFromQueue = new RelayCommand(ExecuteRemoveFromQueue, _ => !IsBusy && !IsExecutingMutation);
         }
 
         /// <summary>
@@ -311,30 +311,33 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
             if (parameter is not DuplicateClusterModel sourceCluster) return;
             if (sourceCluster.Items == null || sourceCluster.Items.Count == 0) return;
 
-            var itemOptions = sourceCluster.Items
+            var itemEntries = sourceCluster.Items
                 .Select((item, idx) => (
+                    Model: item,
                     DisplayName: item.ItemName,
                     Key: item.RevitElementId?.UniqueId ?? $"item-{idx}"))
                 .ToList();
 
-            string? selectedItemKey = _dialogService.SelectItemToMove(sourceCluster.ClusterName, itemOptions);
+            string? selectedItemKey = _dialogService.SelectItemToMove(
+                sourceCluster.ClusterName,
+                itemEntries.Select(e => (e.DisplayName, e.Key)).ToList());
             if (string.IsNullOrEmpty(selectedItemKey)) return;
 
-            DuplicateItemModel? itemToMove = sourceCluster.Items
-                .Select((item, idx) => (item, Key: item.RevitElementId?.UniqueId ?? $"item-{idx}"))
-                .FirstOrDefault(pair => string.Equals(pair.Key, selectedItemKey, StringComparison.Ordinal))
-                .item;
+            DuplicateItemModel? itemToMove = itemEntries
+                .FirstOrDefault(e => string.Equals(e.Key, selectedItemKey, StringComparison.Ordinal))
+                .Model;
 
             if (itemToMove == null) return;
 
-            var targetOptions = ScannedClusters
+            var targetEntries = ScannedClusters
                 .Where(c => !ReferenceEquals(c, sourceCluster))
                 .Select((c, idx) => (
+                    Model: c,
                     DisplayName: c.ClusterName,
                     Key: $"{MergePlanRequest.GetClusterKey(c)}#{idx}"))
                 .ToList();
 
-            if (targetOptions.Count == 0)
+            if (targetEntries.Count == 0)
             {
                 _userPromptService.ShowMessage(
                     "There are no other clusters available to move this item to.",
@@ -342,14 +345,14 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
                 return;
             }
 
-            string? selectedTargetKey = _dialogService.SelectTargetCluster(itemToMove.ItemName, targetOptions);
+            string? selectedTargetKey = _dialogService.SelectTargetCluster(
+                itemToMove.ItemName,
+                targetEntries.Select(e => (e.DisplayName, e.Key)).ToList());
             if (string.IsNullOrEmpty(selectedTargetKey)) return;
 
-            DuplicateClusterModel? targetCluster = ScannedClusters
-                .Where(c => !ReferenceEquals(c, sourceCluster))
-                .Select((c, idx) => (c, Key: $"{MergePlanRequest.GetClusterKey(c)}#{idx}"))
-                .FirstOrDefault(pair => string.Equals(pair.Key, selectedTargetKey, StringComparison.Ordinal))
-                .c;
+            DuplicateClusterModel? targetCluster = targetEntries
+                .FirstOrDefault(e => string.Equals(e.Key, selectedTargetKey, StringComparison.Ordinal))
+                .Model;
 
             if (targetCluster == null) return;
 
