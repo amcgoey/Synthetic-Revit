@@ -1,3 +1,4 @@
+using Synthetic.Features.MergeDuplicates.Models;
 using Synthetic.Platform.Revit;
 using System;
 using System.Collections.Generic;
@@ -317,14 +318,13 @@ namespace Synthetic.Features.MergeDuplicates.Services
         }
 
         /// <summary>
-        /// Scans the Revit document quickly for duplicate elements.
+        /// Harvests pure POCO candidate models across the full Revit document.
         /// </summary>
-        public static ObservableCollection<DuplicateClusterModel> RunFastScan(Document doc, CancellationToken token)
+        public static List<ElementModel> HarvestAllCandidateModels(Document doc, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             var elements = new List<Element>();
 
-            // Collect Family, GroupType, and AssemblyType elements using ElementMulticlassFilter
             var classes = new List<Type> { typeof(Family), typeof(GroupType), typeof(AssemblyType) };
             var filter = new ElementMulticlassFilter(classes);
             var collector = new FilteredElementCollector(doc)
@@ -346,25 +346,34 @@ namespace Synthetic.Features.MergeDuplicates.Services
                 }
             }
 
-            var models = new List<ElementModel>();
+            var models = new List<ElementModel>(elements.Count);
             foreach (var elem in elements)
             {
                 token.ThrowIfCancellationRequested();
                 models.Add(ConvertToPoco(doc, elem));
             }
 
+            return models;
+        }
+
+        /// <summary>
+        /// Scans the Revit document quickly for duplicate elements.
+        /// </summary>
+        public static ObservableCollection<DuplicateClusterModel> RunFastScan(Document doc, CancellationToken token)
+        {
+            List<ElementModel> models = HarvestAllCandidateModels(doc, token);
             return MergeAnalysisEngine.BuildClustersFromModels(models, token);
         }
 
         /// <summary>
-        /// Performs a targeted scan on specific selected element IDs in the Revit document.
+        /// Harvests pure POCO candidate models matching the specified selected element IDs.
         /// </summary>
-        public static ObservableCollection<DuplicateClusterModel> RunTargetedScan(Document doc, ICollection<ElementId> selectedIds, CancellationToken token)
+        public static List<ElementModel> HarvestSelectedCandidateModels(Document doc, ICollection<ElementId> selectedIds, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            var clusters = new ObservableCollection<DuplicateClusterModel>();
+            var models = new List<ElementModel>();
 
-            if (selectedIds == null || selectedIds.Count == 0) return clusters;
+            if (selectedIds == null || selectedIds.Count == 0) return models;
 
             var selectedCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var selectedBaseNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -385,7 +394,7 @@ namespace Synthetic.Features.MergeDuplicates.Services
 
             if (selectedCategories.Count == 0 || selectedBaseNames.Count == 0)
             {
-                return clusters;
+                return models;
             }
 
             var elements = new List<Element>();
@@ -447,14 +456,67 @@ namespace Synthetic.Features.MergeDuplicates.Services
                 }
             }
 
-            var models = new List<ElementModel>();
             foreach (var elem in elements)
             {
                 token.ThrowIfCancellationRequested();
                 models.Add(ConvertToPoco(doc, elem));
             }
 
+            return models;
+        }
+
+        /// <summary>
+        /// Performs a targeted scan on specific selected element IDs in the Revit document.
+        /// </summary>
+        public static ObservableCollection<DuplicateClusterModel> RunTargetedScan(Document doc, ICollection<ElementId> selectedIds, CancellationToken token)
+        {
+            List<ElementModel> models = HarvestSelectedCandidateModels(doc, selectedIds, token);
             return MergeAnalysisEngine.BuildClustersFromModels(models, token);
+        }
+
+        /// <summary>
+        /// Collects candidate straggler options matching <paramref name="categoryName"/>, keyed by <c>Element.UniqueId</c>.
+        /// </summary>
+        public static List<StragglerOption> GetStragglerOptions(
+            Document doc,
+            string categoryName,
+            IReadOnlyCollection<string> existingUniqueIds,
+            CancellationToken token)
+        {
+            var existingSet = new HashSet<string>(existingUniqueIds ?? Array.Empty<string>(), StringComparer.Ordinal);
+            return CollectStragglerMatches(
+                doc,
+                categoryName,
+                elem => string.IsNullOrWhiteSpace(elem.UniqueId) || existingSet.Contains(elem.UniqueId),
+                elem => new StragglerOption($"{elem.Name} ({elem.GetType().Name})", elem.UniqueId),
+                token);
+        }
+
+        /// <summary>
+        /// Harvests pure POCO candidate models for the specified <c>UniqueId</c> keys.
+        /// </summary>
+        public static List<ElementModel> HarvestCandidateModelsByUniqueIds(
+            Document doc,
+            IReadOnlyCollection<string> uniqueIds,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var models = new List<ElementModel>();
+            if (uniqueIds == null || uniqueIds.Count == 0) return models;
+
+            foreach (string key in uniqueIds)
+            {
+                token.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(key)) continue;
+
+                Element? elem = doc.GetElement(key);
+                if (elem != null && elem.IsValidObject)
+                {
+                    models.Add(ConvertToPoco(doc, elem));
+                }
+            }
+
+            return models;
         }
 
         /// <summary>
@@ -462,7 +524,23 @@ namespace Synthetic.Features.MergeDuplicates.Services
         /// </summary>
         public static List<Tuple<string, ElementId>> GetCandidateStragglers(Document doc, string categoryName, HashSet<ElementId> existingIds)
         {
-            var candidateList = new List<Tuple<string, ElementId>>();
+            return CollectStragglerMatches(
+                doc,
+                categoryName,
+                elem => existingIds.Contains(elem.Id),
+                elem => Tuple.Create($"{elem.Name} ({elem.GetType().Name})", elem.Id),
+                CancellationToken.None);
+        }
+
+        private static List<T> CollectStragglerMatches<T>(
+            Document doc,
+            string categoryName,
+            Func<Element, bool> shouldSkip,
+            Func<Element, T> selector,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var results = new List<T>();
 
             // Use ElementMulticlassFilter to collect Families, GroupTypes, and AssemblyTypes
             var classes = new List<Type> { typeof(Family), typeof(GroupType), typeof(AssemblyType) };
@@ -472,13 +550,14 @@ namespace Synthetic.Features.MergeDuplicates.Services
 
             foreach (var elem in collector)
             {
-                if (existingIds.Contains(elem.Id)) continue;
+                token.ThrowIfCancellationRequested();
+                if (shouldSkip(elem)) continue;
                 if (elem is Family fam && fam.IsInPlace) continue;
 
                 string cat = GetElementCategoryName(doc, elem);
                 if (cat.Equals(categoryName, StringComparison.OrdinalIgnoreCase))
                 {
-                    candidateList.Add(Tuple.Create($"{elem.Name} ({elem.GetType().Name})", elem.Id));
+                    results.Add(selector(elem));
                 }
             }
 
@@ -488,17 +567,18 @@ namespace Synthetic.Features.MergeDuplicates.Services
                 .Cast<ElementType>();
             foreach (var et in elementTypes)
             {
-                if (existingIds.Contains(et.Id)) continue;
+                token.ThrowIfCancellationRequested();
+                if (shouldSkip(et)) continue;
                 if (et is GroupType || et is AssemblyType || et is FamilySymbol) continue; // Exclude since already handled or nested in families
 
                 string cat = GetElementCategoryName(doc, et);
                 if (cat.Equals(categoryName, StringComparison.OrdinalIgnoreCase))
                 {
-                    candidateList.Add(Tuple.Create($"{et.Name} ({et.GetType().Name})", et.Id));
+                    results.Add(selector(et));
                 }
             }
 
-            return candidateList;
+            return results;
         }
     }
 }

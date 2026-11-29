@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -88,8 +89,12 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotNull(instance, "Placed family instance should not be null.");
                 Assert.AreEqual(symbol1.Id, instance.GetTypeId());
 
-                // Act - Swap symbol1.Id with symbol2.Id using AliasSwapEngine
-                RedirectionResultModel result = AliasSwapEngine.SwapElementReferences(doc, symbol1.Id, symbol2.Id);
+                // Act - Swap symbol1.Id with symbol2.Id using AliasSwapEngine inside caller-owned transaction
+                RedirectionResultModel result = null!;
+                doc.ExecuteTransaction("Swap Element References", FailurePipelines.ObserveOnly(), () =>
+                {
+                    result = AliasSwapEngine.SwapElementReferences(doc, symbol1.Id, symbol2.Id);
+                });
 
                 // Assert
                 Assert.IsNotNull(result, "RedirectionResultModel should not be null.");

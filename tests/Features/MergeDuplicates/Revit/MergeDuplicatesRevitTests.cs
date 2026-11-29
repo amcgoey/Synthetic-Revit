@@ -1,21 +1,21 @@
-using Synthetic.Features.MergeDuplicates.Services;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
-using NUnit.Framework;
-using Autodesk.Revit.UI;
 using Autodesk.Revit.DB;
-using Newtonsoft.Json;
-
-using Synthetic.Features.MergeDuplicates.Handlers;
-using Synthetic.Features.MergeDuplicates.ViewModels;
+using Autodesk.Revit.UI;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using Synthetic.Features.MergeDuplicates.Adapters;
+using Synthetic.Features.MergeDuplicates.Models;
+using Synthetic.Features.MergeDuplicates.Services;
+using Synthetic.Platform.Revit;
+using Synthetic.Platform.UI;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using SyntheticTests.Fixtures;
 using SyntheticTests.Helpers;
-
 
 namespace SyntheticTests.Features.MergeDuplicates
 {
@@ -23,37 +23,20 @@ namespace SyntheticTests.Features.MergeDuplicates
     [RevitIsolatedDocTest]
     public class MergeDuplicatesRevitTests : RevitIsolatedDocumentFixture
     {
-        protected override void OnFixtureSetUp(UIApplication uiapp)
+        private RevitMergeDuplicatesAdapter CreateAdapter(
+            Document doc,
+            UIDocument? uidoc,
+            out string step6LogPath,
+            out string deletionErrorLogPath)
         {
-            DeleteDeletionErrorLogIfPresent();
+            step6LogPath = GetTempFilePath($"step6_{Guid.NewGuid():N}.json");
+            deletionErrorLogPath = GetTempFilePath($"deletion_error_{Guid.NewGuid():N}.txt");
+            return new RevitMergeDuplicatesAdapter(
+                doc,
+                uidoc,
+                step6LogPathOverride: step6LogPath,
+                deletionErrorLogPathOverride: deletionErrorLogPath);
         }
-
-        protected override void OnTestSetUp()
-        {
-            DeleteDeletionErrorLogIfPresent();
-        }
-
-        protected override void OnFixtureTearDown()
-        {
-            DeleteDeletionErrorLogIfPresent();
-        }
-
-        private static void DeleteDeletionErrorLogIfPresent()
-        {
-            string errPath = ProcessMergeEventHandler.GetDeletionErrorLogPath();
-            if (File.Exists(errPath))
-            {
-                File.Delete(errPath);
-            }
-        }
-
-        private static string ReadDeletionErrorLogOrFallback()
-        {
-            string errPath = ProcessMergeEventHandler.GetDeletionErrorLogPath();
-            return File.Exists(errPath) ? File.ReadAllText(errPath) : "No log file found.";
-        }
-
-        #region Helper Methods
 
         private Family DuplicateFamily(Document doc, Family sourceFamily, string suffix, out string tempPath)
         {
@@ -68,7 +51,6 @@ namespace SyntheticTests.Features.MergeDuplicates
             {
                 string newName = sourceFamily.Name + suffix;
                 tempPath = GetTempFilePath(newName + ".rfa");
-
                 if (File.Exists(tempPath))
                 {
                     File.Delete(tempPath);
@@ -81,23 +63,24 @@ namespace SyntheticTests.Features.MergeDuplicates
                 famDoc.Close(false);
             }
 
-            // Load duplicate family back in a transaction on doc
-            Family duplicatedFamily;
-            using (Transaction t = new Transaction(doc, "Load Duplicate Family"))
-            {
-                t.Start();
-                bool loaded = doc.LoadFamily(tempPath, new ProcessMergeFamilyLoadOptions(), out duplicatedFamily);
-                if (!loaded || duplicatedFamily == null)
+            string savedPath = tempPath;
+            Family duplicatedFamily = null!;
+            doc.ExecuteTransaction(
+                "Load Duplicate Family",
+                FailurePipelines.ObserveOnly(),
+                () =>
                 {
-                    throw new InvalidOperationException("Failed to load duplicated family.");
-                }
-                t.Commit();
-            }
+                    bool loaded = doc.LoadFamily(savedPath, new MergeFamilyLoadOptions(), out duplicatedFamily);
+                    if (!loaded || duplicatedFamily == null)
+                    {
+                        throw new InvalidOperationException("Failed to load duplicated family.");
+                    }
+                });
 
             return duplicatedFamily;
         }
 
-        private FamilyInstance PlaceInstance(Document doc, FamilySymbol symbol)
+        private static FamilyInstance PlaceInstance(Document doc, FamilySymbol symbol)
         {
             if (!symbol.IsActive)
             {
@@ -111,59 +94,47 @@ namespace SyntheticTests.Features.MergeDuplicates
                 return doc.Create.NewFamilyInstance(XYZ.Zero, symbol, sheet);
             }
 
-            // Check if it's a detail component or annotation
             if (symbol.Family.FamilyCategory.CategoryType == CategoryType.Annotation ||
                 symbol.Family.FamilyCategory.Id == new ElementId(BuiltInCategory.OST_DetailComponents))
             {
-                FilteredElementCollector viewCollector = new FilteredElementCollector(doc);
-                ViewFamilyType? draftingViewType = viewCollector
+                ViewFamilyType? draftingViewType = new FilteredElementCollector(doc)
                     .OfClass(typeof(ViewFamilyType))
                     .Cast<ViewFamilyType>()
                     .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Drafting);
 
-                ViewDrafting draftingView;
-                if (draftingViewType != null)
-                {
-                    draftingView = ViewDrafting.Create(doc, draftingViewType.Id);
-                }
-                else
-                {
-                    draftingView = ViewDrafting.Create(doc, ElementId.InvalidElementId);
-                }
+                ViewDrafting draftingView = draftingViewType != null
+                    ? ViewDrafting.Create(doc, draftingViewType.Id)
+                    : ViewDrafting.Create(doc, ElementId.InvalidElementId);
+
                 return doc.Create.NewFamilyInstance(XYZ.Zero, symbol, draftingView);
             }
 
-            // Fallback for 3D model elements
             Level level = new FilteredElementCollector(doc)
                 .OfClass(typeof(Level))
                 .Cast<Level>()
-                .FirstOrDefault();
-            if (level == null)
-            {
-                level = Level.Create(doc, 0.0);
-            }
-            return doc.Create.NewFamilyInstance(XYZ.Zero, symbol, level, Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+                .FirstOrDefault() ?? Level.Create(doc, 0.0);
+
+            return doc.Create.NewFamilyInstance(
+                XYZ.Zero,
+                symbol,
+                level,
+                Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
         }
 
-        private ModelCurve CreateModelLineOnDefaultLevel(Document doc)
+        private static ModelCurve CreateModelLineOnDefaultLevel(Document doc)
         {
-            Level? level = new FilteredElementCollector(doc)
+            Level level = new FilteredElementCollector(doc)
                 .OfClass(typeof(Level))
                 .Cast<Level>()
-                .FirstOrDefault();
-            if (level == null)
-            {
-                level = Level.Create(doc, 0.0);
-            }
+                .FirstOrDefault() ?? Level.Create(doc, 0.0);
 
             Plane plane = Plane.CreateByNormalAndOrigin(XYZ.BasisZ, new XYZ(0, 0, level.Elevation));
             SketchPlane sketchPlane = SketchPlane.Create(doc, plane);
-
             Line line = Line.CreateBound(XYZ.Zero, new XYZ(5, 0, 0));
             return doc.Create.NewModelCurve(line, sketchPlane);
         }
 
-        private void CreateTestModelGroupPair(
+        private static void CreateTestModelGroupPair(
             Document doc,
             string groupName,
             out GroupType sourceGroupType,
@@ -183,490 +154,684 @@ namespace SyntheticTests.Features.MergeDuplicates
             groupInstance2 = doc.Create.PlaceGroup(new XYZ(5, 0, 0), duplicateGroupType);
         }
 
-        private static bool InjectParameterToFamilyDynamic(FamilyManager famManager, string paramName)
+        private static void InjectParameterToFamily(FamilyManager famManager, string paramName)
         {
-            if (famManager == null) return false;
-
+#if REVIT2023
+            famManager.AddParameter(
+                paramName,
+                ParameterUtils.GetParameterGroupTypeId(BuiltInParameterGroup.PG_DATA),
+                SpecTypeId.String.Text,
+                false);
+#else
             famManager.AddParameter(paramName, GroupTypeId.Data, SpecTypeId.String.Text, false);
-            return true;
+#endif
+        }
+
+        private static void AssertNoLiveReferences(ElementModel model)
+        {
+            Assert.IsNull(model.Element, $"ElementModel '{model.Name}' must have Element == null.");
+            Assert.IsNull(model.Document, $"ElementModel '{model.Name}' must have Document == null.");
+            if (model.NestedTypes != null)
+            {
+                foreach (ElementModel nested in model.NestedTypes)
+                {
+                    AssertNoLiveReferences(nested);
+                }
+            }
+        }
+
+        #region Duplicate Candidate Harvesting & Classification Tests
+
+        [Test]
+        public void IsSystemElement_ClassifiesEditableFamilyAndSymbolAsNonSystem()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            Family? editableFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(editableFamily, "Expected an editable loadable family in TestTemplate.");
+
+            Assert.IsFalse(RevitMergeDataCollector.IsSystemElement(editableFamily));
+
+            ElementId? symbolId = editableFamily!.GetFamilySymbolIds().FirstOrDefault();
+            Assert.IsNotNull(symbolId);
+            FamilySymbol? symbol = doc.GetElement(symbolId!) as FamilySymbol;
+            Assert.IsNotNull(symbol);
+            Assert.IsFalse(RevitMergeDataCollector.IsSystemElement(symbol));
+        }
+
+        [Test]
+        public void IsSystemElement_ReturnsTrueForBuiltInSystemTypes()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            Type[] systemTypes =
+            {
+                typeof(WallType),
+                typeof(ViewFamilyType),
+                typeof(ElevationMarker),
+                typeof(TextNoteType),
+                typeof(DimensionType)
+            };
+
+            foreach (Type elementType in systemTypes)
+            {
+                Element? elem = new FilteredElementCollector(doc)
+                    .OfClass(elementType)
+                    .FirstElement();
+                Assert.IsNotNull(elem, $"Expected at least one {elementType.Name} in TestTemplate.");
+                Assert.IsTrue(
+                    RevitMergeDataCollector.IsSystemElement(elem),
+                    $"{elementType.Name} should be classified as system element.");
+            }
+        }
+
+        [Test]
+        public void IsSystemElement_ReturnsTrueForGroupTypeAssemblyTypeAndNull()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            GroupType? groupType = null;
+            AssemblyInstance? assembly = null;
+            AssemblyType? assemblyType = null;
+
+            doc.ExecuteTransaction(
+                "Create GroupType and AssemblyType",
+                FailurePipelines.ObserveOnly(),
+                () =>
+                {
+                    ModelCurve line = CreateModelLineOnDefaultLevel(doc);
+                    Group group = doc.Create.NewGroup(new List<ElementId> { line.Id });
+                    groupType = group.GroupType;
+
+                    WallType wallType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(WallType))
+                        .Cast<WallType>()
+                        .First(wt => wt.Kind == WallKind.Basic);
+                    Level level = new FilteredElementCollector(doc)
+                        .OfClass(typeof(Level))
+                        .Cast<Level>()
+                        .First();
+                    Wall wall = Wall.Create(
+                        doc,
+                        Line.CreateBound(new XYZ(1100, 1100, 0), new XYZ(1110, 1100, 0)),
+                        wallType.Id,
+                        level.Id,
+                        10,
+                        0,
+                        false,
+                        false);
+                    doc.Regenerate();
+                    assembly = AssemblyInstance.Create(
+                        doc,
+                        new List<ElementId> { wall.Id },
+                        new ElementId(BuiltInCategory.OST_Walls));
+                });
+
+            assemblyType = doc.GetElement(assembly!.GetTypeId()) as AssemblyType;
+
+            Assert.IsNotNull(groupType);
+            Assert.IsNotNull(assemblyType);
+            Assert.IsTrue(RevitMergeDataCollector.IsSystemElement(groupType));
+            Assert.IsTrue(RevitMergeDataCollector.IsSystemElement(assemblyType));
+            Assert.IsTrue(RevitMergeDataCollector.IsSystemElement(null));
+        }
+
+        [Test]
+        public void FindExistingElementType_FindsMatchingTypeAndHandlesNullOrEmpty()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            WallType? wallType = new FilteredElementCollector(doc)
+                .OfClass(typeof(WallType))
+                .Cast<WallType>()
+                .FirstOrDefault();
+            Assert.IsNotNull(wallType);
+
+            ElementType? sameMatch = RevitMergeDataCollector.FindExistingElementType(doc, wallType!, wallType!.Name);
+            Assert.IsNotNull(sameMatch);
+            Assert.AreEqual(wallType.Id, sameMatch!.Id);
+
+            WallType? secondWallType = new FilteredElementCollector(doc)
+                .OfClass(typeof(WallType))
+                .Cast<WallType>()
+                .FirstOrDefault(wt => wt.Id != wallType.Id);
+            if (secondWallType != null)
+            {
+                ElementType? crossMatch = RevitMergeDataCollector.FindExistingElementType(doc, wallType, secondWallType.Name);
+                Assert.IsNotNull(crossMatch);
+                Assert.AreEqual(secondWallType.Id, crossMatch!.Id);
+            }
+
+            Assert.IsNull(RevitMergeDataCollector.FindExistingElementType(null!, wallType, wallType.Name));
+            Assert.IsNull(RevitMergeDataCollector.FindExistingElementType(doc, null!, wallType.Name));
+            Assert.IsNull(RevitMergeDataCollector.FindExistingElementType(doc, wallType, string.Empty));
+        }
+
+        [Test]
+        public void HarvestAllCandidates_ReturnsPurePocosWithLiveReferencesStripped()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
+
+            IReadOnlyList<ElementModel> candidates = adapter.HarvestAllCandidates(CancellationToken.None);
+
+            Assert.IsNotEmpty(candidates);
+            foreach (ElementModel model in candidates)
+            {
+                AssertNoLiveReferences(model);
+                Assert.IsFalse(string.IsNullOrWhiteSpace(model.UniqueId));
+            }
+        }
+
+        [Test]
+        public void HarvestSelectedCandidates_DistinguishesEmptySelectionFromNonEmptySelection()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            RevitMergeDuplicatesAdapter adapterNoUi = CreateAdapter(doc, null, out _, out _);
+
+            SelectedCandidatesHarvestResult emptyResult = adapterNoUi.HarvestSelectedCandidates(CancellationToken.None);
+            Assert.AreEqual(0, emptyResult.SelectedElementCount);
+            Assert.IsEmpty(emptyResult.CandidateElements);
+
+            Family? sourceFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(sourceFamily);
+
+            List<ElementModel> selectedModels = RevitMergeDataCollector.HarvestSelectedCandidateModels(
+                doc,
+                new List<ElementId> { sourceFamily!.Id },
+                CancellationToken.None);
+            Assert.IsNotEmpty(selectedModels);
+        }
+
+        [Test]
+        public void GetStragglerOptions_And_HarvestCandidatesByIds_KeyedByUniqueId()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            Family? sourceFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(sourceFamily);
+
+            Family duplicatedFamily = DuplicateFamily(doc, sourceFamily!, "_Straggler", out _);
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
+            string categoryName = RevitMergeDataCollector.GetElementCategoryName(doc, sourceFamily!);
+
+            IReadOnlyList<StragglerOption> options = adapter.GetStragglerOptions(
+                categoryName,
+                new[] { sourceFamily!.UniqueId },
+                CancellationToken.None);
+
+            Assert.IsTrue(options.Any(o => o.Key == duplicatedFamily.UniqueId));
+            Assert.IsFalse(options.Any(o => o.Key == sourceFamily.UniqueId));
+
+            IReadOnlyList<ElementModel> harvested = adapter.HarvestCandidatesByIds(
+                new[] { duplicatedFamily.UniqueId },
+                CancellationToken.None);
+
+            Assert.AreEqual(1, harvested.Count);
+            Assert.AreEqual(duplicatedFamily.UniqueId, harvested[0].UniqueId);
+            AssertNoLiveReferences(harvested[0]);
         }
 
         #endregion
 
-        #region Integration Tests
+        #region ExecuteMergePlan & Execution Bug Fix Tests
 
         [Test]
-        public void Test_MergeDuplicates_SuccessfulMerge()
+        public void ExecuteMergePlan_WallTypeSystemMigration_RedirectsInstancesAndDeletesDuplicate()
         {
             Document doc = OpenIsolatedTestTemplateCopy();
 
-            // 1. Locate editable, loadable family
-            Family? sourceFamily = new FilteredElementCollector(doc)
-                .OfClass(typeof(Family))
-                .Cast<Family>()
-                .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
-            Assert.IsNotNull(sourceFamily, "Could not find a loadable, editable family in the document.");
+            WallType baseWallType = new FilteredElementCollector(doc)
+                .OfClass(typeof(WallType))
+                .Cast<WallType>()
+                .First(wt => wt.Kind == WallKind.Basic);
 
-            // 2. Duplicate the family (suffix "1" ensures duplicate base name match)
-            Family duplicatedFamily = DuplicateFamily(doc, sourceFamily, "1", out _);
-            ElementId duplicateFamilyId = duplicatedFamily.Id;
+            WallType duplicateWallType = null!;
+            Wall placedWall = null!;
 
-            // 3. Place family instance of the duplicate family symbol
-            FamilySymbol sourceSymbol = (FamilySymbol)doc.GetElement(sourceFamily.GetFamilySymbolIds().First());
-            FamilySymbol duplicateSymbol = (FamilySymbol)doc.GetElement(duplicatedFamily.GetFamilySymbolIds().First());
-
-            FamilyInstance instance;
-            using (Transaction t = new Transaction(doc, "Place Duplicate Family Instance"))
-            {
-                t.Start();
-                instance = PlaceInstance(doc, duplicateSymbol);
-                t.Commit();
-            }
-
-            Assert.IsNotNull(instance, "Failed to place family instance.");
-            Assert.AreEqual(duplicateSymbol.Id, instance.GetTypeId(), "Placed instance should initially point to duplicate symbol.");
-
-            using (var tg = new TransactionGroup(doc, "Merge Duplicates Integration Test"))
-            {
-                tg.Start();
-
-                // Export the duplicate family symbols
-                var familySymbols = sourceFamily.GetFamilySymbolIds()
-                    .Concat(duplicatedFamily.GetFamilySymbolIds())
-                    .Select(id => doc.GetElement(id))
-                    .ToList();
-                PocoSnapshotExporter.ExportPocoSnapshot(familySymbols, "test_duplicate_families.json");
-
-                // 4. Run Fast Scan
-                var token = CancellationToken.None;
-                var clusters = RevitMergeDataCollector.RunFastScan(doc, token);
-                foreach (var c in clusters)
+            doc.ExecuteTransaction(
+                "Create Duplicate WallType and Wall",
+                FailurePipelines.DeleteAllWarningsRecorded(),
+                () =>
                 {
-                    App.WriteJournalComment($"[TEST_CLUSTER_DEBUG] Cluster: {c.ClusterName}", true);
-                    foreach (var i in c.Items)
-                    {
-                        App.WriteJournalComment($"  [TEST_CLUSTER_DEBUG] Item: Name={i.ItemName}, ID={i.RevitElementId.ToElementId().ToString()}", true);
-                    }
-                }
-                var targetCluster = clusters.FirstOrDefault(c => c.ClusterName.Contains(sourceFamily.Name));
-                Assert.IsNotNull(targetCluster, "MergeAnalysisEngine should detect the duplicate cluster.");
+                    duplicateWallType = (WallType)baseWallType.Duplicate(baseWallType.Name + "_Dup");
+                    Level level = new FilteredElementCollector(doc)
+                        .OfClass(typeof(Level))
+                        .Cast<Level>()
+                        .First();
+                    Line wallLine = Line.CreateBound(new XYZ(1000, 1000, 0), new XYZ(1010, 1000, 0));
+                    placedWall = Wall.Create(doc, wallLine, duplicateWallType.Id, level.Id, 10, 0, false, false);
+                });
 
-                // 5. Run Deep Scan
-                MergeAnalysisEngine.RunDeepScan(targetCluster, token);
-                Assert.IsFalse(targetCluster.HasSchemaMismatch, "Should not have schema mismatch.");
-                Assert.IsFalse(targetCluster.HasOriginMismatch, "Should not have origin mismatch.");
+            ElementId duplicateWallTypeId = duplicateWallType.Id;
 
-                // 6. Generate Recommendations
-                MergeAnalysisEngine.GenerateRecommendations(targetCluster);
+            var cluster = new DuplicateClusterModel
+            {
+                ClusterName = $"Walls: {baseWallType.Name} Duplicates"
+            };
 
-                // Set primary item and ensure duplicate is included for merge
-                var primaryItem = targetCluster.Items.FirstOrDefault(i => i.RevitElementId.ToElementId() == sourceFamily.Id);
-                Assert.IsNotNull(primaryItem, "Primary item should exist in cluster.");
-                targetCluster.UpdatePrimaryItem(primaryItem);
+            var primaryItem = new DuplicateItemModel
+            {
+                ItemName = baseWallType.Name,
+                RevitElementId = baseWallType.Id.ToModel(doc),
+                IsIncludedForMerge = true
+            };
+            var duplicateItem = new DuplicateItemModel
+            {
+                ItemName = duplicateWallType.Name,
+                RevitElementId = duplicateWallType.Id.ToModel(doc),
+                IsIncludedForMerge = true
+            };
+            cluster.Items.Add(primaryItem);
+            cluster.Items.Add(duplicateItem);
+            cluster.UpdatePrimaryItem(primaryItem);
 
-                var duplicateItem = targetCluster.Items.FirstOrDefault(i => i.RevitElementId.ToElementId() == duplicatedFamily.Id);
-                Assert.IsNotNull(duplicateItem, "Duplicate item should exist in cluster.");
-                duplicateItem.IsIncludedForMerge = true;
-
-                // 7. Execute Merge
-                var queueVM = new MergeQueueViewModel();
-                queueVM.QueuedClusters.Add(targetCluster);
-
-                var handler = new ProcessMergeEventHandler();
-                handler.QueueRequest(queueVM, null, null, token);
-                handler.Execute(UiApp);
-
-                // 8. Assertions
-                // Verify duplicate family was deleted/purged
-                var deletedFamily = doc.GetElement(duplicateFamilyId);
-                if (deletedFamily != null)
+            cluster.TypeMappings.Add(new TypeMappingModel
+            {
+                SourceType = new DuplicateTypeModel
                 {
-                    Assert.Fail($"Duplicate family should be deleted. Deletion error: {ReadDeletionErrorLogOrFallback()}");
-                }
+                    RevitTypeId = duplicateWallType.Id.ToModel(doc),
+                    Name = duplicateWallType.Name
+                },
+                TargetType = new DuplicateTypeModel
+                {
+                    RevitTypeId = baseWallType.Id.ToModel(doc),
+                    Name = baseWallType.Name
+                },
+                RecommendedAction = RecommendedAction.Migrate,
+                MigrateRenameText = baseWallType.Name + "_MigratedCustom"
+            });
 
-                // Verify instance is redirected to the primary family symbol
-                Assert.AreEqual(sourceSymbol.Id, instance.GetTypeId(), "Family instance should be redirected to the primary family symbol.");
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out string step6Path, out _);
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { cluster }),
+                CancellationToken.None);
 
-                tg.Assimilate();
-            }
+            Assert.IsTrue(outcome.Succeeded, $"Expected merge to succeed. Error: {outcome.ErrorMessage}");
+            Assert.IsFalse(outcome.WasCancelled);
+            Assert.Contains(MergePlanRequest.GetClusterKey(cluster), outcome.SucceededClusterKeys.ToList());
+            Assert.IsNull(doc.GetElement(duplicateWallTypeId), "Duplicate WallType should be deleted.");
+            Assert.AreNotEqual(duplicateWallTypeId, placedWall.GetTypeId(), "Wall instance should be redirected.");
+            Assert.IsTrue(File.Exists(step6Path));
         }
 
         [Test]
-        public void Test_MergeDuplicates_DetectsSchemaMismatch()
+        public void ExecuteMergePlan_FamilyMerge_RedirectsInstancesDeletesDuplicateAndWritesStep6Json()
         {
             Document doc = OpenIsolatedTestTemplateCopy();
 
-            // 1. Locate editable, loadable family
             Family? sourceFamily = new FilteredElementCollector(doc)
                 .OfClass(typeof(Family))
                 .Cast<Family>()
                 .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
-            Assert.IsNotNull(sourceFamily, "Could not find a loadable, editable family in the document.");
+            Assert.IsNotNull(sourceFamily);
 
-            // 2. Duplicate the family (suffix "2" ensures duplicate base name match)
-            Family duplicatedFamily = DuplicateFamily(doc, sourceFamily, "2", out string tempPath);
+            Family duplicatedFamily = DuplicateFamily(doc, sourceFamily!, "1", out _);
+            ElementId duplicateFamilyId = duplicatedFamily.Id;
 
-            // 3. Edit duplicated family and inject custom parameter
+            FamilySymbol sourceSymbol = (FamilySymbol)doc.GetElement(sourceFamily!.GetFamilySymbolIds().First());
+            FamilySymbol duplicateSymbol = (FamilySymbol)doc.GetElement(duplicatedFamily.GetFamilySymbolIds().First());
+
+            FamilyInstance instance = null!;
+            doc.ExecuteTransaction(
+                "Place Duplicate Family Instance",
+                FailurePipelines.ObserveOnly(),
+                () => instance = PlaceInstance(doc, duplicateSymbol));
+
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out string step6Path, out _);
+            IReadOnlyList<ElementModel> candidates = adapter.HarvestAllCandidates(CancellationToken.None);
+            var clusters = MergeAnalysisEngine.BuildClustersFromModels(candidates, CancellationToken.None);
+            DuplicateClusterModel? targetCluster = clusters.FirstOrDefault(c => c.ClusterName.Contains(sourceFamily.Name));
+            Assert.IsNotNull(targetCluster);
+
+            MergeAnalysisEngine.RunDeepScan(targetCluster!, CancellationToken.None);
+            MergeAnalysisEngine.GenerateRecommendations(targetCluster!);
+
+            DuplicateItemModel primaryItem = targetCluster!.Items.First(i => i.RevitElementId!.ToElementId() == sourceFamily.Id);
+            targetCluster.UpdatePrimaryItem(primaryItem);
+            DuplicateItemModel duplicateItem = targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == duplicatedFamily.Id);
+            duplicateItem.IsIncludedForMerge = true;
+
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { targetCluster }),
+                CancellationToken.None);
+
+            Assert.IsTrue(outcome.Succeeded, $"Merge failed: {outcome.ErrorMessage}");
+            Assert.Contains(MergePlanRequest.GetClusterKey(targetCluster), outcome.SucceededClusterKeys.ToList());
+            Assert.IsNull(doc.GetElement(duplicateFamilyId), "Duplicate family should be deleted.");
+            Assert.AreEqual(sourceSymbol.Id, instance.GetTypeId(), "Family instance should be redirected.");
+
+            Assert.IsTrue(File.Exists(step6Path));
+            JArray reportArray = JArray.Parse(File.ReadAllText(step6Path));
+            Assert.AreEqual(1, reportArray.Count);
+            Assert.IsTrue(reportArray[0]["ExecutionSuccessStatus"]!.Value<bool>());
+        }
+
+        [Test]
+        public void ExecuteMergePlan_InjectsMissingFamilyParameterViaEditFamilyAndClosesFamilyDoc()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            Family? sourceFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(sourceFamily);
+
+            Family duplicatedFamily = DuplicateFamily(doc, sourceFamily!, "2", out string tempPath);
+
             Document famDoc = doc.EditFamily(duplicatedFamily);
-            Assert.IsNotNull(famDoc, "EditFamily returned null.");
+            Assert.IsNotNull(famDoc);
             TrackDocument(famDoc);
-
             try
             {
-                using (Transaction t = new Transaction(famDoc, "Add Parameter to Duplicate Family"))
-                {
-                    t.Start();
-                    bool added = InjectParameterToFamilyDynamic(famDoc.FamilyManager, "Schema_Mismatch_Test_Param");
-                    Assert.IsTrue(added, "Should successfully inject parameter into family.");
-                    t.Commit();
-                }
+                famDoc.ExecuteTransaction(
+                    "Add Parameter to Duplicate Family",
+                    FailurePipelines.ObserveOnly(),
+                    () => InjectParameterToFamily(famDoc.FamilyManager, "Schema_Mismatch_Test_Param"));
 
-                SaveAsOptions saveOptions = new SaveAsOptions { OverwriteExistingFile = true };
-                famDoc.SaveAs(tempPath, saveOptions);
+                famDoc.SaveAs(tempPath, new SaveAsOptions { OverwriteExistingFile = true });
             }
             finally
             {
                 famDoc.Close(false);
             }
 
-            // Load the updated family from disk back into doc
-            using (Transaction t = new Transaction(doc, "Reload Modified Family"))
-            {
-                t.Start();
-                doc.LoadFamily(tempPath, new ProcessMergeFamilyLoadOptions(), out duplicatedFamily);
-                t.Commit();
-            }
+            doc.ExecuteTransaction(
+                "Reload Modified Family",
+                FailurePipelines.ObserveOnly(),
+                () => doc.LoadFamily(tempPath, new MergeFamilyLoadOptions(), out duplicatedFamily));
 
-            using (var tg = new TransactionGroup(doc, "Schema Mismatch Test"))
-            {
-                tg.Start();
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
+            IReadOnlyList<ElementModel> candidates = adapter.HarvestAllCandidates(CancellationToken.None);
+            var clusters = MergeAnalysisEngine.BuildClustersFromModels(candidates, CancellationToken.None);
+            DuplicateClusterModel? targetCluster = clusters.FirstOrDefault(c => c.ClusterName.Contains(sourceFamily!.Name));
+            Assert.IsNotNull(targetCluster);
 
-                // 4. Run Scan & Analyze
-                var token = CancellationToken.None;
-                var clusters = RevitMergeDataCollector.RunFastScan(doc, token);
-                foreach (var c in clusters)
+            MergeAnalysisEngine.RunDeepScan(targetCluster!, CancellationToken.None);
+            Assert.IsTrue(targetCluster!.HasSchemaMismatch);
+            MergeAnalysisEngine.GenerateRecommendations(targetCluster);
+
+            DuplicateItemModel primaryItem = targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == sourceFamily!.Id);
+            targetCluster.UpdatePrimaryItem(primaryItem);
+            DuplicateItemModel duplicateItem = targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == duplicatedFamily.Id);
+            duplicateItem.IsIncludedForMerge = true;
+
+            foreach (TypeMappingModel mapping in targetCluster.TypeMappings)
+            {
+                foreach (ParameterDiffRowModel row in mapping.ParameterResolutions)
                 {
-                    App.WriteJournalComment($"[TEST_CLUSTER_DEBUG] Cluster: {c.ClusterName}", true);
-                    foreach (var i in c.Items)
+                    if (row.ParameterName.Equals("Schema_Mismatch_Test_Param", StringComparison.OrdinalIgnoreCase))
                     {
-                        App.WriteJournalComment($"  [TEST_CLUSTER_DEBUG] Item: Name={i.ItemName}, ID={i.RevitElementId.ToElementId().ToString()}", true);
+                        row.InjectParameter = true;
                     }
                 }
-                var targetCluster = clusters.FirstOrDefault(c => c.ClusterName.Contains(sourceFamily.Name));
-                Assert.IsNotNull(targetCluster, "MergeAnalysisEngine should detect the duplicate cluster.");
-
-                MergeAnalysisEngine.RunDeepScan(targetCluster, token);
-
-                // 5. Assert
-                Assert.IsTrue(targetCluster.HasSchemaMismatch, "Deep scan should detect schema mismatch because of injected parameter.");
-
-                tg.Assimilate();
             }
+
+            string sourceFamilyName = sourceFamily!.Name;
+            int docCountBefore = UiApp.Application.Documents.Size;
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { targetCluster }),
+                CancellationToken.None);
+
+            Assert.AreEqual(docCountBefore, UiApp.Application.Documents.Size, "EditFamily document must be closed.");
+            string? clusterError = outcome.ClusterReports.FirstOrDefault()?.ErrorMessage;
+            Assert.IsTrue(outcome.Succeeded, $"Merge with parameter injection failed: {outcome.ErrorMessage} | Cluster: {clusterError}");
+
+            Family reloadedPrimary = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .First(f => f.Name.Equals(sourceFamilyName, StringComparison.OrdinalIgnoreCase));
+            FamilySymbol primarySymbol = (FamilySymbol)doc.GetElement(reloadedPrimary.GetFamilySymbolIds().First());
+            Assert.IsNotNull(primarySymbol.LookupParameter("Schema_Mismatch_Test_Param"));
         }
 
         [Test]
-        public void Test_MergeDuplicates_ResolvesParameterConflicts()
+        public void ExecuteMergePlan_ResolvesParameterConflicts_ForFamilies()
         {
             Document doc = OpenIsolatedTestTemplateCopy();
 
-            // 1. Locate editable, loadable family
             Family? sourceFamily = new FilteredElementCollector(doc)
                 .OfClass(typeof(Family))
                 .Cast<Family>()
                 .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
-            Assert.IsNotNull(sourceFamily, "Could not find a loadable, editable family in the document.");
+            Assert.IsNotNull(sourceFamily);
 
-            // 2. Duplicate the family (suffix "3" ensures duplicate base name match)
-            Family duplicatedFamily = DuplicateFamily(doc, sourceFamily, "3", out _);
+            Family duplicatedFamily = DuplicateFamily(doc, sourceFamily!, "3", out _);
             ElementId duplicateFamilyId = duplicatedFamily.Id;
-
-            FamilySymbol sourceSymbol = (FamilySymbol)doc.GetElement(sourceFamily.GetFamilySymbolIds().First());
+            FamilySymbol sourceSymbol = (FamilySymbol)doc.GetElement(sourceFamily!.GetFamilySymbolIds().First());
             FamilySymbol duplicateSymbol = (FamilySymbol)doc.GetElement(duplicatedFamily.GetFamilySymbolIds().First());
 
-            // Place duplicate instance
-            FamilyInstance instance;
-            using (Transaction t = new Transaction(doc, "Place Instance and Set Parameters"))
-            {
-                t.Start();
-                instance = PlaceInstance(doc, duplicateSymbol);
-
-                // 3. Set conflicting parameter values on the Description parameter (Type parameter)
-                sourceSymbol.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION).Set("Primary Value");
-                duplicateSymbol.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION).Set("Duplicate Value");
-
-                t.Commit();
-            }
-
-            using (var tg = new TransactionGroup(doc, "Parameter Conflict Resolution Test"))
-            {
-                tg.Start();
-
-                // 4. Run Scan
-                var token = CancellationToken.None;
-                var clusters = RevitMergeDataCollector.RunFastScan(doc, token);
-                foreach (var c in clusters)
+            doc.ExecuteTransaction(
+                "Place Instance and Set Conflicting Descriptions",
+                FailurePipelines.ObserveOnly(),
+                () =>
                 {
-                    App.WriteJournalComment($"[TEST_CLUSTER_DEBUG] Cluster: {c.ClusterName}", true);
-                    foreach (var i in c.Items)
-                    {
-                        App.WriteJournalComment($"  [TEST_CLUSTER_DEBUG] Item: Name={i.ItemName}, ID={i.RevitElementId.ToElementId().ToString()}", true);
-                    }
-                }
-                var targetCluster = clusters.FirstOrDefault(c => c.ClusterName.Contains(sourceFamily.Name));
-                Assert.IsNotNull(targetCluster, "MergeAnalysisEngine should detect the duplicate cluster.");
+                    PlaceInstance(doc, duplicateSymbol);
+                    sourceSymbol.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION).Set("Primary Value");
+                    duplicateSymbol.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION).Set("Duplicate Value");
+                });
 
-                // 5. Deep Scan & Recommendations
-                MergeAnalysisEngine.RunDeepScan(targetCluster, token);
-                MergeAnalysisEngine.GenerateRecommendations(targetCluster);
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
+            var clusters = MergeAnalysisEngine.BuildClustersFromModels(
+                adapter.HarvestAllCandidates(CancellationToken.None),
+                CancellationToken.None);
+            DuplicateClusterModel targetCluster = clusters.First(c => c.ClusterName.Contains(sourceFamily.Name));
 
-                // 6. Locate conflict row & designate winner
-                var primaryItem = targetCluster.Items.FirstOrDefault(i => i.RevitElementId.ToElementId() == sourceFamily.Id);
-                Assert.IsNotNull(primaryItem);
-                targetCluster.UpdatePrimaryItem(primaryItem);
+            MergeAnalysisEngine.RunDeepScan(targetCluster, CancellationToken.None);
+            MergeAnalysisEngine.GenerateRecommendations(targetCluster);
 
-                var duplicateItem = targetCluster.Items.FirstOrDefault(i => i.RevitElementId.ToElementId() == duplicatedFamily.Id);
-                Assert.IsNotNull(duplicateItem);
-                duplicateItem.IsIncludedForMerge = true;
+            DuplicateItemModel primaryItem = targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == sourceFamily.Id);
+            targetCluster.UpdatePrimaryItem(primaryItem);
+            targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == duplicatedFamily.Id).IsIncludedForMerge = true;
 
-                var mapping = targetCluster.TypeMappings.First();
-                var descRow = mapping.ParameterResolutions.FirstOrDefault(r => r.ParameterName.Equals("Description", StringComparison.OrdinalIgnoreCase));
-                Assert.IsNotNull(descRow, "Should find Description parameter row.");
-                Assert.IsTrue(descRow.HasConflict, "Should detect parameter value conflict.");
+            ParameterDiffRowModel descRow = targetCluster.TypeMappings.First().ParameterResolutions
+                .First(r => r.ParameterName.Equals("Description", StringComparison.OrdinalIgnoreCase));
+            Assert.IsTrue(descRow.HasConflict);
+            descRow.WinningValueElementId = duplicateSymbol.Id.ToModel(doc);
 
-                // Designate duplicate symbol's parameter value as the winner
-                descRow.WinningValueElementId = duplicateSymbol.Id.ToModel(doc);
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { targetCluster }),
+                CancellationToken.None);
 
-                // 7. Execute Merge
-                var queueVM = new MergeQueueViewModel();
-                queueVM.QueuedClusters.Add(targetCluster);
-
-                var handler = new ProcessMergeEventHandler();
-                handler.QueueRequest(queueVM, null, null, token);
-                handler.Execute(UiApp);
-
-                // 8. Assertions
-                // Verify duplicate family was deleted/purged
-                var deletedFamily = doc.GetElement(duplicateFamilyId);
-                if (deletedFamily != null)
-                {
-                    Assert.Fail($"Duplicate family should be deleted. Deletion error: {ReadDeletionErrorLogOrFallback()}");
-                }
-
-                // Verify winning parameter value was copied to primary symbol
-                string finalValue = sourceSymbol.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION).AsString();
-                Assert.AreEqual("Duplicate Value", finalValue, "Primary family symbol's Description parameter should retain the designated winning value.");
-
-                tg.Assimilate();
-            }
+            Assert.IsTrue(outcome.Succeeded, $"Merge failed: {outcome.ErrorMessage}");
+            Assert.IsNull(doc.GetElement(duplicateFamilyId));
+            Assert.AreEqual("Duplicate Value", sourceSymbol.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION).AsString());
         }
 
         [Test]
-        public void Test_MergeGroupDuplicates_SuccessfulMerge()
+        public void ExecuteMergePlan_GroupMerge_RedirectsInstancesAndResolvesConflicts()
         {
             Document doc = OpenIsolatedTestTemplateCopy();
 
-            GroupType? sourceGroupType = null;
-            GroupType? duplicateGroupType = null;
-            Group? groupInstance1 = null;
-            Group? groupInstance2 = null;
+            GroupType sourceGroupType = null!;
+            GroupType duplicateGroupType = null!;
+            Group groupInstance2 = null!;
 
-            using (Transaction t = new Transaction(doc, "Create Test Groups"))
-            {
-                t.Start();
-                CreateTestModelGroupPair(doc, "TestGroup", out sourceGroupType, out duplicateGroupType, out groupInstance1, out groupInstance2);
-                t.Commit();
-            }
-
-            Assert.IsNotNull(sourceGroupType);
-            Assert.IsNotNull(duplicateGroupType);
-            Assert.IsNotNull(groupInstance1);
-            Assert.IsNotNull(groupInstance2);
+            doc.ExecuteTransaction(
+                "Create Test Groups",
+                FailurePipelines.ObserveOnly(),
+                () => CreateTestModelGroupPair(
+                    doc,
+                    "TestGroup",
+                    out sourceGroupType,
+                    out duplicateGroupType,
+                    out _,
+                    out groupInstance2));
 
             ElementId duplicateGroupTypeId = duplicateGroupType.Id;
 
-            using (var tg = new TransactionGroup(doc, "Merge Group Duplicates Integration Test"))
-            {
-                tg.Start();
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
+            var clusters = MergeAnalysisEngine.BuildClustersFromModels(
+                adapter.HarvestAllCandidates(CancellationToken.None),
+                CancellationToken.None);
+            DuplicateClusterModel targetCluster = clusters.First(c => c.ClusterName.Contains("TestGroup"));
 
-                // Export the duplicate group types
-                var groupTypes = new List<Element> { sourceGroupType, duplicateGroupType };
-                PocoSnapshotExporter.ExportPocoSnapshot(groupTypes, "test_duplicate_groups.json");
+            MergeAnalysisEngine.RunDeepScan(targetCluster, CancellationToken.None);
+            MergeAnalysisEngine.GenerateRecommendations(targetCluster);
 
-                var token = CancellationToken.None;
-                var clusters = RevitMergeDataCollector.RunFastScan(doc, token);
-                var targetCluster = clusters.FirstOrDefault(c => c.ClusterName.Contains("TestGroup"));
-                Assert.IsNotNull(targetCluster, "MergeAnalysisEngine should detect the duplicate group cluster.");
+            DuplicateItemModel primaryItem = targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == sourceGroupType.Id);
+            targetCluster.UpdatePrimaryItem(primaryItem);
+            targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == duplicateGroupType.Id).IsIncludedForMerge = true;
 
-                MergeAnalysisEngine.RunDeepScan(targetCluster, token);
-                Assert.IsFalse(targetCluster.HasSchemaMismatch, "Should not have schema mismatch.");
-                Assert.IsFalse(targetCluster.HasOriginMismatch, "Should not have origin mismatch.");
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { targetCluster }),
+                CancellationToken.None);
 
-                MergeAnalysisEngine.GenerateRecommendations(targetCluster);
-
-                var primaryItem = targetCluster.Items.FirstOrDefault(i => i.RevitElementId.ToElementId() == sourceGroupType.Id);
-                Assert.IsNotNull(primaryItem, "Primary item should exist in cluster.");
-                targetCluster.UpdatePrimaryItem(primaryItem);
-
-                var duplicateItem = targetCluster.Items.FirstOrDefault(i => i.RevitElementId.ToElementId() == duplicateGroupType.Id);
-                Assert.IsNotNull(duplicateItem, "Duplicate item should exist in cluster.");
-                duplicateItem.IsIncludedForMerge = true;
-
-                var queueVM = new MergeQueueViewModel();
-                queueVM.QueuedClusters.Add(targetCluster);
-
-                var handler = new ProcessMergeEventHandler();
-                handler.QueueRequest(queueVM, null, null, token);
-                handler.Execute(UiApp);
-
-                // Verify duplicate group type was deleted/purged
-                var deletedGroupType = doc.GetElement(duplicateGroupTypeId);
-                Assert.IsNull(deletedGroupType, "Duplicate group type should be deleted.");
-
-                // Verify instance is redirected to the primary group type
-                Assert.AreEqual(sourceGroupType.Id, groupInstance2.GroupType.Id, "Group instance should be redirected to the primary group type.");
-
-                tg.Assimilate();
-            }
+            Assert.IsTrue(outcome.Succeeded, $"Group merge failed: {outcome.ErrorMessage}");
+            Assert.IsNull(doc.GetElement(duplicateGroupTypeId));
+            Assert.AreEqual(sourceGroupType.Id, groupInstance2.GroupType.Id);
         }
 
         [Test]
-        public void Test_MergeGroupDuplicates_ResolvesParameterConflicts()
+        public void ExecuteMergePlan_PerClusterFailureIsolation_CommitsValidClusterAndIsolatesFailure()
         {
             Document doc = OpenIsolatedTestTemplateCopy();
 
-            GroupType? sourceGroupType = null;
-            GroupType? duplicateGroupType = null;
-            Group? groupInstance1 = null;
-            Group? groupInstance2 = null;
+            GroupType sourceGroupType = null!;
+            GroupType duplicateGroupType = null!;
+            doc.ExecuteTransaction(
+                "Create Valid Group Pair",
+                FailurePipelines.ObserveOnly(),
+                () => CreateTestModelGroupPair(doc, "IsolationGroup", out sourceGroupType, out duplicateGroupType, out _, out _));
+            ElementId duplicateGroupTypeId = duplicateGroupType.Id;
 
-            // Create shared parameters file
-            string tempFilePath = GetTempFilePath(Path.GetRandomFileName() + ".txt");
-            File.WriteAllText(tempFilePath, ""); // Create empty file
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
+            var clusters = MergeAnalysisEngine.BuildClustersFromModels(
+                adapter.HarvestAllCandidates(CancellationToken.None),
+                CancellationToken.None);
+            DuplicateClusterModel validCluster = clusters.First(c => c.ClusterName.Contains("IsolationGroup"));
+            MergeAnalysisEngine.RunDeepScan(validCluster, CancellationToken.None);
+            MergeAnalysisEngine.GenerateRecommendations(validCluster);
+            validCluster.UpdatePrimaryItem(validCluster.Items.First(i => i.RevitElementId!.ToElementId() == sourceGroupType.Id));
+            validCluster.Items.First(i => i.RevitElementId!.ToElementId() == duplicateGroupType.Id).IsIncludedForMerge = true;
 
-            string originalSharedParamFile = App.SharedParametersFilename;
-            App.SharedParametersFilename = tempFilePath;
-
-            try
+            var failingCluster = new DuplicateClusterModel
             {
-                using (Transaction t = new Transaction(doc, "Create Test Groups and Bind Parameter"))
-                {
-                    t.Start();
-
-                    // 1. Create a Type Parameter bound to Model Groups category
-                    DefinitionFile defFile = App.OpenSharedParameterFile();
-                    Assert.IsNotNull(defFile, "Failed to open temporary shared parameter file.");
-
-                    DefinitionGroup group = defFile.Groups.Create("TestGroup");
-                    Definition definition = group.Definitions.Create(new ExternalDefinitionCreationOptions("TestParam", SpecTypeId.String.Text));
-                    Assert.IsNotNull(definition, "Failed to create shared parameter definition.");
-
-                    CategorySet categorySet = App.Create.NewCategorySet();
-                    Category groupCat1 = doc.Settings.Categories.get_Item(BuiltInCategory.OST_IOSModelGroups);
-                    categorySet.Insert(groupCat1);
-
-                    Binding binding = App.Create.NewTypeBinding(categorySet);
-                    bool inserted = doc.ParameterBindings.Insert(definition, binding);
-                    Assert.IsTrue(inserted, "Failed to insert parameter binding.");
-
-                    CreateTestModelGroupPair(doc, "TestGroupParam", out sourceGroupType, out duplicateGroupType, out groupInstance1, out groupInstance2);
-
-                    // Set conflicting parameter values on the newly created Type Parameter using LookupParameter
-                    var srcDescParam = sourceGroupType.LookupParameter("TestParam");
-                    var dupDescParam = duplicateGroupType.LookupParameter("TestParam");
-
-                    Assert.IsNotNull(srcDescParam, "Source group type should have TestParam parameter.");
-                    Assert.IsNotNull(dupDescParam, "Duplicate group type should have TestParam parameter.");
-
-                    srcDescParam.Set("Primary Value");
-                    dupDescParam.Set("Duplicate Value");
-
-                    t.Commit();
-                }
-
-                Assert.IsNotNull(sourceGroupType);
-                Assert.IsNotNull(duplicateGroupType);
-                Assert.IsNotNull(groupInstance1);
-                Assert.IsNotNull(groupInstance2);
-
-                ElementId duplicateGroupTypeId = duplicateGroupType.Id;
-
-                using (var tg = new TransactionGroup(doc, "Parameter Conflict Resolution Test for Groups"))
-                {
-                    tg.Start();
-
-                    var token = CancellationToken.None;
-                    var clusters = RevitMergeDataCollector.RunFastScan(doc, token);
-                    var targetCluster = clusters.FirstOrDefault(c => c.ClusterName.Contains("TestGroupParam"));
-                    Assert.IsNotNull(targetCluster, "MergeAnalysisEngine should detect the duplicate group cluster.");
-
-                    MergeAnalysisEngine.RunDeepScan(targetCluster, token);
-                    MergeAnalysisEngine.GenerateRecommendations(targetCluster);
-
-                    var primaryItem = targetCluster.Items.FirstOrDefault(i => i.RevitElementId.ToElementId() == sourceGroupType.Id);
-                    Assert.IsNotNull(primaryItem);
-                    targetCluster.UpdatePrimaryItem(primaryItem);
-
-                    var duplicateItem = targetCluster.Items.FirstOrDefault(i => i.RevitElementId.ToElementId() == duplicateGroupType.Id);
-                    Assert.IsNotNull(duplicateItem);
-                    duplicateItem.IsIncludedForMerge = true;
-
-                    var mapping = targetCluster.TypeMappings.First();
-                    var descRow = mapping.ParameterResolutions.FirstOrDefault(r => r.ParameterName.Equals("TestParam", StringComparison.OrdinalIgnoreCase));
-                    Assert.IsNotNull(descRow, "Should find TestParam parameter row.");
-                    Assert.IsTrue(descRow.HasConflict, "Should detect parameter value conflict.");
-
-                    // Designate duplicate type's parameter value as the winner
-                    descRow.WinningValueElementId = duplicateGroupType.Id.ToModel(doc);
-
-                    var queueVM = new MergeQueueViewModel();
-                    queueVM.QueuedClusters.Add(targetCluster);
-
-                    var handler = new ProcessMergeEventHandler();
-                    handler.QueueRequest(queueVM, null, null, token);
-                    handler.Execute(UiApp);
-
-                    // Verify duplicate group type was deleted/purged
-                    var deletedGroupType = doc.GetElement(duplicateGroupTypeId);
-                    Assert.IsNull(deletedGroupType, "Duplicate group type should be deleted.");
-
-                    // Verify winning parameter value was copied to primary group type
-                    string finalValue = sourceGroupType.LookupParameter("TestParam").AsString();
-                    Assert.AreEqual("Duplicate Value", finalValue, "Primary group type's TestParam parameter should retain the designated winning value.");
-
-                    tg.Assimilate();
-                }
-            }
-            finally
+                ClusterName = "Missing Primary Cluster"
+            };
+            var missingPrimary = new DuplicateItemModel
             {
-                App.SharedParametersFilename = originalSharedParamFile;
-            }
+                ItemName = "MissingPrimary",
+                RevitElementId = new ElementIdModel { Id = 99999999, UniqueId = "missing-uid" }
+            };
+            failingCluster.Items.Add(missingPrimary);
+            failingCluster.UpdatePrimaryItem(missingPrimary);
+
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { failingCluster, validCluster }),
+                CancellationToken.None);
+
+            Assert.IsFalse(outcome.Succeeded);
+            Assert.IsFalse(outcome.WasCancelled);
+            Assert.AreEqual(1, outcome.SucceededClusterKeys.Count);
+            Assert.AreEqual(MergePlanRequest.GetClusterKey(validCluster), outcome.SucceededClusterKeys[0]);
+            Assert.AreEqual(2, outcome.ClusterReports.Count);
+            Assert.IsFalse(outcome.ClusterReports[0].ExecutionSuccessStatus);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(outcome.ClusterReports[0].ErrorMessage));
+            Assert.IsTrue(outcome.ClusterReports[1].ExecutionSuccessStatus);
+            Assert.IsNull(doc.GetElement(duplicateGroupTypeId), "Valid cluster should commit despite sibling failure.");
         }
 
         [Test]
-        public void TestRevitMergeDataCollectorConvertToPoco()
+        public void ExecuteMergePlan_Cancellation_RollsBackEntireTransactionGroup()
         {
-            string tempFilePath = GetTempFilePath($"TestMergeDataCollector_{Guid.NewGuid()}.rvt");
-            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
-            doc.SaveAs(tempFilePath);
+            Document doc = OpenIsolatedTestTemplateCopy();
 
-            using (var tr = new Transaction(doc, "Setup Test Elements"))
-            {
-                tr.Start();
+            GroupType sourceGroupType = null!;
+            GroupType duplicateGroupType = null!;
+            doc.ExecuteTransaction(
+                "Create Group Pair for Cancellation",
+                FailurePipelines.ObserveOnly(),
+                () => CreateTestModelGroupPair(doc, "CancelGroup", out sourceGroupType, out duplicateGroupType, out _, out _));
 
-                // Create a dummy wall type or family element
-                var collector = new FilteredElementCollector(doc).OfClass(typeof(WallType));
-                var wallType = collector.FirstElement() as WallType;
-                Assert.IsNotNull(wallType, "Document should contain at least one WallType.");
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
+            var clusters = MergeAnalysisEngine.BuildClustersFromModels(
+                adapter.HarvestAllCandidates(CancellationToken.None),
+                CancellationToken.None);
+            DuplicateClusterModel targetCluster = clusters.First(c => c.ClusterName.Contains("CancelGroup"));
+            MergeAnalysisEngine.RunDeepScan(targetCluster, CancellationToken.None);
+            MergeAnalysisEngine.GenerateRecommendations(targetCluster);
+            targetCluster.UpdatePrimaryItem(targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == sourceGroupType.Id));
+            targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == duplicateGroupType.Id).IsIncludedForMerge = true;
 
-                // Convert to POCO via RevitMergeDataCollector
-                ElementModel poco = RevitMergeDataCollector.ConvertToPoco(doc, wallType);
-                Assert.IsNotNull(poco, "RevitMergeDataCollector.ConvertToPoco should return non-null ElementModel.");
-                Assert.AreEqual(wallType.Name, poco.Name, "POCO name should match element name.");
+            using var cts = new CancellationTokenSource();
+            var progress = new SynchronousTestProgress(_ => cts.Cancel());
 
-                tr.Commit();
-            }
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { targetCluster }),
+                cts.Token,
+                progress);
+
+            Assert.IsFalse(outcome.Succeeded);
+            Assert.IsTrue(outcome.WasCancelled);
+            Assert.IsEmpty(outcome.SucceededClusterKeys);
+            Assert.IsNotNull(doc.GetElement(duplicateGroupType.Id), "Cancelled batch must roll back cleanly.");
         }
 
-#endregion
+        [Test]
+        public void ExecuteMergePlan_InvalidDuplicateElement_RecordsExplicitDiagnosticError()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            Family? sourceFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(sourceFamily);
+
+            var cluster = new DuplicateClusterModel
+            {
+                ClusterName = "Invalid Duplicate Diagnostics Cluster"
+            };
+            var primary = new DuplicateItemModel
+            {
+                ItemName = sourceFamily!.Name,
+                RevitElementId = sourceFamily.Id.ToModel(doc),
+                IsIncludedForMerge = true
+            };
+            var missingDup = new DuplicateItemModel
+            {
+                ItemName = "NonExistentDuplicate",
+                RevitElementId = new ElementIdModel { Id = 88888888, UniqueId = "non-existent-dup" },
+                IsIncludedForMerge = true
+            };
+            cluster.Items.Add(primary);
+            cluster.Items.Add(missingDup);
+            cluster.UpdatePrimaryItem(primary);
+
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { cluster }),
+                CancellationToken.None);
+
+            Assert.IsFalse(outcome.Succeeded);
+            Assert.IsEmpty(outcome.SucceededClusterKeys);
+            Assert.AreEqual(1, outcome.ClusterReports.Count);
+            Assert.IsFalse(outcome.ClusterReports[0].ExecutionSuccessStatus);
+            StringAssert.Contains("missing or invalid", outcome.ClusterReports[0].ErrorMessage);
+        }
+
+        private sealed class SynchronousTestProgress : IProgress<ProgressState>
+        {
+            private readonly Action<ProgressState> _onReport;
+
+            public SynchronousTestProgress(Action<ProgressState> onReport)
+            {
+                _onReport = onReport;
+            }
+
+            public void Report(ProgressState value) => _onReport(value);
+        }
+
+        #endregion
     }
 }

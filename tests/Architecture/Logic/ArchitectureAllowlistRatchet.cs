@@ -258,22 +258,22 @@ namespace SyntheticTests.Architecture
         {
             "DetailItemFactory",
             "Diagnostics",
+            "MergeDuplicates",
             "MultiModelPdfExport",
             "ShadowStudy",
             "SharedCoordinates",
             "SheetIndex",
-            "Platform/Revit"
+            "Platform/Revit",
+            "RevitDOM"
         };
 
         public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
         {
-            "MergeDuplicates",
             "SettingsDashboard",
             "StandardsManagement",
             "ViewManagement",
             "Worksets",
-            "Platform/Settings",
-            "RevitDOM"
+            "Platform/Settings"
         };
 
         public static readonly IReadOnlyCollection<string> ExpectedDormantSlices = new[]
@@ -289,13 +289,6 @@ namespace SyntheticTests.Architecture
         /// </summary>
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
-            // MergeDuplicates (Spec 5)
-            Transitional("MergeDuplicates", FitnessRule.InteractiveSliceSeamPurity, "MergeDuplicatesViewModel", "Spec 5"),
-            Transitional("MergeDuplicates", FitnessRule.TransactionPlacement, "ProcessMergeEventHandler", "Spec 5"),
-            Transitional("MergeDuplicates", FitnessRule.TransactionFailureGuard, "ProcessMergeEventHandler", "Spec 5"),
-            Transitional("MergeDuplicates", FitnessRule.ExternalEventAndDialogPurity, "MergeDuplicatesViewModel", "Spec 5"),
-            Transitional("MergeDuplicates", FitnessRule.ExternalEventAndDialogPurity, "ProcessMergeEventHandler", "Spec 5"),
-
             // SettingsDashboard (Spec 6)
             Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "FileUtilitySettingsViewModel", "Spec 6"),
             Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "NetworkPathsWizardViewModel", "Spec 6"),
@@ -365,11 +358,7 @@ namespace SyntheticTests.Architecture
             Transitional("Platform/Settings", FitnessRule.TransactionPlacement, "LegacySettingsMigration", "Spec 6"),
             Transitional("Platform/Settings", FitnessRule.TransactionPlacement, "SettingsManager", "Spec 6"),
             Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "LegacySettingsMigration", "Spec 6"),
-            Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "SettingsManager", "Spec 6"),
-
-            // RevitDOM (Spec 5)
-            Transitional("RevitDOM", FitnessRule.TransactionPlacement, "AliasSwapEngine", "Spec 5"),
-            Transitional("RevitDOM", FitnessRule.TransactionFailureGuard, "AliasSwapEngine", "Spec 5")
+            Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "SettingsManager", "Spec 6")
         };
 
         /// <summary>

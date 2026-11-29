@@ -1,20 +1,29 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Threading;
+using System.Windows;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
+using Synthetic.Features.MergeDuplicates.Adapters;
 using Synthetic.Features.MergeDuplicates.Services;
 using Synthetic.Features.MergeDuplicates.ViewModels;
 using Synthetic.Features.MergeDuplicates.Views;
+using Synthetic.Platform.UI;
+using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.Features.MergeDuplicates.Commands
 {
     /// <summary>
-    /// Revit command to scan model for duplicate families and display the Merge Duplicates Modeless UI.
+    /// Revit command to scan a project model for duplicate elements and display the modeless Merge Duplicates UI.
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class CmdMergeDuplicates : IExternalCommand
     {
+        private static MergeDuplicatesWindow? _windowInstance;
+        private static Document? _pinnedDocument;
+
         /// <summary>
         /// Executes the merge duplicates command.
         /// </summary>
@@ -30,37 +39,88 @@ namespace Synthetic.Features.MergeDuplicates.Commands
                     return Result.Failed;
                 }
 
-                // 1. Run Fast Scan
-                var clusters = RevitMergeDataCollector.RunFastScan(doc, CancellationToken.None);
+                var promptService = new WindowsUserPromptService();
 
-                if (clusters.Count == 0)
+                if (doc.IsFamilyDocument)
                 {
-                    Autodesk.Revit.UI.TaskDialog.Show("Merge Duplicates", "No duplicate clusters found in the project.");
+                    promptService.ShowMessage(
+                        "Duplicate Merging is only supported in project documents, not family documents.",
+                        "Merge Duplicates");
                     return Result.Succeeded;
                 }
 
-                // Run deep scan and generate recommendations for all discovered clusters
-                foreach (var cluster in clusters)
+                if (_windowInstance != null && _windowInstance.IsLoaded)
+                {
+                    if (_pinnedDocument != null && _pinnedDocument.IsValidObject)
+                    {
+                        if (_windowInstance.WindowState == WindowState.Minimized)
+                        {
+                            _windowInstance.WindowState = WindowState.Normal;
+                        }
+
+                        _windowInstance.Activate();
+                        _windowInstance.Focus();
+                        return Result.Succeeded;
+                    }
+
+                    // Pinned document closed: tear down stale session before opening a fresh one.
+                    _windowInstance.Close();
+                    _windowInstance = null;
+                    _pinnedDocument = null;
+                }
+
+                // 1. Fast synchronous initial harvest
+                var initialAdapter = new RevitMergeDuplicatesAdapter(doc, uiapp.ActiveUIDocument);
+                IReadOnlyList<ElementModel> candidates = initialAdapter.HarvestAllCandidates(CancellationToken.None);
+                ObservableCollection<DuplicateClusterModel> clusters =
+                    MergeAnalysisEngine.BuildClustersFromModels(candidates, CancellationToken.None);
+
+                if (clusters.Count == 0)
+                {
+                    promptService.ShowMessage(
+                        "No duplicate clusters found in the project.",
+                        "Merge Duplicates");
+                    return Result.Succeeded;
+                }
+
+                foreach (DuplicateClusterModel cluster in clusters)
                 {
                     MergeAnalysisEngine.RunDeepScan(cluster, CancellationToken.None);
                     MergeAnalysisEngine.GenerateRecommendations(cluster);
                 }
 
-                // 2. Initialize ViewModel
-                var vm = new MergeDuplicatesViewModel
-                {
-                    MainWindowHandle = uiapp.MainWindowHandle,
-                    Document = doc,
-                    ScannedClusters = clusters
-                };
+                // 2. Pure DI wiring for modeless session
+                var dispatcher = new CoalescedExternalEventDispatcher<IMergeDuplicatesAdapter>(
+                    (app, pinnedDoc) => new RevitMergeDuplicatesAdapter(pinnedDoc, app.ActiveUIDocument),
+                    pinnedDocument: doc,
+                    bindingMode: DocumentBindingMode.PinnedDocument,
+                    handlerName: "Merge Duplicates");
 
-                // 3. Open main window modelessly
+                var dialogService = new WindowsMergeDuplicatesDialogService(uiapp.MainWindowHandle);
+                var vm = new MergeDuplicatesViewModel(dispatcher, dialogService, promptService, clusters);
+
                 var window = new MergeDuplicatesWindow(uiapp.MainWindowHandle)
                 {
                     DataContext = vm
                 };
-                window.Show();
 
+                _windowInstance = window;
+                _pinnedDocument = doc;
+
+                window.Closed += (s, e) =>
+                {
+                    vm.Dispose();
+                    dispatcher.Dispose();
+                    window.DataContext = null;
+
+                    if (ReferenceEquals(_windowInstance, window))
+                    {
+                        _windowInstance = null;
+                        _pinnedDocument = null;
+                    }
+                };
+
+                window.Show();
                 return Result.Succeeded;
             }
             catch (Exception ex)

@@ -58,37 +58,30 @@ namespace Synthetic.Platform.Revit
             Action<Transaction> action,
             bool clearAfterRollback = false)
         {
-            if (doc == null) throw new ArgumentNullException(nameof(doc));
-            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Transaction name cannot be null or whitespace.", nameof(name));
-            if (preprocessor == null) throw new ArgumentNullException(nameof(preprocessor));
-            if (action == null) throw new ArgumentNullException(nameof(action));
+            return ExecuteTransactionCore(doc, name, preprocessor, action, captureReport: null, clearAfterRollback);
+        }
 
-            EnsureDocumentWritableForEntry(doc, name);
-
-            using (Transaction tx = doc.CreateTransaction(name, preprocessor, clearAfterRollback))
-            {
-                tx.Start();
-                try
-                {
-                    action(tx);
-                    tx.Commit();
-                }
-                catch
-                {
-                    if (tx.GetStatus() == TransactionStatus.Started)
-                    {
-                        tx.RollBack();
-                    }
-                    throw;
-                }
-
-                if (preprocessor is CompositeFailuresPreprocessor composite)
-                {
-                    return composite.Report;
-                }
-
-                return new FailureProcessingReport();
-            }
+        /// <summary>
+        /// Executes an action within a managed transaction context with an explicit <see cref="IFailuresPreprocessor"/>,
+        /// preserving any <see cref="FailureRecord"/>s captured in <paramref name="report"/> even if <c>tx.Commit()</c> throws.
+        /// </summary>
+        /// <param name="doc">The Revit Document context.</param>
+        /// <param name="name">The name of the transaction.</param>
+        /// <param name="preprocessor">The required <see cref="IFailuresPreprocessor"/> to assign to transaction options.</param>
+        /// <param name="action">The action to execute within the transaction.</param>
+        /// <param name="report">The caller-owned report populated with failure records captured during this transaction.</param>
+        /// <param name="clearAfterRollback">Whether to clear unhandled failures after rollback.</param>
+        /// <returns>The populated <paramref name="report"/>.</returns>
+        public static FailureProcessingReport ExecuteTransaction(
+            this Document doc,
+            string name,
+            IFailuresPreprocessor preprocessor,
+            Action<Transaction> action,
+            FailureProcessingReport report,
+            bool clearAfterRollback = false)
+        {
+            if (report == null) throw new ArgumentNullException(nameof(report));
+            return ExecuteTransactionCore(doc, name, preprocessor, action, report, clearAfterRollback);
         }
 
         /// <summary>
@@ -114,6 +107,32 @@ namespace Synthetic.Platform.Revit
         }
 
         /// <summary>
+        /// Executes an action accepting the <see cref="Document"/> within a managed transaction context
+        /// with an explicit <see cref="IFailuresPreprocessor"/>, preserving captured <see cref="FailureRecord"/>s
+        /// in <paramref name="report"/> even if <c>tx.Commit()</c> throws.
+        /// </summary>
+        /// <param name="doc">The Revit Document context.</param>
+        /// <param name="name">The name of the transaction.</param>
+        /// <param name="preprocessor">The required <see cref="IFailuresPreprocessor"/> to assign to transaction options.</param>
+        /// <param name="action">The action accepting <see cref="Document"/> to execute.</param>
+        /// <param name="report">The caller-owned report populated with failure records captured during this transaction.</param>
+        /// <param name="clearAfterRollback">Whether to clear unhandled failures after rollback.</param>
+        /// <returns>The populated <paramref name="report"/>.</returns>
+        public static FailureProcessingReport ExecuteTransaction(
+            this Document doc,
+            string name,
+            IFailuresPreprocessor preprocessor,
+            Action<Document> action,
+            FailureProcessingReport report,
+            bool clearAfterRollback = false)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (action == null) throw new ArgumentNullException(nameof(action));
+            if (report == null) throw new ArgumentNullException(nameof(report));
+            return ExecuteTransaction(doc, name, preprocessor, (Transaction _) => action(doc), report, clearAfterRollback);
+        }
+
+        /// <summary>
         /// Executes a parameterless action within a managed transaction context
         /// with an explicit <see cref="IFailuresPreprocessor"/>.
         /// </summary>
@@ -133,6 +152,88 @@ namespace Synthetic.Platform.Revit
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             if (action == null) throw new ArgumentNullException(nameof(action));
             return ExecuteTransaction(doc, name, preprocessor, (Transaction _) => action(), clearAfterRollback);
+        }
+
+        /// <summary>
+        /// Executes a parameterless action within a managed transaction context
+        /// with an explicit <see cref="IFailuresPreprocessor"/>, preserving captured <see cref="FailureRecord"/>s
+        /// in <paramref name="report"/> even if <c>tx.Commit()</c> throws.
+        /// </summary>
+        /// <param name="doc">The Revit Document context.</param>
+        /// <param name="name">The name of the transaction.</param>
+        /// <param name="preprocessor">The required <see cref="IFailuresPreprocessor"/> to assign to transaction options.</param>
+        /// <param name="action">The parameterless action to execute.</param>
+        /// <param name="report">The caller-owned report populated with failure records captured during this transaction.</param>
+        /// <param name="clearAfterRollback">Whether to clear unhandled failures after rollback.</param>
+        /// <returns>The populated <paramref name="report"/>.</returns>
+        public static FailureProcessingReport ExecuteTransaction(
+            this Document doc,
+            string name,
+            IFailuresPreprocessor preprocessor,
+            Action action,
+            FailureProcessingReport report,
+            bool clearAfterRollback = false)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (action == null) throw new ArgumentNullException(nameof(action));
+            if (report == null) throw new ArgumentNullException(nameof(report));
+            return ExecuteTransaction(doc, name, preprocessor, (Transaction _) => action(), report, clearAfterRollback);
+        }
+
+        private static FailureProcessingReport ExecuteTransactionCore(
+            Document doc,
+            string name,
+            IFailuresPreprocessor preprocessor,
+            Action<Transaction> action,
+            FailureProcessingReport? captureReport,
+            bool clearAfterRollback)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Transaction name cannot be null or whitespace.", nameof(name));
+            if (preprocessor == null) throw new ArgumentNullException(nameof(preprocessor));
+            if (action == null) throw new ArgumentNullException(nameof(action));
+
+            EnsureDocumentWritableForEntry(doc, name);
+
+            CompositeFailuresPreprocessor? composite = preprocessor as CompositeFailuresPreprocessor;
+            int initialRecordCount = composite?.Report?.Records.Count ?? 0;
+
+            using (Transaction tx = doc.CreateTransaction(name, preprocessor, clearAfterRollback))
+            {
+                tx.Start();
+                try
+                {
+                    action(tx);
+                    tx.Commit();
+                }
+                catch
+                {
+                    if (tx.GetStatus() == TransactionStatus.Started)
+                    {
+                        tx.RollBack();
+                    }
+                    throw;
+                }
+                finally
+                {
+                    if (captureReport != null &&
+                        composite?.Report != null &&
+                        !ReferenceEquals(composite.Report, captureReport))
+                    {
+                        for (int i = initialRecordCount; i < composite.Report.Records.Count; i++)
+                        {
+                            captureReport.AddRecord(composite.Report.Records[i]);
+                        }
+                    }
+                }
+
+                if (captureReport != null)
+                {
+                    return captureReport;
+                }
+
+                return composite?.Report ?? new FailureProcessingReport();
+            }
         }
 
         /// <summary>
