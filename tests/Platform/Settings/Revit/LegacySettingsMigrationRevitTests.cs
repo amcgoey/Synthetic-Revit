@@ -129,6 +129,8 @@ namespace SyntheticTests.Platform.Settings
                 Assert.AreEqual(1, outcome.LegacyConfigMatches);
                 Assert.AreEqual(1, outcome.LegacyMaterialsNameMatches);
                 Assert.GreaterOrEqual(outcome.ScannedDataStorageCount, 6);
+                CollectionAssert.IsEmpty(outcome.Errors);
+                CollectionAssert.IsEmpty(outcome.Warnings);
 
                 Assert.IsNull(doc.GetElement(legacyStorageIdElementId), "Legacy SyntheticStorageId DataStorage must be purged.");
                 Assert.IsNull(doc.GetElement(legacyConfigElementId), "Legacy SyntheticConfig DataStorage must be purged.");
@@ -228,6 +230,10 @@ namespace SyntheticTests.Platform.Settings
 
                 Assert.IsFalse(secondOutcome.ExecutedTransaction, "Second idempotent purge must not open a transaction.");
                 Assert.AreEqual(0, secondOutcome.PurgedElementCount);
+                CollectionAssert.IsEmpty(firstOutcome.Errors);
+                CollectionAssert.IsEmpty(firstOutcome.Warnings);
+                CollectionAssert.IsEmpty(secondOutcome.Errors);
+                CollectionAssert.IsEmpty(secondOutcome.Warnings);
 
                 Assert.IsFalse(doc.IsModifiable);
                 Assert.IsNull(doc.GetElement(combinedLegacyId), "Combined legacy DataStorage must be purged without double-delete failure.");
@@ -252,6 +258,8 @@ namespace SyntheticTests.Platform.Settings
             Assert.IsFalse(outcome.ExecutedTransaction);
             Assert.AreEqual(0, outcome.ScannedDataStorageCount);
             Assert.AreEqual(0, outcome.PurgedElementCount);
+            CollectionAssert.IsEmpty(outcome.Errors);
+            CollectionAssert.IsEmpty(outcome.Warnings);
         }
 
         private static Schema GetOrCreateSimpleSchema(Guid schemaGuid, string schemaName, string fieldName, Type fieldType)

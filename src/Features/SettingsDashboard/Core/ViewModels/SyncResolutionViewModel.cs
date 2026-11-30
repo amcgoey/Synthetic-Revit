@@ -195,7 +195,7 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
 
                 _userPromptService.ShowMessage(failureMessage, errorTitle);
             }
-            catch
+            catch (Exception)
             {
                 // Non-throwing command boundary: never propagate UI prompt failures from async command continuations.
             }

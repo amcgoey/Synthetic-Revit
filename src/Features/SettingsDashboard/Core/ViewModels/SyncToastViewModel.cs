@@ -92,7 +92,7 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
             {
                 await syncTask;
             }
-            catch
+            catch (Exception)
             {
                 // ExecuteSyncAsync already surfaces faults through a non-throwing boundary.
             }

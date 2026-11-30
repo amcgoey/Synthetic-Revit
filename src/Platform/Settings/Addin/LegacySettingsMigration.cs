@@ -62,35 +62,50 @@ namespace Synthetic.Platform.Settings
                 .ToList();
 
             var elementsToDelete = new List<ElementId>();
+            var errors = new List<string>();
+            var warnings = new List<string>();
             int legacyStorageIdMatches = 0;
             int legacyConfigMatches = 0;
             int legacyMaterialsNameMatches = 0;
 
             foreach (DataStorage dataStorage in dataStorages)
             {
-                if (dataStorage.Name.Equals("Synthetic_Materials", StringComparison.OrdinalIgnoreCase))
+                try
                 {
-                    elementsToDelete.Add(dataStorage.Id);
-                    legacyMaterialsNameMatches++;
-                    continue;
-                }
+                    if (string.Equals(dataStorage.Name, "Synthetic_Materials", StringComparison.OrdinalIgnoreCase))
+                    {
+                        elementsToDelete.Add(dataStorage.Id);
+                        legacyMaterialsNameMatches++;
+                        continue;
+                    }
 
-                Entity idEntity = dataStorage.GetEntity(legacyStorageIdSchema);
-                if (idEntity != null && idEntity.IsValid())
-                {
-                    elementsToDelete.Add(dataStorage.Id);
-                    legacyStorageIdMatches++;
-                    continue;
-                }
+                    Entity idEntity = dataStorage.GetEntity(legacyStorageIdSchema);
+                    if (idEntity != null && idEntity.IsValid())
+                    {
+                        elementsToDelete.Add(dataStorage.Id);
+                        legacyStorageIdMatches++;
+                        continue;
+                    }
 
-                Entity configEntity = dataStorage.GetEntity(legacyConfigSchema);
-                if (configEntity != null && configEntity.IsValid())
+                    Entity configEntity = dataStorage.GetEntity(legacyConfigSchema);
+                    if (configEntity != null && configEntity.IsValid())
+                    {
+                        elementsToDelete.Add(dataStorage.Id);
+                        legacyConfigMatches++;
+                    }
+                }
+                catch (Exception ex)
                 {
-                    elementsToDelete.Add(dataStorage.Id);
-                    legacyConfigMatches++;
+                    RecordFailure(
+                        doc,
+                        $"LegacySettingsMigration.PurgeLegacySchemas failed inspecting DataStorage '{dataStorage?.Id}'",
+                        ex,
+                        errors,
+                        warnings);
                 }
             }
 
+            int purgedCount = 0;
             bool executedTransaction = false;
             if (elementsToDelete.Count > 0)
             {
@@ -101,7 +116,20 @@ namespace Synthetic.Platform.Settings
                     {
                         foreach (ElementId id in elementsToDelete)
                         {
-                            doc.Delete(id);
+                            try
+                            {
+                                doc.Delete(id);
+                                purgedCount++;
+                            }
+                            catch (Exception ex)
+                            {
+                                RecordFailure(
+                                    doc,
+                                    $"LegacySettingsMigration.PurgeLegacySchemas failed deleting DataStorage '{id}'",
+                                    ex,
+                                    errors,
+                                    warnings);
+                            }
                         }
                     });
                 executedTransaction = true;
@@ -109,11 +137,30 @@ namespace Synthetic.Platform.Settings
 
             return new LegacyMigrationOutcome(
                 dataStorages.Count,
-                elementsToDelete.Count,
+                purgedCount,
                 legacyStorageIdMatches,
                 legacyConfigMatches,
                 legacyMaterialsNameMatches,
-                executedTransaction);
+                executedTransaction,
+                errors,
+                warnings);
+        }
+
+        private static void RecordFailure(
+            Document doc,
+            string context,
+            Exception ex,
+            List<string> errors,
+            List<string> warnings)
+        {
+            string sanitizedMessage = (ex.Message ?? string.Empty)
+                .Replace('\r', ' ')
+                .Replace('\n', ' ')
+                .Trim();
+            string errorMessage = $"{context} ({ex.GetType().FullName}): {sanitizedMessage}";
+            errors.Add(errorMessage);
+            warnings.Add($"[SETTINGS_WARNING] {errorMessage}");
+            SettingsManager.WriteSettingsWarning(doc, context, ex);
         }
     }
 }

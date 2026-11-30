@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+
 namespace Synthetic.Platform.Settings
 {
     /// <summary>
@@ -19,7 +22,9 @@ namespace Synthetic.Platform.Settings
             int legacyStorageIdMatches,
             int legacyConfigMatches,
             int legacyMaterialsNameMatches,
-            bool executedTransaction)
+            bool executedTransaction,
+            IReadOnlyList<string> errors = null,
+            IReadOnlyList<string> warnings = null)
         {
             ScannedDataStorageCount = scannedDataStorageCount;
             PurgedElementCount = purgedElementCount;
@@ -27,6 +32,8 @@ namespace Synthetic.Platform.Settings
             LegacyConfigMatches = legacyConfigMatches;
             LegacyMaterialsNameMatches = legacyMaterialsNameMatches;
             ExecutedTransaction = executedTransaction;
+            Errors = errors ?? Array.Empty<string>();
+            Warnings = warnings ?? Array.Empty<string>();
         }
 
         /// <summary>
@@ -58,5 +65,15 @@ namespace Synthetic.Platform.Settings
         /// Gets a value indicating whether a Revit transaction was executed to purge legacy elements.
         /// </summary>
         public bool ExecutedTransaction { get; }
+
+        /// <summary>
+        /// Gets any per-element inspection or deletion errors encountered during migration.
+        /// </summary>
+        public IReadOnlyList<string> Errors { get; }
+
+        /// <summary>
+        /// Gets any <c>[SETTINGS_WARNING]</c> diagnostic messages recorded during migration.
+        /// </summary>
+        public IReadOnlyList<string> Warnings { get; }
     }
 }

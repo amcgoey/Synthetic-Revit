@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -54,8 +55,9 @@ namespace Synthetic.Features.SettingsDashboard.Services
                             return false;
                         }
                     }
-                    catch
+                    catch (Exception)
                     {
+                        // Inaccessible, unauthorized, or malformed filesystem/UNC paths must report false rather than throwing during pre-flight path checks.
                         return false;
                     }
                 }
