@@ -4,7 +4,8 @@ using System.Windows.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using NUnit.Framework;
-using Synthetic.Features.SettingsDashboard.Handlers;
+using Synthetic.Features.SettingsDashboard.Adapters;
+using Synthetic.Features.SettingsDashboard.Services;
 using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Features.SettingsDashboard.Views;
 using Synthetic.Platform.Host;
@@ -119,11 +120,24 @@ namespace SyntheticTests.Features.SettingsDashboard
                         new FakeUserPromptService());
                     WpfBindingSmokeHarness.ExerciseWindow(new NetworkPathsWizardWindow(ownerHandle) { DataContext = netPathsVm }, clearDataContextOnClose: true);
 
-                    var syncHandler = new SyncExternalEventHandler();
-                    using (ExternalEvent syncEvent = ExternalEvent.Create(syncHandler))
+                    using (var syncDispatcher = new CoalescedExternalEventDispatcher<ISettingsSyncAdapter>(
+                        (_, validDoc) => new RevitSettingsSyncAdapter(validDoc),
+                        pinnedDocument: doc,
+                        bindingMode: DocumentBindingMode.PinnedDocument,
+                        cancelOnDispose: false,
+                        handlerName: "Synthetic Smoke Settings Sync"))
                     {
-                        WpfBindingSmokeHarness.ExerciseWindow(new SyncResolutionWindow(ownerHandle, doc, @"C:\Temp\SyntheticSmokeSync.json", syncHandler, syncEvent));
-                        WpfBindingSmokeHarness.ExerciseWindow(new SyncToastNotification(ownerHandle, doc, @"C:\Temp\SyntheticSmokeSync.json", syncHandler, syncEvent));
+                        var syncPrompts = new FakeUserPromptService();
+                        var syncDialogs = new SettingsDashboardDialogService(ownerHandle);
+                        var resolutionVm = new SyncResolutionViewModel(@"C:\Temp\SyntheticSmokeSync.json", syncDispatcher, syncPrompts);
+                        var toastVm = new SyncToastViewModel(@"C:\Temp\SyntheticSmokeSync.json", syncDispatcher, syncDialogs, syncPrompts);
+
+                        WpfBindingSmokeHarness.ExerciseWindow(
+                            new SyncResolutionWindow(ownerHandle) { DataContext = resolutionVm },
+                            clearDataContextOnClose: true);
+                        WpfBindingSmokeHarness.ExerciseWindow(
+                            new SyncToastNotification(ownerHandle) { DataContext = toastVm },
+                            clearDataContextOnClose: false);
                     }
 
                     harness.AssertNoBindingErrors("all 9 Settings Dashboard tabs and auxiliary windows");

@@ -9,7 +9,8 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using Synthetic.Features.MaterialManagement.Settings;
-using Synthetic.Features.SettingsDashboard.Handlers;
+using Synthetic.Features.SettingsDashboard.Adapters;
+using Synthetic.Features.SettingsDashboard.Models;
 using Synthetic.Features.StandardsManagement.Settings;
 using Synthetic.Features.ViewManagement.Settings;
 using Synthetic.Features.Worksets.Settings;
@@ -273,7 +274,7 @@ namespace SyntheticTests.Platform.Settings
         }
 
         [Test]
-        public void SyncExternalEventHandler_PushAndPull_SyncsAllEightModulesWithoutUiPrompt()
+        public void RevitSettingsSyncAdapter_PushAndPull_SyncsAllEightModulesAndReportsMissingFile()
         {
             string tempJsonPath = CreateTempJsonPath();
 
@@ -283,17 +284,23 @@ namespace SyntheticTests.Platform.Settings
                 {
                     SaveDistinctSettingsToDocument(sourceDoc, tempJsonPath);
 
-                    var handler = new SyncExternalEventHandler();
-                    handler.QueueRequest(SyncRequestType.Push, sourceDoc, tempJsonPath);
-                    handler.Execute(UiApp);
-
+                    var sourceAdapter = new RevitSettingsSyncAdapter(sourceDoc);
+                    SyncOperationOutcome pushOutcome = sourceAdapter.PushToLinkedFile(tempJsonPath);
+                    Assert.IsTrue(pushOutcome.Succeeded, pushOutcome.ErrorMessage);
+                    Assert.AreEqual(SyncOperationKind.Push, pushOutcome.OperationKind);
                     Assert.IsTrue(File.Exists(tempJsonPath));
 
-                    handler.QueueRequest(SyncRequestType.Pull, targetDoc, tempJsonPath);
-                    handler.Execute(UiApp);
+                    var targetAdapter = new RevitSettingsSyncAdapter(targetDoc);
+                    SyncOperationOutcome pullOutcome = targetAdapter.PullFromLinkedFile(tempJsonPath);
+                    Assert.IsTrue(pullOutcome.Succeeded, pullOutcome.ErrorMessage);
+                    Assert.AreEqual(SyncOperationKind.Pull, pullOutcome.OperationKind);
 
                     SettingsManager.ClearCache(targetDoc);
                     AssertAllEightModulesMatchSeededValues(targetDoc);
+
+                    SyncOperationOutcome missingOutcome = targetAdapter.PullFromLinkedFile(tempJsonPath + ".missing");
+                    Assert.IsFalse(missingOutcome.Succeeded);
+                    StringAssert.Contains("no longer exists", missingOutcome.ErrorMessage);
                 });
             }
             finally

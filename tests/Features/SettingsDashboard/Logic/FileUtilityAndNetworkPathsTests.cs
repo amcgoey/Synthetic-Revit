@@ -164,6 +164,8 @@ namespace SyntheticTests.Features.SettingsDashboard
                 OnShowWizard?.Invoke(viewModel);
                 return NextWizardResult;
             }
+
+            public bool? ShowSyncResolution(SyncResolutionViewModel viewModel) => false;
         }
 
         private sealed class FakePathValidationService : IPathValidationService
