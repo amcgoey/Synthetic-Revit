@@ -11,6 +11,8 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCRIPT_PATH = os.path.join(
     REPO_ROOT,
     ".agents",
+    "plugins",
+    "revit-development",
     "skills",
     "revit-journal-telemetry",
     "scripts",
