@@ -52,7 +52,10 @@ namespace SyntheticTests.Features.ViewManagement
                 try
                 {
                     doc = _uiapp.Application.NewProjectDocument(UnitSystem.Metric);
-                    var vm = new ViewAutoNumWizardViewModel(doc, new ViewAutoNumSettings().Defaults());
+                    var vm = new ViewAutoNumWizardViewModel(
+                        new ViewAutoNumSettings().Defaults(),
+                        () => ViewAutoNumSettingsExtensions.GetAnnotationFamilyNames(doc),
+                        familyName => ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, familyName));
                     WpfBindingSmokeHarness.ExerciseWindow(
                         new ViewAutoNumWizardWindow(ownerHandle) { DataContext = vm },
                         clearDataContextOnClose: true);
