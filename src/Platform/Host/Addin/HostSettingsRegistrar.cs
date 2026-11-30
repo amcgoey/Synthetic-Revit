@@ -1,4 +1,5 @@
 using Synthetic.Features.MaterialManagement.Settings;
+using Synthetic.Features.MaterialManagement.ViewModels;
 using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Features.SettingsDashboard.Views;
 using Synthetic.Features.StandardsManagement.Settings;
@@ -50,8 +51,15 @@ namespace Synthetic.Platform.Host
                 // 9 ordered SettingsTabDescriptors
                 SettingsTabRegistry.Register((doc, hwnd) => new WorksetSettingsViewModel(doc, hwnd));
                 SettingsTabRegistry.Register((doc, hwnd) => new ViewAutoNumSettingsViewModel(doc, hwnd));
-                SettingsTabRegistry.Register((doc, hwnd) => new MaterialLibraryViewModel(doc, hwnd));
-                SettingsTabRegistry.Register((doc, hwnd) => new ProjectMaterialsViewModel(doc, hwnd));
+                SettingsTabRegistry.Register((doc, hwnd) => new MaterialLibraryViewModel(
+                    new RevitSettingModuleStore(doc),
+                    new WindowsFolderDialogService(hwnd)));
+                SettingsTabRegistry.Register((doc, hwnd) => new ProjectMaterialsViewModel(
+                    new RevitSettingModuleStore(doc),
+                    settings => settings.GetResolvedPath(doc),
+                    () => doc.IsValidObject,
+                    () => doc.IsModelInCloud,
+                    new WindowsFolderDialogService(hwnd)));
                 SettingsTabRegistry.Register((doc, hwnd) => new FileUtilitySettingsViewModel(doc, hwnd));
                 SettingsTabRegistry.Register((doc, hwnd) => new StandardsSettingsViewModel(doc, hwnd), typeof(StandardsSettingsView));
                 SettingsTabRegistry.Register((doc, hwnd) => RevitDetailItemFactoryAdapter.CreateSettingsViewModel(doc, hwnd), typeof(DetailItemFactorySettingsView));
