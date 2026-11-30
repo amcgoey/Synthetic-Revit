@@ -34,7 +34,7 @@ namespace Synthetic.Platform.Settings
             return (T)CloneSetting(source, typeof(T));
         }
 
-        private static void WriteSettingsWarning(Document? doc, string context, Exception ex)
+        internal static void WriteSettingsWarning(Document? doc, string context, Exception ex)
         {
             if (doc == null || !doc.IsValidObject)
             {

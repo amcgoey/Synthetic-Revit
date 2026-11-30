@@ -39,5 +39,25 @@ namespace Synthetic.Features.SettingsDashboard.Services
                 wizardWindow.DataContext = null;
             }
         }
+
+        /// <inheritdoc />
+        public bool? ShowSyncResolution(SyncResolutionViewModel viewModel)
+        {
+            if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
+
+            var resolutionWindow = new SyncResolutionWindow(_mainWindowHandle)
+            {
+                DataContext = viewModel
+            };
+
+            try
+            {
+                return resolutionWindow.ShowDialog();
+            }
+            finally
+            {
+                resolutionWindow.DataContext = null;
+            }
+        }
     }
 }

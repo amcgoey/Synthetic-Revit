@@ -1,8 +1,6 @@
 using System;
 using System.Windows;
-using Autodesk.Revit.DB;
-using Autodesk.Revit.UI;
-using Synthetic.Features.SettingsDashboard.Handlers;
+using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.SettingsDashboard.Views
@@ -12,31 +10,16 @@ namespace Synthetic.Features.SettingsDashboard.Views
     /// </summary>
     public partial class SyncToastNotification : Window
     {
-        private readonly IntPtr _mainWindowHandle;
-        private readonly Document _doc;
-        private readonly string _filePath;
-        private readonly SyncExternalEventHandler _handler;
-        private readonly ExternalEvent _externalEvent;
-
         /// <summary>
         /// Initializes a new instance of the <see cref="SyncToastNotification"/> class.
         /// </summary>
         /// <param name="mainWindowHandle">The parent Revit main window handle.</param>
-        /// <param name="doc">The active Revit Document.</param>
-        /// <param name="filePath">The path to the linked settings configuration JSON file.</param>
-        /// <param name="handler">The external event handler for settings sync.</param>
-        /// <param name="externalEvent">The external event associated with the handler.</param>
-        public SyncToastNotification(IntPtr mainWindowHandle, Document doc, string filePath, SyncExternalEventHandler handler, ExternalEvent externalEvent)
+        public SyncToastNotification(IntPtr mainWindowHandle)
         {
             InitializeComponent();
-            _mainWindowHandle = mainWindowHandle;
-            _doc = doc;
-            _filePath = filePath;
-            _handler = handler ?? throw new ArgumentNullException(nameof(handler));
-            _externalEvent = externalEvent ?? throw new ArgumentNullException(nameof(externalEvent));
-
-            // Set parent owner handle if available
-            RevitWindowHelper.SetOwner(this, _mainWindowHandle);
+            RevitWindowHelper.SetOwner(this, mainWindowHandle);
+            DataContextChanged += OnDataContextChanged;
+            Closed += OnClosed;
         }
 
         /// <inheritdoc/>
@@ -58,26 +41,33 @@ namespace Synthetic.Features.SettingsDashboard.Views
             }
         }
 
-        private void OnResolveClick(object sender, RoutedEventArgs e)
+        private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
         {
-            try
+            if (e.OldValue is SyncToastViewModel oldVm)
             {
-                var resolutionWindow = new SyncResolutionWindow(_mainWindowHandle, _doc, _filePath, _handler, _externalEvent);
-                resolutionWindow.ShowDialog();
+                oldVm.RequestClose -= OnRequestClose;
             }
-            catch (Exception ex)
+
+            if (e.NewValue is SyncToastViewModel newVm)
             {
-                Autodesk.Revit.UI.TaskDialog.Show("Resolution Error", $"Failed to open resolution window: {ex.Message}");
-            }
-            finally
-            {
-                this.Close();
+                newVm.RequestClose += OnRequestClose;
             }
         }
 
-        private void OnCloseClick(object sender, RoutedEventArgs e)
+        private void OnClosed(object? sender, EventArgs e)
         {
-            this.Close();
+            if (DataContext is SyncToastViewModel vm)
+            {
+                vm.RequestClose -= OnRequestClose;
+                vm.Dispose();
+            }
+
+            DataContext = null;
+        }
+
+        private void OnRequestClose()
+        {
+            Close();
         }
     }
 }

@@ -261,6 +261,7 @@ namespace SyntheticTests.Architecture
             "MaterialManagement",
             "MergeDuplicates",
             "MultiModelPdfExport",
+            "SettingsDashboard",
             "ShadowStudy",
             "SharedCoordinates",
             "SheetIndex",
@@ -271,7 +272,6 @@ namespace SyntheticTests.Architecture
 
         public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
         {
-            "SettingsDashboard",
             "StandardsManagement",
             "ViewManagement",
             "Worksets"
@@ -289,13 +289,6 @@ namespace SyntheticTests.Architecture
         /// </summary>
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
-            // SettingsDashboard (Spec 6)
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SyncResolutionWindow", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SyncToastNotification", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncExternalEventHandler", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncResolutionWindow", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncToastNotification", "Spec 6"),
-
             // StandardsManagement (Specs 6 & 7)
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "CategorySelectionItem", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "CategorySelectionViewModel", "Spec 7"),
