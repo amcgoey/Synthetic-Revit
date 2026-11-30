@@ -8,6 +8,7 @@ namespace SyntheticTests.Features.ViewManagement
 {
     [TestFixture]
     [UnitTest]
+    [NonParallelizable]
     public class ViewAutoNumSettingsViewModelTests
     {
         [Test]

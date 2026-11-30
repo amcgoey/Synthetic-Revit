@@ -11,6 +11,7 @@ namespace SyntheticTests.Features.StandardsManagement
 {
     [TestFixture]
     [UnitTest]
+    [NonParallelizable]
     public class StandardsSettingsViewModelTests
     {
         private bool _previousSuppressDiskFallback;

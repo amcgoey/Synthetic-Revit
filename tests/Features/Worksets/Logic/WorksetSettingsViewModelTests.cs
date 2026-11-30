@@ -11,6 +11,7 @@ namespace SyntheticTests.Features.Worksets
 {
     [TestFixture]
     [UnitTest]
+    [NonParallelizable]
     public class WorksetSettingsViewModelTests
     {
         private bool _previousSuppressDiskFallback;

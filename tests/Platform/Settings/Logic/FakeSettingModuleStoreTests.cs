@@ -10,6 +10,7 @@ namespace SyntheticTests.Platform.Settings
 {
     [TestFixture]
     [UnitTest]
+    [NonParallelizable]
     public class FakeSettingModuleStoreTests
     {
         [OneTimeSetUp]
