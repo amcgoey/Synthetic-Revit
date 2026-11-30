@@ -1,12 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows.Input;
-using Autodesk.Revit.DB;
-using Autodesk.Revit.DB.ExtensibleStorage;
-using Synthetic.Features.SettingsDashboard.Views;
+using Synthetic.Features.SettingsDashboard.Services;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 
@@ -17,9 +14,12 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
     /// </summary>
     public class FileUtilitySettingsViewModel : ViewModelBase, ISettingModuleViewModel
     {
-        private readonly Document _doc;
-        private readonly IntPtr _mainWindowHandle;
-        private FileUtilitySettings _settings;
+        private readonly ISettingModuleStore _store;
+        private readonly IFolderDialogService _folderDialogService;
+        private readonly IUserPromptService _userPromptService;
+        private readonly ISettingsDashboardDialogService _dialogService;
+        private readonly IPathValidationService? _pathValidationService;
+        private FileUtilitySettings _settings = new FileUtilitySettings().Defaults();
         private bool _isOverridden;
         private bool _isDirty;
 
@@ -75,21 +75,7 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
                 if (!IsOverridden)
                 {
                     prefix = "Using Firmwide Defaults:\n\n";
-                    // Attempt to load firm settings from SyntheticSettings.json or fallback defaults
-                    displaySettings = new FileUtilitySettings().Defaults();
-                    try
-                    {
-                        string defaultPath = Path.Combine(Config.addinPath, "SyntheticSettings.json");
-                        if (File.Exists(defaultPath))
-                        {
-                            Config? defaultConfig = Config.ReadFromFile(defaultPath);
-                            if (defaultConfig != null && defaultConfig.Contains(FileUtilitySettings.Name))
-                            {
-                                displaySettings = defaultConfig.GetSettings<FileUtilitySettings>(FileUtilitySettings.Name);
-                            }
-                        }
-                    }
-                    catch { }
+                    displaySettings = _store.GetFirmwideDefault<FileUtilitySettings>();
                 }
                 else
                 {
@@ -140,29 +126,31 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         /// <summary>
         /// Initializes a new instance of the <see cref="FileUtilitySettingsViewModel"/> class.
         /// </summary>
-        /// <param name="doc">The Revit Document context.</param>
-        /// <param name="mainWindowHandle">The parent main window handle.</param>
-        public FileUtilitySettingsViewModel(Document doc, IntPtr mainWindowHandle)
+        /// <param name="store">The settings module store.</param>
+        /// <param name="folderDialogService">The folder browser dialog service.</param>
+        /// <param name="userPromptService">The user prompt service.</param>
+        /// <param name="dialogService">The Settings Dashboard child window dialog service.</param>
+        /// <param name="pathValidationService">Optional path accessibility validator.</param>
+        public FileUtilitySettingsViewModel(
+            ISettingModuleStore store,
+            IFolderDialogService folderDialogService,
+            IUserPromptService userPromptService,
+            ISettingsDashboardDialogService dialogService,
+            IPathValidationService? pathValidationService = null)
         {
-            _doc = doc ?? throw new ArgumentNullException(nameof(doc));
-            _mainWindowHandle = mainWindowHandle;
-
-            // Load settings using SettingsManager
-            _settings = SettingsManager.Get<FileUtilitySettings>(_doc);
-
-            var dataStorages = new FilteredElementCollector(_doc)
-                .OfClass(typeof(DataStorage))
-                .Cast<DataStorage>()
-                .ToList();
-            string storageName = "Synthetic_" + FileUtilitySettings.Name;
-            _isOverridden = dataStorages.Any(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
+            _store = store ?? throw new ArgumentNullException(nameof(store));
+            _folderDialogService = folderDialogService ?? throw new ArgumentNullException(nameof(folderDialogService));
+            _userPromptService = userPromptService ?? throw new ArgumentNullException(nameof(userPromptService));
+            _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+            _pathValidationService = pathValidationService;
 
             ConfigureCommand = new RelayCommand(OnConfigure, _ => IsOverridden);
+
+            Reload();
         }
 
         private void OnConfigure(object parameter)
         {
-            // Draft vs Commit pattern: Clone settings before opening wizard
             var draftSettings = new FileUtilitySettings
             {
                 ArchiveDirectories = _settings.ArchiveDirectories != null ? _settings.ArchiveDirectories.ToList() : new List<string>(),
@@ -171,17 +159,14 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
                     : new Dictionary<string, List<string>>()
             };
 
-            var wizardVM = new NetworkPathsWizardViewModel(draftSettings, _mainWindowHandle);
-            var wizardWindow = new NetworkPathsWizardWindow(_mainWindowHandle)
-            {
-                DataContext = wizardVM
-            };
+            var wizardVM = new NetworkPathsWizardViewModel(
+                draftSettings,
+                _folderDialogService,
+                _userPromptService,
+                _pathValidationService);
 
-            var dialogResult = wizardWindow.ShowDialog();
-
-            if (dialogResult == true)
+            if (_dialogService.ShowNetworkPathsWizard(wizardVM) == true)
             {
-                // Commit settings from wizard
                 _settings.ArchiveDirectories = wizardVM.ArchiveDirectories.ToList();
                 _settings.AlternatePaths = wizardVM.AlternateMappings.ToDictionary(
                     m => m.OriginalServerPath,
@@ -199,25 +184,19 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         {
             if (IsOverridden)
             {
-                SettingsManager.Save(_doc, _settings);
+                _store.Save(_settings);
             }
             else
             {
-                SettingsManager.Delete(_doc, FileUtilitySettings.Name);
+                _store.Delete(FileUtilitySettings.Name);
             }
         }
 
         /// <inheritdoc/>
         public void Reload()
         {
-            _settings = SettingsManager.Get<FileUtilitySettings>(_doc);
-
-            var dataStorages = new FilteredElementCollector(_doc)
-                .OfClass(typeof(DataStorage))
-                .Cast<DataStorage>()
-                .ToList();
-            string storageName = "Synthetic_" + FileUtilitySettings.Name;
-            _isOverridden = dataStorages.Any(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
+            _settings = _store.Get<FileUtilitySettings>() ?? new FileUtilitySettings().Defaults();
+            _isOverridden = _store.IsOverridden(FileUtilitySettings.Name);
             _isDirty = false;
 
             OnPropertyChanged(nameof(IsOverridden));

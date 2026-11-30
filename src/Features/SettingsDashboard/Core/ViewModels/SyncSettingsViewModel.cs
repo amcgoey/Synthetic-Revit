@@ -1,9 +1,5 @@
 using System;
-using System.Linq;
-using System.Windows;
 using System.Windows.Input;
-using Autodesk.Revit.DB;
-using Autodesk.Revit.DB.ExtensibleStorage;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 
@@ -14,17 +10,21 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
     /// </summary>
     public class SyncSettingsViewModel : ViewModelBase, ISettingModuleViewModel
     {
-        private readonly Document _doc;
-        private readonly IntPtr _mainWindowHandle;
-        private SyncSettings _settings;
-        private bool _isOverridden;
+        private readonly ISettingModuleStore _store;
         private readonly IFileDialogService _fileDialogService;
         private readonly IUserPromptService _userPromptService;
+        private SyncSettings _settings = new SyncSettings();
+        private bool _isOverridden;
+        private bool _isDirty;
+
+        /// <summary>
+        /// Raised after <see cref="ImportCommand"/> successfully imports settings from a file,
+        /// allowing the host dashboard to reload all tabs and clear dirty flags.
+        /// </summary>
+        public event Action? ImportCompleted;
 
         /// <inheritdoc/>
         public string ModuleName => "Sync & Link";
-
-        private bool _isDirty;
 
         /// <inheritdoc/>
         public bool IsDirty
@@ -93,7 +93,7 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
             {
                 if (_settings != null && _settings.LinkedFilePath != value)
                 {
-                    _settings.LinkedFilePath = value;
+                    _settings.LinkedFilePath = value ?? string.Empty;
                     OnPropertyChanged(nameof(LinkedFilePath));
                     OnPropertyChanged(nameof(SummaryText));
                     OnPropertyChanged(nameof(IsValid));
@@ -122,35 +122,23 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         /// <summary>
         /// Initializes a new instance of the <see cref="SyncSettingsViewModel"/> class.
         /// </summary>
-        /// <param name="doc">The Revit Document.</param>
-        /// <param name="mainWindowHandle">The parent main window handle.</param>
-        /// <param name="fileDialogService">Optional file dialog service override.</param>
-        /// <param name="userPromptService">Optional user prompt service override.</param>
+        /// <param name="store">The settings module store.</param>
+        /// <param name="fileDialogService">The file dialog service.</param>
+        /// <param name="userPromptService">The user prompt service.</param>
         public SyncSettingsViewModel(
-            Document doc,
-            IntPtr mainWindowHandle,
-            IFileDialogService? fileDialogService = null,
-            IUserPromptService? userPromptService = null)
+            ISettingModuleStore store,
+            IFileDialogService fileDialogService,
+            IUserPromptService userPromptService)
         {
-            _doc = doc ?? throw new ArgumentNullException(nameof(doc));
-            _mainWindowHandle = mainWindowHandle;
-            _fileDialogService = fileDialogService ?? new WindowsFileDialogService();
-            _userPromptService = userPromptService ?? new WindowsUserPromptService();
-
-            // Load settings using SettingsManager
-            _settings = SettingsManager.Get<SyncSettings>(_doc) ?? new SyncSettings();
-
-            // Determine if overridden in document extensible storage
-            var dataStorages = new FilteredElementCollector(_doc)
-                .OfClass(typeof(DataStorage))
-                .Cast<DataStorage>()
-                .ToList();
-            string storageName = "Synthetic_" + SyncSettings.Name;
-            _isOverridden = dataStorages.Any(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
+            _store = store ?? throw new ArgumentNullException(nameof(store));
+            _fileDialogService = fileDialogService ?? throw new ArgumentNullException(nameof(fileDialogService));
+            _userPromptService = userPromptService ?? throw new ArgumentNullException(nameof(userPromptService));
 
             LinkFileCommand = new RelayCommand(OnLinkFile, _ => IsOverridden);
             ExportCommand = new RelayCommand(OnExport);
             ImportCommand = new RelayCommand(OnImport);
+
+            Reload();
         }
 
         private void OnLinkFile(object parameter)
@@ -158,7 +146,7 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
             var filePath = _fileDialogService.OpenFileDialog("JSON Files (*.json)|*.json|All Files (*.*)|*.*", "Select Linked Settings JSON File", "");
             if (!string.IsNullOrEmpty(filePath))
             {
-                LinkedFilePath = filePath;
+                LinkedFilePath = filePath!;
                 IsDirty = true;
             }
         }
@@ -170,7 +158,7 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
             {
                 try
                 {
-                    SettingsManager.ExportAllToFile(_doc, filePath);
+                    _store.ExportAllToFile(filePath!);
                     _userPromptService.ShowMessage("Successfully exported active project settings.", "Export Succeeded");
                 }
                 catch (Exception ex)
@@ -187,25 +175,11 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
             {
                 try
                 {
-                    SettingsManager.ImportAllFromFile(_doc, filePath);
+                    _store.ImportAllFromFile(filePath!);
 
-                    // Refresh all ViewModels in the Dashboard
-                    if (parameter is Window dashboardWindow)
-                    {
-                        if (dashboardWindow.DataContext is SettingsDashboardViewModel dashboardVM)
-                        {
-                            foreach (var module in dashboardVM.SettingModules)
-                            {
-                                module.Reload();
-                                module.IsDirty = false;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        Reload();
-                        IsDirty = false;
-                    }
+                    Reload();
+                    IsDirty = false;
+                    ImportCompleted?.Invoke();
 
                     _userPromptService.ShowMessage("Successfully imported project settings. Dashboard UI has been updated.", "Import Succeeded");
                 }
@@ -221,26 +195,20 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         {
             if (IsOverridden)
             {
-                SettingsManager.Save(_doc, _settings);
+                _store.Save(_settings);
             }
             else
             {
-                SettingsManager.Delete(_doc, SyncSettings.Name);
+                _store.Delete(SyncSettings.Name);
             }
         }
 
         /// <inheritdoc/>
         public void Reload()
         {
-            _settings = SettingsManager.Get<SyncSettings>(_doc) ?? new SyncSettings();
-
-            var dataStorages = new FilteredElementCollector(_doc)
-                .OfClass(typeof(DataStorage))
-                .Cast<DataStorage>()
-                .ToList();
-            string storageName = "Synthetic_" + SyncSettings.Name;
-            _isOverridden = dataStorages.Any(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
-            _isDirty = false; // Reset to clean state on reload
+            _settings = _store.Get<SyncSettings>() ?? new SyncSettings();
+            _isOverridden = _store.IsOverridden(SyncSettings.Name);
+            _isDirty = false;
 
             OnPropertyChanged(nameof(IsOverridden));
             OnPropertyChanged(nameof(LinkedFilePath));

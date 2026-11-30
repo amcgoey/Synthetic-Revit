@@ -89,7 +89,10 @@ namespace SyntheticTests.Features.ShadowStudy
                 });
 
                 // 1. Open SettingsDashboardViewModel, edit Shadow Study page, and Cancel -> cache & storage untouched
-                var dashboardCancel = new SettingsDashboardViewModel(doc, IntPtr.Zero);
+                var cancelModules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, IntPtr.Zero))
+                    .ToList();
+                var dashboardCancel = new SettingsDashboardViewModel(cancelModules, () => doc.IsValidObject);
                 ShadowStudySettingsViewModel? shadowPage = dashboardCancel.SettingModules
                     .OfType<ShadowStudySettingsViewModel>()
                     .FirstOrDefault();
@@ -120,7 +123,10 @@ namespace SyntheticTests.Features.ShadowStudy
                 Assert.AreEqual(60, cachedAfterCancel.UserPresets[0].TimeIncrementMinutes);
 
                 // 2. Open fresh SettingsDashboardViewModel, edit Shadow Study page, and SaveCommand -> persists to DataStorage
-                var dashboardSave = new SettingsDashboardViewModel(doc, IntPtr.Zero);
+                var saveModules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, IntPtr.Zero))
+                    .ToList();
+                var dashboardSave = new SettingsDashboardViewModel(saveModules, () => doc.IsValidObject);
                 ShadowStudySettingsViewModel shadowSavePage = dashboardSave.SettingModules
                     .OfType<ShadowStudySettingsViewModel>()
                     .Single();

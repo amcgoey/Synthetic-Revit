@@ -1,9 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
-using System.Windows;
 using System.Windows.Input;
-using Autodesk.Revit.DB;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.SettingsDashboard.ViewModels
@@ -13,9 +13,15 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
     /// </summary>
     public class SettingsDashboardViewModel : ViewModelBase
     {
-        private readonly Document _doc;
-        private readonly IntPtr _mainWindowHandle;
+        private readonly Func<bool> _isDocumentValid;
+        private readonly IUserPromptService? _userPromptService;
         private ISettingModuleViewModel? _selectedModule;
+        private bool _isCancelled;
+
+        /// <summary>
+        /// Raised when the dashboard requests closing its host window with a dialog result (<c>true</c> for Save, <c>false</c> for Cancel).
+        /// </summary>
+        public event Action<bool>? RequestClose;
 
         /// <summary>
         /// Gets the list of settings modules.
@@ -44,19 +50,28 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         /// <summary>
         /// Initializes a new instance of the <see cref="SettingsDashboardViewModel"/> class.
         /// </summary>
-        /// <param name="doc">The Revit Document context.</param>
-        /// <param name="mainWindowHandle">The main window handle.</param>
-        public SettingsDashboardViewModel(Document doc, IntPtr mainWindowHandle)
+        /// <param name="settingModules">Materialized tab ViewModels for the dashboard.</param>
+        /// <param name="isDocumentValid">Predicate indicating whether the backing document is still valid.</param>
+        /// <param name="userPromptService">Optional user prompt service for surfacing save errors.</param>
+        public SettingsDashboardViewModel(
+            IEnumerable<ISettingModuleViewModel> settingModules,
+            Func<bool>? isDocumentValid = null,
+            IUserPromptService? userPromptService = null)
         {
-            _doc = doc ?? throw new ArgumentNullException(nameof(doc));
-            _mainWindowHandle = mainWindowHandle;
+            if (settingModules == null) throw new ArgumentNullException(nameof(settingModules));
 
-            SettingModules = new ObservableCollection<ISettingModuleViewModel>(
-                SettingsTabRegistry.Tabs.Select(tab => tab.CreateViewModel(_doc, _mainWindowHandle)));
+            _isDocumentValid = isDocumentValid ?? (() => true);
+            _userPromptService = userPromptService;
+
+            SettingModules = new ObservableCollection<ISettingModuleViewModel>(settingModules);
 
             foreach (var module in SettingModules)
             {
                 module.PropertyChanged += Module_PropertyChanged;
+                if (module is SyncSettingsViewModel syncVm)
+                {
+                    syncVm.ImportCompleted += OnSyncImportCompleted;
+                }
             }
 
             SelectedModule = SettingModules.FirstOrDefault();
@@ -65,21 +80,28 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
             CancelCommand = new RelayCommand(OnCancel);
         }
 
-        private void Module_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        private void Module_PropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName == nameof(ISettingModuleViewModel.IsDirty) || e.PropertyName == nameof(ISettingModuleViewModel.IsValid))
             {
-                // Safely update the SaveCommand CanExecute state on the UI thread after activation is completed
-                System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() =>
-                {
-                    CommandManager.InvalidateRequerySuggested();
-                }));
+                CommandManager.InvalidateRequerySuggested();
             }
+        }
+
+        private void OnSyncImportCompleted()
+        {
+            foreach (var module in SettingModules)
+            {
+                module.Reload();
+                module.IsDirty = false;
+            }
+
+            CommandManager.InvalidateRequerySuggested();
         }
 
         private bool CanSave()
         {
-            if (_doc == null || !_doc.IsValidObject)
+            if (!_isDocumentValid())
             {
                 return false;
             }
@@ -94,8 +116,6 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         {
             try
             {
-                // Revit operations require manual transactions if we make changes.
-                // SettingsManager handles transactions internally when needed, so we just run Save() on each module.
                 foreach (var module in SettingModules)
                 {
                     if (module.IsDirty)
@@ -106,26 +126,23 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
                 }
 
                 CommandManager.InvalidateRequerySuggested();
-
-                if (parameter is Window window)
-                {
-                    window.DialogResult = true;
-                    window.Close();
-                }
+                RequestClose?.Invoke(true);
             }
             catch (Exception ex)
             {
-                Autodesk.Revit.UI.TaskDialog.Show("Settings Error", $"Failed to save configurations: {ex.Message}");
+                _userPromptService?.ShowMessage($"Failed to save configurations: {ex.Message}", "Settings Error");
             }
         }
 
         private void OnCancel(object parameter)
         {
-            if (parameter is Window window)
+            if (_isCancelled)
             {
-                window.DialogResult = false;
-                window.Close();
+                return;
             }
+
+            _isCancelled = true;
+            RequestClose?.Invoke(false);
         }
     }
 }
