@@ -329,16 +329,13 @@ namespace SyntheticTests.Architecture
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ParameterWrapperVM", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ProjectStandardsDashboardViewModel", "Spec 7"),
 
-            // ViewManagement (Specs 6 & 8)
+            // ViewManagement (Spec 8)
             Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumModel", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumSettingsViewModel", "Spec 6"),
-            Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumWizardViewModel", "Spec 6"),
             Transitional("ViewManagement", FitnessRule.TransactionPlacement, "ConvertDraftingToLegend", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionPlacement, "LegendsUtil", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "ConvertLegendToDrafting", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "LegendsUtil", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "ViewsAutoNumber", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.ExternalEventAndDialogPurity, "ViewAutoNumSettingsViewModel", "Spec 6"),
 
             // Worksets (Specs 6 & 9)
             Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9"),

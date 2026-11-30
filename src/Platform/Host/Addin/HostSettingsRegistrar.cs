@@ -49,7 +49,7 @@ namespace Synthetic.Platform.Host
 
                 // 9 ordered SettingsTabDescriptors
                 SettingsTabRegistry.Register((doc, hwnd) => new WorksetSettingsViewModel(doc, hwnd));
-                SettingsTabRegistry.Register((doc, hwnd) => new ViewAutoNumSettingsViewModel(doc, hwnd));
+                SettingsTabRegistry.Register((doc, hwnd) => CreateViewAutoNumSettingsViewModel(doc, hwnd));
                 SettingsTabRegistry.Register((doc, hwnd) => new MaterialLibraryViewModel(doc, hwnd));
                 SettingsTabRegistry.Register((doc, hwnd) => new ProjectMaterialsViewModel(doc, hwnd));
                 SettingsTabRegistry.Register((doc, hwnd) => new FileUtilitySettingsViewModel(doc, hwnd));
@@ -60,6 +60,37 @@ namespace Synthetic.Platform.Host
 
                 _registered = true;
             }
+        }
+
+        private static ViewAutoNumSettingsViewModel CreateViewAutoNumSettingsViewModel(
+            Autodesk.Revit.DB.Document doc,
+            System.IntPtr mainWindowHandle)
+        {
+            return new ViewAutoNumSettingsViewModel(
+                new RevitSettingModuleStore(doc),
+                draftSettings =>
+                {
+                    var wizardVm = new ViewAutoNumWizardViewModel(
+                        draftSettings,
+                        () => ViewAutoNumSettingsExtensions.GetAnnotationFamilyNames(doc),
+                        familyName => ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, familyName));
+                    var wizardWindow = new ViewAutoNumWizardWindow(mainWindowHandle)
+                    {
+                        DataContext = wizardVm
+                    };
+
+                    if (wizardWindow.ShowDialog() == true)
+                    {
+                        return new ViewAutoNumSettings(
+                            wizardVm.SelectedFamily,
+                            wizardVm.SelectedType,
+                            wizardVm.XGridName,
+                            wizardVm.YGridName);
+                    }
+
+                    return null;
+                },
+                settings => settings.IsValid(doc));
         }
     }
 }

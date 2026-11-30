@@ -1,11 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 
 namespace Synthetic.Features.ViewManagement.Settings
 {
     /// <summary>
-    /// Revit-coupled <see cref="FamilySymbol"/> validation helpers for <see cref="ViewAutoNumSettings"/>.
+    /// Revit-coupled <see cref="FamilySymbol"/> validation and lookup helpers for <see cref="ViewAutoNumSettings"/>.
     /// </summary>
     public static class ViewAutoNumSettingsExtensions
     {
@@ -31,6 +32,63 @@ namespace Synthetic.Features.ViewManagement.Settings
             catch (Exception)
             {
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// Returns sorted, distinct annotation family names loaded in <paramref name="doc"/>.
+        /// </summary>
+        public static IReadOnlyList<string> GetAnnotationFamilyNames(Document doc)
+        {
+            if (doc == null)
+            {
+                return Array.Empty<string>();
+            }
+
+            try
+            {
+                return new FilteredElementCollector(doc)
+                    .OfClass(typeof(FamilySymbol))
+                    .Cast<FamilySymbol>()
+                    .Where(fs => fs.Category != null && fs.Category.CategoryType == CategoryType.Annotation)
+                    .Select(fs => fs.Family?.Name)
+                    .Where(name => !string.IsNullOrEmpty(name))
+                    .Cast<string>()
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToList();
+            }
+            catch (Exception)
+            {
+                return Array.Empty<string>();
+            }
+        }
+
+        /// <summary>
+        /// Returns sorted, distinct family type names for <paramref name="familyName"/> in <paramref name="doc"/>.
+        /// </summary>
+        public static IReadOnlyList<string> GetAnnotationTypeNames(Document doc, string familyName)
+        {
+            if (doc == null || string.IsNullOrEmpty(familyName))
+            {
+                return Array.Empty<string>();
+            }
+
+            try
+            {
+                return new FilteredElementCollector(doc)
+                    .OfClass(typeof(FamilySymbol))
+                    .Cast<FamilySymbol>()
+                    .Where(fs => fs.Family != null && fs.Family.Name.Equals(familyName, StringComparison.OrdinalIgnoreCase))
+                    .Select(fs => fs.Name)
+                    .Where(name => !string.IsNullOrEmpty(name))
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToList();
+            }
+            catch (Exception)
+            {
+                return Array.Empty<string>();
             }
         }
     }
