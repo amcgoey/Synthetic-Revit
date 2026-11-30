@@ -22,6 +22,7 @@ BENIGN_LOG_PATTERNS = (
     "[MERGE_WARNING]",
     "[MERGE_ERROR]",
     "[DISPATCH_FAULT]",
+    "[SETTINGS_WARNING]",
 )
 
 # Verified 2023-2027 journal transaction patterns

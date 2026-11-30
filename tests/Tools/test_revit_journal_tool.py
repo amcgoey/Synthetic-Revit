@@ -369,6 +369,7 @@ class TestTransactionSeamAndExceptions(unittest.TestCase):
                 "' 0:< [MERGE_WARNING] Synthetic.Modules.MergeDuplicates warning",
                 "' 0:< [MERGE_ERROR] Synthetic.Modules.MergeDuplicates error",
                 "' 0:< [DISPATCH_FAULT] Synthetic.Platform.UI.CoalescedExternalEventDispatcher InvalidOperationException: Simulated fault",
+                "' 0:< [SETTINGS_WARNING] Synthetic.Platform.Settings.SettingsManager CheckSyncDrift failed (Newtonsoft.Json.JsonReaderException): Unexpected character",
                 "' 0:< ricaun.RevitTest: FilterName: SyntheticTests.Modules.FooTests.HandlesException",
                 "' 0:< ricaun.RevitTest: \t 1.2\t HandlesException\t Passed\t ",
                 "' 4:< API_ERROR {  System.ArgumentNullException exception(Value cannot be null.",

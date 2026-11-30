@@ -146,7 +146,7 @@ namespace Synthetic.Platform.Settings
                     if (doc == null || token == null) return false;
                     T? settings = token.ToObject<T>();
                     if (settings == null) return false;
-                    SettingsManager.Save(doc, settings);
+                    SettingsManager.SaveInTransaction(doc, settings);
                     return true;
                 },
                 () => createDefault());
