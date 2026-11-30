@@ -1,5 +1,4 @@
 using System.IO;
-using Autodesk.Revit.DB;
 using Newtonsoft.Json;
 using Synthetic.Platform.Settings;
 
@@ -45,7 +44,7 @@ namespace Synthetic.Features.MaterialManagement.Settings
         /// <summary>
         /// Validates that the folder path exists.
         /// </summary>
-        public bool IsValid(Document doc)
+        public bool IsValid()
         {
             return !string.IsNullOrEmpty(LibraryFolderPath) && Directory.Exists(LibraryFolderPath);
         }

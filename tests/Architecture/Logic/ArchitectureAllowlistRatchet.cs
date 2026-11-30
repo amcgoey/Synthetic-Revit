@@ -264,6 +264,7 @@ namespace SyntheticTests.Architecture
             "SharedCoordinates",
             "SheetIndex",
             "Platform/Revit",
+            "Platform/Settings",
             "RevitDOM"
         };
 
@@ -272,8 +273,7 @@ namespace SyntheticTests.Architecture
             "SettingsDashboard",
             "StandardsManagement",
             "ViewManagement",
-            "Worksets",
-            "Platform/Settings"
+            "Worksets"
         };
 
         public static readonly IReadOnlyCollection<string> ExpectedDormantSlices = new[]
@@ -319,7 +319,6 @@ namespace SyntheticTests.Architecture
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StagingQueueViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsExecutionPipelineViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsReviewViewModel", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSettings", "Spec 6"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSettingsViewModel", "Spec 6"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSourceTreeViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "VisibilityOverrideRowVM", "Spec 7"),
@@ -332,7 +331,6 @@ namespace SyntheticTests.Architecture
 
             // ViewManagement (Specs 6 & 8)
             Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumModel", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumSettings", "Spec 6"),
             Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumSettingsViewModel", "Spec 6"),
             Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumWizardViewModel", "Spec 6"),
             Transitional("ViewManagement", FitnessRule.TransactionPlacement, "ConvertDraftingToLegend", "Spec 8"),
@@ -344,7 +342,6 @@ namespace SyntheticTests.Architecture
 
             // Worksets (Specs 6 & 9)
             Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9"),
-            Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "WorksetSettings", "Spec 6"),
             Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "WorksetSettingsViewModel", "Spec 6"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "ScopeBoxUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "WorksetUtil", "Spec 9"),
@@ -373,9 +370,7 @@ namespace SyntheticTests.Architecture
             Dormant("FamilyManagement", FitnessRule.ExternalEventAndDialogPurity, "AuditPurgeAllFamilies", "BoyScout"),
 
             // MaterialManagement
-            Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "MaterialLibrarySettings", "BoyScout"),
             Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "MaterialLibraryViewModel", "BoyScout"),
-            Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectMaterialSettings", "BoyScout"),
             Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectMaterialsViewModel", "BoyScout")
         };
 

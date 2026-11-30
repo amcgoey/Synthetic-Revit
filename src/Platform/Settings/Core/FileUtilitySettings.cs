@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using Autodesk.Revit.DB;
 using Newtonsoft.Json;
 
 namespace Synthetic.Platform.Settings
@@ -54,7 +53,7 @@ namespace Synthetic.Platform.Settings
         /// <summary>
         /// Validates settings module.
         /// </summary>
-        public bool IsValid(Document doc)
+        public bool IsValid()
         {
             return true;
         }

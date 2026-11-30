@@ -45,7 +45,7 @@ namespace Synthetic.Features.Worksets.Commands
 
             WorksetSettings settings = SettingsManager.Get<WorksetSettings>(doc);
 
-            if (settings == null || !settings.IsValid(doc))
+            if (settings == null || !settings.IsValid())
             {
                 TaskDialogResult tResult = FileNotSet();
             }

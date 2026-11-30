@@ -1,64 +1,28 @@
+using System;
 using System.IO;
 using Autodesk.Revit.DB;
-using Newtonsoft.Json;
-using Synthetic.Platform.Settings;
 
 namespace Synthetic.Features.MaterialManagement.Settings
 {
     /// <summary>
-    /// Configuration settings for project-specific material paths.
+    /// Revit-coupled path resolution and validation helpers for <see cref="ProjectMaterialSettings"/>.
     /// </summary>
-    public class ProjectMaterialSettings : ISettingModule
+    public static class ProjectMaterialSettingsExtensions
     {
         /// <summary>
-        /// Gets the settings module key.
+        /// Resolves the absolute directory path of the project materials, accounting for cloud and workshared models.
         /// </summary>
-        [JsonIgnore]
-        public string ModuleKey => Name;
-
-        /// <summary>
-        /// The name of this settings module key.
-        /// </summary>
-        [JsonIgnore]
-        public const string Name = "ProjectMaterials";
-
-        /// <summary>
-        /// Gets or sets the default relative path.
-        /// </summary>
-        public string DefaultRelativePath { get; set; } = ".\\Materials\\";
-
-        /// <summary>
-        /// Gets or sets the override folder path.
-        /// </summary>
-        public string OverrideFolderPath { get; set; } = "";
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="ProjectMaterialSettings"/> class.
-        /// </summary>
-        public ProjectMaterialSettings() { }
-
-        /// <summary>
-        /// Populates default values.
-        /// </summary>
-        /// <returns>This settings instance.</returns>
-        public ProjectMaterialSettings Defaults()
-        {
-            DefaultRelativePath = ".\\Materials\\";
-            OverrideFolderPath = "";
-            return this;
-        }
-
-        /// <summary>
-        /// Resolves the absolute directory path of the materials.
-        /// </summary>
+        /// <param name="settings">The project material settings.</param>
         /// <param name="doc">The active Revit document.</param>
-        /// <returns>The resolved absolute folder path, or null.</returns>
-        public string? GetResolvedPath(Document doc)
+        /// <returns>The resolved absolute folder path, or <c>null</c> if unavailable.</returns>
+        public static string? GetResolvedPath(this ProjectMaterialSettings settings, Document doc)
         {
+            if (settings == null) throw new ArgumentNullException(nameof(settings));
+
             // The Override Check (Highest Priority)
-            if (!string.IsNullOrEmpty(OverrideFolderPath))
+            if (!string.IsNullOrEmpty(settings.OverrideFolderPath))
             {
-                return OverrideFolderPath;
+                return settings.OverrideFolderPath;
             }
 
             // The Null Check
@@ -115,7 +79,7 @@ namespace Synthetic.Features.MaterialManagement.Settings
                 string? dir = Path.GetDirectoryName(basePath);
                 if (string.IsNullOrEmpty(dir)) return null;
 
-                string relative = DefaultRelativePath ?? ".\\Materials\\";
+                string relative = settings.DefaultRelativePath ?? ".\\Materials\\";
                 return Path.GetFullPath(Path.Combine(dir, relative));
             }
             catch
@@ -125,11 +89,11 @@ namespace Synthetic.Features.MaterialManagement.Settings
         }
 
         /// <summary>
-        /// Validates that the resolved folder path exists.
+        /// Validates that the resolved project material folder path exists on disk for the given document.
         /// </summary>
-        public bool IsValid(Document doc)
+        public static bool IsValid(this ProjectMaterialSettings settings, Document doc)
         {
-            string? path = GetResolvedPath(doc);
+            string? path = settings.GetResolvedPath(doc);
             return !string.IsNullOrEmpty(path) && Directory.Exists(path);
         }
     }

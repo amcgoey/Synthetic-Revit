@@ -1,5 +1,4 @@
 using System.IO;
-using Autodesk.Revit.DB;
 using Newtonsoft.Json;
 
 namespace Synthetic.Platform.Settings
@@ -32,11 +31,10 @@ namespace Synthetic.Platform.Settings
         public SyncSettings() { }
 
         /// <summary>
-        /// Validates the settings module within the document context.
+        /// Validates the settings module.
         /// </summary>
-        /// <param name="doc">The Revit Document.</param>
         /// <returns>True if settings are valid; otherwise, false.</returns>
-        public bool IsValid(Document doc)
+        public bool IsValid()
         {
             return string.IsNullOrEmpty(LinkedFilePath) || File.Exists(LinkedFilePath);
         }

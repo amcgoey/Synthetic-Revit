@@ -60,7 +60,7 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
             get
             {
                 if (!IsOverridden) return true;
-                return _settings != null && _settings.IsValid(_doc);
+                return _settings != null && _settings.IsValid();
             }
         }
 
