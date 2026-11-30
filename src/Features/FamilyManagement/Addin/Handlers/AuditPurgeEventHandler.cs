@@ -134,17 +134,10 @@ namespace Synthetic.Features.FamilyManagement.Handlers
                                 }
                             }
 
-                            List<string>? schemaResults = StorageUtil.PurgeSchema(filteredSchemas, doc);
-                            if (schemaResults != null)
+                            StoragePurgeOutcome schemaOutcome = StorageUtil.PurgeSchema(filteredSchemas, doc);
+                            if (schemaOutcome.PurgedSchemas.Count > 0)
                             {
-                                if (schemaResults.Count > 0)
-                                {
-                                    familyResult.Add(string.Join(", ", schemaResults));
-                                }
-                                else
-                                {
-                                    familyResult.Add("No schemas were purged");
-                                }
+                                familyResult.Add(string.Join(", ", schemaOutcome.PurgedSchemas));
                             }
                             else
                             {
