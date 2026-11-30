@@ -1,40 +1,43 @@
 ---
 name: revit-extensible-storage
-description: Requirements for single-field JSON payload extensible storage schemas and progressive migration. Use when writing database serialization or settings persistence code.
+description: Extensible Storage, Firmwide Settings, and Local User Preferences persistence rules across Synthetic. Use when authoring ISettingModule types, wiring HostSettingsRegistrar and SettingsModuleRegistry, persisting settings via SyntheticSettingsJsonSchema, or purging Revit 2023-2027 StorageUtil.PurgeSchema data.
 ---
 
-# Revit Extensible Storage Playbook (`revit-extensible-storage`)
+# Revit Extensible Storage & Settings Persistence (`revit-extensible-storage`)
 
-Use these rules to persist settings or complex payloads inside the Revit document database using Extensible Storage.
+Rung-3 reference for project-stored **Firmwide Settings**, machine-local **Local User Preferences**, and Revit Extensible Storage lifecycle under [CODING_STANDARDS.md](../../../../../CODING_STANDARDS.md) Pattern 9 and [GLOSSARY.md](../../../../../GLOSSARY.md).
 
-## 1. Single-Field JSON Payload Standard
+## 1. Firmwide Settings vs. Local User Preferences
 
-To keep database schemas stable and minimize database schema modifications, wrap all configuration data in JSON payloads:
+Route configuration by scope before writing persistence code:
 
-* **Field Signature:** Every settings schema must define exactly one `string` field named `JsonData` to store the serialized JSON payload (along with an optional `ModuleKey` string if storing multiple settings under one schema).
-* **JSON-Level Upgrades:** Prefer handling configuration additions, renames, or default value updates purely within C# (using `Newtonsoft.Json` settings, converters, or ignore-missing attributes) rather than altering the Revit schema structure.
+* **Firmwide Settings (`ISettingModule` in Revit `DataStorage`):** Persist project-wide BIM standards and tool configuration shared across workstations via [`SyntheticSettingsJsonSchema`](../../../../../src/Platform/Settings/Addin/SyntheticSettingsJsonSchema.cs) and synchronized linked JSON (`SyncSettings`).
+* **Local User Preferences (`*UserPrefsStore` in `%APPDATA%\Synthetic\`):** Persist per-workstation UI convenience state (last output folder, dialog sizes, export toggles) outside the Revit model (exemplified by [`ShadowStudyUserPrefsStore`](../../../../../src/Features/ShadowStudy/Core/Services/ShadowStudyUserPrefsStore.cs)) so normal tool runs leave Undo history clean and trigger zero sync drift.
 
-## 2. Algorithmic GUID Generation
+## 2. Single-Field JSON Standard & Headless `ISettingModule`
 
-When a new Revit schema is required, generate its Guid using this deterministic algorithm:
+* **Single Shared Schema ([`SyntheticSettingsJsonSchema`](../../../../../src/Platform/Settings/Addin/SyntheticSettingsJsonSchema.cs)):** All modern settings persist under one schema (`SchemaName = "SyntheticSettingsJson"`, `Guid = 8a07153a-c85c-444f-9e79-50c117d91e60`) with two `string` fields (`ModuleKey`, `JsonData`) attached to `DataStorage` elements named `"Synthetic_<ModuleKey>"`. Construct `SchemaBuilder` solely inside `src/Platform/Settings/Addin/` (`FitnessRule.SingleSchemaExtensibleStorage`).
+* **JSON-Level Evolution:** Handle property additions, renames, and defaults inside C# (`Newtonsoft.Json` attributes/converters and `Defaults()`) rather than adding Revit schemas.
+* **Headless `ISettingModule.IsValid()` ([`ISettingModule.cs`](../../../../../src/Platform/Settings/Core/ISettingModule.cs)):** Place every settings POCO in `Core/Settings/` with zero `Autodesk.Revit.*` types (`FitnessRule.InteractiveSliceSeamPurity`) and implement parameterless `IsValid()`. Keep any Revit `Document`-dependent validation in `Addin/Utilities/` extension methods (such as `ViewAutoNumSettingsExtensions.IsValid(doc)`).
 
-1. Format a string combining the target schema class name and the current universal timestamp: `ClassName_YYYYMMDD_HHMMSS`.
-2. Compute the **MD5 hash** of this string (encoded as UTF-8) to produce a 128-bit (16-byte) hash.
-3. Pass the hash bytes to the `new Guid(byte[])` constructor.
-4. Hardcode the calculated Guid into your C# source file as a static constant (e.g. `private static readonly Guid SchemaGuid = new Guid("...")`).
+## 3. Host-Wired `SettingsModuleRegistry` & `ISettingModuleStore`
 
-## 3. When Revit Schema Migration is Needed
+1. **Host Registration ([`HostSettingsRegistrar.cs`](../../../../../src/Platform/Host/Addin/HostSettingsRegistrar.cs)):** Wire every synchronized `ISettingModule` into [`SettingsModuleRegistry`](../../../../../src/Platform/Settings/Core/SettingsModuleRegistry.cs) (`SettingsModuleRegistry.Register(...)`) and its **Settings Dashboard** tab into `SettingsTabRegistry` inside `HostSettingsRegistrar.EnsureRegistered()`.
+2. **1-to-1 Parity (`FitnessRule.SettingsRegistryTemplateParity`):** Keep `ModuleKey` definitions identical across concrete `ISettingModule` types (excluding `SyncSettings`), `HostSettingsRegistrar`, and [`SyntheticSettings.template.json`](../../../../../src/Platform/Settings/Addin/Defaults/SyntheticSettings.template.json).
+3. **Persistence Seam ([`ISettingModuleStore.cs`](../../../../../src/Platform/Settings/Core/ISettingModuleStore.cs)):** Inject `ISettingModuleStore` ([`RevitSettingModuleStore`](../../../../../src/Platform/Settings/Addin/RevitSettingModuleStore.cs) in `Addin/`) into `Core/` ViewModels instead of calling [`SettingsManager`](../../../../../src/Platform/Settings/Addin/SettingsManager.cs) directly. `SettingsManager` executes guarded transactions (`DocumentTransactionExtensions` + `FailurePipelines.ObserveOnly()`), deep-clones `Get<T>()` reads, honors `SettingsRuntimeOptions.SuppressFirmwideDiskFallback`, and emits benign single-line `[SETTINGS_WARNING]` journal comments on recoverable read/sync-drift errors ([`revit-journal-telemetry`](../revit-journal-telemetry/SKILL.md)).
 
-Revit schema migrations (creating a new schema and running a migration runner) are rare and must **only** be performed when:
-* The Revit schema structure itself changes (e.g. adding new fields to the `SchemaBuilder`, or changing read/write access permissions).
-* The storage container architecture changes (e.g. moving from `DataStorage` elements to another element category).
+## 4. Schema Creation, Migration & Revit 2023–2027 `StorageUtil.PurgeSchema`
 
-## 4. Progressive Migration & Dual Cleanup
+### New Schema GUID Algorithm (Platform/Settings/Addin Only)
+When a new Revit schema is genuinely required in `src/Platform/Settings/Addin/`:
+1. Format `<SchemaClassName>_YYYYMMDD_HHMMSS` using UTC time.
+2. Compute the UTF-8 **MD5 hash** (16 bytes) and construct `new Guid(hashBytes)`.
+3. Store the resulting GUID as a `private static readonly Guid` constant.
 
-If a Revit schema migration is necessary:
-
-1. **Sequential Runner:** Implement an explicit migration runner that maps data sequentially: V1 -> V2 -> V3. Read the V1 JSON string, deserialize/map it, and save the updated JSON payload to the V2 schema.
-2. **Dual Cleanup Protocol:** To prevent database bloat, the migration runner must delete the legacy data immediately after a successful transfer:
-   * Delete the legacy `Entity` from the host elements using `element.DeleteEntity(legacySchema)`.
-   * If the host element is a dedicated `DataStorage` element containing no other active entities, delete the `DataStorage` element from the document.
-   * Erase the legacy schema metadata definition from the document by invoking `Schema.EraseSchemaAndAllEntities(legacySchema)`.
+### Sequential Migration & Revit 2023–2027 Single-Document Dual Cleanup
+When retiring legacy schemas (exemplified by [`LegacySettingsMigration.cs`](../../../../../src/Platform/Settings/Addin/LegacySettingsMigration.cs)):
+1. **Migrate Sequentially:** Map legacy payloads sequentially (`V1 -> V2 -> V3`) into `SyntheticSettingsJsonSchema` before removing legacy storage.
+2. **Purge via [`StorageUtil.PurgeSchema`](../../../../../src/Platform/Revit/Addin/StorageUtil.cs):** In Revit `2023–2027`, `document.EraseSchemaAndAllEntities(schema)` is an instance method scoped to a single `Document`, leaving other open documents untouched and leaving empty `DataStorage` elements behind unless deleted explicitly. Call `StorageUtil.PurgeSchema(schemas, document, eraseSchemaFromDocument)` inside caller-owned scopes ([`revit-transactions`](../revit-transactions/SKILL.md)), which runs a `DocumentTransactionExtensions.ExecuteCommittedBatchGroup` that:
+   * Deletes matching `Entity` instances via `element.DeleteEntity(schema)` and deletes now-empty `DataStorage` elements (`element is DataStorage && element.GetEntitySchemaGuids().Count == 0`) in a guarded transaction.
+   * Invokes `document.EraseSchemaAndAllEntities(schema)` in a second guarded transaction when `eraseSchemaFromDocument` is `true` (iterating each open writable document when multi-document erasure is requested).
+   * Returns a typed [`StoragePurgeOutcome`](../../../../../src/Platform/Revit/Core/StoragePurgeOutcome.cs) (`PurgedSchemas`, `ErasedDocumentSchemas`, `DeletedEntityCount`, `DeletedDataStorageCount`, `Errors`) without swallowing rollback or cleanup failures.
