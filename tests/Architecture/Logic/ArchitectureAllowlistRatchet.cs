@@ -319,7 +319,6 @@ namespace SyntheticTests.Architecture
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StagingQueueViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsExecutionPipelineViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsReviewViewModel", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSettingsViewModel", "Spec 6"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSourceTreeViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "VisibilityOverrideRowVM", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.TransactionPlacement, "RevitFamilyEnforcer", "Spec 7"),
@@ -339,14 +338,12 @@ namespace SyntheticTests.Architecture
 
             // Worksets (Specs 6 & 9)
             Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9"),
-            Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "WorksetSettingsViewModel", "Spec 6"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "ScopeBoxUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "WorksetUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxesMoveToWorkset", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetSetFile", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetUtil", "Spec 9"),
-            Transitional("Worksets", FitnessRule.ExternalEventAndDialogPurity, "WorksetSettingsViewModel", "Spec 6")
+            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetUtil", "Spec 9")
         };
 
         /// <summary>
