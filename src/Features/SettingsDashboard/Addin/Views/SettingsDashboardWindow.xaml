@@ -62,7 +62,6 @@
                     <Button Grid.Row="3"
                             Content="Configure..."
                             Command="{Binding ConfigureCommand}"
-                            CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}"
                             HorizontalAlignment="Left"/>
                 </Grid>
             </DataTemplate>

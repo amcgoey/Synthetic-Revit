@@ -34,7 +34,7 @@ namespace Synthetic.Features.SettingsDashboard.Views
                 this.Left = workArea.Right - this.Width - 10;
                 this.Top = workArea.Bottom - this.Height - 10;
             }
-            catch
+            catch (Exception)
             {
                 // Safe positioning fallback
                 this.WindowStartupLocation = WindowStartupLocation.CenterScreen;

@@ -134,8 +134,9 @@ namespace Synthetic.Platform.Settings
                     string json = JsonConvert.SerializeObject(val);
                     return JsonConvert.DeserializeObject(json, targetType) ?? fallbackFactory();
                 }
-                catch
+                catch (Exception)
                 {
+                    // Fallback deserialization failed; fall through to fallbackFactory().
                 }
             }
 
