@@ -50,9 +50,9 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             string localLinkPath = Path.Combine(linksDir, "LocalWithRoomsAndRefs.rvt");
             Document localSeed = OpenIsolatedTestTemplateCopy(targetFileName: "LocalLinkSeed.rvt");
             SeedSimpleSheetAndSetWithUnenclosedRoom(localSeed, "L-101", "LOCAL ROOM SHEET", "Batch Set");
-            localSeed.ExecuteTransaction("Seed SyncSettings and Overlay Link", FailurePipelines.ObserveOnly(), () =>
+            SettingsManager.Save(localSeed, new SyncSettings { LinkedFilePath = driftedSettingsJson });
+            localSeed.ExecuteTransaction("Seed Overlay Link", FailurePipelines.ObserveOnly(), () =>
             {
-                SettingsManager.Save(localSeed, new SyncSettings { LinkedFilePath = driftedSettingsJson });
                 LinkLoadResult missingRes = RevitLinkType.Create(
                     localSeed,
                     ModelPathUtils.ConvertUserVisiblePathToModelPath(missingRefPath),
@@ -73,10 +73,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             Document wsSeed = OpenIsolatedTestTemplateCopy(targetFileName: "WorksharedChildSeed.rvt");
             wsSeed.EnableWorksharing("Shared Levels and Grids", "Workset1");
             MultiModelPdfExportRevitTestHelper.SeedSimpleSheetAndSet(wsSeed, "W-101", "WORKSHARED SHEET", "Batch Set");
-            wsSeed.ExecuteTransaction("Seed WS SyncSettings", FailurePipelines.ObserveOnly(), () =>
-            {
-                SettingsManager.Save(wsSeed, new SyncSettings { LinkedFilePath = driftedSettingsJson });
-            });
+            SettingsManager.Save(wsSeed, new SyncSettings { LinkedFilePath = driftedSettingsJson });
             var saveCentralOpts = new SaveAsOptions { OverwriteExistingFile = true };
             saveCentralOpts.SetWorksharingOptions(new WorksharingSaveAsOptions { SaveAsCentral = true });
             wsSeed.SaveAs(wsCentralPath, saveCentralOpts);

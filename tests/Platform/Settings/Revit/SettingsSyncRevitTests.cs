@@ -20,6 +20,7 @@ using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Settings;
 using Synthetic.Platform.Host;
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
@@ -58,10 +59,8 @@ namespace SyntheticTests.Platform.Settings
 
         private static void SaveDistinctSettingsToDocument(Document doc, string linkedFilePath)
         {
-            using (Transaction trans = new Transaction(doc, "Seed Settings Sync Test Data"))
+            doc.ExecuteCommittedBatchGroup("Seed Settings Sync Test Data", () =>
             {
-                trans.Start();
-
                 SettingsManager.Save(doc, new WorksetSettings("CustomWorksets.xlsx", @"C:\Worksets", "CustomGroup"));
                 SettingsManager.Save(doc, new ViewAutoNumSettings("CustomMarker", "CustomType", "CustomX", "CustomY"));
                 SettingsManager.Save(doc, new MaterialLibrarySettings { LibraryFolderPath = @"C:\CustomMaterialLibrary" });
@@ -120,9 +119,7 @@ namespace SyntheticTests.Platform.Settings
                 {
                     LinkedFilePath = linkedFilePath
                 });
-
-                trans.Commit();
-            }
+            });
         }
 
         private static void AssertAllEightModulesMatchSeededValues(Document doc)

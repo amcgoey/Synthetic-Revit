@@ -352,13 +352,7 @@ namespace SyntheticTests.Architecture
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetSetFile", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetUtil", "Spec 9"),
-            Transitional("Worksets", FitnessRule.ExternalEventAndDialogPurity, "WorksetSettingsViewModel", "Spec 6"),
-
-            // Platform/Settings (Spec 6)
-            Transitional("Platform/Settings", FitnessRule.TransactionPlacement, "LegacySettingsMigration", "Spec 6"),
-            Transitional("Platform/Settings", FitnessRule.TransactionPlacement, "SettingsManager", "Spec 6"),
-            Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "LegacySettingsMigration", "Spec 6"),
-            Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "SettingsManager", "Spec 6")
+            Transitional("Worksets", FitnessRule.ExternalEventAndDialogPurity, "WorksetSettingsViewModel", "Spec 6")
         };
 
         /// <summary>

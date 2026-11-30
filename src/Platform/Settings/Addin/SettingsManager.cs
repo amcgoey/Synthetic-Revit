@@ -6,6 +6,7 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.ExtensibleStorage;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using Synthetic.Platform.Revit;
 
 namespace Synthetic.Platform.Settings
 {
@@ -20,6 +21,35 @@ namespace Synthetic.Platform.Settings
         private static string GetCacheKey(Document doc, string moduleKey)
         {
             return doc.GetHashCode() + "_" + moduleKey;
+        }
+
+        private static T CloneSetting<T>(T source) where T : ISettingModule
+        {
+            string json = JsonConvert.SerializeObject(source);
+            return JsonConvert.DeserializeObject<T>(json)!;
+        }
+
+        private static void WriteSettingsWarning(Document? doc, string context, Exception ex)
+        {
+            if (doc == null || !doc.IsValidObject)
+            {
+                return;
+            }
+
+            try
+            {
+                string sanitizedMessage = (ex.Message ?? string.Empty)
+                    .Replace('\r', ' ')
+                    .Replace('\n', ' ')
+                    .Trim();
+
+                string line = $"[SETTINGS_WARNING] {context} ({ex.GetType().FullName}): {sanitizedMessage}";
+                doc.Application.WriteJournalComment(line, false);
+            }
+            catch
+            {
+                // Journal telemetry must never mask graceful fallback.
+            }
         }
 
         /// <summary>
@@ -64,7 +94,7 @@ namespace Synthetic.Platform.Settings
             {
                 if (_cache.TryGetValue(cacheKey, out object? cached))
                 {
-                    return (T)cached;
+                    return CloneSetting((T)cached);
                 }
             }
 
@@ -95,9 +125,9 @@ namespace Synthetic.Platform.Settings
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Safely handle extensible storage exceptions
+                WriteSettingsWarning(doc, $"Get<{moduleKey}> failed reading document storage", ex);
             }
 
             // 2. Deserialize the firmwide default from SyntheticSettings.json on local disk
@@ -121,9 +151,9 @@ namespace Synthetic.Platform.Settings
                             }
                         }
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
-                        // Catch fallback errors gracefully
+                        WriteSettingsWarning(doc, $"Get<{moduleKey}> failed reading firmwide default file", ex);
                     }
                 }
             }
@@ -142,10 +172,48 @@ namespace Synthetic.Platform.Settings
 
             lock (_lock)
             {
-                _cache[cacheKey] = settings;
+                _cache[cacheKey] = CloneSetting(settings!);
             }
 
             return settings!;
+        }
+
+        internal static void SaveInTransaction<T>(Document doc, T setting) where T : ISettingModule
+        {
+            string moduleKey = setting.ModuleKey;
+            string jsonData = JsonConvert.SerializeObject(setting, Formatting.Indented);
+            string storageName = "Synthetic_" + moduleKey;
+
+            DataStorage? targetStorage = new FilteredElementCollector(doc)
+                .OfClass(typeof(DataStorage))
+                .Cast<DataStorage>()
+                .FirstOrDefault(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
+
+            if (targetStorage == null)
+            {
+                targetStorage = DataStorage.Create(doc);
+                targetStorage.Name = storageName;
+            }
+
+            Schema schema = SyntheticSettingsJsonSchema.GetSchema();
+            Entity entity = new Entity(schema);
+            entity.Set(SyntheticSettingsJsonSchema.ModuleKeyFieldName, moduleKey);
+            entity.Set(SyntheticSettingsJsonSchema.JsonDataFieldName, jsonData);
+            targetStorage.SetEntity(entity);
+        }
+
+        internal static void DeleteInTransaction(Document doc, string moduleKey)
+        {
+            string storageName = "Synthetic_" + moduleKey;
+            DataStorage? targetStorage = new FilteredElementCollector(doc)
+                .OfClass(typeof(DataStorage))
+                .Cast<DataStorage>()
+                .FirstOrDefault(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
+
+            if (targetStorage != null)
+            {
+                doc.Delete(targetStorage.Id);
+            }
         }
 
         /// <summary>
@@ -160,59 +228,15 @@ namespace Synthetic.Platform.Settings
 
             string moduleKey = setting.ModuleKey;
             string cacheKey = GetCacheKey(doc, moduleKey);
-            string jsonData = JsonConvert.SerializeObject(setting, Formatting.Indented);
 
-            static void WriteEntity(DataStorage targetStorage, string key, string json)
-            {
-                Schema schema = SyntheticSettingsJsonSchema.GetSchema();
-                Entity entity = new Entity(schema);
-                entity.Set(SyntheticSettingsJsonSchema.ModuleKeyFieldName, key);
-                entity.Set(SyntheticSettingsJsonSchema.JsonDataFieldName, json);
-                targetStorage.SetEntity(entity);
-            }
-
-            try
-            {
-                var dataStorages = new FilteredElementCollector(doc)
-                    .OfClass(typeof(DataStorage))
-                    .Cast<DataStorage>()
-                    .ToList();
-
-                string storageName = "Synthetic_" + moduleKey;
-                DataStorage? targetStorage = dataStorages.FirstOrDefault(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
-
-                if (doc.IsModifiable)
-                {
-                    if (targetStorage == null)
-                    {
-                        targetStorage = DataStorage.Create(doc);
-                        targetStorage.Name = storageName;
-                    }
-                    WriteEntity(targetStorage, moduleKey, jsonData);
-                }
-                else
-                {
-                    using (Transaction trans = new Transaction(doc, $"Save Synthetic {moduleKey} Settings"))
-                    {
-                        trans.Start();
-                        if (targetStorage == null)
-                        {
-                            targetStorage = DataStorage.Create(doc);
-                            targetStorage.Name = storageName;
-                        }
-                        WriteEntity(targetStorage, moduleKey, jsonData);
-                        trans.Commit();
-                    }
-                }
-            }
-            catch (Exception)
-            {
-                throw;
-            }
+            doc.ExecuteTransaction(
+                $"Save Synthetic {moduleKey} Settings",
+                FailurePipelines.ObserveOnly(),
+                () => SaveInTransaction(doc, setting));
 
             lock (_lock)
             {
-                _cache[cacheKey] = setting;
+                _cache[cacheKey] = CloneSetting(setting);
             }
         }
 
@@ -227,44 +251,14 @@ namespace Synthetic.Platform.Settings
 
             string cacheKey = GetCacheKey(doc, moduleKey);
 
-            try
-            {
-                var dataStorages = new FilteredElementCollector(doc)
-                    .OfClass(typeof(DataStorage))
-                    .Cast<DataStorage>()
-                    .ToList();
-
-                string storageName = "Synthetic_" + moduleKey;
-                DataStorage? targetStorage = dataStorages.FirstOrDefault(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
-
-                if (targetStorage != null)
-                {
-                    if (doc.IsModifiable)
-                    {
-                        doc.Delete(targetStorage.Id);
-                    }
-                    else
-                    {
-                        using (Transaction trans = new Transaction(doc, $"Delete Synthetic {moduleKey} Settings"))
-                        {
-                            trans.Start();
-                            doc.Delete(targetStorage.Id);
-                            trans.Commit();
-                        }
-                    }
-                }
-            }
-            catch (Exception)
-            {
-                // Safe catch
-            }
+            doc.ExecuteTransaction(
+                $"Delete Synthetic {moduleKey} Settings",
+                FailurePipelines.ObserveOnly(),
+                () => DeleteInTransaction(doc, moduleKey));
 
             lock (_lock)
             {
-                if (_cache.ContainsKey(cacheKey))
-                {
-                    _cache.Remove(cacheKey);
-                }
+                _cache.Remove(cacheKey);
             }
         }
 
@@ -315,9 +309,9 @@ namespace Synthetic.Platform.Settings
 
                 return SyncDriftComparer.HasSyncDrift(externalJson, docSettings);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Gracefully handle file locked, IO exceptions, network timeout
+                WriteSettingsWarning(doc, $"CheckSyncDrift failed for '{linkedFilePath}'", ex);
                 return false;
             }
         }
@@ -366,12 +360,12 @@ namespace Synthetic.Platform.Settings
                     throw new InvalidOperationException("Failed to deserialize settings from the file.");
                 }
 
-                using (Transaction trans = new Transaction(doc, "Import Synthetic Settings"))
-                {
-                    trans.Start();
-                    ImportModulesFromDictionary(doc, dict);
-                    trans.Commit();
-                }
+                doc.ExecuteTransaction(
+                    "Import Synthetic Settings",
+                    FailurePipelines.ObserveOnly(),
+                    () => ImportModulesFromDictionary(doc, dict));
+
+                ClearCache(doc);
             }
             catch (Exception ex)
             {
@@ -414,12 +408,12 @@ namespace Synthetic.Platform.Settings
                 throw new InvalidOperationException("Failed to deserialize settings from the linked file.");
             }
 
-            using (Transaction trans = new Transaction(doc, "Pull Settings from File"))
-            {
-                trans.Start();
-                ImportModulesFromDictionary(doc, dict);
-                trans.Commit();
-            }
+            doc.ExecuteTransaction(
+                "Pull Settings from File",
+                FailurePipelines.ObserveOnly(),
+                () => ImportModulesFromDictionary(doc, dict));
+
+            ClearCache(doc);
         }
     }
 }
