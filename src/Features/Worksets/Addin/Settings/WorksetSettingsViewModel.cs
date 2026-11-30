@@ -58,7 +58,7 @@ namespace Synthetic.Features.Worksets.Settings
             get
             {
                 if (!IsOverridden) return true;
-                return _settings != null && _settings.IsValid(_doc);
+                return _settings != null && _settings.IsValid();
             }
         }
 

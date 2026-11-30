@@ -1,6 +1,3 @@
-using System;
-using System.Linq;
-using Autodesk.Revit.DB;
 using Newtonsoft.Json;
 using Synthetic.Platform.Settings;
 
@@ -87,33 +84,15 @@ namespace Synthetic.Features.ViewManagement.Settings
         }
 
         /// <summary>
-        /// Checks if all the setting values exist and the family and type are loaded in the project.
+        /// Checks if all required family, family type, and grid parameter names are non-empty.
         /// </summary>
-        /// <param name="doc">The Revit Document context.</param>
-        /// <returns>True if settings are valid; otherwise, false.</returns>
-        public bool IsValid(Document doc)
+        /// <returns>True if all setting values are populated; otherwise, false.</returns>
+        public bool IsValid()
         {
-            if (string.IsNullOrEmpty(this.ViewAutoNumFamily) ||
-                string.IsNullOrEmpty(this.ViewAutoNumFamilyType) ||
-                string.IsNullOrEmpty(this.ViewAutoNumXGridName) ||
-                string.IsNullOrEmpty(this.ViewAutoNumYGridName))
-            {
-                return false;
-            }
-
-            try
-            {
-                var symbol = new FilteredElementCollector(doc)
-                    .OfClass(typeof(FamilySymbol))
-                    .Cast<FamilySymbol>()
-                    .FirstOrDefault(fs => fs.Name.Equals(this.ViewAutoNumFamilyType, StringComparison.OrdinalIgnoreCase) &&
-                                          fs.Family.Name.Equals(this.ViewAutoNumFamily, StringComparison.OrdinalIgnoreCase));
-                return symbol != null;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
+            return !string.IsNullOrWhiteSpace(this.ViewAutoNumFamily) &&
+                   !string.IsNullOrWhiteSpace(this.ViewAutoNumFamilyType) &&
+                   !string.IsNullOrWhiteSpace(this.ViewAutoNumXGridName) &&
+                   !string.IsNullOrWhiteSpace(this.ViewAutoNumYGridName);
         }
     }
 }

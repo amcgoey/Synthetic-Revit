@@ -23,10 +23,15 @@ namespace Synthetic.Platform.Settings
             return doc.GetHashCode() + "_" + moduleKey;
         }
 
-        private static T CloneSetting<T>(T source) where T : ISettingModule
+        private static object CloneSetting(object source, Type settingsType)
         {
             string json = JsonConvert.SerializeObject(source);
-            return JsonConvert.DeserializeObject<T>(json)!;
+            return JsonConvert.DeserializeObject(json, settingsType)!;
+        }
+
+        private static T CloneSetting<T>(T source) where T : ISettingModule
+        {
+            return (T)CloneSetting(source, typeof(T));
         }
 
         private static void WriteSettingsWarning(Document? doc, string context, Exception ex)
@@ -79,6 +84,67 @@ namespace Synthetic.Platform.Settings
         }
 
         /// <summary>
+        /// Determines whether the specified settings module has an explicit document-level override
+        /// stored in Revit Extensible Storage.
+        /// </summary>
+        public static bool IsOverridden(Document doc, string moduleKey)
+        {
+            if (doc == null || !doc.IsValidObject || string.IsNullOrEmpty(moduleKey))
+            {
+                return false;
+            }
+
+            string storageName = "Synthetic_" + moduleKey;
+            return new FilteredElementCollector(doc)
+                .OfClass(typeof(DataStorage))
+                .Cast<DataStorage>()
+                .Any(ds => ds.Name.Equals(storageName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Retrieves the firmwide default for <typeparamref name="T"/>, honoring
+        /// <see cref="SettingsRuntimeOptions.SuppressFirmwideDiskFallback"/>.
+        /// </summary>
+        public static T GetFirmwideDefault<T>() where T : ISettingModule, new()
+        {
+            T instance = new T();
+            string moduleKey = instance.ModuleKey;
+
+            if (!SettingsRuntimeOptions.SuppressFirmwideDiskFallback)
+            {
+                try
+                {
+                    string defaultPath = Config.defaultSettingsPath;
+                    if (File.Exists(defaultPath))
+                    {
+                        Config? defaultConfig = Config.ReadFromFile(defaultPath);
+                        if (defaultConfig != null && defaultConfig.Contains(moduleKey))
+                        {
+                            return CloneSetting(defaultConfig.GetSettings<T>(moduleKey));
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fall back to in-memory Defaults() if firmwide disk config is unreadable.
+                }
+            }
+
+            return CreateDefaultWithReflection<T>();
+        }
+
+        private static T CreateDefaultWithReflection<T>() where T : ISettingModule, new()
+        {
+            T created = new T();
+            var defaultsMethod = typeof(T).GetMethod("Defaults");
+            if (defaultsMethod != null)
+            {
+                defaultsMethod.Invoke(created, null);
+            }
+            return created;
+        }
+
+        /// <summary>
         /// Retrieves the settings module of type T, checking the cache, document Extensible Storage, and firmwide defaults.
         /// </summary>
         /// <typeparam name="T">The type implementing ISettingModule.</typeparam>
@@ -87,18 +153,26 @@ namespace Synthetic.Platform.Settings
         public static T Get<T>(Document doc) where T : ISettingModule, new()
         {
             T instance = new T();
-            string moduleKey = instance.ModuleKey;
+            return (T)GetCore(doc, typeof(T), instance.ModuleKey, () => CreateDefaultWithReflection<T>());
+        }
+
+        private static ISettingModule GetCore(
+            Document doc,
+            Type settingsType,
+            string moduleKey,
+            Func<ISettingModule> createDefault)
+        {
             string cacheKey = GetCacheKey(doc, moduleKey);
 
             lock (_lock)
             {
                 if (_cache.TryGetValue(cacheKey, out object? cached))
                 {
-                    return CloneSetting((T)cached);
+                    return (ISettingModule)CloneSetting(cached, settingsType);
                 }
             }
 
-            T? settings = default;
+            ISettingModule? settings = null;
 
             // 1. Query DataStorage elements in doc
             try
@@ -120,7 +194,7 @@ namespace Synthetic.Platform.Settings
                         string jsonData = entity.Get<string>(SyntheticSettingsJsonSchema.JsonDataFieldName);
                         if (!string.IsNullOrEmpty(jsonData))
                         {
-                            settings = JsonConvert.DeserializeObject<T>(jsonData);
+                            settings = JsonConvert.DeserializeObject(jsonData, settingsType) as ISettingModule;
                         }
                     }
                 }
@@ -135,7 +209,7 @@ namespace Synthetic.Platform.Settings
             {
                 if (SettingsRuntimeOptions.SuppressFirmwideDiskFallback)
                 {
-                    settings = new T();
+                    settings = (ISettingModule)Activator.CreateInstance(settingsType)!;
                 }
                 else
                 {
@@ -147,7 +221,10 @@ namespace Synthetic.Platform.Settings
                             Config? defaultConfig = Config.ReadFromFile(defaultPath);
                             if (defaultConfig != null && defaultConfig.Contains(moduleKey))
                             {
-                                settings = defaultConfig.GetSettings<T>(moduleKey);
+                                settings = defaultConfig.GetSettings(
+                                    moduleKey,
+                                    settingsType,
+                                    () => Activator.CreateInstance(settingsType)!) as ISettingModule;
                             }
                         }
                     }
@@ -161,18 +238,12 @@ namespace Synthetic.Platform.Settings
             // 3. Fallback to fresh instantiation if not loaded yet
             if (settings == null)
             {
-                settings = new T();
-                // Check if Defaults() method exists to initialize baseline configurations
-                var defaultsMethod = typeof(T).GetMethod("Defaults");
-                if (defaultsMethod != null)
-                {
-                    defaultsMethod.Invoke(settings, null);
-                }
+                settings = createDefault();
             }
 
             lock (_lock)
             {
-                _cache[cacheKey] = CloneSetting(settings!);
+                _cache[cacheKey] = CloneSetting(settings!, settingsType);
             }
 
             return settings!;
@@ -262,12 +333,30 @@ namespace Synthetic.Platform.Settings
             }
         }
 
+        internal static ISettingModule LoadFromDocument(Document doc, SettingsModuleDescriptor descriptor)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (descriptor == null) throw new ArgumentNullException(nameof(descriptor));
+            return GetCore(doc, descriptor.SettingsType, descriptor.ModuleKey, descriptor.CreateDefault);
+        }
+
+        internal static bool ImportFromToken(Document doc, SettingsModuleDescriptor descriptor, JToken token)
+        {
+            if (doc == null || descriptor == null || token == null) return false;
+            if (token.ToObject(descriptor.SettingsType) is ISettingModule settings)
+            {
+                SaveInTransaction(doc, settings);
+                return true;
+            }
+            return false;
+        }
+
         private static Dictionary<string, object> BuildSyncedDocumentSettings(Document doc)
         {
             var docSettings = new Dictionary<string, object>();
             foreach (SettingsModuleDescriptor descriptor in SettingsModuleRegistry.SyncedModules)
             {
-                docSettings[descriptor.ModuleKey] = descriptor.LoadFromDocument(doc);
+                docSettings[descriptor.ModuleKey] = LoadFromDocument(doc, descriptor);
             }
             return docSettings;
         }
@@ -278,7 +367,7 @@ namespace Synthetic.Platform.Settings
             {
                 if (dict.TryGetValue(descriptor.ModuleKey, out JToken? token) && token != null)
                 {
-                    descriptor.ImportFromToken(doc, token);
+                    ImportFromToken(doc, descriptor, token);
                 }
             }
         }

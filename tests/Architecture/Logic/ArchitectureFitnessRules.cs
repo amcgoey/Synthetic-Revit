@@ -18,7 +18,7 @@ namespace SyntheticTests.Architecture
     public static class ArchitectureFitnessRules
     {
         public const int ExpectedThemedXamlViewCount = 36;
-        public const int ExpectedLegacyMockTestFileCount = 23;
+        public const int ExpectedLegacyMockTestFileCount = 22;
 
         private static readonly string[] AllFourteenFeatureSlices =
         {

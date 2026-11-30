@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using Autodesk.Revit.DB;
 using Newtonsoft.Json;
 using Synthetic.Platform.Settings;
 
@@ -50,7 +49,7 @@ namespace Synthetic.Features.StandardsManagement.Settings
         /// <summary>
         /// Validates settings module.
         /// </summary>
-        public bool IsValid(Document doc)
+        public bool IsValid()
         {
             if (string.IsNullOrEmpty(StandardsFilePath)) return false;
             try

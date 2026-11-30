@@ -12,8 +12,8 @@ namespace Synthetic.Platform.Settings
         private static volatile bool _suppressSyncDriftNotifications;
 
         /// <summary>
-        /// When <c>true</c>, <see cref="SettingsManager.Get{T}"/> skips reading firmwide defaults
-        /// from <c>SyntheticSettings.json</c> on disk and falls back directly to in-memory defaults.
+        /// When <c>true</c>, settings stores skip reading firmwide defaults
+        /// from <c>SyntheticSettings.json</c> on disk and fall back directly to in-memory defaults.
         /// </summary>
         public static bool SuppressFirmwideDiskFallback { get; set; } = false;
 

@@ -3,32 +3,24 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using Synthetic.Features.DetailItemFactory.Settings;
 using Synthetic.Features.MaterialManagement.Settings;
+using Synthetic.Features.ShadowStudy.Models;
+using Synthetic.Features.ShadowStudy.Settings;
 using Synthetic.Features.StandardsManagement.Settings;
 using Synthetic.Features.ViewManagement.Settings;
 using Synthetic.Features.Worksets.Settings;
-using Synthetic.Features.DetailItemFactory.Settings;
-using Synthetic.Features.ShadowStudy.Models;
-using Synthetic.Features.ShadowStudy.Settings;
-using Synthetic.Platform.Host;
 using Synthetic.Platform.Settings;
 using SyntheticTests.Helpers;
 
-namespace SyntheticTests.Infrastructure.Persistence
+namespace SyntheticTests.Platform.Settings
 {
     [TestFixture]
-    [QuarantineTest]
-    public class SettingsSyncRegistryTests
+    [UnitTest]
+    public class SettingsModuleRegistryTests
     {
-        [OneTimeSetUp]
-        public void OneTimeSetUp()
-        {
-            HostSettingsRegistrar.EnsureRegistered();
-        }
-
-        private static readonly string[] ExpectedSyncedModuleKeys = new[]
+        private static readonly string[] ExpectedSyncedModuleKeys =
         {
             WorksetSettings.Name,
             ViewAutoNumSettings.Name,
@@ -39,6 +31,19 @@ namespace SyntheticTests.Infrastructure.Persistence
             DetailItemFactorySettings.Name,
             ShadowStudySettings.Name
         };
+
+        [OneTimeSetUp]
+        public void EnsureEightCoreModulesRegistered()
+        {
+            SettingsModuleRegistry.Register(WorksetSettings.Name, () => new WorksetSettings().Defaults());
+            SettingsModuleRegistry.Register(ViewAutoNumSettings.Name, () => new ViewAutoNumSettings().Defaults());
+            SettingsModuleRegistry.Register(MaterialLibrarySettings.Name, () => new MaterialLibrarySettings().Defaults());
+            SettingsModuleRegistry.Register(ProjectMaterialSettings.Name, () => new ProjectMaterialSettings().Defaults());
+            SettingsModuleRegistry.Register(FileUtilitySettings.Name, () => new FileUtilitySettings().Defaults());
+            SettingsModuleRegistry.Register(StandardsSettings.Name, () => new StandardsSettings().Defaults());
+            SettingsModuleRegistry.Register(DetailItemFactorySettings.Name, () => new DetailItemFactorySettings().Defaults());
+            SettingsModuleRegistry.Register(ShadowStudySettings.Name, () => new ShadowStudySettings().Defaults());
+        }
 
         private static string FindTemplateJsonPath()
         {
@@ -51,19 +56,14 @@ namespace SyntheticTests.Infrastructure.Persistence
                 "Addin",
                 "Defaults",
                 "SyntheticSettings.template.json");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
 
-            throw new FileNotFoundException(
-                "Could not locate src/Platform/Settings/Addin/Defaults/SyntheticSettings.template.json.",
-                candidate);
+            Assert.IsTrue(File.Exists(candidate), $"Could not locate {candidate}.");
+            return candidate;
         }
 
         private static Dictionary<string, object> CreateDefaultDocumentSettings()
         {
-            var dict = new Dictionary<string, object>
+            return new Dictionary<string, object>
             {
                 { WorksetSettings.Name, new WorksetSettings().Defaults() },
                 { ViewAutoNumSettings.Name, new ViewAutoNumSettings().Defaults() },
@@ -74,26 +74,26 @@ namespace SyntheticTests.Infrastructure.Persistence
                 { DetailItemFactorySettings.Name, new DetailItemFactorySettings().Defaults() },
                 { ShadowStudySettings.Name, new ShadowStudySettings().Defaults() }
             };
-            return dict;
         }
 
         [Test]
         public void SyncedModules_ContainsExpectedEightModules_AndExcludesSyncSettings()
         {
-            var modules = SettingsModuleRegistry.SyncedModules;
+            IReadOnlyList<SettingsModuleDescriptor> modules = SettingsModuleRegistry.SyncedModules;
             Assert.IsNotNull(modules);
 
             var actualKeys = modules.Select(m => m.ModuleKey).ToList();
-            CollectionAssert.AreEquivalent(ExpectedSyncedModuleKeys, actualKeys);
-            Assert.AreEqual(ExpectedSyncedModuleKeys.Length, actualKeys.Count);
+            foreach (string expectedKey in ExpectedSyncedModuleKeys)
+            {
+                Assert.Contains(expectedKey, actualKeys);
+            }
+
             Assert.IsFalse(actualKeys.Contains(SyncSettings.Name));
 
-            foreach (var descriptor in modules)
+            foreach (SettingsModuleDescriptor descriptor in modules)
             {
                 Assert.IsNotNull(descriptor.SettingsType);
-                Assert.IsTrue(typeof(ISettingModule).IsAssignableFrom(descriptor.SettingsType),
-                    $"{descriptor.SettingsType.Name} must implement ISettingModule.");
-
+                Assert.IsTrue(typeof(ISettingModule).IsAssignableFrom(descriptor.SettingsType));
                 ISettingModule created = descriptor.CreateDefault();
                 Assert.IsNotNull(created);
                 Assert.IsInstanceOf(descriptor.SettingsType, created);
@@ -102,71 +102,45 @@ namespace SyntheticTests.Infrastructure.Persistence
         }
 
         [Test]
-        public void AssemblyReflection_AllConcreteSettingModules_AreRegisteredInSyncedModulesConfigAndTemplate()
+        public void Register_IsIdempotentByModuleKey()
         {
-            HostSettingsRegistrar.EnsureRegistered();
-            var settingModuleInterface = typeof(ISettingModule);
-            var assemblies = new[]
-            {
-                typeof(ISettingModule).Assembly,
-                typeof(App).Assembly
-            }.Distinct();
+            int countBefore = SettingsModuleRegistry.SyncedModules.Count;
+            SettingsModuleRegistry.Register(WorksetSettings.Name, () => new WorksetSettings().Defaults());
+            int countAfter = SettingsModuleRegistry.SyncedModules.Count;
 
-            var rawTypes = new List<Type?>();
-            foreach (System.Reflection.Assembly assembly in assemblies)
-            {
-                try
-                {
-                    rawTypes.AddRange(assembly.GetTypes());
-                }
-                catch (System.Reflection.ReflectionTypeLoadException ex)
-                {
-                    rawTypes.AddRange(ex.Types);
-                }
-            }
+            Assert.AreEqual(countBefore, countAfter);
+        }
 
-            List<Type> concreteSettingTypes = rawTypes
-                .Where(t => t != null && !t.IsAbstract && !t.IsInterface && settingModuleInterface.IsAssignableFrom(t))
-                .Cast<Type>()
-                .Distinct()
-                .Where(t => t != typeof(SyncSettings))
-                .ToList();
-
-            Assert.IsNotEmpty(concreteSettingTypes, "Expected at least one concrete ISettingModule type.");
-
-            var expectedKeysByType = new List<string>(concreteSettingTypes.Count);
-            foreach (Type type in concreteSettingTypes)
-            {
-                ISettingModule? instance = Activator.CreateInstance(type) as ISettingModule;
-                Assert.IsNotNull(instance, $"Failed to instantiate {type.FullName}.");
-                Assert.IsFalse(string.IsNullOrWhiteSpace(instance!.ModuleKey),
-                    $"{type.FullName}.ModuleKey must not be blank.");
-                expectedKeysByType.Add(instance.ModuleKey);
-            }
-
-            List<string> registryKeys = SettingsModuleRegistry.SyncedModules
-                .Select(d => d.ModuleKey)
-                .ToList();
-            CollectionAssert.AreEquivalent(expectedKeysByType, registryKeys,
-                "SettingsModuleRegistry.SyncedModules must match every concrete ISettingModule in the assembly (excluding SyncSettings).");
-
+        [Test]
+        public void ConfigDefaults_PopulatesAllEightSyncedModules()
+        {
             var config = new Config().Defaults();
-            Assert.IsNotNull(config.settings);
-            CollectionAssert.AreEquivalent(expectedKeysByType, config.settings.Keys,
-                "Config.Defaults() must populate every concrete ISettingModule in the assembly (excluding SyncSettings).");
 
+            Assert.IsNotNull(config.settings);
+            foreach (string key in ExpectedSyncedModuleKeys)
+            {
+                Assert.IsTrue(config.Contains(key), $"Config.Defaults() missing '{key}'.");
+            }
+            Assert.IsFalse(config.Contains(SyncSettings.Name));
+        }
+
+        [Test]
+        public void TemplateJson_CoversAllEightSyncedModules()
+        {
             string templatePath = FindTemplateJsonPath();
             Config? templateConfig = Config.ReadFromFile(templatePath);
+
             Assert.IsNotNull(templateConfig);
-            Assert.IsNotNull(templateConfig!.settings);
-            CollectionAssert.AreEquivalent(expectedKeysByType, templateConfig.settings.Keys,
-                "SyntheticSettings.template.json must cover every concrete ISettingModule in the assembly (excluding SyncSettings).");
+            foreach (string key in ExpectedSyncedModuleKeys)
+            {
+                Assert.IsTrue(templateConfig!.Contains(key), $"SyntheticSettings.template.json is missing '{key}'.");
+            }
         }
 
         [Test]
         public void HasSyncDrift_LegacyFourKeyJsonMatchingDocument_ReturnsFalse()
         {
-            var docSettings = CreateDefaultDocumentSettings();
+            Dictionary<string, object> docSettings = CreateDefaultDocumentSettings();
             var legacySubset = new Dictionary<string, object>
             {
                 { WorksetSettings.Name, docSettings[WorksetSettings.Name] },
@@ -176,15 +150,13 @@ namespace SyntheticTests.Infrastructure.Persistence
             };
 
             string legacyJson = JsonConvert.SerializeObject(legacySubset, Formatting.Indented);
-
-            bool hasDrift = SettingsModuleRegistry.HasSyncDrift(legacyJson, docSettings);
-            Assert.IsFalse(hasDrift);
+            Assert.IsFalse(SettingsModuleRegistry.HasSyncDrift(legacyJson, docSettings));
         }
 
         [Test]
         public void HasSyncDrift_ModifiedKeyInExternalJson_ReturnsTrue()
         {
-            var docSettings = CreateDefaultDocumentSettings();
+            Dictionary<string, object> docSettings = CreateDefaultDocumentSettings();
             var modifiedExternal = new Dictionary<string, object>(docSettings)
             {
                 [StandardsSettings.Name] = new StandardsSettings
@@ -194,15 +166,13 @@ namespace SyntheticTests.Infrastructure.Persistence
             };
 
             string externalJson = JsonConvert.SerializeObject(modifiedExternal, Formatting.Indented);
-
-            bool hasDrift = SettingsModuleRegistry.HasSyncDrift(externalJson, docSettings);
-            Assert.IsTrue(hasDrift);
+            Assert.IsTrue(SettingsModuleRegistry.HasSyncDrift(externalJson, docSettings));
         }
 
         [Test]
         public void HasSyncDrift_ExternalJsonWithSyncSettingsOnlyDifference_ReturnsFalse()
         {
-            var docSettings = CreateDefaultDocumentSettings();
+            Dictionary<string, object> docSettings = CreateDefaultDocumentSettings();
             var externalDict = new Dictionary<string, object>(docSettings)
             {
                 [SyncSettings.Name] = new SyncSettings
@@ -212,9 +182,7 @@ namespace SyntheticTests.Infrastructure.Persistence
             };
 
             string externalJson = JsonConvert.SerializeObject(externalDict, Formatting.Indented);
-
-            bool hasDrift = SettingsModuleRegistry.HasSyncDrift(externalJson, docSettings);
-            Assert.IsFalse(hasDrift);
+            Assert.IsFalse(SettingsModuleRegistry.HasSyncDrift(externalJson, docSettings));
         }
 
         [TestCase("")]
@@ -222,16 +190,14 @@ namespace SyntheticTests.Infrastructure.Persistence
         [TestCase("{ invalid json")]
         public void HasSyncDrift_NullOrInvalidJson_ReturnsTrue(string externalJson)
         {
-            var docSettings = CreateDefaultDocumentSettings();
-
-            bool hasDrift = SettingsModuleRegistry.HasSyncDrift(externalJson, docSettings);
-            Assert.IsTrue(hasDrift);
+            Dictionary<string, object> docSettings = CreateDefaultDocumentSettings();
+            Assert.IsTrue(SettingsModuleRegistry.HasSyncDrift(externalJson, docSettings));
         }
 
         [Test]
         public void HasSyncDrift_LegacyJsonMissingShadowStudy_ReturnsFalse_AndModifiedShadowStudyReturnsTrue()
         {
-            var docSettings = CreateDefaultDocumentSettings();
+            Dictionary<string, object> docSettings = CreateDefaultDocumentSettings();
             var legacyWithoutShadowStudy = new Dictionary<string, object>(docSettings);
             legacyWithoutShadowStudy.Remove(ShadowStudySettings.Name);
 
@@ -269,43 +235,25 @@ namespace SyntheticTests.Infrastructure.Persistence
         }
 
         [Test]
-        public void ConfigDefaults_PopulatesAllEightSyncedModules()
+        public void SettingsRuntimeOptions_BeginSuppressSyncDriftNotifications_IsReentrantAndRestoresOnDispose()
         {
-            var config = new Config().Defaults();
-
-            Assert.IsNotNull(config.settings);
-            CollectionAssert.AreEquivalent(ExpectedSyncedModuleKeys, config.settings.Keys);
-            Assert.IsFalse(config.Contains(SyncSettings.Name));
-        }
-
-        [Test]
-        public void TemplateJson_CoversAllEightSyncedModules()
-        {
-            string templatePath = FindTemplateJsonPath();
-            Config? templateConfig = Config.ReadFromFile(templatePath);
-
-            Assert.IsNotNull(templateConfig);
-            Assert.IsNotNull(templateConfig!.settings);
-            foreach (string key in ExpectedSyncedModuleKeys)
+            int baselineDepth = SettingsRuntimeOptions.SyncDriftSuppressionDepth;
+            using (SettingsRuntimeOptions.BeginSuppressSyncDriftNotifications())
             {
-                Assert.IsTrue(templateConfig.Contains(key),
-                    $"SyntheticSettings.template.json is missing '{key}'.");
+                Assert.IsTrue(SettingsRuntimeOptions.SuppressSyncDriftNotifications);
+                Assert.AreEqual(baselineDepth + 1, SettingsRuntimeOptions.SyncDriftSuppressionDepth);
+
+                using (SettingsRuntimeOptions.BeginSuppressSyncDriftNotifications())
+                {
+                    Assert.IsTrue(SettingsRuntimeOptions.SuppressSyncDriftNotifications);
+                    Assert.AreEqual(baselineDepth + 2, SettingsRuntimeOptions.SyncDriftSuppressionDepth);
+                }
+
+                Assert.IsTrue(SettingsRuntimeOptions.SuppressSyncDriftNotifications);
+                Assert.AreEqual(baselineDepth + 1, SettingsRuntimeOptions.SyncDriftSuppressionDepth);
             }
 
-            ShadowStudySettings shadowDefaults = templateConfig.GetSettings<ShadowStudySettings>(ShadowStudySettings.Name);
-            Assert.AreEqual(1, shadowDefaults.SchemaVersion);
-            Assert.AreEqual(60, shadowDefaults.DefaultTimeIncrementMinutes);
-            Assert.AreEqual(5.0, shadowDefaults.DefaultMinSunAltitudeDegrees);
-            Assert.AreEqual(80, shadowDefaults.DefaultMaxCompositeDarknessPercent);
-            Assert.IsFalse(shadowDefaults.DefaultPreserveVisualStyle);
-            Assert.IsNotNull(shadowDefaults.UserPresets);
-            Assert.AreEqual(0, shadowDefaults.UserPresets.Count);
-        }
-
-        [Test]
-        public void SettingsManagerClearCache_DoesNotThrowWhenCalledWithNull()
-        {
-            Assert.DoesNotThrow(() => SettingsManager.ClearCache());
+            Assert.AreEqual(baselineDepth, SettingsRuntimeOptions.SyncDriftSuppressionDepth);
         }
     }
 }

@@ -1,8 +1,5 @@
 using System.IO;
-using Autodesk.Revit.DB;
 using Newtonsoft.Json;
-using Synthetic.Features.Worksets.Utilities;
-using Synthetic.Platform.IO;
 using Synthetic.Platform.Settings;
 
 namespace Synthetic.Features.Worksets.Settings
@@ -93,11 +90,10 @@ namespace Synthetic.Features.Worksets.Settings
         }
 
         /// <summary>
-        /// Validates the settings module within the document context.
+        /// Validates the settings module.
         /// </summary>
-        /// <param name="doc">The Revit Document.</param>
         /// <returns>True if settings are valid; otherwise, false.</returns>
-        public bool IsValid(Document doc)
+        public bool IsValid()
         {
             return this.FileExists() && !string.IsNullOrEmpty(this.WorksetGroup);
         }
@@ -119,32 +115,6 @@ namespace Synthetic.Features.Worksets.Settings
         {
             string? path = this.FullPath();
             return path != null && File.Exists(path);
-        }
-
-        /// <summary>
-        /// Loads workset configurations from the Excel file specified in the settings.
-        /// </summary>
-        /// <returns>A WorksetUtil utility class containing loaded workset configurations.</returns>
-        public WorksetUtil? WorksetsByExcel()
-        {
-            WorksetUtil? worksetUtil = null;
-            if (this.FileExists())
-            {
-                string? path = this.FullPath();
-                string? worksetGroup = this.WorksetGroup;
-
-                if (path != null)
-                {
-                    Excel excel = new Excel(path, worksetGroup);
-                    excel.ReadExcel();
-
-                    if (excel.cells != null)
-                    {
-                        worksetUtil = new WorksetUtil(excel.cells);
-                    }
-                }
-            }
-            return worksetUtil;
         }
     }
 }

@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
-using Autodesk.Revit.DB;
-using Newtonsoft.Json.Linq;
 
 namespace Synthetic.Platform.Settings
 {
@@ -12,8 +10,6 @@ namespace Synthetic.Platform.Settings
     /// </summary>
     public sealed class SettingsModuleDescriptor
     {
-        private readonly Func<Document, ISettingModule> _loadFromDocument;
-        private readonly Func<Document, JToken, bool> _importFromToken;
         private readonly Func<ISettingModule> _createDefault;
 
         /// <summary>
@@ -21,21 +17,15 @@ namespace Synthetic.Platform.Settings
         /// </summary>
         /// <param name="moduleKey">The unique JSON and Extensible Storage key for the module.</param>
         /// <param name="settingsType">The concrete settings class type implementing <see cref="ISettingModule"/>.</param>
-        /// <param name="loadFromDocument">Delegate that loads the module from a Revit document.</param>
-        /// <param name="importFromToken">Delegate that deserializes a JSON token and saves the module to a Revit document.</param>
         /// <param name="createDefault">Delegate that creates a default instance of the settings module.</param>
         public SettingsModuleDescriptor(
             string moduleKey,
             Type settingsType,
-            Func<Document, ISettingModule> loadFromDocument,
-            Func<Document, JToken, bool> importFromToken,
             Func<ISettingModule> createDefault)
         {
             if (string.IsNullOrEmpty(moduleKey)) throw new ArgumentException("Module key cannot be null or empty.", nameof(moduleKey));
             ModuleKey = moduleKey;
             SettingsType = settingsType ?? throw new ArgumentNullException(nameof(settingsType));
-            _loadFromDocument = loadFromDocument ?? throw new ArgumentNullException(nameof(loadFromDocument));
-            _importFromToken = importFromToken ?? throw new ArgumentNullException(nameof(importFromToken));
             _createDefault = createDefault ?? throw new ArgumentNullException(nameof(createDefault));
         }
 
@@ -48,27 +38,6 @@ namespace Synthetic.Platform.Settings
         /// Gets the concrete settings class type.
         /// </summary>
         public Type SettingsType { get; }
-
-        /// <summary>
-        /// Loads the settings module instance from the given Revit document.
-        /// </summary>
-        /// <param name="doc">The Revit document.</param>
-        /// <returns>The loaded settings module.</returns>
-        public ISettingModule LoadFromDocument(Document doc)
-        {
-            return _loadFromDocument(doc);
-        }
-
-        /// <summary>
-        /// Deserializes the JSON token and saves the resulting settings module into the given Revit document.
-        /// </summary>
-        /// <param name="doc">The Revit document.</param>
-        /// <param name="token">The JSON token representing the module settings.</param>
-        /// <returns>True if the token deserialized to a non-null settings object and was saved; otherwise, false.</returns>
-        public bool ImportFromToken(Document doc, JToken token)
-        {
-            return _importFromToken(doc, token);
-        }
 
         /// <summary>
         /// Creates a default instance of the settings module.
@@ -130,7 +99,7 @@ namespace Synthetic.Platform.Settings
         }
 
         /// <summary>
-        /// Builds a <see cref="SettingsModuleDescriptor"/> wired to <see cref="SettingsManager"/> for <typeparamref name="T"/>.
+        /// Builds a pure <see cref="SettingsModuleDescriptor"/> for <typeparamref name="T"/>.
         /// </summary>
         public static SettingsModuleDescriptor CreateDescriptor<T>(string moduleKey, Func<T> createDefault)
             where T : class, ISettingModule, new()
@@ -140,15 +109,6 @@ namespace Synthetic.Platform.Settings
             return new SettingsModuleDescriptor(
                 moduleKey,
                 typeof(T),
-                doc => SettingsManager.Get<T>(doc),
-                (doc, token) =>
-                {
-                    if (doc == null || token == null) return false;
-                    T? settings = token.ToObject<T>();
-                    if (settings == null) return false;
-                    SettingsManager.SaveInTransaction(doc, settings);
-                    return true;
-                },
                 () => createDefault());
         }
 
