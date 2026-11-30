@@ -37,7 +37,8 @@ We implement the [revit-journal-telemetry](../../.agents/plugins/revit-developme
    - Report any open API transactions remaining at EOF as orphaned database locks, and compute Synthetic add-in load latency from the first and last timestamps on lines referencing `Synthetic`.
 
 4. **Scoped Exception Matching & Benign Noise Filtering:**
-   - Ignore benign journal lines (`API_ERROR { : Assembly version conflict`, `CallbackFilter`, `API_SUCCESS`, `GetPreferences`, `LoadLatestEpoch`, `SYNTHETIC_TEST_RUN:`, `[DISPATCH_FAULT]`, `[MERGE_WARNING]`, `[MERGE_ERROR]`) and non-failure runner/diagnostic prefixes (`ricaun.RevitTest: FilterName:`, `ricaun.RevitTest: ... Passed / Execute Total:`, `DBG_WARN`, `DBG_INFO` headers) before forming exception blocks.
+   - Ignore benign journal lines (`API_ERROR { : Assembly version conflict`, `CallbackFilter`, `API_SUCCESS`, `GetPreferences`, `LoadLatestEpoch`, `SYNTHETIC_TEST_RUN:`, `SYNTHETIC_WORKER_ID:`, `[DISPATCH_FAULT]`, `[MERGE_WARNING]`, `[MERGE_ERROR]`, `[SETTINGS_WARNING]`) and non-failure runner/diagnostic prefixes (`ricaun.RevitTest: FilterName:`, `ricaun.RevitTest: ... Passed / Execute Total:`, `DBG_WARN`, `DBG_INFO` headers) before forming exception blocks.
+   - Treat `[SETTINGS_WARNING]` (emitted by `SettingsManager.WriteSettingsWarning` on recoverable document-storage reads, firmwide disk-fallback reads, and `CheckSyncDrift` failures) as a single-line benign diagnostic prefix so graceful settings fallbacks leave `--assert-clean` green while still preserving telemetry in the journal.
    - Flag multi-line managed exception blocks as `synthetic_exceptions` only when their header or stack frames reference `Synthetic.<Member>` or `SyntheticTests.<Member>` (excluding file extensions such as `.dll`, `.exe`, `.addin`, `.json`, `.xlsx`, `.rvt`, `.rfa`).
 
 5. **Post-Run Cleanliness Gate (`--assert-clean`), Watch Mode, & UI Trail:**

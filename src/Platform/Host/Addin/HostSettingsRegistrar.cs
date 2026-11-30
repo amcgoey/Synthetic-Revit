@@ -1,9 +1,14 @@
+using System;
 using Synthetic.Features.MaterialManagement.Settings;
+using Synthetic.Features.MaterialManagement.ViewModels;
+using Synthetic.Features.SettingsDashboard.Services;
 using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Features.SettingsDashboard.Views;
 using Synthetic.Features.StandardsManagement.Settings;
+using Synthetic.Features.StandardsManagement.ViewModels;
 using Synthetic.Features.ViewManagement.Settings;
 using Synthetic.Features.Worksets.Settings;
+using Synthetic.Features.Worksets.ViewModels;
 using Synthetic.Features.DetailItemFactory.Adapters;
 using Synthetic.Features.DetailItemFactory.Settings;
 using Synthetic.Features.DetailItemFactory.Views;
@@ -48,18 +53,83 @@ namespace Synthetic.Platform.Host
                 SettingsModuleRegistry.Register(ShadowStudySettings.Name, () => new ShadowStudySettings().Defaults());
 
                 // 9 ordered SettingsTabDescriptors
-                SettingsTabRegistry.Register((doc, hwnd) => new WorksetSettingsViewModel(doc, hwnd));
-                SettingsTabRegistry.Register((doc, hwnd) => new ViewAutoNumSettingsViewModel(doc, hwnd));
-                SettingsTabRegistry.Register((doc, hwnd) => new MaterialLibraryViewModel(doc, hwnd));
-                SettingsTabRegistry.Register((doc, hwnd) => new ProjectMaterialsViewModel(doc, hwnd));
-                SettingsTabRegistry.Register((doc, hwnd) => new FileUtilitySettingsViewModel(doc, hwnd));
-                SettingsTabRegistry.Register((doc, hwnd) => new StandardsSettingsViewModel(doc, hwnd), typeof(StandardsSettingsView));
+                SettingsTabRegistry.Register((doc, hwnd) => new WorksetSettingsViewModel(
+                    new RevitSettingModuleStore(doc),
+                    draft => LaunchWorksetWizard(draft, hwnd)));
+                SettingsTabRegistry.Register((doc, hwnd) => CreateViewAutoNumSettingsViewModel(doc, hwnd));
+                SettingsTabRegistry.Register((doc, hwnd) => new MaterialLibraryViewModel(
+                    new RevitSettingModuleStore(doc),
+                    new WindowsFolderDialogService(hwnd)));
+                SettingsTabRegistry.Register((doc, hwnd) => new ProjectMaterialsViewModel(
+                    new RevitSettingModuleStore(doc),
+                    settings => settings.GetResolvedPath(doc),
+                    () => doc.IsValidObject,
+                    () => doc.IsModelInCloud,
+                    new WindowsFolderDialogService(hwnd)));
+                SettingsTabRegistry.Register((doc, hwnd) => new FileUtilitySettingsViewModel(
+                    new RevitSettingModuleStore(doc),
+                    new WindowsFolderDialogService(),
+                    new WindowsUserPromptService(),
+                    new SettingsDashboardDialogService(hwnd)));
+                SettingsTabRegistry.Register((doc, hwnd) => new StandardsSettingsViewModel(
+                    new RevitSettingModuleStore(doc),
+                    new WindowsFileDialogService()), typeof(StandardsSettingsView));
                 SettingsTabRegistry.Register((doc, hwnd) => RevitDetailItemFactoryAdapter.CreateSettingsViewModel(doc, hwnd), typeof(DetailItemFactorySettingsView));
                 SettingsTabRegistry.Register((doc, hwnd) => RevitShadowStudyAdapter.CreateSettingsViewModel(doc, hwnd), typeof(ShadowStudySettingsView));
-                SettingsTabRegistry.Register((doc, hwnd) => new SyncSettingsViewModel(doc, hwnd), typeof(SyncSettingsView));
+                SettingsTabRegistry.Register((doc, hwnd) => new SyncSettingsViewModel(
+                    new RevitSettingModuleStore(doc),
+                    new WindowsFileDialogService(),
+                    new WindowsUserPromptService()), typeof(SyncSettingsView));
 
                 _registered = true;
             }
+        }
+
+        private static ViewAutoNumSettingsViewModel CreateViewAutoNumSettingsViewModel(
+            Autodesk.Revit.DB.Document doc,
+            System.IntPtr mainWindowHandle)
+        {
+            return new ViewAutoNumSettingsViewModel(
+                new RevitSettingModuleStore(doc),
+                draftSettings =>
+                {
+                    var wizardVm = new ViewAutoNumWizardViewModel(
+                        draftSettings,
+                        () => ViewAutoNumSettingsExtensions.GetAnnotationFamilyNames(doc),
+                        familyName => ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, familyName));
+                    var wizardWindow = new ViewAutoNumWizardWindow(mainWindowHandle)
+                    {
+                        DataContext = wizardVm
+                    };
+
+                    if (wizardWindow.ShowDialog() == true)
+                    {
+                        return new ViewAutoNumSettings(
+                            wizardVm.SelectedFamily,
+                            wizardVm.SelectedType,
+                            wizardVm.XGridName,
+                            wizardVm.YGridName);
+                    }
+
+                    return null;
+                },
+                settings => settings.IsValid(doc));
+        }
+
+        private static WorksetSettings? LaunchWorksetWizard(WorksetSettings draftSettings, IntPtr mainWindowHandle)
+        {
+            var wizardVM = new WorksetWizardViewModel(draftSettings);
+            var wizardWindow = new WorksetWizardWindow(mainWindowHandle)
+            {
+                DataContext = wizardVM
+            };
+
+            if (wizardWindow.ShowDialog() == true)
+            {
+                return new WorksetSettings(wizardVM.WorksetFile, wizardVM.WorksetPath, wizardVM.SelectedGroup);
+            }
+
+            return null;
         }
     }
 }

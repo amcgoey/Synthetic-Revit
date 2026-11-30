@@ -26,6 +26,8 @@ namespace SyntheticTests.Platform.Settings
             public string ModuleKey { get; set; } = string.Empty;
 
             public string Value { get; set; } = string.Empty;
+
+            public bool IsValid() => true;
         }
 
         private static Dictionary<string, object> CreateBaselineDocumentSettings()

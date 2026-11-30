@@ -9,7 +9,8 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using Synthetic.Features.MaterialManagement.Settings;
-using Synthetic.Features.SettingsDashboard.Handlers;
+using Synthetic.Features.SettingsDashboard.Adapters;
+using Synthetic.Features.SettingsDashboard.Models;
 using Synthetic.Features.StandardsManagement.Settings;
 using Synthetic.Features.ViewManagement.Settings;
 using Synthetic.Features.Worksets.Settings;
@@ -20,6 +21,7 @@ using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Settings;
 using Synthetic.Platform.Host;
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
@@ -58,10 +60,8 @@ namespace SyntheticTests.Platform.Settings
 
         private static void SaveDistinctSettingsToDocument(Document doc, string linkedFilePath)
         {
-            using (Transaction trans = new Transaction(doc, "Seed Settings Sync Test Data"))
+            doc.ExecuteCommittedBatchGroup("Seed Settings Sync Test Data", () =>
             {
-                trans.Start();
-
                 SettingsManager.Save(doc, new WorksetSettings("CustomWorksets.xlsx", @"C:\Worksets", "CustomGroup"));
                 SettingsManager.Save(doc, new ViewAutoNumSettings("CustomMarker", "CustomType", "CustomX", "CustomY"));
                 SettingsManager.Save(doc, new MaterialLibrarySettings { LibraryFolderPath = @"C:\CustomMaterialLibrary" });
@@ -120,9 +120,7 @@ namespace SyntheticTests.Platform.Settings
                 {
                     LinkedFilePath = linkedFilePath
                 });
-
-                trans.Commit();
-            }
+            });
         }
 
         private static void AssertAllEightModulesMatchSeededValues(Document doc)
@@ -276,7 +274,7 @@ namespace SyntheticTests.Platform.Settings
         }
 
         [Test]
-        public void SyncExternalEventHandler_PushAndPull_SyncsAllEightModulesWithoutUiPrompt()
+        public void RevitSettingsSyncAdapter_PushAndPull_SyncsAllEightModulesAndReportsMissingFile()
         {
             string tempJsonPath = CreateTempJsonPath();
 
@@ -286,17 +284,23 @@ namespace SyntheticTests.Platform.Settings
                 {
                     SaveDistinctSettingsToDocument(sourceDoc, tempJsonPath);
 
-                    var handler = new SyncExternalEventHandler();
-                    handler.QueueRequest(SyncRequestType.Push, sourceDoc, tempJsonPath);
-                    handler.Execute(UiApp);
-
+                    var sourceAdapter = new RevitSettingsSyncAdapter(sourceDoc);
+                    SyncOperationOutcome pushOutcome = sourceAdapter.PushToLinkedFile(tempJsonPath);
+                    Assert.IsTrue(pushOutcome.Succeeded, pushOutcome.ErrorMessage);
+                    Assert.AreEqual(SyncOperationKind.Push, pushOutcome.OperationKind);
                     Assert.IsTrue(File.Exists(tempJsonPath));
 
-                    handler.QueueRequest(SyncRequestType.Pull, targetDoc, tempJsonPath);
-                    handler.Execute(UiApp);
+                    var targetAdapter = new RevitSettingsSyncAdapter(targetDoc);
+                    SyncOperationOutcome pullOutcome = targetAdapter.PullFromLinkedFile(tempJsonPath);
+                    Assert.IsTrue(pullOutcome.Succeeded, pullOutcome.ErrorMessage);
+                    Assert.AreEqual(SyncOperationKind.Pull, pullOutcome.OperationKind);
 
                     SettingsManager.ClearCache(targetDoc);
                     AssertAllEightModulesMatchSeededValues(targetDoc);
+
+                    SyncOperationOutcome missingOutcome = targetAdapter.PullFromLinkedFile(tempJsonPath + ".missing");
+                    Assert.IsFalse(missingOutcome.Succeeded);
+                    StringAssert.Contains("no longer exists", missingOutcome.ErrorMessage);
                 });
             }
             finally
@@ -400,7 +404,10 @@ namespace SyntheticTests.Platform.Settings
                     TargetSubcategory = "Detail Items"
                 });
 
-                var dashboardCancel = new SettingsDashboardViewModel(doc, IntPtr.Zero);
+                var cancelModules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, IntPtr.Zero))
+                    .ToList();
+                var dashboardCancel = new SettingsDashboardViewModel(cancelModules, () => doc.IsValidObject);
                 DetailItemFactorySettingsViewModel? detailPage = dashboardCancel.SettingModules
                     .OfType<DetailItemFactorySettingsViewModel>()
                     .FirstOrDefault();
@@ -418,7 +425,10 @@ namespace SyntheticTests.Platform.Settings
                 DetailItemFactorySettings cachedAfterCancel = SettingsManager.Get<DetailItemFactorySettings>(doc);
                 Assert.AreEqual(@"C:\Initial\DetailItems", cachedAfterCancel.OutputPath);
 
-                var dashboardSave = new SettingsDashboardViewModel(doc, IntPtr.Zero);
+                var saveModules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, IntPtr.Zero))
+                    .ToList();
+                var dashboardSave = new SettingsDashboardViewModel(saveModules, () => doc.IsValidObject);
                 DetailItemFactorySettingsViewModel detailSavePage = dashboardSave.SettingModules
                     .OfType<DetailItemFactorySettingsViewModel>()
                     .Single();

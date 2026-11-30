@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.ExtensibleStorage;
+using Synthetic.Platform.Revit;
 
 namespace Synthetic.Platform.Settings
 {
@@ -44,75 +45,122 @@ namespace Synthetic.Platform.Settings
         /// Scans the document for DataStorage elements matching the legacy GUIDs and purges them.
         /// </summary>
         /// <param name="doc">The active Revit document.</param>
-        public static void PurgeLegacySchemas(Document doc)
+        /// <returns>A structured <see cref="LegacyMigrationOutcome"/> describing scanned and purged elements.</returns>
+        public static LegacyMigrationOutcome PurgeLegacySchemas(Document doc)
         {
-            if (doc == null) return;
-
-            try
+            if (doc == null)
             {
-                Schema legacyStorageIdSchema = GetLegacyStorageIdSchema();
-                Schema legacyConfigSchema = GetLegacyConfigSettingsSchema();
+                return LegacyMigrationOutcome.Empty;
+            }
 
-                var dataStorages = new FilteredElementCollector(doc)
-                    .OfClass(typeof(DataStorage))
-                    .Cast<DataStorage>()
-                    .ToList();
+            Schema legacyStorageIdSchema = GetLegacyStorageIdSchema();
+            Schema legacyConfigSchema = GetLegacyConfigSettingsSchema();
 
-                var elementsToDelete = new List<ElementId>();
+            List<DataStorage> dataStorages = new FilteredElementCollector(doc)
+                .OfClass(typeof(DataStorage))
+                .Cast<DataStorage>()
+                .ToList();
 
-                foreach (var dataStorage in dataStorages)
+            var elementsToDelete = new List<ElementId>();
+            var errors = new List<string>();
+            var warnings = new List<string>();
+            int legacyStorageIdMatches = 0;
+            int legacyConfigMatches = 0;
+            int legacyMaterialsNameMatches = 0;
+
+            foreach (DataStorage dataStorage in dataStorages)
+            {
+                try
                 {
-                    try
+                    if (string.Equals(dataStorage.Name, "Synthetic_Materials", StringComparison.OrdinalIgnoreCase))
                     {
-                        if (dataStorage.Name.Equals("Synthetic_Materials", StringComparison.OrdinalIgnoreCase))
-                        {
-                            elementsToDelete.Add(dataStorage.Id);
-                            continue;
-                        }
-
-                        Entity idEntity = dataStorage.GetEntity(legacyStorageIdSchema);
-                        if (idEntity != null && idEntity.IsValid())
-                        {
-                            elementsToDelete.Add(dataStorage.Id);
-                            continue;
-                        }
-
-                        Entity configEntity = dataStorage.GetEntity(legacyConfigSchema);
-                        if (configEntity != null && configEntity.IsValid())
-                        {
-                            elementsToDelete.Add(dataStorage.Id);
-                        }
+                        elementsToDelete.Add(dataStorage.Id);
+                        legacyMaterialsNameMatches++;
+                        continue;
                     }
-                    catch (Exception)
+
+                    Entity idEntity = dataStorage.GetEntity(legacyStorageIdSchema);
+                    if (idEntity != null && idEntity.IsValid())
                     {
-                        // Safely catch extensible storage exceptions
+                        elementsToDelete.Add(dataStorage.Id);
+                        legacyStorageIdMatches++;
+                        continue;
+                    }
+
+                    Entity configEntity = dataStorage.GetEntity(legacyConfigSchema);
+                    if (configEntity != null && configEntity.IsValid())
+                    {
+                        elementsToDelete.Add(dataStorage.Id);
+                        legacyConfigMatches++;
                     }
                 }
-
-                if (elementsToDelete.Count > 0)
+                catch (Exception ex)
                 {
-                    using (Transaction trans = new Transaction(doc, "Purge Legacy Synthetic Settings"))
+                    RecordFailure(
+                        doc,
+                        $"LegacySettingsMigration.PurgeLegacySchemas failed inspecting DataStorage '{dataStorage?.Id}'",
+                        ex,
+                        errors,
+                        warnings);
+                }
+            }
+
+            int purgedCount = 0;
+            bool executedTransaction = false;
+            if (elementsToDelete.Count > 0)
+            {
+                doc.ExecuteTransaction(
+                    "Purge Legacy Synthetic Settings",
+                    FailurePipelines.ObserveOnly(),
+                    () =>
                     {
-                        trans.Start();
-                        foreach (var id in elementsToDelete)
+                        foreach (ElementId id in elementsToDelete)
                         {
                             try
                             {
                                 doc.Delete(id);
+                                purgedCount++;
                             }
-                            catch (Exception)
+                            catch (Exception ex)
                             {
-                                // Safely handle element deletion errors
+                                RecordFailure(
+                                    doc,
+                                    $"LegacySettingsMigration.PurgeLegacySchemas failed deleting DataStorage '{id}'",
+                                    ex,
+                                    errors,
+                                    warnings);
                             }
                         }
-                        trans.Commit();
-                    }
-                }
+                    });
+                executedTransaction = true;
             }
-            catch (Exception)
-            {
-                // General safety fallback
-            }
+
+            return new LegacyMigrationOutcome(
+                dataStorages.Count,
+                purgedCount,
+                legacyStorageIdMatches,
+                legacyConfigMatches,
+                legacyMaterialsNameMatches,
+                executedTransaction,
+                errors,
+                warnings);
+        }
+
+        private static void RecordFailure(
+            Document doc,
+            string context,
+            Exception ex,
+            List<string> errors,
+            List<string> warnings)
+        {
+            string sanitizedMessage = (ex.Message ?? string.Empty)
+                .Replace('\r', ' ')
+                .Replace('\n', ' ')
+                .Trim();
+            string errorMessage = $"{context} ({ex.GetType().FullName}): {sanitizedMessage}";
+            errors.Add(errorMessage);
+            warnings.Add($"[SETTINGS_WARNING] {errorMessage}");
+            SettingsManager.WriteSettingsWarning(doc, context, ex);
         }
     }
 }

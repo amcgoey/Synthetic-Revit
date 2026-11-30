@@ -1,7 +1,7 @@
 using System;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
+using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.SettingsDashboard.Views
@@ -20,6 +20,41 @@ namespace Synthetic.Features.SettingsDashboard.Views
             InitializeComponent();
             RegisterTabDataTemplates();
             RevitWindowHelper.SetOwner(this, mainWindowHandle);
+            DataContextChanged += OnDataContextChanged;
+            Closed += OnClosed;
+        }
+
+        private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (e.OldValue is SettingsDashboardViewModel oldVm)
+            {
+                oldVm.RequestClose -= OnRequestClose;
+            }
+
+            if (e.NewValue is SettingsDashboardViewModel newVm)
+            {
+                newVm.RequestClose += OnRequestClose;
+            }
+        }
+
+        private void OnClosed(object? sender, EventArgs e)
+        {
+            if (DataContext is SettingsDashboardViewModel vm)
+            {
+                vm.RequestClose -= OnRequestClose;
+            }
+        }
+
+        private void OnRequestClose(bool dialogResult)
+        {
+            try
+            {
+                DialogResult = dialogResult;
+            }
+            catch (InvalidOperationException)
+            {
+                Close();
+            }
         }
 
         private void RegisterTabDataTemplates()

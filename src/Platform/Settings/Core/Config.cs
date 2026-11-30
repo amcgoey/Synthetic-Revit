@@ -104,11 +104,16 @@ namespace Synthetic.Platform.Settings
         /// <returns>The setting value, or a new instance of T if not found.</returns>
         public T GetSettings<T>(string name) where T : new()
         {
+            return (T)GetSettings(name, typeof(T), () => new T());
+        }
+
+        public object GetSettings(string name, Type targetType, Func<object> fallbackFactory)
+        {
             if (this.settings != null && this.settings.TryGetValue(name, out object? val))
             {
-                if (val is T typedVal)
+                if (targetType.IsInstanceOfType(val))
                 {
-                    return typedVal;
+                    return val!;
                 }
 
                 if (val is JObject jObject)
@@ -117,24 +122,25 @@ namespace Synthetic.Platform.Settings
                     // If the old format nested the keys inside a "Data" sub-object, extract it.
                     if (jObject.TryGetValue("Data", out JToken? dataToken) && dataToken is JObject dataObj)
                     {
-                        return dataObj.ToObject<T>() ?? new T();
+                        return dataObj.ToObject(targetType) ?? fallbackFactory();
                     }
 
-                    return jObject.ToObject<T>() ?? new T();
+                    return jObject.ToObject(targetType) ?? fallbackFactory();
                 }
 
                 // If it is another type (e.g. dictionary or serialized string), serialize & deserialize as fallback
                 try
                 {
                     string json = JsonConvert.SerializeObject(val);
-                    return JsonConvert.DeserializeObject<T>(json) ?? new T();
+                    return JsonConvert.DeserializeObject(json, targetType) ?? fallbackFactory();
                 }
-                catch
+                catch (Exception)
                 {
+                    // Fallback deserialization failed; fall through to fallbackFactory().
                 }
             }
 
-            return new T();
+            return fallbackFactory();
         }
 
         /// <summary>

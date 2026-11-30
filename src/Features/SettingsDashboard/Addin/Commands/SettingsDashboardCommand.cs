@@ -1,9 +1,11 @@
 using System;
+using System.Linq;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Features.SettingsDashboard.Views;
+using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.SettingsDashboard.Commands
 {
@@ -40,7 +42,14 @@ namespace Synthetic.Features.SettingsDashboard.Commands
                 // Robustness Directive: Fetch the Revit main window handle using Process
                 IntPtr mainWindowHandle = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
 
-                var viewModel = new SettingsDashboardViewModel(doc, mainWindowHandle);
+                var modules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, mainWindowHandle))
+                    .ToList();
+
+                var viewModel = new SettingsDashboardViewModel(
+                    modules,
+                    () => doc.IsValidObject,
+                    new WindowsUserPromptService());
                 var window = new SettingsDashboardWindow(mainWindowHandle)
                 {
                     DataContext = viewModel

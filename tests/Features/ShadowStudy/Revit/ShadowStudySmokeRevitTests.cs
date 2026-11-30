@@ -110,7 +110,10 @@ namespace SyntheticTests.Features.ShadowStudy
                     doc = _uiapp!.Application.NewProjectDocument(UnitSystem.Imperial);
                     IntPtr ownerHandle = _uiapp.MainWindowHandle;
 
-                    var dashboardVm = new SettingsDashboardViewModel(doc, ownerHandle);
+                    var modules = SettingsTabRegistry.Tabs
+                        .Select(tab => tab.CreateViewModel(doc, ownerHandle))
+                        .ToList();
+                    var dashboardVm = new SettingsDashboardViewModel(modules, () => doc.IsValidObject);
                     ISettingModuleViewModel? shadowTab = dashboardVm.SettingModules
                         .FirstOrDefault(m => string.Equals(m.ModuleName, "Shadow Study", StringComparison.Ordinal));
                     Assert.IsNotNull(shadowTab, "Expected 'Shadow Study' tab in SettingsDashboardViewModel.");

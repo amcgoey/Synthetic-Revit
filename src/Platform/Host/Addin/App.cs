@@ -13,7 +13,9 @@ using Autodesk.Revit.DB.Events;
 using Synthetic.Platform.UI;
 using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
-using Synthetic.Features.SettingsDashboard.Handlers;
+using Synthetic.Features.SettingsDashboard.Adapters;
+using Synthetic.Features.SettingsDashboard.Services;
+using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Features.SettingsDashboard.Views;
 
 #endregion
@@ -100,15 +102,27 @@ namespace Synthetic.Platform.Host
                             mainWindowHandle = uiApp.MainWindowHandle;
                         }
 
-                        var handler = new SyncExternalEventHandler();
-                        var externalEvent = ExternalEvent.Create(handler);
-                        var toast = new SyncToastNotification(mainWindowHandle, doc, linkedFilePath, handler, externalEvent);
+                        var dispatcher = new CoalescedExternalEventDispatcher<ISettingsSyncAdapter>(
+                            (_, validDoc) => new RevitSettingsSyncAdapter(validDoc),
+                            pinnedDocument: doc,
+                            bindingMode: DocumentBindingMode.PinnedDocument,
+                            cancelOnDispose: false,
+                            handlerName: "Synthetic Settings Synchronization");
+                        IUserPromptService promptService = new SuppressibleUserPromptService(
+                            () => ProgressCoordinator.SuppressUI,
+                            new WindowsUserPromptService());
+                        var dialogService = new SettingsDashboardDialogService(mainWindowHandle);
+                        var toastViewModel = new SyncToastViewModel(linkedFilePath, dispatcher, dialogService, promptService);
+                        var toast = new SyncToastNotification(mainWindowHandle)
+                        {
+                            DataContext = toastViewModel
+                        };
                         toast.Show();
                     }
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    // Fail silently to avoid interrupting document open process in case of issues
+                    SettingsManager.WriteSettingsWarning(doc, "App.OnDocumentOpen CheckSyncDrift failed", ex);
                 }
             }
         }

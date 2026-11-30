@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.SettingsDashboard.Views
@@ -17,6 +18,41 @@ namespace Synthetic.Features.SettingsDashboard.Views
         {
             InitializeComponent();
             RevitWindowHelper.SetOwner(this, mainWindowHandle);
+            DataContextChanged += OnDataContextChanged;
+            Closed += OnClosed;
+        }
+
+        private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (e.OldValue is NetworkPathsWizardViewModel oldVm)
+            {
+                oldVm.RequestClose -= OnRequestClose;
+            }
+
+            if (e.NewValue is NetworkPathsWizardViewModel newVm)
+            {
+                newVm.RequestClose += OnRequestClose;
+            }
+        }
+
+        private void OnClosed(object? sender, EventArgs e)
+        {
+            if (DataContext is NetworkPathsWizardViewModel vm)
+            {
+                vm.RequestClose -= OnRequestClose;
+            }
+        }
+
+        private void OnRequestClose(bool dialogResult)
+        {
+            try
+            {
+                DialogResult = dialogResult;
+            }
+            catch (InvalidOperationException)
+            {
+                Close();
+            }
         }
     }
 }

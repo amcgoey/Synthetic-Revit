@@ -97,7 +97,6 @@
                     <!-- Import is a Primary Action -->
                     <Button Content="Import Settings from JSON"
                             Command="{Binding ImportCommand}"
-                            CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}"
                             Style="{DynamicResource Synthetic.Styles.PrimaryButton}"/>
                 </StackPanel>
 

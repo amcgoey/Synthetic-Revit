@@ -92,13 +92,6 @@ namespace SyntheticTests.Platform.Settings
                     legacyMaterialsStorage.Name = "Synthetic_Materials";
                     legacyMaterialsElementId = legacyMaterialsStorage.Id;
 
-                    SettingsManager.Save(doc, modernFileUtility);
-                    modernStorageElementId = new FilteredElementCollector(doc)
-                        .OfClass(typeof(DataStorage))
-                        .Cast<DataStorage>()
-                        .Single(ds => ds.Name.Equals("Synthetic_" + FileUtilitySettings.Name, StringComparison.OrdinalIgnoreCase))
-                        .Id;
-
                     DataStorage thirdPartyVendorStorage = DataStorage.Create(doc);
                     thirdPartyVendorStorage.Name = "ThirdParty_Vendor_Storage";
                     Entity vendorEntity = new Entity(thirdPartySchema);
@@ -111,6 +104,13 @@ namespace SyntheticTests.Platform.Settings
                     thirdPartyPlainElementId = thirdPartyPlainStorage.Id;
                 });
 
+                SettingsManager.Save(doc, modernFileUtility);
+                modernStorageElementId = new FilteredElementCollector(doc)
+                    .OfClass(typeof(DataStorage))
+                    .Cast<DataStorage>()
+                    .Single(ds => ds.Name.Equals("Synthetic_" + FileUtilitySettings.Name, StringComparison.OrdinalIgnoreCase))
+                    .Id;
+
                 Assert.IsFalse(doc.IsModifiable, "Seeding transaction must be committed before calling PurgeLegacySchemas(doc).");
 
                 Assert.IsNotNull(doc.GetElement(legacyStorageIdElementId));
@@ -120,9 +120,17 @@ namespace SyntheticTests.Platform.Settings
                 Assert.IsNotNull(doc.GetElement(thirdPartyVendorElementId));
                 Assert.IsNotNull(doc.GetElement(thirdPartyPlainElementId));
 
-                LegacySettingsMigration.PurgeLegacySchemas(doc);
+                LegacyMigrationOutcome outcome = LegacySettingsMigration.PurgeLegacySchemas(doc);
 
                 Assert.IsFalse(doc.IsModifiable, "Document must not remain modifiable after PurgeLegacySchemas(doc).");
+                Assert.IsTrue(outcome.ExecutedTransaction, "PurgeLegacySchemas must execute a transaction when legacy elements are found.");
+                Assert.AreEqual(3, outcome.PurgedElementCount, "All 3 legacy DataStorage elements must be purged.");
+                Assert.AreEqual(1, outcome.LegacyStorageIdMatches);
+                Assert.AreEqual(1, outcome.LegacyConfigMatches);
+                Assert.AreEqual(1, outcome.LegacyMaterialsNameMatches);
+                Assert.GreaterOrEqual(outcome.ScannedDataStorageCount, 6);
+                CollectionAssert.IsEmpty(outcome.Errors);
+                CollectionAssert.IsEmpty(outcome.Warnings);
 
                 Assert.IsNull(doc.GetElement(legacyStorageIdElementId), "Legacy SyntheticStorageId DataStorage must be purged.");
                 Assert.IsNull(doc.GetElement(legacyConfigElementId), "Legacy SyntheticConfig DataStorage must be purged.");
@@ -194,13 +202,6 @@ namespace SyntheticTests.Platform.Settings
                     lowercaseMaterials.Name = "synthetic_materials";
                     lowercaseMaterialsId = lowercaseMaterials.Id;
 
-                    SettingsManager.Save(doc, new SyncSettings { LinkedFilePath = @"C:\Firm\SurvivingSync.json" });
-                    modernSyncId = new FilteredElementCollector(doc)
-                        .OfClass(typeof(DataStorage))
-                        .Cast<DataStorage>()
-                        .Single(ds => ds.Name.Equals("Synthetic_" + SyncSettings.Name, StringComparison.OrdinalIgnoreCase))
-                        .Id;
-
                     DataStorage thirdParty = DataStorage.Create(doc);
                     thirdParty.Name = "ThirdParty_Other_Storage";
                     Entity vendorEntity = new Entity(thirdPartySchema);
@@ -209,10 +210,30 @@ namespace SyntheticTests.Platform.Settings
                     thirdPartyId = thirdParty.Id;
                 });
 
+                SettingsManager.Save(doc, new SyncSettings { LinkedFilePath = @"C:\Firm\SurvivingSync.json" });
+                modernSyncId = new FilteredElementCollector(doc)
+                    .OfClass(typeof(DataStorage))
+                    .Cast<DataStorage>()
+                    .Single(ds => ds.Name.Equals("Synthetic_" + SyncSettings.Name, StringComparison.OrdinalIgnoreCase))
+                    .Id;
+
                 Assert.IsFalse(doc.IsModifiable, "Seeding transaction must be committed before calling PurgeLegacySchemas(doc).");
 
-                LegacySettingsMigration.PurgeLegacySchemas(doc);
-                LegacySettingsMigration.PurgeLegacySchemas(doc);
+                LegacyMigrationOutcome firstOutcome = LegacySettingsMigration.PurgeLegacySchemas(doc);
+                LegacyMigrationOutcome secondOutcome = LegacySettingsMigration.PurgeLegacySchemas(doc);
+
+                Assert.IsTrue(firstOutcome.ExecutedTransaction);
+                Assert.AreEqual(2, firstOutcome.PurgedElementCount);
+                Assert.AreEqual(1, firstOutcome.LegacyStorageIdMatches);
+                Assert.AreEqual(1, firstOutcome.LegacyMaterialsNameMatches);
+                Assert.AreEqual(0, firstOutcome.LegacyConfigMatches);
+
+                Assert.IsFalse(secondOutcome.ExecutedTransaction, "Second idempotent purge must not open a transaction.");
+                Assert.AreEqual(0, secondOutcome.PurgedElementCount);
+                CollectionAssert.IsEmpty(firstOutcome.Errors);
+                CollectionAssert.IsEmpty(firstOutcome.Warnings);
+                CollectionAssert.IsEmpty(secondOutcome.Errors);
+                CollectionAssert.IsEmpty(secondOutcome.Warnings);
 
                 Assert.IsFalse(doc.IsModifiable);
                 Assert.IsNull(doc.GetElement(combinedLegacyId), "Combined legacy DataStorage must be purged without double-delete failure.");
@@ -231,9 +252,14 @@ namespace SyntheticTests.Platform.Settings
         }
 
         [Test]
-        public void PurgeLegacySchemas_WhenDocumentIsNull_DoesNotThrow()
+        public void PurgeLegacySchemas_WhenDocumentIsNull_ReturnsEmptyOutcome()
         {
-            Assert.DoesNotThrow(() => LegacySettingsMigration.PurgeLegacySchemas(null!));
+            LegacyMigrationOutcome outcome = LegacySettingsMigration.PurgeLegacySchemas(null!);
+            Assert.IsFalse(outcome.ExecutedTransaction);
+            Assert.AreEqual(0, outcome.ScannedDataStorageCount);
+            Assert.AreEqual(0, outcome.PurgedElementCount);
+            CollectionAssert.IsEmpty(outcome.Errors);
+            CollectionAssert.IsEmpty(outcome.Warnings);
         }
 
         private static Schema GetOrCreateSimpleSchema(Guid schemaGuid, string schemaName, string fieldName, Type fieldType)

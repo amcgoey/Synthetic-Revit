@@ -15,6 +15,7 @@ using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Settings;
 using Synthetic.Features.ShadowStudy.ViewModels;
 using Synthetic.Platform.Host;
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
@@ -88,7 +89,10 @@ namespace SyntheticTests.Features.ShadowStudy
                 });
 
                 // 1. Open SettingsDashboardViewModel, edit Shadow Study page, and Cancel -> cache & storage untouched
-                var dashboardCancel = new SettingsDashboardViewModel(doc, IntPtr.Zero);
+                var cancelModules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, IntPtr.Zero))
+                    .ToList();
+                var dashboardCancel = new SettingsDashboardViewModel(cancelModules, () => doc.IsValidObject);
                 ShadowStudySettingsViewModel? shadowPage = dashboardCancel.SettingModules
                     .OfType<ShadowStudySettingsViewModel>()
                     .FirstOrDefault();
@@ -119,7 +123,10 @@ namespace SyntheticTests.Features.ShadowStudy
                 Assert.AreEqual(60, cachedAfterCancel.UserPresets[0].TimeIncrementMinutes);
 
                 // 2. Open fresh SettingsDashboardViewModel, edit Shadow Study page, and SaveCommand -> persists to DataStorage
-                var dashboardSave = new SettingsDashboardViewModel(doc, IntPtr.Zero);
+                var saveModules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, IntPtr.Zero))
+                    .ToList();
+                var dashboardSave = new SettingsDashboardViewModel(saveModules, () => doc.IsValidObject);
                 ShadowStudySettingsViewModel shadowSavePage = dashboardSave.SettingModules
                     .OfType<ShadowStudySettingsViewModel>()
                     .Single();
@@ -199,9 +206,8 @@ namespace SyntheticTests.Features.ShadowStudy
             {
                 WithRolledBackDocumentPair((sourceDoc, targetDoc) =>
                 {
-                    using (Transaction tx = new Transaction(sourceDoc, "Seed 8 Modules for Shadow Sync Test"))
+                    sourceDoc.ExecuteCommittedBatchGroup("Seed 8 Modules for Shadow Sync Test", () =>
                     {
-                        tx.Start();
                         SettingsManager.Save(sourceDoc, new WorksetSettings("FirmWorksets.xlsx", @"C:\Firm\Worksets", "FirmGroup"));
                         SettingsManager.Save(sourceDoc, new StandardsSettings { StandardsFilePath = @"C:\Firm\standards.json" });
                         SettingsManager.Save(sourceDoc, new ShadowStudySettings
@@ -234,8 +240,7 @@ namespace SyntheticTests.Features.ShadowStudy
                             }
                         });
                         SettingsManager.Save(sourceDoc, new SyncSettings { LinkedFilePath = tempJsonPath });
-                        tx.Commit();
-                    }
+                    });
 
                     // 1. PushToLinkedFile includes all 8 synced modules + SyncSettings
                     SettingsManager.PushToLinkedFile(sourceDoc, tempJsonPath);

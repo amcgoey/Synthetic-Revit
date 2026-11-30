@@ -258,29 +258,29 @@ namespace SyntheticTests.Architecture
         {
             "DetailItemFactory",
             "Diagnostics",
+            "MaterialManagement",
             "MergeDuplicates",
             "MultiModelPdfExport",
+            "SettingsDashboard",
             "ShadowStudy",
             "SharedCoordinates",
             "SheetIndex",
             "Platform/Revit",
+            "Platform/Settings",
             "RevitDOM"
         };
 
         public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
         {
-            "SettingsDashboard",
             "StandardsManagement",
             "ViewManagement",
-            "Worksets",
-            "Platform/Settings"
+            "Worksets"
         };
 
         public static readonly IReadOnlyCollection<string> ExpectedDormantSlices = new[]
         {
             "AutoTagger",
-            "FamilyManagement",
-            "MaterialManagement"
+            "FamilyManagement"
         };
 
         /// <summary>
@@ -289,20 +289,6 @@ namespace SyntheticTests.Architecture
         /// </summary>
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
-            // SettingsDashboard (Spec 6)
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "FileUtilitySettingsViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "NetworkPathsWizardViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SettingsDashboardViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SyncResolutionWindow", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SyncSettingsViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SyncToastNotification", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "FileUtilitySettingsViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "NetworkPathsWizardViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SettingsDashboardViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncExternalEventHandler", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncResolutionWindow", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncToastNotification", "Spec 6"),
-
             // StandardsManagement (Specs 6 & 7)
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "CategorySelectionItem", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "CategorySelectionViewModel", "Spec 7"),
@@ -319,8 +305,6 @@ namespace SyntheticTests.Architecture
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StagingQueueViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsExecutionPipelineViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsReviewViewModel", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSettings", "Spec 6"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSettingsViewModel", "Spec 6"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSourceTreeViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "VisibilityOverrideRowVM", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.TransactionPlacement, "RevitFamilyEnforcer", "Spec 7"),
@@ -330,35 +314,22 @@ namespace SyntheticTests.Architecture
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ParameterWrapperVM", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ProjectStandardsDashboardViewModel", "Spec 7"),
 
-            // ViewManagement (Specs 6 & 8)
+            // ViewManagement (Spec 8)
             Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumModel", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumSettings", "Spec 6"),
-            Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumSettingsViewModel", "Spec 6"),
-            Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumWizardViewModel", "Spec 6"),
             Transitional("ViewManagement", FitnessRule.TransactionPlacement, "ConvertDraftingToLegend", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionPlacement, "LegendsUtil", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "ConvertLegendToDrafting", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "LegendsUtil", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "ViewsAutoNumber", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.ExternalEventAndDialogPurity, "ViewAutoNumSettingsViewModel", "Spec 6"),
 
             // Worksets (Specs 6 & 9)
             Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9"),
-            Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "WorksetSettings", "Spec 6"),
-            Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "WorksetSettingsViewModel", "Spec 6"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "ScopeBoxUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "WorksetUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxesMoveToWorkset", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetSetFile", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetUtil", "Spec 9"),
-            Transitional("Worksets", FitnessRule.ExternalEventAndDialogPurity, "WorksetSettingsViewModel", "Spec 6"),
-
-            // Platform/Settings (Spec 6)
-            Transitional("Platform/Settings", FitnessRule.TransactionPlacement, "LegacySettingsMigration", "Spec 6"),
-            Transitional("Platform/Settings", FitnessRule.TransactionPlacement, "SettingsManager", "Spec 6"),
-            Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "LegacySettingsMigration", "Spec 6"),
-            Transitional("Platform/Settings", FitnessRule.TransactionFailureGuard, "SettingsManager", "Spec 6")
+            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetUtil", "Spec 9")
         };
 
         /// <summary>
@@ -376,13 +347,7 @@ namespace SyntheticTests.Architecture
             Dormant("AutoTagger", FitnessRule.SingleSchemaExtensibleStorage, "TemplateStorageRepository", "BoyScout"),
 
             // FamilyManagement
-            Dormant("FamilyManagement", FitnessRule.ExternalEventAndDialogPurity, "AuditPurgeAllFamilies", "BoyScout"),
-
-            // MaterialManagement
-            Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "MaterialLibrarySettings", "BoyScout"),
-            Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "MaterialLibraryViewModel", "BoyScout"),
-            Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectMaterialSettings", "BoyScout"),
-            Dormant("MaterialManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectMaterialsViewModel", "BoyScout")
+            Dormant("FamilyManagement", FitnessRule.ExternalEventAndDialogPurity, "AuditPurgeAllFamilies", "BoyScout")
         };
 
         public static IReadOnlyList<AllowlistEntry> AllEntries { get; } =
