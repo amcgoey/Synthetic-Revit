@@ -397,7 +397,10 @@ namespace SyntheticTests.Platform.Settings
                     TargetSubcategory = "Detail Items"
                 });
 
-                var dashboardCancel = new SettingsDashboardViewModel(doc, IntPtr.Zero);
+                var cancelModules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, IntPtr.Zero))
+                    .ToList();
+                var dashboardCancel = new SettingsDashboardViewModel(cancelModules, () => doc.IsValidObject);
                 DetailItemFactorySettingsViewModel? detailPage = dashboardCancel.SettingModules
                     .OfType<DetailItemFactorySettingsViewModel>()
                     .FirstOrDefault();
@@ -415,7 +418,10 @@ namespace SyntheticTests.Platform.Settings
                 DetailItemFactorySettings cachedAfterCancel = SettingsManager.Get<DetailItemFactorySettings>(doc);
                 Assert.AreEqual(@"C:\Initial\DetailItems", cachedAfterCancel.OutputPath);
 
-                var dashboardSave = new SettingsDashboardViewModel(doc, IntPtr.Zero);
+                var saveModules = SettingsTabRegistry.Tabs
+                    .Select(tab => tab.CreateViewModel(doc, IntPtr.Zero))
+                    .ToList();
+                var dashboardSave = new SettingsDashboardViewModel(saveModules, () => doc.IsValidObject);
                 DetailItemFactorySettingsViewModel detailSavePage = dashboardSave.SettingModules
                     .OfType<DetailItemFactorySettingsViewModel>()
                     .Single();

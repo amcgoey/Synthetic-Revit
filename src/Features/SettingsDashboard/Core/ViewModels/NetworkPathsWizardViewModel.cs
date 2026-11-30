@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
-using System.Windows;
+using System.Threading;
 using System.Windows.Input;
+using Synthetic.Features.SettingsDashboard.Services;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 
@@ -16,10 +15,19 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
     /// </summary>
     public class NetworkPathsWizardViewModel : ViewModelBase
     {
-        private readonly IntPtr _mainWindowHandle;
+        private readonly IFolderDialogService _folderDialogService;
+        private readonly IUserPromptService _userPromptService;
+        private readonly IPathValidationService _pathValidationService;
         private string? _selectedArchiveDirectory;
         private PathMappingViewModel? _selectedMapping;
         private bool _isValidating;
+        private bool _isCancelled;
+        private CancellationTokenSource? _validationCts;
+
+        /// <summary>
+        /// Raised when the wizard requests closing its host window with a dialog result.
+        /// </summary>
+        public event Action<bool>? RequestClose;
 
         /// <summary>
         /// Gets the collection of archive directories.
@@ -55,7 +63,13 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         public bool IsValidating
         {
             get => _isValidating;
-            set => SetProperty(ref _isValidating, value);
+            set
+            {
+                if (SetProperty(ref _isValidating, value))
+                {
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
         }
 
         /// <summary>
@@ -102,11 +116,19 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         /// Initializes a new instance of the <see cref="NetworkPathsWizardViewModel"/> class.
         /// </summary>
         /// <param name="settings">The initial settings copy to edit.</param>
-        /// <param name="mainWindowHandle">The parent main window handle.</param>
-        public NetworkPathsWizardViewModel(FileUtilitySettings settings, IntPtr mainWindowHandle)
+        /// <param name="folderDialogService">The folder browser dialog service.</param>
+        /// <param name="userPromptService">The user prompt service.</param>
+        /// <param name="pathValidationService">Optional path accessibility validator.</param>
+        public NetworkPathsWizardViewModel(
+            FileUtilitySettings settings,
+            IFolderDialogService folderDialogService,
+            IUserPromptService userPromptService,
+            IPathValidationService? pathValidationService = null)
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
-            _mainWindowHandle = mainWindowHandle;
+            _folderDialogService = folderDialogService ?? throw new ArgumentNullException(nameof(folderDialogService));
+            _userPromptService = userPromptService ?? throw new ArgumentNullException(nameof(userPromptService));
+            _pathValidationService = pathValidationService ?? new DirectoryPathValidationService();
 
             ArchiveDirectories = new ObservableCollection<string>(settings.ArchiveDirectories ?? new List<string>());
             AlternateMappings = new ObservableCollection<PathMappingViewModel>();
@@ -120,7 +142,6 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
                 }
             }
 
-            // Bind Commands
             AddArchiveCommand = new RelayCommand(OnAddArchive);
             RemoveArchiveCommand = new RelayCommand(OnRemoveArchive, _ => !string.IsNullOrEmpty(SelectedArchiveDirectory));
             BrowseArchiveCommand = new RelayCommand(OnBrowseArchive, _ => !string.IsNullOrEmpty(SelectedArchiveDirectory));
@@ -135,10 +156,10 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
 
         private void OnAddArchive(object parameter)
         {
-            string selected = FileDialogHelper.SelectFolder(_mainWindowHandle, "Select Archive Directory");
+            string? selected = _folderDialogService.SelectFolder("Select Archive Directory");
             if (!string.IsNullOrEmpty(selected))
             {
-                ArchiveDirectories.Add(selected);
+                ArchiveDirectories.Add(selected!);
                 SelectedArchiveDirectory = selected;
             }
         }
@@ -156,13 +177,13 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
         {
             if (string.IsNullOrEmpty(SelectedArchiveDirectory)) return;
 
-            string selected = FileDialogHelper.SelectFolder(_mainWindowHandle, "Browse Archive Directory", SelectedArchiveDirectory);
+            string? selected = _folderDialogService.SelectFolder("Browse Archive Directory", SelectedArchiveDirectory);
             if (!string.IsNullOrEmpty(selected))
             {
                 int index = ArchiveDirectories.IndexOf(SelectedArchiveDirectory!);
                 if (index >= 0)
                 {
-                    ArchiveDirectories[index] = selected;
+                    ArchiveDirectories[index] = selected!;
                     SelectedArchiveDirectory = selected;
                 }
             }
@@ -189,94 +210,89 @@ namespace Synthetic.Features.SettingsDashboard.ViewModels
             if (SelectedMapping == null) return;
 
             string initialPath = SelectedMapping.LocalMappedPath;
-            string selected = FileDialogHelper.SelectFolder(_mainWindowHandle, "Select Local Mapped Path", initialPath);
+            string? selected = _folderDialogService.SelectFolder("Select Local Mapped Path", initialPath);
             if (!string.IsNullOrEmpty(selected))
             {
-                SelectedMapping.LocalMappedPath = selected;
+                SelectedMapping.LocalMappedPath = selected!;
             }
         }
 
-        private void OnOk(object parameter)
+        private async void OnOk(object parameter)
         {
-            IsValidating = true;
-            Task.Run(() =>
+            if (IsValidating || _isCancelled)
             {
-                var pathsToCheck = new List<string>();
+                return;
+            }
 
-                // Gather archive paths
-                foreach (var dir in ArchiveDirectories)
+            var pathsToCheck = new List<string>();
+            foreach (string dir in ArchiveDirectories)
+            {
+                if (!string.IsNullOrEmpty(dir))
                 {
-                    if (!string.IsNullOrEmpty(dir))
-                    {
-                        pathsToCheck.Add(dir);
-                    }
+                    pathsToCheck.Add(dir);
                 }
+            }
 
-                // Gather alternate mappings paths (we validate local mapped paths or original server paths if they are UNC/existing)
-                foreach (var mapping in AlternateMappings)
+            foreach (PathMappingViewModel mapping in AlternateMappings)
+            {
+                if (!string.IsNullOrEmpty(mapping.LocalMappedPath))
                 {
-                    if (!string.IsNullOrEmpty(mapping.LocalMappedPath))
-                    {
-                        pathsToCheck.Add(mapping.LocalMappedPath);
-                    }
+                    pathsToCheck.Add(mapping.LocalMappedPath);
                 }
+            }
 
-                bool anyOffline = false;
-                foreach (var path in pathsToCheck.Distinct())
+            _validationCts?.Cancel();
+            _validationCts?.Dispose();
+            var cts = new CancellationTokenSource();
+            _validationCts = cts;
+
+            IsValidating = true;
+            bool allAccessible;
+            try
+            {
+                allAccessible = await _pathValidationService.AreAllPathsAccessibleAsync(pathsToCheck, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                IsValidating = false;
+                return;
+            }
+            finally
+            {
+                IsValidating = false;
+            }
+
+            if (_isCancelled || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (!allAccessible)
+            {
+                bool saveAnyway = _userPromptService.ConfirmAction(
+                    "One or more network paths cannot be found.\n\nThey may be offline or typed incorrectly.\n\nDo you want to save them anyway?",
+                    "Network Path Validation");
+
+                if (!saveAnyway)
                 {
-                    try
-                    {
-                        if (!Directory.Exists(path))
-                        {
-                            anyOffline = true;
-                            break;
-                        }
-                    }
-                    catch
-                    {
-                        anyOffline = true;
-                        break;
-                    }
+                    return;
                 }
+            }
 
-                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                {
-                    IsValidating = false;
-
-                    if (anyOffline)
-                    {
-                        var dialog = new Autodesk.Revit.UI.TaskDialog("Network Path Validation")
-                        {
-                            MainInstruction = "One or more network paths cannot be found.",
-                            MainContent = "They may be offline or typed incorrectly.\n\nDo you want to save them anyway?",
-                            CommonButtons = Autodesk.Revit.UI.TaskDialogCommonButtons.Yes | Autodesk.Revit.UI.TaskDialogCommonButtons.No,
-                            DefaultButton = Autodesk.Revit.UI.TaskDialogResult.No
-                        };
-
-                        var result = dialog.Show();
-                        if (result == Autodesk.Revit.UI.TaskDialogResult.No)
-                        {
-                            return; // Keep window open so user can adjust paths
-                        }
-                    }
-
-                    // Success or override save: close window
-                    if (parameter is Window window)
-                    {
-                        window.DialogResult = true;
-                        window.Close();
-                    }
-                });
-            });
+            RequestClose?.Invoke(true);
         }
 
         private void OnCancel(object parameter)
         {
-            if (parameter is Window window)
+            if (_isCancelled)
             {
-                window.DialogResult = false;
-                window.Close();
+                return;
             }
+
+            _isCancelled = true;
+            _validationCts?.Cancel();
+            IsValidating = false;
+            RequestClose?.Invoke(false);
         }
     }
 }

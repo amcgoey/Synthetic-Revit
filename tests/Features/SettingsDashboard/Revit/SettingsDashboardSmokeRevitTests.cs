@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -11,6 +12,7 @@ using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
 using SyntheticTests.Helpers;
+using SyntheticTests.Modules.StandardsManagement;
 
 namespace SyntheticTests.Features.SettingsDashboard
 {
@@ -87,7 +89,13 @@ namespace SyntheticTests.Features.SettingsDashboard
                     doc = _uiapp!.Application.NewProjectDocument(UnitSystem.Imperial);
                     IntPtr ownerHandle = _uiapp.MainWindowHandle;
 
-                    var viewModel = new SettingsDashboardViewModel(doc, ownerHandle);
+                    var modules = SettingsTabRegistry.Tabs
+                        .Select(tab => tab.CreateViewModel(doc, ownerHandle))
+                        .ToList();
+                    var viewModel = new SettingsDashboardViewModel(
+                        modules,
+                        () => doc.IsValidObject,
+                        new FakeUserPromptService());
                     Assert.AreEqual(9, viewModel.SettingModules.Count, "SettingsDashboardViewModel must materialize all 9 tabs.");
 
                     window = new SettingsDashboardWindow(ownerHandle)
@@ -105,11 +113,11 @@ namespace SyntheticTests.Features.SettingsDashboard
                     }
 
                     // Auxiliary SettingsDashboard windows
-                    var netPathsVm = new NetworkPathsWizardViewModel(new FileUtilitySettings().Defaults(), ownerHandle);
+                    var netPathsVm = new NetworkPathsWizardViewModel(
+                        new FileUtilitySettings().Defaults(),
+                        new FakeFolderDialogService(),
+                        new FakeUserPromptService());
                     WpfBindingSmokeHarness.ExerciseWindow(new NetworkPathsWizardWindow(ownerHandle) { DataContext = netPathsVm }, clearDataContextOnClose: true);
-
-                    var syncWizardVm = new SyncWizardViewModel(new SyncSettings(), new SyntheticTests.Modules.StandardsManagement.FakeFileDialogService());
-                    WpfBindingSmokeHarness.ExerciseWindow(new SyncWizardWindow(ownerHandle) { DataContext = syncWizardVm }, clearDataContextOnClose: true);
 
                     var syncHandler = new SyncExternalEventHandler();
                     using (ExternalEvent syncEvent = ExternalEvent.Create(syncHandler))

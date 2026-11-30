@@ -1,6 +1,7 @@
 using System;
 using Synthetic.Features.MaterialManagement.Settings;
 using Synthetic.Features.MaterialManagement.ViewModels;
+using Synthetic.Features.SettingsDashboard.Services;
 using Synthetic.Features.SettingsDashboard.ViewModels;
 using Synthetic.Features.SettingsDashboard.Views;
 using Synthetic.Features.StandardsManagement.Settings;
@@ -65,13 +66,20 @@ namespace Synthetic.Platform.Host
                     () => doc.IsValidObject,
                     () => doc.IsModelInCloud,
                     new WindowsFolderDialogService(hwnd)));
-                SettingsTabRegistry.Register((doc, hwnd) => new FileUtilitySettingsViewModel(doc, hwnd));
+                SettingsTabRegistry.Register((doc, hwnd) => new FileUtilitySettingsViewModel(
+                    new RevitSettingModuleStore(doc),
+                    new WindowsFolderDialogService(),
+                    new WindowsUserPromptService(),
+                    new SettingsDashboardDialogService(hwnd)));
                 SettingsTabRegistry.Register((doc, hwnd) => new StandardsSettingsViewModel(
                     new RevitSettingModuleStore(doc),
                     new WindowsFileDialogService()), typeof(StandardsSettingsView));
                 SettingsTabRegistry.Register((doc, hwnd) => RevitDetailItemFactoryAdapter.CreateSettingsViewModel(doc, hwnd), typeof(DetailItemFactorySettingsView));
                 SettingsTabRegistry.Register((doc, hwnd) => RevitShadowStudyAdapter.CreateSettingsViewModel(doc, hwnd), typeof(ShadowStudySettingsView));
-                SettingsTabRegistry.Register((doc, hwnd) => new SyncSettingsViewModel(doc, hwnd), typeof(SyncSettingsView));
+                SettingsTabRegistry.Register((doc, hwnd) => new SyncSettingsViewModel(
+                    new RevitSettingModuleStore(doc),
+                    new WindowsFileDialogService(),
+                    new WindowsUserPromptService()), typeof(SyncSettingsView));
 
                 _registered = true;
             }

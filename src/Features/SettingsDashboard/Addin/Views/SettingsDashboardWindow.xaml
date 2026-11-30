@@ -146,13 +146,11 @@
                 <!-- Primary Action: Save -->
                 <Button Content="Save"
                         Command="{Binding SaveCommand}"
-                        CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}"
                         Style="{DynamicResource Synthetic.Styles.PrimaryButton}"
                         Margin="0,0,10,0"/>
                 <!-- Secondary: Cancel -->
                 <Button Content="Cancel"
                         Command="{Binding CancelCommand}"
-                        CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}"
                         Style="{DynamicResource Synthetic.Styles.SecondaryButton.Right}"/>
             </StackPanel>
         </Border>

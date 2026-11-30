@@ -290,15 +290,8 @@ namespace SyntheticTests.Architecture
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
             // SettingsDashboard (Spec 6)
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "FileUtilitySettingsViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "NetworkPathsWizardViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SettingsDashboardViewModel", "Spec 6"),
             Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SyncResolutionWindow", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SyncSettingsViewModel", "Spec 6"),
             Transitional("SettingsDashboard", FitnessRule.InteractiveSliceSeamPurity, "SyncToastNotification", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "FileUtilitySettingsViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "NetworkPathsWizardViewModel", "Spec 6"),
-            Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SettingsDashboardViewModel", "Spec 6"),
             Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncExternalEventHandler", "Spec 6"),
             Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncResolutionWindow", "Spec 6"),
             Transitional("SettingsDashboard", FitnessRule.ExternalEventAndDialogPurity, "SyncToastNotification", "Spec 6"),
