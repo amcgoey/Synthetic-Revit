@@ -88,9 +88,9 @@ namespace Synthetic.Features.ViewManagement.Services
                 if (cmp != 0) return cmp;
                 cmp = a.GridColumn.CompareTo(b.GridColumn);
                 if (cmp != 0) return cmp;
-                cmp = a.Input.Y.CompareTo(b.Input.Y);
-                if (cmp != 0) return cmp;
                 cmp = a.Input.X.CompareTo(b.Input.X);
+                if (cmp != 0) return cmp;
+                cmp = a.Input.Y.CompareTo(b.Input.Y);
                 if (cmp != 0) return cmp;
                 return string.CompareOrdinal(a.Input.ViewportKey, b.Input.ViewportKey);
             });
@@ -261,7 +261,7 @@ namespace Synthetic.Features.ViewManagement.Services
                 stringY = "!" + stringY;
             }
 
-            bool isNegative = viewX < originX || viewY < originY;
+            bool isNegative = col < 0 || row < 0;
             return (col, row, stringY + stringX, isNegative);
         }
     }

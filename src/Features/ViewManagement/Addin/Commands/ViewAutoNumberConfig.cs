@@ -9,6 +9,7 @@ using Synthetic.Platform.Revit;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using TaskDialog = Autodesk.Revit.UI.TaskDialog;
 
 namespace Synthetic.Features.ViewManagement.Commands
 {

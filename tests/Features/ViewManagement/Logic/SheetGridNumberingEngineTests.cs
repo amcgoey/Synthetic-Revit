@@ -50,7 +50,57 @@ namespace SyntheticTests.Features.ViewManagement
             Assert.AreEqual("AA1", byKey["vp-aa"].TargetDetailNumber);
             Assert.AreEqual("!1", byKey["vp-zero"].TargetDetailNumber);
             Assert.AreEqual("-A-1", byKey["vp-neg"].TargetDetailNumber);
-            Assert.AreEqual(2, plan.NegativeCoordinateViewports.Count);
+            Assert.AreEqual(1, plan.NegativeCoordinateViewports.Count);
+            Assert.AreEqual("vp-neg", plan.NegativeCoordinateViewports[0].ViewportKey);
+        }
+
+        [Test]
+        public void BuildPlan_ZeroBandVsNegativeGridCoordinates_OnlyFlagsNegativeGridCells()
+        {
+            var spec = new SheetGridSpec(originX: 0.0, originY: 0.0, gridX: 1.0, gridY: 1.0);
+            var inputs = new[]
+            {
+                new ViewportGridInput("vp-zero-col", "Zero Col", "1", x: -0.5, y: 0.5),
+                new ViewportGridInput("vp-zero-row", "Zero Row", "2", x: 0.5, y: -0.5),
+                new ViewportGridInput("vp-neg-col", "Neg Col", "3", x: -1.5, y: 0.5),
+                new ViewportGridInput("vp-neg-row", "Neg Row", "4", x: 0.5, y: -1.5)
+            };
+
+            SheetGridNumberingPlan plan = SheetGridNumberingEngine.BuildPlan(spec, inputs);
+            var byKey = plan.Assignments.ToDictionary(a => a.ViewportKey);
+
+            Assert.AreEqual("A0", byKey["vp-zero-col"].TargetDetailNumber);
+            Assert.IsFalse(byKey["vp-zero-col"].IsNegativeCoordinate);
+
+            Assert.AreEqual("!1", byKey["vp-zero-row"].TargetDetailNumber);
+            Assert.IsFalse(byKey["vp-zero-row"].IsNegativeCoordinate);
+
+            Assert.AreEqual("A-1", byKey["vp-neg-col"].TargetDetailNumber);
+            Assert.IsTrue(byKey["vp-neg-col"].IsNegativeCoordinate);
+
+            Assert.AreEqual("-A1", byKey["vp-neg-row"].TargetDetailNumber);
+            Assert.IsTrue(byKey["vp-neg-row"].IsNegativeCoordinate);
+
+            CollectionAssert.AreEquivalent(
+                new[] { "vp-neg-col", "vp-neg-row" },
+                plan.NegativeCoordinateViewports.Select(v => v.ViewportKey).ToArray());
+        }
+
+        [Test]
+        public void BuildPlan_SameCellCollisionTieBreak_OrdersByViewXBeforeViewY()
+        {
+            var spec = new SheetGridSpec(originX: 0.0, originY: 0.0, gridX: 1.0, gridY: 1.0);
+            var inputs = new[]
+            {
+                new ViewportGridInput("vp-larger-x-smaller-y", "Larger X", "1", x: 0.8, y: 0.2),
+                new ViewportGridInput("vp-smaller-x-larger-y", "Smaller X", "2", x: 0.2, y: 0.8)
+            };
+
+            SheetGridNumberingPlan plan = SheetGridNumberingEngine.BuildPlan(spec, inputs);
+            var byKey = plan.Assignments.ToDictionary(a => a.ViewportKey);
+
+            Assert.AreEqual("A1.1", byKey["vp-smaller-x-larger-y"].TargetDetailNumber);
+            Assert.AreEqual("A1.2", byKey["vp-larger-x-smaller-y"].TargetDetailNumber);
         }
 
         [Test]

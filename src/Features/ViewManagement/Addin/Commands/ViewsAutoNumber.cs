@@ -11,6 +11,7 @@ using Synthetic.Features.ViewManagement.Utilities;
 using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
+using TaskDialog = Autodesk.Revit.UI.TaskDialog;
 using View = Autodesk.Revit.DB.View;
 
 namespace Synthetic.Features.ViewManagement.Commands

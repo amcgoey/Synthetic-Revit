@@ -160,43 +160,7 @@ namespace Synthetic.Features.ViewManagement.Utilities
             View newLegend = (View)doc.GetElement(baseLegend.Duplicate(ViewDuplicateOption.Duplicate));
             newLegend.Scale = drafting.Scale;
 
-            List<ElementId> elementsToCopy = new FilteredElementCollector(doc, drafting.Id)
-                .ToElements()
-                .Where(element =>
-                    element != null &&
-                    element.Category != null &&
-                    element.Id != drafting.Id &&
-                    !(element is View) &&
-                    element.GroupId == ElementId.InvalidElementId)
-                .Select(element => element.Id)
-                .ToList();
-
-            IReadOnlyList<ElementId> copiedElementIds;
-            if (elementsToCopy.Count == 0)
-            {
-                copiedElementIds = Array.Empty<ElementId>();
-            }
-            else
-            {
-                CopyPasteOptions copyPasteOptions = new CopyPasteOptions();
-                copyPasteOptions.SetDuplicateTypeNamesHandler(new CopyUseDestination());
-
-                copiedElementIds = ElementTransformUtils.CopyElements(
-                        drafting,
-                        elementsToCopy,
-                        newLegend,
-                        null,
-                        copyPasteOptions)
-                    .ToList();
-
-                if (copiedElementIds.Count == elementsToCopy.Count)
-                {
-                    for (int i = 0; i < elementsToCopy.Count; i++)
-                    {
-                        newLegend.SetElementOverrides(copiedElementIds[i], drafting.GetElementOverrides(elementsToCopy[i]));
-                    }
-                }
-            }
+            IReadOnlyList<ElementId> copiedElementIds = CopyTopLevelElementsWithOverrides(doc, drafting, newLegend);
 
             newLegend.Name = targetLegendName;
             return new LegendCopyResult(newLegend, copiedElementIds);
@@ -320,45 +284,60 @@ namespace Synthetic.Features.ViewManagement.Utilities
 
             ElementId legendComponentCategoryId = new ElementId(BuiltInCategory.OST_LegendComponents);
 
-            List<ElementId> elementsToCopy = new FilteredElementCollector(doc, legend.Id)
+            ViewDrafting newDrafting = ViewDrafting.Create(doc, draftingViewFamilyType.Id);
+            newDrafting.Scale = legend.Scale;
+
+            CopyTopLevelElementsWithOverrides(doc, legend, newDrafting, legendComponentCategoryId);
+
+            newDrafting.Name = targetDraftingName;
+            return newDrafting;
+        }
+
+        private static IReadOnlyList<ElementId> CopyTopLevelElementsWithOverrides(
+            Document doc,
+            View sourceView,
+            View destinationView,
+            ElementId? excludedCategoryId = null)
+        {
+            List<ElementId> elementsToCopy = new FilteredElementCollector(doc, sourceView.Id)
                 .ToElements()
                 .Where(element =>
                     element != null &&
                     element.Category != null &&
-                    !element.Category.Id.Equals(legendComponentCategoryId) &&
+                    element.Id != sourceView.Id &&
+                    !(element is View) &&
                     element.GroupId == ElementId.InvalidElementId &&
-                    element.Id != legend.Id &&
-                    !(element is View))
+                    (excludedCategoryId == null || !element.Category.Id.Equals(excludedCategoryId)))
                 .Select(element => element.Id)
                 .ToList();
 
-            ViewDrafting newDrafting = ViewDrafting.Create(doc, draftingViewFamilyType.Id);
-            newDrafting.Scale = legend.Scale;
-
-            if (elementsToCopy.Count > 0)
+            if (elementsToCopy.Count == 0)
             {
-                CopyPasteOptions copyPasteOptions = new CopyPasteOptions();
-                copyPasteOptions.SetDuplicateTypeNamesHandler(new CopyUseDestination());
+                return Array.Empty<ElementId>();
+            }
 
-                IReadOnlyList<ElementId> copiedElementIds = ElementTransformUtils.CopyElements(
-                        legend,
-                        elementsToCopy,
-                        newDrafting,
-                        null,
-                        copyPasteOptions)
-                    .ToList();
+            CopyPasteOptions copyPasteOptions = new CopyPasteOptions();
+            copyPasteOptions.SetDuplicateTypeNamesHandler(new CopyUseDestination());
 
-                if (copiedElementIds.Count == elementsToCopy.Count)
+            IReadOnlyList<ElementId> copiedElementIds = ElementTransformUtils.CopyElements(
+                    sourceView,
+                    elementsToCopy,
+                    destinationView,
+                    null,
+                    copyPasteOptions)
+                .ToList();
+
+            if (copiedElementIds.Count == elementsToCopy.Count)
+            {
+                for (int i = 0; i < elementsToCopy.Count; i++)
                 {
-                    for (int i = 0; i < elementsToCopy.Count; i++)
-                    {
-                        newDrafting.SetElementOverrides(copiedElementIds[i], legend.GetElementOverrides(elementsToCopy[i]));
-                    }
+                    destinationView.SetElementOverrides(
+                        copiedElementIds[i],
+                        sourceView.GetElementOverrides(elementsToCopy[i]));
                 }
             }
 
-            newDrafting.Name = targetDraftingName;
-            return newDrafting;
+            return copiedElementIds;
         }
     }
 
