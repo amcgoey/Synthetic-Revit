@@ -130,5 +130,43 @@ namespace SyntheticTests.RevitDOM
                 Assert.AreEqual(defaultLevel.UniqueId, model.UniqueId);
             });
         }
+
+        [Test]
+        public void ResolveElement_WhenIsTemplateTrue_IgnoresPositiveId_AllowsNegativeBuiltInId()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                Element? defaultLevel = new FilteredElementCollector(doc)
+                    .OfClass(typeof(Level))
+                    .FirstOrDefault();
+                Assert.IsNotNull(defaultLevel, "A default Level element should exist.");
+
+#if REVIT2023
+                long levelIdVal = defaultLevel!.Id.IntegerValue;
+#else
+                long levelIdVal = defaultLevel!.Id.Value;
+#endif
+                Assert.Greater(levelIdVal, 0);
+
+                var service = new RevitIdentityService();
+
+                // Template with positive ID: must return null (guard prevents ID lookup)
+                var modelPosTemplate = new ElementIdModel { Id = levelIdVal, IsTemplate = true };
+                Assert.IsNull(service.ResolveElement(modelPosTemplate, doc), "Template positive ID lookup must be ignored.");
+
+                // Non-template with positive ID: must resolve
+                var modelPosNonTemplate = new ElementIdModel { Id = levelIdVal, IsTemplate = false };
+                Assert.AreEqual(defaultLevel.Id, service.ResolveElement(modelPosNonTemplate, doc)?.Id, "Non-template positive ID lookup must succeed.");
+
+                // Template with negative built-in ID: must resolve via ResolveElementId
+                var modelNegTemplate = new ElementIdModel { Id = (long)BuiltInCategory.OST_Walls, IsTemplate = true };
+                ElementId resolvedNegId = service.ResolveElementId(modelNegTemplate, doc);
+#if REVIT2023
+                Assert.AreEqual((int)BuiltInCategory.OST_Walls, resolvedNegId.IntegerValue, "Template negative built-in ID lookup must succeed.");
+#else
+                Assert.AreEqual((long)BuiltInCategory.OST_Walls, resolvedNegId.Value, "Template negative built-in ID lookup must succeed.");
+#endif
+            });
+        }
     }
 }
