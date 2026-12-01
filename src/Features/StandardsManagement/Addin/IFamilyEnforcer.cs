@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.Features.StandardsManagement
@@ -14,6 +15,7 @@ namespace Synthetic.Features.StandardsManagement
             StandardsExecutionOptions options,
             Action<string, string, int> reportProgress,
             List<SerializationResultModel> dbResults,
-            CancellationToken cancellationToken);
+            CancellationToken cancellationToken,
+            FailureProcessingReport? failureReport = null);
     }
 }

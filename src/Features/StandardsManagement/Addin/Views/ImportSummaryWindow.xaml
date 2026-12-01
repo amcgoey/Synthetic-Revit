@@ -21,6 +21,7 @@
             <RowDefinition Height="Auto"/> <!-- Title -->
             <RowDefinition Height="Auto"/> <!-- High-Level Stats Cards -->
             <RowDefinition Height="*"/>    <!-- DataGrid -->
+            <RowDefinition Height="Auto"/> <!-- Suppressed Warnings Telemetry -->
             <RowDefinition Height="Auto"/> <!-- Action Buttons -->
         </Grid.RowDefinitions>
 
@@ -96,6 +97,9 @@
                                             <DataTrigger Binding="{Binding Action}" Value="Failed">
                                                 <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Error}"/>
                                             </DataTrigger>
+                                            <DataTrigger Binding="{Binding Action}" Value="Rolled Back">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Error}"/>
+                                            </DataTrigger>
                                             <DataTrigger Binding="{Binding Action}" Value="Unchanged">
                                                 <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
                                             </DataTrigger>
@@ -146,8 +150,40 @@
             </DataGrid.Columns>
         </DataGrid>
 
+        <!-- Suppressed Warnings & Failure Telemetry -->
+        <Expander Grid.Row="3" Margin="0,0,0,12" IsExpanded="False">
+            <Expander.Style>
+                <Style TargetType="Expander">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasWarnings}" Value="True">
+                            <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Expander.Style>
+            <Expander.Header>
+                <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource Synthetic.Brushes.Warning}">
+                    <Run Text="Captured Warnings / Failures ("/>
+                    <Run Text="{Binding WarningsCount, Mode=OneWay}"/>
+                    <Run Text=")"/>
+                </TextBlock>
+            </Expander.Header>
+            <DataGrid ItemsSource="{Binding FailureRecords}" AutoGenerateColumns="False"
+                      CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True"
+                      HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                      RowHeaderWidth="0" MaxHeight="140" Margin="0,6,0,0">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="80"/>
+                    <DataGridTextColumn Header="Action" Binding="{Binding ActionTaken}" Width="95"/>
+                    <DataGridTextColumn Header="Context" Binding="{Binding ContextTag}" Width="140"/>
+                    <DataGridTextColumn Header="Description" Binding="{Binding DescriptionText}" Width="*"/>
+                </DataGrid.Columns>
+            </DataGrid>
+        </Expander>
+
         <!-- Action Buttons -->
-        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Export Log" Command="{Binding ExportLogCommand}" Margin="0,0,8,0"/>
             <Button Content="Close" Click="CloseButton_Click"/>
         </StackPanel>

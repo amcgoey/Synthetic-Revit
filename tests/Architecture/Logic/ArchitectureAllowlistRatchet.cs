@@ -307,8 +307,6 @@ namespace SyntheticTests.Architecture
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsReviewViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSourceTreeViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "VisibilityOverrideRowVM", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.TransactionPlacement, "RevitFamilyEnforcer", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.TransactionPlacement, "StandardsExecutionPipeline", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.TransactionPlacement, "StandardsReviewViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.TransactionFailureGuard, "StandardsReviewViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ParameterWrapperVM", "Spec 7"),
