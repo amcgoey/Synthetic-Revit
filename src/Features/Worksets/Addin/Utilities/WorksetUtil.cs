@@ -8,9 +8,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 
-using static System.Windows.Forms.VisualStyles.VisualStyleElement.Header;
-
-
 //Aliases for Revit Classes
 using RevitDoc = Autodesk.Revit.DB.Document;
 using revitWorkset = Autodesk.Revit.DB.Workset;
@@ -43,36 +40,16 @@ namespace Synthetic.Features.Worksets.Utilities
         /// <param name="cells">List of List of Excel cells.</param>
         public WorksetUtil(List<List<object>> cells)
         {
-            this.Worksets = new Dictionary<string, WorksetModel>();
+            this.Worksets = new Dictionary<string, WorksetModel>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (List<object> row in cells)
+            IReadOnlyList<IReadOnlyList<object>> matrix = cells != null
+                ? cells.ConvertAll<IReadOnlyList<object>>(row => row)
+                : (IReadOnlyList<IReadOnlyList<object>>)Array.Empty<IReadOnlyList<object>>();
+
+            WorksetCatalogParseResult parsed = WorksetCatalogEngine.Parse(matrix);
+            foreach (WorksetModel model in parsed.Worksets)
             {
-                List<string> rowData = new List<string>();
-                foreach (object item in row)
-                {
-                     rowData.Add(item?.ToString() ?? string.Empty);
-                }
-
-                string? name = null;
-                string vis = "TRUE";
-                string? alias = null;
-                string description = string.Empty;
-                
-                int itemCount = rowData.Count;
-                if (itemCount > 0) { name = rowData[0]; }
-                if (itemCount > 1) { vis = rowData[1]; }
-                if (itemCount > 2) { alias = rowData[2]; }
-                if (itemCount > 3) { description = rowData[3]; }
-
-                if (name != null && name != string.Empty)
-                {
-                    bool visibility = true;
-                    if (vis == "FALSE" || vis == "false" || vis == "False")
-                    {
-                        visibility = false;
-                    }
-                    this.Worksets.Add(name, new WorksetModel(name, visibility, alias, description));
-                }
+                this.Worksets[model.Name] = model;
             }
         }
 
@@ -101,7 +78,7 @@ namespace Synthetic.Features.Worksets.Utilities
         /// <returns>Return a string Workset names with line breaks between</returns>
         public string WorksetNames()
         {
-            return string.Join("\n", this.Worksets.Keys);
+            return WorksetCatalogEngine.FormatNames(this.Worksets.Values);
         }
 
         /// <summary>
@@ -110,12 +87,7 @@ namespace Synthetic.Features.Worksets.Utilities
         /// <returns>Returns a string of Workset visibilities with line breaks between</returns>
         public string WorksetVisibilities()
         {
-            string visibilities = String.Empty;
-            foreach (WorksetModel worksetModel in Worksets.Values)
-            {
-                visibilities = visibilities + "\n" + worksetModel.Visibility;
-            }
-            return visibilities;
+            return WorksetCatalogEngine.FormatVisibilities(this.Worksets.Values);
         }
 
         /// <summary>
@@ -124,12 +96,7 @@ namespace Synthetic.Features.Worksets.Utilities
         /// <returns>Returns a string of Workset descriptions with line breaks between</returns>
         public string WorksetDescriptions()
         {
-            string descriptions = String.Empty;
-            foreach (WorksetModel worksetModel in Worksets.Values)
-            {
-                descriptions = descriptions + "\n" + worksetModel.Description;
-            }
-            return descriptions;
+            return WorksetCatalogEngine.FormatDescriptions(this.Worksets.Values);
         }
 
         /// <summary>
