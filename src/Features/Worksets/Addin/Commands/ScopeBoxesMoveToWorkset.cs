@@ -1,23 +1,19 @@
-using Synthetic.Features.Worksets.Commands;
-using Synthetic.Features.Worksets.Models;
-using Synthetic.Features.Worksets.Utilities;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
-
+using Synthetic.Features.Worksets.Models;
+using Synthetic.Features.Worksets.Utilities;
 using Synthetic.Platform.Revit;
-
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.Worksets.Commands
 {
     /// <summary>
     /// Revit external command to move all scope boxes in the project to a selected workset
-    /// and optionally update their visibility in views.
+    /// and update their visibility in eligible scope-box views.
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class ScopeBoxesMoveToWorkset : IExternalCommand
@@ -63,60 +59,80 @@ namespace Synthetic.Features.Worksets.Commands
 
             DropdownSelectionView dialog = new DropdownSelectionView(uiapp.MainWindowHandle) { DataContext = viewModel };
 
-            if (dialog.ShowDialog() == true)
+            if (dialog.ShowDialog() != true)
             {
-                string? selection = viewModel.SelectedItem;
-                Workset? destinationWorkset = worksets.FirstOrDefault(w => w.Name == selection);
+                return Result.Cancelled;
+            }
 
-                if (destinationWorkset != null)
-                {
-                    ScopeBoxUtil.MoveToWorkset(doc, scopeBoxes, destinationWorkset);
+            string? selection = viewModel.SelectedItem;
+            Workset? destinationWorkset = worksets.FirstOrDefault(w => w.Name == selection);
+            if (destinationWorkset == null)
+            {
+                return Result.Cancelled;
+            }
 
-                    IList<Autodesk.Revit.DB.View> relevantViews = ScopeBoxUtil.GetScopeBoxViews(doc);
-                    List<string> skippedViews = new List<string>();
-                    int updatedCount = 0;
+            ScopeBoxesMoveOutcome outcome = ExecuteMove(doc, scopeBoxes, destinationWorkset);
+            Autodesk.Revit.UI.TaskDialog.Show("Scope Boxes Moved", outcome.FormatSummary());
 
-                    if (relevantViews.Count > 0)
+            return Result.Succeeded;
+        }
+
+        internal static ScopeBoxesMoveOutcome ExecuteMove(
+            Document doc,
+            IList<Element> scopeBoxes,
+            Workset destinationWorkset)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (scopeBoxes == null) throw new ArgumentNullException(nameof(scopeBoxes));
+            if (destinationWorkset == null) throw new ArgumentNullException(nameof(destinationWorkset));
+
+            int movedCount = 0;
+            int alreadyOnWorksetCount = 0;
+            int skippedReadOnlyCount = 0;
+            int updatedViewCount = 0;
+            var skippedIncompatibleViews = new List<string>();
+
+            doc.ExecuteCommittedBatchGroup($"Move Scope Boxes to Workset {destinationWorkset.Name}", () =>
+            {
+                doc.ExecuteTransaction(
+                    $"Move Scope Boxes to Workset {destinationWorkset.Name}",
+                    FailurePipelines.ObserveOnly(),
+                    (Transaction _) =>
                     {
-                        using (Transaction trans = new Transaction(doc))
+                        (movedCount, alreadyOnWorksetCount, skippedReadOnlyCount) =
+                            ScopeBoxUtil.MoveToWorkset(doc, scopeBoxes, destinationWorkset);
+                    });
+
+                IList<Autodesk.Revit.DB.View> relevantViews = ScopeBoxUtil.GetScopeBoxViews(doc);
+                if (relevantViews.Count > 0)
+                {
+                    doc.ExecuteTransaction(
+                        "Update Scope Box View Visibility",
+                        FailurePipelines.ObserveOnly(),
+                        (Transaction _) =>
                         {
-                            trans.Start("Update Scope Box View Visibility");
                             foreach (Autodesk.Revit.DB.View view in relevantViews)
                             {
                                 if (ViewWorksetUtil.SetWorksetVisibilityInView(view, destinationWorkset))
                                 {
-                                    updatedCount++;
+                                    updatedViewCount++;
                                 }
                                 else
                                 {
-                                    skippedViews.Add(view.Name);
+                                    skippedIncompatibleViews.Add(view.Name);
                                 }
                             }
-                            trans.Commit();
-                        }
-                    }
-
-                    StringBuilder resultMessage = new StringBuilder();
-                    resultMessage.AppendLine($"{scopeBoxes.Count} scope boxes moved to workset '{selection}'.");
-                    
-                    if (relevantViews.Count > 0)
-                    {
-                        resultMessage.AppendLine($"\nView Visibility Updated ({updatedCount}/{relevantViews.Count}):");
-                        if (skippedViews.Count > 0)
-                        {
-                            resultMessage.AppendLine("\nThe following views were skipped because they have a view template:");
-                            foreach (string viewName in skippedViews)
-                            {
-                                resultMessage.AppendLine($"- {viewName}");
-                            }
-                        }
-                    }
-
-                    Autodesk.Revit.UI.TaskDialog.Show("Success", resultMessage.ToString());
+                        });
                 }
-            }
+            });
 
-            return Result.Succeeded;
+            return new ScopeBoxesMoveOutcome(
+                destinationWorkset.Name,
+                movedCount,
+                alreadyOnWorksetCount,
+                skippedReadOnlyCount,
+                updatedViewCount,
+                skippedIncompatibleViews);
         }
     }
 }
