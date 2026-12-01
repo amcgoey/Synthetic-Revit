@@ -102,13 +102,22 @@ namespace SyntheticTests.RevitDOM
             }
 
             // 2. In Project Document: FamilyOnly type (TextElementType) is skipped with Success = true, Action = "Skipped"
+            //    and unknown class in project scope fails translator lookup cleanly.
             var textElementType = new ElementTypeModel { Name = "Family Label 1/8", Class = "Autodesk.Revit.DB.TextElementType" };
-            var projResults = engine.ToRevit(new[] { textElementType }, projDoc).ToList();
+            var unknownProjClass = new ElementModel { Name = "UnregisteredProjModel", Class = "Custom.Unknown.ProjectModel" };
+            var projResults = engine.ToRevit(new ObjectModel[] { textElementType, unknownProjClass }, projDoc).ToList();
 
-            Assert.AreEqual(1, projResults.Count);
-            Assert.IsTrue(projResults[0].Success);
-            Assert.AreEqual("Skipped", projResults[0].Action);
-            Assert.IsTrue(projResults[0].Message!.Contains("out of scope for project document"));
+            Assert.AreEqual(2, projResults.Count);
+
+            var textElementResult = projResults.First(r => r.Model == textElementType);
+            Assert.IsTrue(textElementResult.Success);
+            Assert.AreEqual("Skipped", textElementResult.Action);
+            Assert.IsTrue(textElementResult.Message!.Contains("out of scope for project document"));
+
+            var unknownProjResult = projResults.First(r => r.Model == unknownProjClass);
+            Assert.IsFalse(unknownProjResult.Success);
+            Assert.AreEqual("Failed", unknownProjResult.Action);
+            Assert.IsTrue(unknownProjResult.Message!.Contains("No translator registered"));
         }
 
         [Test]

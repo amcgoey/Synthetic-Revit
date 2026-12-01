@@ -922,5 +922,102 @@ namespace SyntheticTests.RevitDOM
                 }
             }
         }
+
+        [Test]
+        public void ToRevit_WhenTargetingDifferentDocument_ClearsSubclassLiveReferences()
+        {
+            WithRolledBackDocumentPair((docA, docB) =>
+            {
+                var dummyObj = new object();
+
+                var elemTypeModel = new ElementTypeModel
+                {
+                    Name = "StaleTypeA_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                    Class = "Autodesk.Revit.DB.ElementType",
+                    Document = docA,
+                    Element = dummyObj,
+                    ElementType = dummyObj,
+                    IsTemplate = false
+                };
+
+                var dimTypeModel = new DimensionTypeModel
+                {
+                    Name = "StaleDimA_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                    Class = "Autodesk.Revit.DB.DimensionType",
+                    DimensionStyle = "Linear",
+                    Document = docA,
+                    Element = dummyObj,
+                    DimensionType = dummyObj,
+                    IsTemplate = false
+                };
+
+                var hostTypeModel = new HostObjTypeModel
+                {
+                    Name = "StaleHostA_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                    Class = "Autodesk.Revit.DB.WallType",
+                    Document = docA,
+                    Element = dummyObj,
+                    WallType = dummyObj,
+                    IsTemplate = false
+                };
+
+                var viewModel = new ViewModel
+                {
+                    Name = "StaleViewA_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                    Class = "Autodesk.Revit.DB.View",
+                    Document = docA,
+                    Element = dummyObj,
+                    View = dummyObj,
+                    IsTemplate = false
+                };
+
+                var catModel = new CategoryModel
+                {
+                    Name = "StaleCatA_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                    Class = "Autodesk.Revit.DB.Category",
+                    Document = docA,
+                    Element = dummyObj,
+                    RevitCategory = dummyObj,
+                    IsTemplate = false
+                };
+
+                var engine = new StandardSerializationEngine();
+                engine.ToRevit(new ElementModel[] { elemTypeModel, dimTypeModel, hostTypeModel, viewModel, catModel }, docB).ToList();
+
+                Assert.IsNull(elemTypeModel.ElementType, "ElementTypeModel.ElementType should be cleared.");
+                Assert.AreNotSame(dummyObj, dimTypeModel.DimensionType, "Stale DimensionTypeModel.DimensionType reference must be cleared.");
+                if (dimTypeModel.DimensionType is Element boundDim)
+                {
+                    Assert.AreEqual(docB.Title, boundDim.Document.Title, "Rebound DimensionType must belong to docB.");
+                }
+                Assert.AreNotSame(dummyObj, hostTypeModel.WallType, "Stale HostObjTypeModel.WallType reference must be cleared.");
+                if (hostTypeModel.WallType is Element boundWall)
+                {
+                    Assert.AreEqual(docB.Title, boundWall.Document.Title, "Rebound WallType must belong to docB.");
+                }
+                Assert.IsNull(viewModel.View, "ViewModel.View should be cleared.");
+                Assert.IsNull(catModel.RevitCategory, "CategoryModel.RevitCategory should be cleared.");
+            });
+        }
+
+        [Test]
+        public void GatherRootElements_CollectsSelectedGroupings_AndRespectsCancellation()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var engine = new StandardSerializationEngine();
+
+                var allElements = engine.GatherRootElements(doc, selectedGroupings: null).ToList();
+                Assert.IsTrue(allElements.OfType<ViewFamilyType>().Any(), "ViewFamilyType must be gathered when selectedGroupings is null.");
+
+                var onlyVft = engine.GatherRootElements(doc, new[] { "View Family Types" }).ToList();
+                Assert.IsTrue(onlyVft.Count > 0, "Filtered View Family Types grouping should return elements.");
+                Assert.IsTrue(onlyVft.All(e => e is ViewFamilyType), "Filtered grouping must only return ViewFamilyType elements.");
+
+                using var cts = new System.Threading.CancellationTokenSource();
+                cts.Cancel();
+                Assert.Throws<OperationCanceledException>(() => engine.GatherRootElements(doc, null, cts.Token).ToList());
+            });
+        }
     }
 }

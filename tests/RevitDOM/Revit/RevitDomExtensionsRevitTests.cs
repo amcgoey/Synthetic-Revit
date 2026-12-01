@@ -7,7 +7,6 @@ using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
 using Synthetic.RevitDOM;
-using SyntheticTests.Modules.RevitDOM;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.RevitDOM
@@ -35,10 +34,10 @@ namespace SyntheticTests.RevitDOM
 
                 Assert.IsNotNull(material);
                 
-                var fakeService = new FakeIdentityService();
+                var identityService = new RevitIdentityService();
 
                 // Act
-                var model = material.ToModel(doc, false, fakeService);
+                var model = material.ToModel(doc, false, identityService);
 
                 // Assert
                 Assert.IsNotNull(model);
