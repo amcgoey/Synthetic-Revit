@@ -316,10 +316,7 @@ namespace SyntheticTests.Architecture
 
             // ViewManagement (Spec 8)
             Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumModel", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.TransactionPlacement, "ConvertDraftingToLegend", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.TransactionPlacement, "LegendsUtil", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "ConvertLegendToDrafting", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "LegendsUtil", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "ViewsAutoNumber", "Spec 8"),
 
             // Worksets (Specs 6 & 9)
