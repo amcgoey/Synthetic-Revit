@@ -1,19 +1,14 @@
-using Synthetic.Features.Worksets.Commands;
-using Synthetic.Features.Worksets.Models;
-using Synthetic.Features.Worksets.Utilities;
 using System;
 using System.Collections.Generic;
-using System.Text;
-using System.Linq;
 using System.IO;
+using System.Linq;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
-using Application = Autodesk.Revit.ApplicationServices.Application;
-
-using Synthetic.Platform.UI;
-
+using Synthetic.Features.Worksets.Models;
+using Synthetic.Features.Worksets.Utilities;
 using Synthetic.Platform.Revit;
+using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.Worksets.Commands
 {
@@ -24,82 +19,125 @@ namespace Synthetic.Features.Worksets.Commands
     public class ElementsOnWorksetRecord : IExternalCommand
     {
         /// <summary>
-        /// Execute a Revit Command
+        /// Executes the Revit command to record elements on a selected user workset.
         /// </summary>
-        /// <param name="commandData">commandData</param>
-        /// <param name="message">message</param>
-        /// <param name="elements">Currently selected elements</param>
-        /// <returns>A Autodesk.Revit.UI.Result</returns>
         public Result Execute(
-          ExternalCommandData commandData,
-          ref string message,
-          ElementSet elements)
+            ExternalCommandData commandData,
+            ref string message,
+            ElementSet elements)
         {
             UIApplication uiapp = commandData.Application;
-            UIDocument uidoc = uiapp.ActiveUIDocument;
-            Application app = uiapp.Application;
+            UIDocument? uidoc = uiapp.ActiveUIDocument;
+            if (uidoc == null)
+            {
+                return Result.Failed;
+            }
+
             Document document = uidoc.Document;
-
-            Result commandResult = Result.Succeeded;
-
-            FilteredWorksetCollector worksets = new FilteredWorksetCollector(document).OfKind(WorksetKind.UserWorkset);
-
-            List<string> worksetNames = new List<string>();
-            foreach (Workset w in worksets)
+            if (!document.IsWorkshared)
             {
-                worksetNames.Add(w.Name);
+                Autodesk.Revit.UI.TaskDialog.Show("Worksets", "Document is not workshared.");
+                return Result.Failed;
             }
 
-            var r = SelectWorkset(worksetNames, uiapp.MainWindowHandle);
-            bool dResult = r.result;
-            string? selection = r.selection;
+            List<Workset> userWorksets = new FilteredWorksetCollector(document)
+                .OfKind(WorksetKind.UserWorkset)
+                .ToList();
 
-            if (dResult && !string.IsNullOrEmpty(selection))
+            if (userWorksets.Count == 0)
             {
-                string? docPath = DocumentUtil.GetFilePath(document);
-                string docName = !string.IsNullOrEmpty(docPath) ? Path.GetFileNameWithoutExtension(docPath) : "Document";
-                string initialFileName = docName + " - " + selection + ".json";
-                string? fullPath = CommandUtil.SaveAsJSON(initialFileName);
-
-                Workset? workset = worksets.Where(w => w.Name == selection).FirstOrDefault();
-                if (workset != null && !string.IsNullOrEmpty(fullPath))
-                {
-                    ElementsOnWorkset elementsOnWorkset = new ElementsOnWorkset(workset, document);
-                    string json = elementsOnWorkset.ToJSON();
-
-                    File.WriteAllText(fullPath, json);
-
-                    if (elementsOnWorkset.IfLog())
-                    {
-                        string logFileName = Path.GetFileNameWithoutExtension(fullPath);
-                        string logExtension = Path.GetExtension(fullPath) ?? ".json";
-                        string logPath = Path.GetDirectoryName(fullPath) ?? string.Empty;
-
-                        string logFullPath = Path.Combine(logPath, logFileName + " - " + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + " Log Record" + logExtension);
-
-                        File.WriteAllText(logFullPath, elementsOnWorkset.GetLog());
-                    }
-                }
-                else { commandResult = Result.Failed; }
+                Autodesk.Revit.UI.TaskDialog.Show("Worksets", "No user worksets were found in this document.");
+                return Result.Failed;
             }
-            else { commandResult = Result.Failed; }
 
-            return commandResult;
+            List<string> worksetNames = userWorksets
+                .Select(w => w.Name)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            (bool accepted, string? selection) = SelectWorkset(worksetNames, uiapp.MainWindowHandle);
+            if (!accepted || string.IsNullOrEmpty(selection))
+            {
+                return Result.Cancelled;
+            }
+
+            Workset? workset = userWorksets.FirstOrDefault(w => w.Name == selection);
+            if (workset == null)
+            {
+                return Result.Failed;
+            }
+
+            string? docPath = DocumentUtil.GetFilePath(document);
+            string docName = !string.IsNullOrEmpty(docPath) ? Path.GetFileNameWithoutExtension(docPath) : "Document";
+            string initialFileName = docName + " - " + selection + ".json";
+            string? fullPath = CommandUtil.SaveAsJSON(initialFileName);
+
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                return Result.Cancelled;
+            }
+
+            if (!TryRecordToFile(document, workset, fullPath!, out _, out string? errorMessage))
+            {
+                Autodesk.Revit.UI.TaskDialog.Show("Worksets", errorMessage ?? "Failed to record elements on workset.");
+                return Result.Failed;
+            }
+
+            return Result.Succeeded;
+        }
+
+        internal static bool TryRecordToFile(
+            Document document,
+            Workset? workset,
+            string outputPath,
+            out ElementsOnWorkset? snapshot,
+            out string? errorMessage)
+        {
+            snapshot = null;
+            errorMessage = null;
+
+            if (document == null)
+            {
+                errorMessage = "No active Revit document.";
+                return false;
+            }
+
+            if (!document.IsWorkshared)
+            {
+                errorMessage = "Document is not workshared.";
+                return false;
+            }
+
+            if (workset == null)
+            {
+                errorMessage = "Target workset could not be resolved.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(outputPath))
+            {
+                errorMessage = "Output file path cannot be empty.";
+                return false;
+            }
+
+            snapshot = WorksetElementUtility.CaptureElementsOnWorkset(workset, document);
+            File.WriteAllText(outputPath, snapshot.ToJSON());
+            return true;
         }
 
         internal (bool result, string? selection) SelectWorkset(List<string> worksetNames, IntPtr mainWindowHandle)
         {
-            DropdownSelectionViewModel viewModel = new DropdownSelectionViewModel();
-            viewModel.Title = "Select a Workset";
-            viewModel.Instruction = "Select a Workset to record all elements on";
-            viewModel.ItemLabel = "Worksets";
-            viewModel.Items = worksetNames;
+            var viewModel = new DropdownSelectionViewModel
+            {
+                Title = "Select a Workset",
+                Instruction = "Select a Workset to record all elements on",
+                ItemLabel = "Worksets",
+                Items = worksetNames
+            };
 
-            DropdownSelectionView dialog = new DropdownSelectionView(mainWindowHandle) { DataContext = viewModel };
+            var dialog = new DropdownSelectionView(mainWindowHandle) { DataContext = viewModel };
             bool? dResult = dialog.ShowDialog();
-            string? selection = viewModel.SelectedItem;
-
-            return (dResult == true, selection);
+            return (dResult == true, viewModel.SelectedItem);
         }
     }
 }

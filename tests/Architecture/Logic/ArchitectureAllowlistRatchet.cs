@@ -290,7 +290,6 @@ namespace SyntheticTests.Architecture
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
             // Worksets (Specs 6 & 9)
-            Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "ScopeBoxUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "WorksetUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxesMoveToWorkset", "Spec 9"),
