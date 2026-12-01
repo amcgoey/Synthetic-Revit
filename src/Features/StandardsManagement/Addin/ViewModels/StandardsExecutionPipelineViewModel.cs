@@ -296,7 +296,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 // Display the summary dialog modal
                 if (tracker.Count > 0 && _parent.SummaryDisplayService != null)
                 {
-                    var summaryVM = new ImportSummaryViewModel(tracker, _dialogService);
+                    var summaryVM = new ImportSummaryViewModel(tracker, _dialogService, result.FailureReport);
                     IntPtr parentHandle = _parent.UIApplication != null ? _parent.UIApplication.MainWindowHandle : IntPtr.Zero;
                     _parent.SummaryDisplayService.ShowSummary(summaryVM, parentHandle);
                 }
