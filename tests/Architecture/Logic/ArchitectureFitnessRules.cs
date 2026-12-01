@@ -18,7 +18,7 @@ namespace SyntheticTests.Architecture
     public static class ArchitectureFitnessRules
     {
         public const int ExpectedThemedXamlViewCount = 34;
-        public const int ExpectedLegacyMockTestFileCount = 22;
+        public const int ExpectedLegacyMockTestFileCount = 0;
 
         private static readonly string[] AllFourteenFeatureSlices =
         {
@@ -234,6 +234,9 @@ namespace SyntheticTests.Architecture
             ForbidDirectory(Path.Combine(srcRoot, "RevitDOM", "Addin", "Operations", "Standards"), "src/RevitDOM/Addin/Operations/Standards");
             ForbidDirectory(Path.Combine(srcRoot, "RevitDOM", "Addin", "Operations", "Merge"), "src/RevitDOM/Addin/Operations/Merge");
             ForbidDirectory(Path.Combine(testsRoot, "test_models"), "tests/test_models");
+            ForbidDirectory(Path.Combine(testsRoot, "Projects", "Synthetic.LegacyMockTests"), "tests/Projects/Synthetic.LegacyMockTests");
+            ForbidDirectory(Path.Combine(testsRoot, "RevitAPIMock"), "tests/RevitAPIMock");
+            ForbidDirectory(Path.Combine(testsRoot, "RevitAPIUIMock"), "tests/RevitAPIUIMock");
 
             if (Directory.Exists(testsRoot))
             {
@@ -264,7 +267,6 @@ namespace SyntheticTests.Architecture
             RequireFile(Path.Combine(testsRoot, "Assets", "test_duplicate_families.json"), "tests/Assets/test_duplicate_families.json");
             RequireFile(Path.Combine(testsRoot, "Assets", "test_duplicate_groups.json"), "tests/Assets/test_duplicate_groups.json");
             RequireFile(Path.Combine(testsRoot, "Projects", "Synthetic.LogicTests", "Synthetic.LogicTests.csproj"), "tests/Projects/Synthetic.LogicTests/Synthetic.LogicTests.csproj");
-            RequireFile(Path.Combine(testsRoot, "Projects", "Synthetic.LegacyMockTests", "Synthetic.LegacyMockTests.csproj"), "tests/Projects/Synthetic.LegacyMockTests/Synthetic.LegacyMockTests.csproj");
 
             for (int year = 2023; year <= snapshot.CurrentLatestVersion; year++)
             {
@@ -347,17 +349,14 @@ namespace SyntheticTests.Architecture
                 else
                 {
                     bool validTestProj =
-                        (segments.Length == 3 &&
-                         string.Equals(segments[0], "Projects", StringComparison.Ordinal) &&
-                         IsValidTestProjectFolder(segments[1], snapshot.CurrentLatestVersion)) ||
-                        (segments.Length == 2 &&
-                         (string.Equals(segments[0], "RevitAPIMock", StringComparison.Ordinal) ||
-                          string.Equals(segments[0], "RevitAPIUIMock", StringComparison.Ordinal)));
+                        segments.Length == 3 &&
+                        string.Equals(segments[0], "Projects", StringComparison.Ordinal) &&
+                        IsValidTestProjectFolder(segments[1], snapshot.CurrentLatestVersion);
 
                     if (!validTestProj)
                     {
                         violations.Add(FitnessRule.CoLocatedPartitionLayout.FormatViolation(
-                            $"{xmlFile.RelativeToRepoPath} must reside under tests/Projects/Synthetic.* or RevitAPI*Mock/."));
+                            $"{xmlFile.RelativeToRepoPath} must reside under tests/Projects/Synthetic.*."));
                     }
                 }
             }
@@ -397,11 +396,6 @@ namespace SyntheticTests.Architecture
                 }
                 else
                 {
-                    if (file.Partition == PartitionKind.Mock)
-                    {
-                        continue;
-                    }
-
                     if (string.Equals(file.TopFolder, "Projects", StringComparison.Ordinal))
                     {
                         string[] segments = file.RelativeToAreaPath.Split('/');
@@ -1319,8 +1313,7 @@ namespace SyntheticTests.Architecture
             var checkedTestClasses = new HashSet<string>(StringComparer.Ordinal);
             foreach (TypeEntry entry in snapshot.AllTestTypes)
             {
-                if (entry.File.Partition == PartitionKind.Mock ||
-                    !string.Equals(entry.Type.Kind, "class", StringComparison.Ordinal) ||
+                if (!string.Equals(entry.Type.Kind, "class", StringComparison.Ordinal) ||
                     entry.Type.IsAbstract)
                 {
                     continue;
@@ -1367,11 +1360,6 @@ namespace SyntheticTests.Architecture
                 {
                     violations.Add(FitnessRule.TestCategoryAndLegacyMockRatchet.FormatViolation(
                         $"Retired Tier1_*/Tier2_* test file name is forbidden: {file.RelativeToRepoPath}"));
-                }
-
-                if (file.Partition == PartitionKind.Mock)
-                {
-                    continue;
                 }
 
                 foreach (ParsedSyntaxVariant variant in file.Variants)
@@ -1486,8 +1474,7 @@ namespace SyntheticTests.Architecture
 
         private static bool IsValidTestProjectFolder(string folder, int currentLatestVersion)
         {
-            if (string.Equals(folder, "Synthetic.LogicTests", StringComparison.Ordinal) ||
-                string.Equals(folder, "Synthetic.LegacyMockTests", StringComparison.Ordinal))
+            if (string.Equals(folder, "Synthetic.LogicTests", StringComparison.Ordinal))
             {
                 return true;
             }

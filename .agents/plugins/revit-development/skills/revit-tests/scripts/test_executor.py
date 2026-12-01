@@ -638,8 +638,6 @@ TYPED_CATEGORY_ATTRIBUTES = {
 def _map_projects_dir_key(dir_name):
     if dir_name == "Synthetic.LogicTests":
         return "Logic"
-    if dir_name == "Synthetic.LegacyMockTests":
-        return "LegacyMock"
     if dir_name.startswith("Synthetic.RevitTests."):
         return dir_name[len("Synthetic.RevitTests."):]
     if dir_name.startswith("Synthetic.") and dir_name.endswith("Tests") and len(dir_name) > len("Synthetic.Tests"):
@@ -668,16 +666,15 @@ def discover_test_projects(test_dir):
 
 def select_run_projects(test_projects, target_version=""):
     """
-    Select target test projects for --version, bundling LegacyMock once under Logic.
+    Select target test projects for --version.
     Accepts a single target or comma-separated list, trims and deduplicates repeated or
     overlapping tokens while preserving deterministic order, and fails fast on empty or
     unknown tokens. Empty string/None selects all discovered targets.
     """
     if target_version is None or target_version == "":
         ordered = {}
-        for key in ("Logic", "LegacyMock"):
-            if key in test_projects:
-                ordered[key] = test_projects[key]
+        if "Logic" in test_projects:
+            ordered["Logic"] = test_projects["Logic"]
         for key in sorted(test_projects.keys()):
             if key not in ordered:
                 ordered[key] = test_projects[key]
@@ -702,8 +699,6 @@ def select_run_projects(test_projects, target_version=""):
 
         if matched_key not in selected:
             selected[matched_key] = test_projects[matched_key]
-        if matched_key.casefold() == "logic" and "LegacyMock" in test_projects and "LegacyMock" not in selected:
-            selected["LegacyMock"] = test_projects["LegacyMock"]
 
     return selected
 
@@ -2813,7 +2808,7 @@ def _execute_headless_target(
     dotnet_exe,
     print_fn,
 ):
-    """Build and execute a headless target (Logic or LegacyMock) inside <RunBuildRoot>/<TargetKey>."""
+    """Build and execute a headless target (Logic) inside <RunBuildRoot>/<TargetKey>."""
     start = time.monotonic()
     result = VersionExecutionResult(version=ver, is_headless=True, succeeded=True)
     target_build_root = os.path.join(run_build_root, ver)
@@ -3365,7 +3360,7 @@ def run_test_suite(
     for ver, csproj_list in run_projects.items():
         if isinstance(csproj_list, str):
             csproj_list = [csproj_list]
-        if ver.lower() in ("logic", "legacymock"):
+        if ver.lower() == "logic":
             headless_targets.append((ver, csproj_list))
         else:
             revit_targets.append((ver, csproj_list))
@@ -3388,7 +3383,7 @@ def run_test_suite(
 
     all_results = []
 
-    # Phase 1: Execute headless targets (Logic, LegacyMock) first in isolated <RunBuildRoot>\<TargetKey> subfolders.
+    # Phase 1: Execute headless targets (Logic) first in isolated <RunBuildRoot>\<TargetKey> subfolders.
     for ver, csproj_list in headless_targets:
         res = _execute_headless_target(
             ver=ver,
@@ -3523,7 +3518,7 @@ def parse_cli_args(argv=None):
         "--version",
         dest="target_version",
         default=None,
-        help="Target or comma-separated targets (e.g. 2025,2026,2027, Logic, LegacyMock). Omit to run all.",
+        help="Target or comma-separated targets (e.g. 2025,2026,2027, Logic). Omit to run all.",
     )
     parser.add_argument(
         "--category",
