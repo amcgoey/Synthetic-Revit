@@ -140,12 +140,14 @@ namespace SyntheticTests.Modules.StandardsManagement
 
             _doc.GetType().GetMethod("AddElement")?.Invoke(_doc, new object[] { fs, fs.Id });
 
-            var extractMethod = typeof(StandardsSourceTreeViewModel)
-                .GetMethod("ExtractRevitElements", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            Assert.IsNotNull(extractMethod);
-
+            var adapter = new Synthetic.Features.StandardsManagement.Adapters.RevitStandardsManagementAdapter(null, _doc);
+            string docKey = adapter.GetOpenDocuments().OpenDocuments[0].DocumentKey;
             var selectedGroupings = new List<string> { "Title Blocks", "Wall Types", "Line Patterns", "Materials" };
-            var result = (List<ElementModel>)extractMethod.Invoke(vm.SourceTreeViewModel, new object[] { _doc, false, false, selectedGroupings })!;
+            var result = adapter.ExtractStandards(new Synthetic.Features.StandardsManagement.Models.StandardsExtractionRequest
+            {
+                DocumentKeys = new[] { docKey },
+                SelectedGroupings = selectedGroupings
+            }).Sources[0].Elements.ToList();
 
             // Assert
             Assert.IsNotNull(result);

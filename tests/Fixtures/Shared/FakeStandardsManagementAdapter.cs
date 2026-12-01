@@ -1,0 +1,82 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Platform.UI;
+using Synthetic.RevitDOM.Models;
+
+namespace SyntheticTests.Fixtures
+{
+    public sealed class FakeStandardsManagementAdapter : IStandardsManagementAdapter
+    {
+        public List<RevitDocumentDescriptor> OpenDocuments { get; } = new List<RevitDocumentDescriptor>();
+        public ActiveDocumentContext ActiveDocument { get; set; } = new ActiveDocumentContext();
+        public Dictionary<string, IReadOnlyList<ElementModel>> ElementsByDocumentKey { get; } =
+            new Dictionary<string, IReadOnlyList<ElementModel>>(StringComparer.Ordinal);
+        public Func<StandardsExtractionRequest, CancellationToken, IProgress<ProgressState>?, StandardsExtractionOutcome>? ExtractStandardsHandler { get; set; }
+
+        public int GetOpenDocumentsCallCount { get; private set; }
+        public List<StandardsExtractionRequest> ExecutedExtractionRequests { get; } = new List<StandardsExtractionRequest>();
+
+        public StandardsSessionSnapshot GetOpenDocuments(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            GetOpenDocumentsCallCount++;
+            return new StandardsSessionSnapshot
+            {
+                OpenDocuments = OpenDocuments.ToList().AsReadOnly(),
+                ActiveDocument = ActiveDocument
+            };
+        }
+
+        public StandardsExtractionOutcome ExtractStandards(
+            StandardsExtractionRequest request,
+            CancellationToken cancellationToken = default,
+            IProgress<ProgressState>? progress = null)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            cancellationToken.ThrowIfCancellationRequested();
+            ExecutedExtractionRequests.Add(request);
+
+            if (ExtractStandardsHandler != null)
+            {
+                return ExtractStandardsHandler(request, cancellationToken, progress);
+            }
+
+            var sources = new List<StandardsExtractedSource>();
+            var warnings = new List<string>();
+
+            foreach (string docKey in request.DocumentKeys)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                RevitDocumentDescriptor? descriptor = OpenDocuments.FirstOrDefault(d => string.Equals(d.DocumentKey, docKey, StringComparison.Ordinal));
+                if (descriptor == null)
+                {
+                    warnings.Add($"Document '{docKey}' is no longer open and was skipped.");
+                    continue;
+                }
+
+                IReadOnlyList<ElementModel> elements = ElementsByDocumentKey.TryGetValue(docKey, out var configured)
+                    ? configured
+                    : Array.Empty<ElementModel>();
+
+                sources.Add(new StandardsExtractedSource
+                {
+                    DocumentKey = descriptor.DocumentKey,
+                    DisplayName = descriptor.Title,
+                    SourcePath = string.IsNullOrEmpty(descriptor.PathName) ? "ActiveDoc" : descriptor.PathName,
+                    Elements = elements.ToList().AsReadOnly()
+                });
+            }
+
+            return new StandardsExtractionOutcome
+            {
+                Sources = sources.AsReadOnly(),
+                SkippedDocumentWarnings = warnings.AsReadOnly(),
+                ActiveDocument = ActiveDocument
+            };
+        }
+    }
+}

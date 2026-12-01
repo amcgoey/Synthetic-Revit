@@ -10,6 +10,8 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Synthetic.Platform.UI;
 using Synthetic.Features.StandardsManagement;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -393,6 +395,38 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// Initializes a new instance of the <see cref="ProjectStandardsDashboardViewModel"/> class for live Revit environment.
         /// </summary>
         public ProjectStandardsDashboardViewModel(
+            UIApplication uiapp,
+            IFileDialogService dialogService,
+            IStandardsExportService exportService,
+            StandardsSettings? settings,
+            IUserPromptService userPromptService,
+            IFindReplaceService findReplaceService,
+            IStandardsExtractionOrchestrator orchestrator,
+            IPocoIdentityService pocoIdentityService,
+            IDiffEngine<IEnumerable<ObjectModel>, Document> diffEngine,
+            IStandardSerializationEngine serializationEngine,
+            IStandardsExecutionPipeline pipeline)
+            : this(
+                uiapp,
+                dialogService,
+                exportService,
+                settings,
+                userPromptService,
+                findReplaceService,
+                orchestrator,
+                pocoIdentityService,
+                diffEngine,
+                serializationEngine,
+                pipeline,
+                standardsDispatcher: null,
+                standardsDialogService: null)
+        {
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="ProjectStandardsDashboardViewModel"/> class for live Revit environment.
+        /// </summary>
+        public ProjectStandardsDashboardViewModel(
             UIApplication uiapp, 
             IFileDialogService dialogService, 
             IStandardsExportService exportService, 
@@ -403,7 +437,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             IPocoIdentityService pocoIdentityService,
             IDiffEngine<IEnumerable<ObjectModel>, Document> diffEngine,
             IStandardSerializationEngine serializationEngine,
-            IStandardsExecutionPipeline pipeline)
+            IStandardsExecutionPipeline pipeline,
+            ICoalescedRevitDispatcher<IStandardsManagementAdapter>? standardsDispatcher,
+            IStandardsDialogService? standardsDialogService = null)
         {
             _uiapp = uiapp ?? throw new ArgumentNullException(nameof(uiapp));
             _doc = uiapp.ActiveUIDocument?.Document;
@@ -418,21 +454,6 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             SummaryDisplayService = new WindowsSummaryDisplayService();
             Instance = this;
 
-            _sourceTreeViewModel = new StandardsSourceTreeViewModel(
-                this,
-                uiapp,
-                uiapp?.ActiveUIDocument?.Document,
-                dialogService,
-                orchestrator,
-                serializationEngine);
-
-            _stagingQueueViewModel = new StagingQueueViewModel(this, _pocoIdentityService, diffEngine);
-            _standardsExecutionViewModel = new StandardsExecutionPipelineViewModel(this, _pipeline);
-
-            RegisterPropertyChangedHandlers();
-
-
-
             ShowDocumentSelectionDialog = vm =>
             {
                 var window = new Views.SelectRevitDocumentWindow(vm);
@@ -446,6 +467,18 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 catch {}
                 return window.ShowDialog();
             };
+
+            _sourceTreeViewModel = new StandardsSourceTreeViewModel(
+                dialogService,
+                standardsDialogService ?? new DelegateStandardsDialogService(vm => ShowDocumentSelectionDialog?.Invoke(vm)),
+                userPromptService,
+                standardsDispatcher,
+                () => IsBusy);
+
+            _stagingQueueViewModel = new StagingQueueViewModel(this, _pocoIdentityService, diffEngine);
+            _standardsExecutionViewModel = new StandardsExecutionPipelineViewModel(this, _pipeline);
+
+            RegisterPropertyChangedHandlers();
 
             ShowMergeDialog = vm =>
             {
@@ -496,7 +529,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             IPocoIdentityService pocoIdentityService,
             IDiffEngine<IEnumerable<ObjectModel>, Document> diffEngine,
             IStandardSerializationEngine serializationEngine,
-            IStandardsExecutionPipeline pipeline)
+            IStandardsExecutionPipeline pipeline,
+            ICoalescedRevitDispatcher<IStandardsManagementAdapter>? standardsDispatcher = null,
+            IStandardsDialogService? standardsDialogService = null)
         {
             _doc = doc;
             _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
@@ -510,21 +545,6 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             SummaryDisplayService = new NoOpSummaryDisplayService();
             Instance = this;
 
-            _sourceTreeViewModel = new StandardsSourceTreeViewModel(
-                this,
-                null,
-                doc,
-                dialogService,
-                orchestrator,
-                serializationEngine);
-
-            _stagingQueueViewModel = new StagingQueueViewModel(this, _pocoIdentityService, diffEngine);
-            _standardsExecutionViewModel = new StandardsExecutionPipelineViewModel(this, _pipeline);
-
-            RegisterPropertyChangedHandlers();
-
-
-
             ShowDocumentSelectionDialog = vm =>
             {
                 foreach (var docItem in vm.OpenDocuments)
@@ -533,6 +553,18 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 }
                 return true;
             };
+
+            _sourceTreeViewModel = new StandardsSourceTreeViewModel(
+                dialogService,
+                standardsDialogService ?? new DelegateStandardsDialogService(vm => ShowDocumentSelectionDialog?.Invoke(vm)),
+                userPromptService,
+                standardsDispatcher,
+                () => IsBusy);
+
+            _stagingQueueViewModel = new StagingQueueViewModel(this, _pocoIdentityService, diffEngine);
+            _standardsExecutionViewModel = new StandardsExecutionPipelineViewModel(this, _pipeline);
+
+            RegisterPropertyChangedHandlers();
 
             ShowMergeDialog = vm =>
             {
@@ -660,14 +692,57 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 }
                 catch (Exception) { }
 
-                string fallbackDirectory = _sourceTreeViewModel.GetRevitLocalFileSaveLocation();
+                string fallbackDirectory = GetRevitLocalFileSaveLocation();
                 SaveFilePath = PathResolutionUtility.GetDefaultSavePath(documentTitle, isModelInCloud, isWorkshared, centralModelPathString, localPathName, fallbackDirectory);
             }
             else
             {
                 // Fallback directly to the Revit local file save location when no document is active
-                string fallbackDirectory = _sourceTreeViewModel.GetRevitLocalFileSaveLocation();
+                string fallbackDirectory = GetRevitLocalFileSaveLocation();
                 SaveFilePath = Path.Combine(fallbackDirectory, "Project Standards.json");
+            }
+        }
+
+        private string GetRevitLocalFileSaveLocation()
+        {
+            string? fallbackPath = null;
+            object? target = _doc ?? (object?)_uiapp;
+
+            if (target != null)
+            {
+                try
+                {
+                    var appProp = target.GetType().GetProperty("Application");
+                    var appObj = appProp?.GetValue(target);
+                    if (appObj != null)
+                    {
+                        var defaultPathProp = appObj.GetType().GetProperty("DefaultUserFilePath");
+                        fallbackPath = defaultPathProp?.GetValue(appObj) as string;
+                    }
+                }
+                catch (Exception) { }
+            }
+
+            if (string.IsNullOrEmpty(fallbackPath) || !Directory.Exists(fallbackPath))
+            {
+                fallbackPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            }
+
+            return fallbackPath;
+        }
+
+        private sealed class DelegateStandardsDialogService : IStandardsDialogService
+        {
+            private readonly Func<SelectRevitDocumentViewModel, bool?> _showDocumentPicker;
+
+            public DelegateStandardsDialogService(Func<SelectRevitDocumentViewModel, bool?> showDocumentPicker)
+            {
+                _showDocumentPicker = showDocumentPicker;
+            }
+
+            public bool? ShowDocumentPicker(SelectRevitDocumentViewModel viewModel)
+            {
+                return _showDocumentPicker(viewModel);
             }
         }
 
@@ -917,74 +992,15 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         {
             InvokeOnUiThread(() => IsBusy = false);
         }
-
-        internal void DispatchSourceExtraction(
-            IReadOnlyList<Document> docs,
-            IReadOnlyList<string>? selectedGroupings,
-            bool scanFamilies,
-            bool scanNested,
-            StandardsSourceTreeViewModel? targetSourceTree = null)
-        {
-            if (docs == null || docs.Count == 0) return;
-
-            var targetTree = targetSourceTree ?? _sourceTreeViewModel;
-            if (_externalEvent != null && _eventHandler != null)
-            {
-                if (IsBusy || _eventHandler.IsRunning) return;
-
-                IsBusy = true;
-                _eventHandler.QueueSourceExtraction(docs, selectedGroupings, scanFamilies, scanNested, targetTree);
-                var requestResult = _externalEvent.Raise();
-                if (requestResult == ExternalEventRequest.Denied || requestResult == ExternalEventRequest.TimedOut)
-                {
-                    IsBusy = false;
-                }
-            }
-            else
-            {
-                targetTree.ExecuteExtractionBatch(docs, scanFamilies, scanNested, selectedGroupings?.ToList());
-            }
-        }
-    }
-
-    internal enum StandardsExternalEventOperation
-    {
-        RunQueue,
-        ExtractRevitSource
-    }
-
-    internal sealed class RevitSourceExtractionRequest
-    {
-        public IReadOnlyList<Document> Docs { get; }
-        public IReadOnlyList<string>? SelectedGroupings { get; }
-        public bool ScanFamilies { get; }
-        public bool ScanNested { get; }
-        public StandardsSourceTreeViewModel? TargetSourceTree { get; }
-
-        public RevitSourceExtractionRequest(
-            IReadOnlyList<Document> docs,
-            IReadOnlyList<string>? selectedGroupings,
-            bool scanFamilies,
-            bool scanNested,
-            StandardsSourceTreeViewModel? targetSourceTree = null)
-        {
-            Docs = docs ?? throw new ArgumentNullException(nameof(docs));
-            SelectedGroupings = selectedGroupings;
-            ScanFamilies = scanFamilies;
-            ScanNested = scanNested;
-            TargetSourceTree = targetSourceTree;
-        }
     }
 
     /// <summary>
-    /// Event handler to execute Revit database writes and source extraction on the Revit API thread from the modeless window.
+    /// Event handler to execute Revit database writes on the Revit API thread from the modeless window.
     /// </summary>
     public class ProjectStandardsExternalEventHandler : IExternalEventHandler
     {
         private ProjectStandardsDashboardViewModel? _viewModel;
         private bool _isRunning;
-        private StandardsExternalEventOperation _pendingOperation = StandardsExternalEventOperation.RunQueue;
-        private RevitSourceExtractionRequest? _pendingExtractionRequest;
 
         /// <summary>
         /// Gets a value indicating whether the handler is currently executing an operation.
@@ -1001,19 +1017,6 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
         internal void QueueRunQueue()
         {
-            _pendingOperation = StandardsExternalEventOperation.RunQueue;
-            _pendingExtractionRequest = null;
-        }
-
-        internal void QueueSourceExtraction(
-            IReadOnlyList<Document> docs,
-            IReadOnlyList<string>? selectedGroupings,
-            bool scanFamilies,
-            bool scanNested,
-            StandardsSourceTreeViewModel? targetSourceTree = null)
-        {
-            _pendingOperation = StandardsExternalEventOperation.ExtractRevitSource;
-            _pendingExtractionRequest = new RevitSourceExtractionRequest(docs, selectedGroupings, scanFamilies, scanNested, targetSourceTree);
         }
 
         /// <summary>
@@ -1026,24 +1029,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _isRunning = true;
             try
             {
-                var operation = _pendingOperation;
-                var extractionRequest = _pendingExtractionRequest;
-                _pendingOperation = StandardsExternalEventOperation.RunQueue;
-                _pendingExtractionRequest = null;
-
-                if (operation == StandardsExternalEventOperation.ExtractRevitSource && extractionRequest != null)
-                {
-                    var targetTree = extractionRequest.TargetSourceTree ?? _viewModel.SourceTreeViewModel;
-                    targetTree.ExecuteExtractionBatch(
-                        extractionRequest.Docs,
-                        extractionRequest.ScanFamilies,
-                        extractionRequest.ScanNested,
-                        extractionRequest.SelectedGroupings?.ToList());
-                }
-                else
-                {
-                    _viewModel.RunQueueInternal();
-                }
+                _viewModel.RunQueueInternal();
             }
             catch (Exception ex)
             {

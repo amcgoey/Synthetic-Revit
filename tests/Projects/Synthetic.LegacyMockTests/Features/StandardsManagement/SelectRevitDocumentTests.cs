@@ -15,7 +15,7 @@ namespace SyntheticTests.Modules.StandardsManagement
         public void Constructor_ShouldInitializeFilterHierarchyAndCheckAllByDefault()
         {
             // Arrange & Act
-            var vm = new SelectRevitDocumentViewModel(uiapp: null, mockDocs: null);
+            var vm = new SelectRevitDocumentViewModel();
 
             // Assert
             Assert.IsNotNull(vm.FilterHierarchy);
@@ -40,7 +40,7 @@ namespace SyntheticTests.Modules.StandardsManagement
         public void TogglingOffScanFamilies_ShouldResetIncludeNestedFamiliesToFalse()
         {
             // Arrange
-            var vm = new SelectRevitDocumentViewModel(uiapp: null, mockDocs: null);
+            var vm = new SelectRevitDocumentViewModel();
 
             // Act - Enable both
             vm.ScanFamilies = true;
@@ -60,7 +60,7 @@ namespace SyntheticTests.Modules.StandardsManagement
         public void TogglingOnScanFamilies_ShouldPreserveIncludeNestedFamiliesState()
         {
             // Arrange
-            var vm = new SelectRevitDocumentViewModel(uiapp: null, mockDocs: null);
+            var vm = new SelectRevitDocumentViewModel();
 
             // Act
             vm.ScanFamilies = true;
@@ -75,7 +75,7 @@ namespace SyntheticTests.Modules.StandardsManagement
         public void SelectedFamilyGroupings_ShouldReflectCheckedClasses()
         {
             // Arrange
-            var vm = new SelectRevitDocumentViewModel(uiapp: null, mockDocs: null);
+            var vm = new SelectRevitDocumentViewModel();
 
             // Act & Assert - Initially all should be selected
             var initialChecked = vm.SelectedFamilyGroupings;

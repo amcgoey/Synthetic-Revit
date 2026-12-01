@@ -150,9 +150,17 @@ namespace SyntheticTests.Features.MergeDuplicates
                     var importSummaryVm = new ImportSummaryViewModel(new ObservableCollection<Synthetic.Features.StandardsManagement.ImportLogItem>());
                     WpfBindingSmokeHarness.ExerciseWindow(new ImportSummaryWindow(ownerHandle, importSummaryVm), clearDataContextOnClose: true);
 
-                    var selectDocVm = new SelectRevitDocumentViewModel(null, new List<Document> { doc });
-                    var selectDocWindow = new SelectRevitDocumentWindow(selectDocVm);
-                    RevitWindowHelper.SetOwner(selectDocWindow, ownerHandle);
+                    var selectDocVm = new SelectRevitDocumentViewModel(new[]
+                    {
+                        new Synthetic.Features.StandardsManagement.Models.RevitDocumentDescriptor
+                        {
+                            DocumentKey = "smoke-doc",
+                            Title = doc.Title,
+                            PathName = doc.PathName,
+                            IsActive = true
+                        }
+                    });
+                    var selectDocWindow = new SelectRevitDocumentWindow(selectDocVm, ownerHandle);
                     WpfBindingSmokeHarness.ExerciseWindow(selectDocWindow, clearDataContextOnClose: true);
 
                     var nestedEditorVm = new NestedDataEditorViewModel(
