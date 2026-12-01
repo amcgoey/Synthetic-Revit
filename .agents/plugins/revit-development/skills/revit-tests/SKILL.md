@@ -1,17 +1,17 @@
 ---
 name: revit-tests
-description: Run Logic Tests, LegacyMockTests, and live Revit Tests via the Worker Pool or isolated cold workers. Use when executing single- or multi-version test runs, filtering by class, category, or framework, choosing shared Revit test fixtures, or running TDD loops.
+description: Run Logic Tests and live Revit Tests via the Worker Pool or isolated cold workers. Use when executing single- or multi-version test runs, filtering by class, category, or framework, choosing shared Revit test fixtures, or running TDD loops.
 ---
 
 # Revit Testing Playbook (`revit-tests`)
 
-Run **Logic Tests**, `LegacyMock`, and live **Revit Tests** via [test_executor.py](scripts/test_executor.py). Concurrent runs stay isolated from each other and from interactive Revit sessions through per-target MSBuild isolation, **Add-In Bootstrap** ([ADR 0018](../../../../../docs/adr/0018-universal-add-in-bootstrap-manifest-routing-and-studio-deployment.md)), the **Worker Pool** and **Clean-Launch Shim** ([ADR 0030](../../../../../docs/adr/0030-clean-standby-worker-pool-and-clean-launch-shim.md)), and automatic `--assert-clean` journal gating ([revit-journal-telemetry](../revit-journal-telemetry/SKILL.md), [ADR 0026](../../../../../docs/adr/0026-revit-journal-telemetry-strategy.md)).
+Run **Logic Tests** and live **Revit Tests** via [test_executor.py](scripts/test_executor.py). Concurrent runs stay isolated from each other and from interactive Revit sessions through per-target MSBuild isolation, **Add-In Bootstrap** ([ADR 0018](../../../../../docs/adr/0018-universal-add-in-bootstrap-manifest-routing-and-studio-deployment.md)), the **Worker Pool** and **Clean-Launch Shim** ([ADR 0030](../../../../../docs/adr/0030-clean-standby-worker-pool-and-clean-launch-shim.md)), and automatic `--assert-clean` journal gating ([revit-journal-telemetry](../revit-journal-telemetry/SKILL.md), [ADR 0026](../../../../../docs/adr/0026-revit-journal-telemetry-strategy.md)).
 
 ## 1. Canonical 3-Step Execution Order
 
 Under the global `tdd` skill (see [testing-tdd.md](../../../../../docs/agents/testing-tdd.md)), execute tests from fastest headless feedback to full cross-version validation:
 
-1. **Step 1 — Logic Tests:** Run headless unit and architecture checks (`Synthetic.LogicTests` across `net48`, `net8.0-windows8.0`, and `net10.0-windows8.0`, plus `Synthetic.LegacyMockTests`):
+1. **Step 1 — Logic Tests:** Run headless unit and architecture checks (`Synthetic.LogicTests` across `net48`, `net8.0-windows8.0`, and `net10.0-windows8.0`):
    ```powershell
    python .agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py --version Logic
    ```
@@ -31,7 +31,7 @@ Under the global `tdd` skill (see [testing-tdd.md](../../../../../docs/agents/te
 Declare *what* to test using `--version`, `--filter`, `--category`, and `--framework` from the repository root (requires `.NET 10.0` SDK `10.0.100+`; `test_executor.py` runs a fail-fast SDK preflight). Run multi-version checks as one comma-separated or omitted-`--version` command so `test_executor.py` and the **Worker Pool** handle multi-version parallelism, fixture sharding, and detached worker lifecycle automatically:
 
 ```powershell
-# Headless Logic Tests (all TFMs or one TFM) plus LegacyMockTests
+# Headless Logic Tests (all TFMs or one TFM)
 python .agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py --version Logic
 python .agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py --version Logic --framework net48
 
@@ -51,13 +51,13 @@ Run `python .agents/plugins/revit-development/skills/revit-tests/scripts/test_ex
 | `RevitSmoke` (`[RevitSmokeTest]`) | `Synthetic.RevitTests.<Year>` | Minimal live Revit host checks (assembly load, ribbon wiring, `ExternalEvent`, BAML `Window.Show()`). |
 | `RevitAdapter` (`[RevitAdapterTest]`) | `Synthetic.RevitTests.<Year>` | Live Revit API/adapter tests executing inside rolled-back `TransactionGroup`s against a cached baseline document. |
 | `RevitIsolatedDoc` (`[RevitIsolatedDocTest]`) | `Synthetic.RevitTests.<Year>` | Live Revit tests opening temp copies of `.rvt`/`.rfa` fixtures, `EditFamily`/`LoadFamily`, or linked models. |
-| `Quarantine` (`[QuarantineTest]`) | [Synthetic.LegacyMockTests](../../../../../tests/Projects/Synthetic.LegacyMockTests/Synthetic.LegacyMockTests.csproj) or any | Quarantined suites for legacy mock tests or confirmed upstream Autodesk defects (pair with `[Explicit]` in live Revit projects). |
+| `Quarantine` (`[QuarantineTest]`) | Any `Synthetic.LogicTests` or `Synthetic.RevitTests.<Year>` | Quarantined suites for confirmed upstream Autodesk defects (pair with `[Explicit]` in live Revit projects). |
 
 ## 3. Worker Pool, Tooling Build, & Clean-Launch Guarantees
 
 Pool architecture, worker scaling, RAM admission, makespan-aware sharding, and detached supervisor lifecycle are specified in [ADR 0030](../../../../../docs/adr/0030-clean-standby-worker-pool-and-clean-launch-shim.md) (including its Spec #256 Addendum); inspect `tools/bin/RevitWorkerPool/RevitWorkerPool.exe --help` for standalone CLI options.
 
-- **Automatic routing & cold fallback:** `Logic` and `LegacyMock` always execute headlessly via `dotnet test`. For **Revit Tests**, `test_executor.py` checks `SYNTHETIC_WORKER_POOL_CMD` and `tools/bin/RevitWorkerPool/RevitWorkerPool.exe`, lazy-starting a detached supervisor that survives caller command exit while isolating child workers, builds, and per-worktree `ProjectRoot` paths. When the pool binary is absent (or `--no-pool` is passed), `test_executor.py` logs a notice and runs sequential isolated cold `dotnet test` workers under **Startup Gate**.
+- **Automatic routing & cold fallback:** `Logic` always executes headlessly via `dotnet test`. For **Revit Tests**, `test_executor.py` checks `SYNTHETIC_WORKER_POOL_CMD` and `tools/bin/RevitWorkerPool/RevitWorkerPool.exe`, lazy-starting a detached supervisor that survives caller command exit while isolating child workers, builds, and per-worktree `ProjectRoot` paths. When the pool binary is absent (or `--no-pool` is passed), `test_executor.py` logs a notice and runs sequential isolated cold `dotnet test` workers under **Startup Gate**.
 - **Standalone tooling build:** Compile `tools/RevitWorkerPool.sln`, publish `tools/bin/RevitWorkerPool/RevitWorkerPool.exe`, and compile + Authenticode-sign (`CN=Synthetic`) the native Detours **Clean-Launch Shim** binaries via [tools/build.ps1](../../../../../tools/build.ps1) (drains an idle supervisor safely before cleaning output binaries):
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1
