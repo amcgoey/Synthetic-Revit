@@ -439,7 +439,11 @@ namespace Synthetic.Features.StandardsManagement.Adapters
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static Guid SafeGetCreationGuid(Document doc)
         {
+#if REVIT2023
+            return Guid.Empty;
+#else
             return doc.CreationGUID;
+#endif
         }
 
         private List<ElementModel> ExtractDocumentElements(
