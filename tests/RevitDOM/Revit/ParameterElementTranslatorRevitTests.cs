@@ -61,7 +61,7 @@ META	2	1
                         using (var t = new Transaction(doc, "Bind Parameter"))
                         {
                             t.Start();
-                            bool inserted = doc.ParameterBindings.Insert(definition, binding);
+                            bool inserted = doc.ParameterBindings.Insert(definition, binding, GroupTypeId.Text);
                             Assert.IsTrue(inserted, "Failed to insert parameter binding.");
                             t.Commit();
                         }
@@ -93,7 +93,7 @@ META	2	1
                         Assert.AreEqual(2, model.Categories.Count);
                         Assert.AreEqual(extDef.GUID.ToString(), model.SharedParameterGuid);
                         Assert.IsFalse(string.IsNullOrEmpty(model.ParameterGroup));
-                        Assert.AreEqual(extDef.GetGroupTypeId()?.TypeId, model.ParameterGroup);
+                        Assert.AreEqual(GroupTypeId.Text.TypeId, model.ParameterGroup);
                         Assert.AreEqual("autodesk.spec:spec.string-2.0.0", model.ParameterType);
 
                         var categoryNames = model.Categories.Select(c => c.Name).ToList();
