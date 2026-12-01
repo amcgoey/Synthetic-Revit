@@ -247,6 +247,222 @@ namespace SyntheticTests.Features.ViewManagement
                 Assert.IsEmpty(tempGroupTypes);
             });
         }
+
+        [Test]
+        public void ExecuteConversion_LegendToDrafting_CopiesElementsExcludingLegendComponentsAndPreservesOverrides()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                View legend = null!;
+                string uniqueName = "LegendSrc_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+
+                doc.ExecuteTransaction("Seed Legend with Curve, Override, and Legend Component", FailurePipelines.ObserveOnly(), () =>
+                {
+                    View baseLegend = new FilteredElementCollector(doc)
+                        .OfClass(typeof(View))
+                        .OfType<View>()
+                        .First(v => v.ViewType == ViewType.Legend && !v.IsTemplate && v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate));
+
+                    legend = (View)doc.GetElement(baseLegend.Duplicate(ViewDuplicateOption.Duplicate));
+                    legend.Name = uniqueName;
+                    legend.Scale = 24;
+
+                    // Clear any existing elements in duplicated legend
+                    ElementId legendComponentCatId = new ElementId(BuiltInCategory.OST_LegendComponents);
+                    List<ElementId> existingIds = new FilteredElementCollector(doc, legend.Id)
+                        .ToElements()
+                        .Where(e => e != null && e.Category != null && e.Id != legend.Id && !(e is View) && !e.Category.Id.Equals(legendComponentCatId))
+                        .Select(e => e.Id)
+                        .ToList();
+                    if (existingIds.Count > 0)
+                    {
+                        doc.Delete(existingIds);
+                    }
+
+                    DetailCurve overrideLine = doc.Create.NewDetailCurve(legend, Line.CreateBound(new XYZ(0, 0, 0), new XYZ(2, 0, 0)));
+                    var ogs = new OverrideGraphicSettings();
+                    ogs.SetProjectionLineColor(new Color(0, 128, 255));
+                    legend.SetElementOverrides(overrideLine.Id, ogs);
+                });
+
+                int legendComponentCount = new FilteredElementCollector(doc, legend.Id)
+                    .OfCategory(BuiltInCategory.OST_LegendComponents)
+                    .GetElementCount();
+
+                var command = new ConvertLegendToDrafting();
+                LegendConversionOutcome outcome = command.ExecuteConversion(doc, new[] { legend });
+
+                Assert.AreEqual(LegendConversionStatus.Succeeded, outcome.Status);
+                Assert.AreEqual(1, outcome.CreatedViewIds.Count);
+
+                ViewDrafting? newDrafting = doc.GetElement(outcome.CreatedViewIds[0]) as ViewDrafting;
+                Assert.IsNotNull(newDrafting);
+                Assert.AreEqual(uniqueName, newDrafting!.Name);
+                Assert.AreEqual(24, newDrafting.Scale);
+
+                // Legend components (if any were in baseLegend) must be excluded by Category.Id
+                int copiedLegendComponentCount = new FilteredElementCollector(doc, newDrafting.Id)
+                    .OfCategory(BuiltInCategory.OST_LegendComponents)
+                    .GetElementCount();
+                Assert.AreEqual(0, copiedLegendComponentCount);
+                Assert.GreaterOrEqual(legendComponentCount, 0);
+
+                // Detail curve and its graphic override must be preserved
+                List<CurveElement> copiedCurves = new FilteredElementCollector(doc, newDrafting.Id)
+                    .OfClass(typeof(CurveElement))
+                    .OfType<CurveElement>()
+                    .ToList();
+                Assert.AreEqual(1, copiedCurves.Count);
+
+                OverrideGraphicSettings copiedOgs = newDrafting.GetElementOverrides(copiedCurves[0].Id);
+                Assert.AreEqual(0, copiedOgs.ProjectionLineColor.Red);
+                Assert.AreEqual(128, copiedOgs.ProjectionLineColor.Green);
+                Assert.AreEqual(255, copiedOgs.ProjectionLineColor.Blue);
+            });
+        }
+
+        [Test]
+        public void ExecuteConversion_LegendToDrafting_EmptyLegend_CreatesEmptyDraftingViewCleanly()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                View emptyLegend = null!;
+                string uniqueName = "EmptyLegend_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+
+                doc.ExecuteTransaction("Seed Empty Legend", FailurePipelines.ObserveOnly(), () =>
+                {
+                    View baseLegend = new FilteredElementCollector(doc)
+                        .OfClass(typeof(View))
+                        .OfType<View>()
+                        .First(v => v.ViewType == ViewType.Legend && !v.IsTemplate && v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate));
+
+                    emptyLegend = (View)doc.GetElement(baseLegend.Duplicate(ViewDuplicateOption.Duplicate));
+                    emptyLegend.Name = uniqueName;
+
+                    List<ElementId> existingIds = new FilteredElementCollector(doc, emptyLegend.Id)
+                        .ToElements()
+                        .Where(e => e != null && e.Category != null && e.Id != emptyLegend.Id && !(e is View))
+                        .Select(e => e.Id)
+                        .ToList();
+                    if (existingIds.Count > 0)
+                    {
+                        doc.Delete(existingIds);
+                    }
+                });
+
+                var command = new ConvertLegendToDrafting();
+                LegendConversionOutcome outcome = command.ExecuteConversion(doc, new[] { emptyLegend });
+
+                Assert.AreEqual(LegendConversionStatus.Succeeded, outcome.Status);
+                Assert.AreEqual(1, outcome.CreatedViewIds.Count);
+
+                ViewDrafting? newDrafting = doc.GetElement(outcome.CreatedViewIds[0]) as ViewDrafting;
+                Assert.IsNotNull(newDrafting);
+                Assert.AreEqual(uniqueName, newDrafting!.Name);
+            });
+        }
+
+        [Test]
+        public void ExecuteConversion_LegendToDrafting_RepeatedConversions_AppendsNumberedCollisionSuffixes()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                View legend = null!;
+                string uniqueName = "RepeatLegend_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+
+                doc.ExecuteTransaction("Seed Legend for Repeated Conversions", FailurePipelines.ObserveOnly(), () =>
+                {
+                    View baseLegend = new FilteredElementCollector(doc)
+                        .OfClass(typeof(View))
+                        .OfType<View>()
+                        .First(v => v.ViewType == ViewType.Legend && !v.IsTemplate && v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate));
+
+                    legend = (View)doc.GetElement(baseLegend.Duplicate(ViewDuplicateOption.Duplicate));
+                    legend.Name = uniqueName;
+                });
+
+                var command = new ConvertLegendToDrafting();
+
+                LegendConversionOutcome first = command.ExecuteConversion(doc, new[] { legend });
+                LegendConversionOutcome second = command.ExecuteConversion(doc, new[] { legend });
+                LegendConversionOutcome third = command.ExecuteConversion(doc, new[] { legend });
+
+                Assert.AreEqual(LegendConversionStatus.Succeeded, first.Status);
+                Assert.AreEqual(LegendConversionStatus.Succeeded, second.Status);
+                Assert.AreEqual(LegendConversionStatus.Succeeded, third.Status);
+
+                Assert.AreEqual(uniqueName, doc.GetElement(first.CreatedViewIds[0]).Name);
+                Assert.AreEqual($"{uniqueName} (Converted from Legend)_1", doc.GetElement(second.CreatedViewIds[0]).Name);
+                Assert.AreEqual($"{uniqueName} (Converted from Legend)_2", doc.GetElement(third.CreatedViewIds[0]).Name);
+            });
+        }
+
+        [Test]
+        public void ExecuteConversion_LegendToDrafting_ZeroSelection_ReturnsNoSourceViewsSelectedWithoutMutating()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                int initialDraftingCount = new FilteredElementCollector(doc)
+                    .OfClass(typeof(View))
+                    .OfType<View>()
+                    .Count(v => v.ViewType == ViewType.DraftingView);
+
+                var command = new ConvertLegendToDrafting();
+                LegendConversionOutcome outcome = command.ExecuteConversion(doc, Array.Empty<View>());
+
+                Assert.AreEqual(LegendConversionStatus.NoSourceViewsSelected, outcome.Status);
+                Assert.IsEmpty(outcome.CreatedViewIds);
+
+                int finalDraftingCount = new FilteredElementCollector(doc)
+                    .OfClass(typeof(View))
+                    .OfType<View>()
+                    .Count(v => v.ViewType == ViewType.DraftingView);
+                Assert.AreEqual(initialDraftingCount, finalDraftingCount);
+            });
+        }
+
+        [Test]
+        public void ExecuteConversion_LegendToDrafting_WhenCancelled_RollsBackEntireBatchCleanly()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                View legend = null!;
+                int initialDraftingCount = 0;
+
+                doc.ExecuteTransaction("Seed Legend for Cancel", FailurePipelines.ObserveOnly(), () =>
+                {
+                    initialDraftingCount = new FilteredElementCollector(doc)
+                        .OfClass(typeof(View))
+                        .OfType<View>()
+                        .Count(v => v.ViewType == ViewType.DraftingView);
+
+                    View baseLegend = new FilteredElementCollector(doc)
+                        .OfClass(typeof(View))
+                        .OfType<View>()
+                        .First(v => v.ViewType == ViewType.Legend && !v.IsTemplate && v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate));
+
+                    legend = (View)doc.GetElement(baseLegend.Duplicate(ViewDuplicateOption.Duplicate));
+                    legend.Name = "CancelLegend_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                    doc.Create.NewDetailCurve(legend, Line.CreateBound(XYZ.Zero, new XYZ(1, 0, 0)));
+                });
+
+                int callCount = 0;
+                var command = new ConvertLegendToDrafting();
+                LegendConversionOutcome outcome = command.ExecuteConversion(
+                    doc,
+                    new[] { legend },
+                    isCancelled: () => ++callCount >= 2);
+
+                Assert.AreEqual(LegendConversionStatus.Cancelled, outcome.Status);
+                Assert.IsEmpty(outcome.CreatedViewIds);
+
+                int finalDraftingCount = new FilteredElementCollector(doc)
+                    .OfClass(typeof(View))
+                    .OfType<View>()
+                    .Count(v => v.ViewType == ViewType.DraftingView);
+                Assert.AreEqual(initialDraftingCount, finalDraftingCount);
+            });
+        }
     }
 
     [TestFixture]

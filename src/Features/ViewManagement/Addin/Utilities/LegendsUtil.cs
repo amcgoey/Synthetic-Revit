@@ -292,84 +292,72 @@ namespace Synthetic.Features.ViewManagement.Utilities
         }
 
         /// <summary>
-        /// Convert a Legend view to a Drafting view
+        /// Creates a new Drafting View from <paramref name="legend"/>, copying top-level elements
+        /// (excluding group members and <see cref="BuiltInCategory.OST_LegendComponents"/>),
+        /// preserving element graphic overrides, and assigning <paramref name="targetDraftingName"/> and scale.
         /// </summary>
-        /// <param name="legend">Legend View</param>
-        /// <returns>A Drafting view</returns>
-        public static View? ConvertToDrafting(View legend)
+        public static View ConvertLegendToDraftingView(
+            Document doc,
+            View legend,
+            ViewFamilyType draftingViewFamilyType,
+            string targetDraftingName)
         {
-            View? newDrafting = null;
-
-            if (legend != null && legend.ViewType == ViewType.Legend)
+            EnsureModifiable(doc, nameof(ConvertLegendToDraftingView));
+            if (legend == null) throw new ArgumentNullException(nameof(legend));
+            if (legend.ViewType != ViewType.Legend || legend.IsTemplate)
             {
-                Document doc = legend.Document;
-                IList<Element> legendElements = new FilteredElementCollector(doc, legend.Id).ToElements();
+                throw new ArgumentException("Source view must be a non-template Legend view.", nameof(legend));
+            }
+            if (draftingViewFamilyType == null) throw new ArgumentNullException(nameof(draftingViewFamilyType));
+            if (draftingViewFamilyType.ViewFamily != ViewFamily.Drafting)
+            {
+                throw new ArgumentException("ViewFamilyType must be a Drafting ViewFamilyType.", nameof(draftingViewFamilyType));
+            }
+            if (string.IsNullOrWhiteSpace(targetDraftingName))
+            {
+                throw new ArgumentException("Target drafting view name cannot be null or whitespace.", nameof(targetDraftingName));
+            }
 
-                List<ElementId> elementsToCopy = new List<ElementId>();
-                foreach (Element element in legendElements)
-                {
-                    if (element is Element && element.Category != null && element.Category.Name != "Legend Components")
-                    {
-                        elementsToCopy.Add(element.Id);
-                    }
-                }
+            ElementId legendComponentCategoryId = new ElementId(BuiltInCategory.OST_LegendComponents);
 
-                IList<string> allDrafting = (IList<string>)new FilteredElementCollector(doc)
-                        .OfClass(typeof(View))
-                        .OfCategory(BuiltInCategory.OST_Views)
-                        .OfType<View>()
-                        .Where(v => v.ViewType == ViewType.DraftingView)
-                        .Select<View, string>(v => v.Name)
-                        .ToList();
+            List<ElementId> elementsToCopy = new FilteredElementCollector(doc, legend.Id)
+                .ToElements()
+                .Where(element =>
+                    element != null &&
+                    element.Category != null &&
+                    !element.Category.Id.Equals(legendComponentCategoryId) &&
+                    element.GroupId == ElementId.InvalidElementId &&
+                    element.Id != legend.Id &&
+                    !(element is View))
+                .Select(element => element.Id)
+                .ToList();
 
-                ViewFamilyType? viewType = null;
-                try
-                {
-                    viewType = new FilteredElementCollector(doc)
-                        .OfClass(typeof(ViewFamilyType))
-                        .OfType<ViewFamilyType>()
-                        .FirstOrDefault(v => v.ViewFamily == ViewFamily.Drafting);
-                }
-                catch (ArgumentNullException)
-                {
+            ViewDrafting newDrafting = ViewDrafting.Create(doc, draftingViewFamilyType.Id);
+            newDrafting.Scale = legend.Scale;
 
-                }
-
-                if (viewType == null)
-                {
-                    return null;
-                }
-
-                newDrafting = ViewDrafting.Create(doc, viewType.Id);
+            if (elementsToCopy.Count > 0)
+            {
                 CopyPasteOptions copyPasteOptions = new CopyPasteOptions();
                 copyPasteOptions.SetDuplicateTypeNamesHandler(new CopyUseDestination());
 
-                List<ElementId> newElements = (List<ElementId>)ElementTransformUtils.CopyElements(
-                    legend,
-                    elementsToCopy,
-                    newDrafting,
-                    null,
-                    copyPasteOptions);
-
-                List<Tuple<ElementId, ElementId>> zipped = newElements
-                    .Zip(elementsToCopy, (a, b) => new Tuple<ElementId, ElementId>(a, b))
+                IReadOnlyList<ElementId> copiedElementIds = ElementTransformUtils.CopyElements(
+                        legend,
+                        elementsToCopy,
+                        newDrafting,
+                        null,
+                        copyPasteOptions)
                     .ToList();
 
-                foreach (Tuple<ElementId, ElementId> t in zipped)
+                if (copiedElementIds.Count == elementsToCopy.Count)
                 {
-                    newDrafting.SetElementOverrides(t.Item1, legend.GetElementOverrides(t.Item2));
+                    for (int i = 0; i < elementsToCopy.Count; i++)
+                    {
+                        newDrafting.SetElementOverrides(copiedElementIds[i], legend.GetElementOverrides(elementsToCopy[i]));
+                    }
                 }
-
-                string newName = legend.Name;
-                if (allDrafting.Contains(newName))
-                {
-                    newName += " (Converted from Legend)";
-                }
-
-                newDrafting.Name = newName;
-                newDrafting.Scale = legend.Scale;
             }
 
+            newDrafting.Name = targetDraftingName;
             return newDrafting;
         }
     }
