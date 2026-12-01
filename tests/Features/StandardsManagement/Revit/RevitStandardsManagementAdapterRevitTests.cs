@@ -141,5 +141,55 @@ namespace SyntheticTests.Features.StandardsManagement
                 Assert.IsTrue(outcome.SkippedDocumentWarnings[0].Contains("missing-closed-doc-key"));
             });
         }
+
+        [Test]
+        public void GetEditorCatalog_InProjectDocument_ReturnsMaterialsPatternsOverridesAndRequestedClasses()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                string materialName = "Synthetic_Catalog_Mat_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                doc.ExecuteTransaction("Create Catalog Material", FailurePipelines.ObserveOnly(), () =>
+                {
+                    Material.Create(doc, materialName);
+                });
+
+                var adapter = new RevitStandardsManagementAdapter(null, doc);
+                StandardsEditorCatalogSnapshot catalog = adapter.GetEditorCatalog(new[] { "Autodesk.Revit.DB.WallType" });
+
+                Assert.IsTrue(catalog.ActiveDocument.HasActiveDocument);
+                CollectionAssert.Contains(catalog.AvailableMaterials, materialName);
+                Assert.IsTrue(catalog.AvailablePatterns.Count > 0, "Expected fill patterns in project catalog.");
+                Assert.IsTrue(catalog.AvailableLinePatterns.Count > 0, "Expected line patterns in project catalog.");
+                Assert.IsTrue(catalog.DefaultCategoryOverrides.Count > 0, "Expected UI-visible category overrides in project catalog.");
+                Assert.IsTrue(catalog.ElementReferenceNamesByClass.ContainsKey("Autodesk.Revit.DB.WallType"));
+                Assert.IsTrue(catalog.ElementReferenceNamesByClass["Autodesk.Revit.DB.WallType"].Count > 0);
+            });
+        }
+    }
+
+    [TestFixture]
+    [RevitIsolatedDocTest]
+    public class RevitStandardsManagementAdapterIsolatedDocRevitTests : RevitIsolatedDocumentFixture
+    {
+        [Test]
+        public void GetEditorCatalog_InFamilyDocument_ReturnsCatalogSnapshot()
+        {
+            Document projDoc = OpenIsolatedTestTemplateCopy();
+            Family? family = new FilteredElementCollector(projDoc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsEditable);
+            Assert.IsNotNull(family, "Test template must contain at least one editable family.");
+
+            Document familyDoc = TrackDocument(projDoc.EditFamily(family!));
+            var adapter = new RevitStandardsManagementAdapter(null, familyDoc);
+
+            StandardsEditorCatalogSnapshot catalog = adapter.GetEditorCatalog();
+
+            Assert.IsTrue(catalog.ActiveDocument.HasActiveDocument);
+            Assert.IsTrue(catalog.AvailableMaterials.Count > 0, "Expected materials in family catalog.");
+            Assert.IsTrue(catalog.AvailablePatterns.Count > 0, "Expected fill patterns in family catalog.");
+            Assert.IsTrue(catalog.DefaultCategoryOverrides.Count > 0, "Expected category overrides in family catalog.");
+        }
     }
 }

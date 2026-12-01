@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Synthetic.Features.StandardsManagement.Models;
 using Synthetic.Platform.UI;
@@ -23,5 +24,13 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             StandardsExtractionRequest request,
             CancellationToken cancellationToken = default,
             IProgress<ProgressState>? progress = null);
+
+        /// <summary>
+        /// Harvests active-document reference names and default category visibility overrides
+        /// for parameter and nested data editors.
+        /// </summary>
+        StandardsEditorCatalogSnapshot GetEditorCatalog(
+            IReadOnlyCollection<string>? requestedReferenceClasses = null,
+            CancellationToken cancellationToken = default);
     }
 }

@@ -6,12 +6,9 @@ using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 using System.Windows.Input;
-
-using Synthetic.RevitDOM.Models;
-using Synthetic.RevitDOM.Translation;
-using RevitDB = Autodesk.Revit.DB;
+using Synthetic.Features.StandardsManagement.Models;
 using Synthetic.Platform.UI;
-using Synthetic.Platform.Revit;
+using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
 {
@@ -22,6 +19,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
     {
         private readonly object _nestedData;
         private readonly ObservableCollection<ElementTypeWrapperVM> _wrappedElements;
+        private readonly StandardsEditorCatalogSnapshot? _editorCatalog;
         private readonly Dictionary<ParameterWrapperVM, PropertyInfo> _pocoPropertiesMapping = new Dictionary<ParameterWrapperVM, PropertyInfo>();
 
         /// <summary>
@@ -94,10 +92,15 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// </summary>
         /// <param name="nestedData">The nested data object to edit.</param>
         /// <param name="wrappedElements">A collection of wrapped elements for reference lookup.</param>
-        public NestedDataEditorViewModel(object nestedData, ObservableCollection<ElementTypeWrapperVM> wrappedElements)
+        /// <param name="editorCatalog">Optional active-document catalog snapshot for reference and category override lookups.</param>
+        public NestedDataEditorViewModel(
+            object nestedData,
+            ObservableCollection<ElementTypeWrapperVM> wrappedElements,
+            StandardsEditorCatalogSnapshot? editorCatalog = null)
         {
             _nestedData = nestedData ?? throw new ArgumentNullException(nameof(nestedData));
             _wrappedElements = wrappedElements ?? new ObservableCollection<ElementTypeWrapperVM>();
+            _editorCatalog = editorCatalog;
 
             SaveCommand = new RelayCommand(_ => ExecuteSave());
             CancelCommand = new RelayCommand(_ => ExecuteCancel());
@@ -126,12 +129,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 if (cv != null)
                 {
                     cv.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription("GroupName"));
-                    cv.SortDescriptions.Add(new System.ComponentModel.SortDescription("GroupName", System.ComponentModel.ListSortDirection.Ascending));
-                    cv.SortDescriptions.Add(new System.ComponentModel.SortDescription("IsSubcategory", System.ComponentModel.ListSortDirection.Ascending));
-                    cv.SortDescriptions.Add(new System.ComponentModel.SortDescription("CategoryName", System.ComponentModel.ListSortDirection.Ascending));
+                    cv.SortDescriptions.Add(new SortDescription("GroupName", ListSortDirection.Ascending));
+                    cv.SortDescriptions.Add(new SortDescription("IsSubcategory", ListSortDirection.Ascending));
+                    cv.SortDescriptions.Add(new SortDescription("CategoryName", ListSortDirection.Ascending));
                 }
             }
-            else if (nestedData is IEnumerable list && !(nestedData is string))
+            else if (nestedData is IEnumerable && !(nestedData is string))
             {
                 // Fallback for other lists (e.g. if they are lists of POCOs)
                 IsPropertyGridMode = true;
@@ -147,34 +150,24 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
         private void PopulateAvailableReferences()
         {
-            var uiapp = ProjectStandardsDashboardViewModel.Instance?.UIApplication;
-            var doc = uiapp?.ActiveUIDocument?.Document;
-
-            if (doc != null)
+            if (_editorCatalog != null)
             {
-                var materials = Select.AllMaterials(doc);
-                foreach (var mat in materials)
+                foreach (string matName in _editorCatalog.AvailableMaterials)
                 {
-                    if (!string.IsNullOrEmpty(mat.Name) && !AvailableMaterials.Contains(mat.Name))
-                        AvailableMaterials.Add(mat.Name);
+                    if (!string.IsNullOrEmpty(matName) && !AvailableMaterials.Contains(matName))
+                        AvailableMaterials.Add(matName);
                 }
 
-                var fillPatterns = new RevitDB.FilteredElementCollector(doc)
-                    .OfClass(typeof(RevitDB.FillPatternElement))
-                    .Cast<RevitDB.FillPatternElement>();
-                foreach (var fp in fillPatterns)
+                foreach (string fpName in _editorCatalog.AvailablePatterns)
                 {
-                    if (!string.IsNullOrEmpty(fp.Name) && !AvailablePatterns.Contains(fp.Name))
-                        AvailablePatterns.Add(fp.Name);
+                    if (!string.IsNullOrEmpty(fpName) && !AvailablePatterns.Contains(fpName))
+                        AvailablePatterns.Add(fpName);
                 }
 
-                var linePatterns = new RevitDB.FilteredElementCollector(doc)
-                    .OfClass(typeof(RevitDB.LinePatternElement))
-                    .Cast<RevitDB.LinePatternElement>();
-                foreach (var lp in linePatterns)
+                foreach (string lpName in _editorCatalog.AvailableLinePatterns)
                 {
-                    if (!string.IsNullOrEmpty(lp.Name) && !AvailableLineStyles.Contains(lp.Name))
-                        AvailableLineStyles.Add(lp.Name);
+                    if (!string.IsNullOrEmpty(lpName) && !AvailableLineStyles.Contains(lpName))
+                        AvailableLineStyles.Add(lpName);
                 }
             }
 
@@ -207,14 +200,8 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         {
             Overrides.Clear();
 
-            // Try to get Revit document if online
-            var uiapp = ProjectStandardsDashboardViewModel.Instance?.UIApplication;
-            var doc = uiapp?.ActiveUIDocument?.Document;
-
-            if (doc != null)
+            if (_editorCatalog != null && _editorCatalog.DefaultCategoryOverrides.Count > 0)
             {
-                // Online mode: Harvest all UI-visible categories and subcategories from the active document
-                var categories = doc.Settings.Categories;
                 var existingLookup = new Dictionary<string, CategoryGraphicOverridesModel>(StringComparer.OrdinalIgnoreCase);
                 if (existingOverrides != null)
                 {
@@ -227,58 +214,48 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     }
                 }
 
-                foreach (RevitDB.Category category in categories)
+                foreach (CategoryGraphicOverridesModel defaultOverride in _editorCatalog.DefaultCategoryOverrides)
                 {
-                    if (!category.IsVisibleInUI) continue;
-
-                    // Parent category
-                    CategoryGraphicOverridesModel parentOverride;
-                    if (existingLookup.TryGetValue(category.Name, out var foundParent))
+                    CategoryGraphicOverridesModel effectiveOverride;
+                    if (defaultOverride.Category?.Name != null &&
+                        existingLookup.TryGetValue(defaultOverride.Category.Name, out CategoryGraphicOverridesModel? found))
                     {
-                        parentOverride = foundParent;
+                        effectiveOverride = found;
                     }
                     else
                     {
-                        parentOverride = CreateDefaultOverride(category, doc);
+                        effectiveOverride = CloneOverrideTemplate(defaultOverride);
                     }
-                    Overrides.Add(new VisibilityOverrideRowVM(parentOverride, AvailablePatterns, AvailableLineStyles));
 
-                    // Subcategories
-                    foreach (RevitDB.Category subCategory in category.SubCategories)
-                    {
-                        CategoryGraphicOverridesModel subOverride;
-                        if (existingLookup.TryGetValue(subCategory.Name, out var foundSub))
-                        {
-                            subOverride = foundSub;
-                        }
-                        else
-                        {
-                            subOverride = CreateDefaultOverride(subCategory, doc);
-                            subOverride.ParentCategory = category.ToCategoryIdModel(doc, false);
-                        }
-                        Overrides.Add(new VisibilityOverrideRowVM(subOverride, AvailablePatterns, AvailableLineStyles));
-                    }
+                    Overrides.Add(new VisibilityOverrideRowVM(effectiveOverride, AvailablePatterns, AvailableLineStyles));
                 }
             }
-            else
+            else if (existingOverrides != null)
             {
-                // Offline mode fallback: Only show overrides from loaded JSON
-                if (existingOverrides != null)
+                foreach (var overrideModel in existingOverrides)
                 {
-                    foreach (var overrideModel in existingOverrides)
-                    {
-                        Overrides.Add(new VisibilityOverrideRowVM(overrideModel, AvailablePatterns, AvailableLineStyles));
-                    }
+                    Overrides.Add(new VisibilityOverrideRowVM(overrideModel, AvailablePatterns, AvailableLineStyles));
                 }
             }
         }
 
-        private CategoryGraphicOverridesModel CreateDefaultOverride(RevitDB.Category category, RevitDB.Document doc)
+        private static CategoryGraphicOverridesModel CloneOverrideTemplate(CategoryGraphicOverridesModel template)
         {
-            var catOverride = new CategoryGraphicOverridesModel
+            return new CategoryGraphicOverridesModel
             {
-                Category = category.ToCategoryIdModel(doc, false),
-                IsHidden = false,
+                Category = template.Category == null ? null : new CategoryIdModel
+                {
+                    Name = template.Category.Name,
+                    Id = template.Category.Id,
+                    IsTemplate = template.Category.IsTemplate
+                },
+                ParentCategory = template.ParentCategory == null ? null : new CategoryIdModel
+                {
+                    Name = template.ParentCategory.Name,
+                    Id = template.ParentCategory.Id,
+                    IsTemplate = template.ParentCategory.IsTemplate
+                },
+                IsHidden = template.IsHidden,
                 GraphicOverride = new OverrideGraphicSettingsModel
                 {
                     IsModified = false,
@@ -290,11 +267,6 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     CutLinePatternId = new ElementIdModel { Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" }
                 }
             };
-            if (category.Parent != null)
-            {
-                catOverride.ParentCategory = category.Parent.ToCategoryIdModel(doc, false);
-            }
-            return catOverride;
         }
 
         private void SortReferenceList(List<string> list)
@@ -338,7 +310,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
                 bool isReadOnly = !prop.CanWrite;
                 var paramModel = new ParameterModel(name, valueStr, valElemId, storageType, 0, null, false, isReadOnly);
-                var wrapper = new ParameterWrapperVM(paramModel);
+                var wrapper = new ParameterWrapperVM(paramModel, null, null, null, null, _editorCatalog, () => _wrappedElements);
                 PropertyGridProperties.Add(wrapper);
                 _pocoPropertiesMapping[wrapper] = prop;
             }
@@ -407,7 +379,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                             prop.SetValue(poco, double.Parse(wrapper.Value));
                         }
                     }
-                    catch {}
+                    catch { }
                 }
             }
         }
@@ -485,11 +457,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             Width = layer.Width;
             LayerCapFlag = layer.LayerCapFlag;
             StructuralMaterial = layer.StructuralMaterial;
-#if REVIT2023 || REVIT2024 || REVIT2025
-            // CompoundStructureLayer.Priority was added in Revit 2026.
-#else
             Priority = layer.Priority;
-#endif
 
             SelectedMaterial = (layer.MaterialId == null || string.IsNullOrEmpty(layer.MaterialId.Name))
                 ? "<By Category>"
@@ -506,11 +474,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _layer.Width = Width;
             _layer.LayerCapFlag = LayerCapFlag;
             _layer.StructuralMaterial = StructuralMaterial;
-#if REVIT2023 || REVIT2024 || REVIT2025
-            // CompoundStructureLayer.Priority was added in Revit 2026.
-#else
             _layer.Priority = Priority;
-#endif
 
             if (_layer.MaterialId == null)
             {

@@ -159,6 +159,162 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             };
         }
 
+        /// <inheritdoc />
+        public StandardsEditorCatalogSnapshot GetEditorCatalog(
+            IReadOnlyCollection<string>? requestedReferenceClasses = null,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Document? activeDoc = ResolveActiveDocument();
+            ActiveDocumentContext activeContext = BuildActiveDocumentContext(activeDoc);
+
+            if (activeDoc == null || !IsValidDocument(activeDoc))
+            {
+                return new StandardsEditorCatalogSnapshot
+                {
+                    ActiveDocument = activeContext
+                };
+            }
+
+            IReadOnlyList<string> materials = Synthetic.Platform.Revit.Select.AllMaterials(activeDoc)
+                .Where(m => !string.IsNullOrEmpty(m.Name))
+                .Select(m => m.Name)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList()
+                .AsReadOnly();
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            IReadOnlyList<string> fillPatterns = new FilteredElementCollector(activeDoc)
+                .OfClass(typeof(FillPatternElement))
+                .Cast<FillPatternElement>()
+                .Where(fp => !string.IsNullOrEmpty(fp.Name))
+                .Select(fp => fp.Name)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList()
+                .AsReadOnly();
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            IReadOnlyList<string> linePatterns = new FilteredElementCollector(activeDoc)
+                .OfClass(typeof(LinePatternElement))
+                .Cast<LinePatternElement>()
+                .Where(lp => !string.IsNullOrEmpty(lp.Name))
+                .Select(lp => lp.Name)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList()
+                .AsReadOnly();
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var defaultOverrides = new List<CategoryGraphicOverridesModel>();
+            foreach (Category category in activeDoc.Settings.Categories)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!category.IsVisibleInUI) continue;
+
+                defaultOverrides.Add(CreateDefaultCategoryOverride(category, activeDoc));
+
+                CategoryIdModel parentCategoryId = category.ToCategoryIdModel(activeDoc, false);
+                foreach (Category subCategory in category.SubCategories)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    CategoryGraphicOverridesModel subOverride = CreateDefaultCategoryOverride(subCategory, activeDoc);
+                    subOverride.ParentCategory = parentCategoryId;
+                    defaultOverrides.Add(subOverride);
+                }
+            }
+
+            var refNamesByClass = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+            if (requestedReferenceClasses != null)
+            {
+                foreach (string className in requestedReferenceClasses)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (string.IsNullOrWhiteSpace(className) || refNamesByClass.ContainsKey(className))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(className, "Autodesk.Revit.DB.Material", StringComparison.OrdinalIgnoreCase))
+                    {
+                        refNamesByClass[className] = materials;
+                        continue;
+                    }
+                    if (string.Equals(className, "Autodesk.Revit.DB.FillPatternElement", StringComparison.OrdinalIgnoreCase))
+                    {
+                        refNamesByClass[className] = fillPatterns;
+                        continue;
+                    }
+                    if (string.Equals(className, "Autodesk.Revit.DB.LinePatternElement", StringComparison.OrdinalIgnoreCase))
+                    {
+                        refNamesByClass[className] = linePatterns;
+                        continue;
+                    }
+
+                    try
+                    {
+                        Type? elementType = typeof(Element).Assembly.GetType(className);
+                        if (elementType != null && typeof(Element).IsAssignableFrom(elementType))
+                        {
+                            IReadOnlyList<string> names = new FilteredElementCollector(activeDoc)
+                                .OfClass(elementType)
+                                .ToElements()
+                                .Where(e => !string.IsNullOrEmpty(e.Name))
+                                .Select(e => e.Name)
+                                .Distinct(StringComparer.Ordinal)
+                                .OrderBy(n => n, StringComparer.Ordinal)
+                                .ToList()
+                                .AsReadOnly();
+                            refNamesByClass[className] = names;
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore unsupported or abstract Revit class names
+                    }
+                }
+            }
+
+            return new StandardsEditorCatalogSnapshot
+            {
+                ActiveDocument = activeContext,
+                AvailableMaterials = materials,
+                AvailablePatterns = fillPatterns,
+                AvailableLinePatterns = linePatterns,
+                DefaultCategoryOverrides = defaultOverrides.AsReadOnly(),
+                ElementReferenceNamesByClass = refNamesByClass
+            };
+        }
+
+        private static CategoryGraphicOverridesModel CreateDefaultCategoryOverride(Category category, Document doc)
+        {
+            var catOverride = new CategoryGraphicOverridesModel
+            {
+                Category = category.ToCategoryIdModel(doc, false),
+                IsHidden = false,
+                GraphicOverride = new OverrideGraphicSettingsModel
+                {
+                    IsModified = false,
+                    SurfaceBackgroundPatternId = new ElementIdModel { Class = "Autodesk.Revit.DB.FillPatternElement", Category = "" },
+                    SurfaceForegroundPatternId = new ElementIdModel { Class = "Autodesk.Revit.DB.FillPatternElement", Category = "" },
+                    ProjectionLinePatternId = new ElementIdModel { Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" },
+                    CutBackgroundPatternId = new ElementIdModel { Class = "Autodesk.Revit.DB.FillPatternElement", Category = "" },
+                    CutForegroundPatternId = new ElementIdModel { Class = "Autodesk.Revit.DB.FillPatternElement", Category = "" },
+                    CutLinePatternId = new ElementIdModel { Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" }
+                }
+            };
+            if (category.Parent != null)
+            {
+                catOverride.ParentCategory = category.Parent.ToCategoryIdModel(doc, false);
+            }
+            return catOverride;
+        }
+
         internal static string BuildDocumentKey(Document doc)
         {
             string creationGuid = string.Empty;

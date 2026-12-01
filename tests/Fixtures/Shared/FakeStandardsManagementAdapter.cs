@@ -18,7 +18,9 @@ namespace SyntheticTests.Fixtures
         public Func<StandardsExtractionRequest, CancellationToken, IProgress<ProgressState>?, StandardsExtractionOutcome>? ExtractStandardsHandler { get; set; }
 
         public int GetOpenDocumentsCallCount { get; private set; }
+        public int GetEditorCatalogCallCount { get; private set; }
         public List<StandardsExtractionRequest> ExecutedExtractionRequests { get; } = new List<StandardsExtractionRequest>();
+        public StandardsEditorCatalogSnapshot EditorCatalog { get; set; } = new StandardsEditorCatalogSnapshot();
 
         public StandardsSessionSnapshot GetOpenDocuments(CancellationToken cancellationToken = default)
         {
@@ -77,6 +79,15 @@ namespace SyntheticTests.Fixtures
                 SkippedDocumentWarnings = warnings.AsReadOnly(),
                 ActiveDocument = ActiveDocument
             };
+        }
+
+        public StandardsEditorCatalogSnapshot GetEditorCatalog(
+            IReadOnlyCollection<string>? requestedReferenceClasses = null,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            GetEditorCatalogCallCount++;
+            return EditorCatalog;
         }
     }
 }

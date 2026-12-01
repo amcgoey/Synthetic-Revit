@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.RevitDOM.Models;
 using Synthetic.Platform.UI;
 
@@ -177,12 +180,22 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// <summary>
         /// Generates a fresh ElementTypeWrapperVM on-the-fly.
         /// </summary>
-        public ElementTypeWrapperVM GetWrapper()
+        public ElementTypeWrapperVM GetWrapper(
+            IUserPromptService? userPromptService = null,
+            IStandardsDialogService? dialogService = null,
+            StandardsEditorCatalogSnapshot? editorCatalog = null,
+            Func<IEnumerable<ElementTypeWrapperVM>>? wrappedElementsProvider = null)
         {
             if (TargetModel is ElementModel targetElement)
             {
                 var baselineElement = BaselineModel as ElementModel;
-                return new ElementTypeWrapperVM(targetElement, baselineElement);
+                return new ElementTypeWrapperVM(
+                    targetElement,
+                    baselineElement,
+                    userPromptService,
+                    dialogService,
+                    editorCatalog,
+                    wrappedElementsProvider);
             }
             throw new InvalidOperationException("Model is not an ElementModel.");
         }

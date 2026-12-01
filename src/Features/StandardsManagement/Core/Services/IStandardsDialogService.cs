@@ -11,5 +11,10 @@ namespace Synthetic.Features.StandardsManagement.Services
         /// Shows the Revit document and standards filter picker dialog.
         /// </summary>
         bool? ShowDocumentPicker(SelectRevitDocumentViewModel viewModel);
+
+        /// <summary>
+        /// Shows the nested data editor modal dialog.
+        /// </summary>
+        bool? ShowNestedDataEditor(NestedDataEditorViewModel viewModel);
     }
 }
