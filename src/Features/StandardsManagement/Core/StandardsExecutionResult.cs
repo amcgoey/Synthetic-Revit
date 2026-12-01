@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Synthetic.Features.StandardsManagement.Models;
 using Synthetic.Platform.Revit;
 
 namespace Synthetic.Features.StandardsManagement
@@ -9,6 +10,7 @@ namespace Synthetic.Features.StandardsManagement
         public List<StandardsExecutionItem> Items { get; set; } = new List<StandardsExecutionItem>();
         public List<Synthetic.RevitDOM.Models.SerializationResultModel> RawResults { get; set; } = new List<Synthetic.RevitDOM.Models.SerializationResultModel>();
         public FailureProcessingReport FailureReport { get; set; } = new FailureProcessingReport();
+        public ActiveDocumentContext ActiveDocument { get; set; } = new ActiveDocumentContext();
         public string ReportMarkdown { get; set; } = string.Empty;
         public string LogFilePath { get; set; } = string.Empty;
     }

@@ -2120,18 +2120,13 @@ namespace SyntheticTests.Architecture
 
                     // 4. Zero TaskDialog.Show / new TaskDialog / MessageBox.Show / .ShowDialog()
                     //    inside ViewModels/, Views/, Adapters/, Handlers/, ExternalEvents/, Settings/, or RevitDOM/
-                    //    (exempting Platform/UI Addin prompt/dialog adapters and WindowsSummaryDisplayService,
+                    //    (exempting Platform/UI Addin prompt/dialog adapters
                     //     and ignoring TaskDialogShowingEventArgs event interception).
                     if (isRestrictedDialogScope)
                     {
                         foreach (InvocationRecord inv in variant.Invocations)
                         {
                             string typeName = ResolveTypeChainName(inv.EnclosingTypeFullName, variant, file);
-                            if (string.Equals(typeName, "WindowsSummaryDisplayService", StringComparison.Ordinal))
-                            {
-                                continue;
-                            }
-
                             if (IsTaskDialogShowInvocation(inv, variant) ||
                                 IsMessageBoxShowInvocation(inv, variant) ||
                                 string.Equals(inv.MethodName, "ShowDialog", StringComparison.Ordinal))
@@ -2147,11 +2142,6 @@ namespace SyntheticTests.Architecture
                         foreach (ObjectCreationRecord creation in variant.ObjectCreations)
                         {
                             string typeName = ResolveTypeChainName(creation.EnclosingTypeFullName, variant, file);
-                            if (string.Equals(typeName, "WindowsSummaryDisplayService", StringComparison.Ordinal))
-                            {
-                                continue;
-                            }
-
                             if (IsRevitType(creation.NormalizedTypeName, variant, "Autodesk.Revit.UI", "TaskDialog"))
                             {
                                 violations.Add(new TypeLevelViolation(

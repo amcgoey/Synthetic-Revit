@@ -86,5 +86,26 @@ namespace Synthetic.Features.StandardsManagement.Services
 
             return window.ShowDialog();
         }
+
+        /// <inheritdoc />
+        public void ShowImportSummary(ImportSummaryViewModel viewModel)
+        {
+            if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
+
+            var window = new ImportSummaryWindow(_mainWindowHandle, viewModel);
+            try
+            {
+                if (_mainWindowHandle == IntPtr.Zero && System.Windows.Application.Current?.MainWindow != null)
+                {
+                    window.Owner = System.Windows.Application.Current.MainWindow;
+                }
+            }
+            catch
+            {
+                // Ignore if Application.Current is unavailable
+            }
+
+            window.ShowDialog();
+        }
     }
 }

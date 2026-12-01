@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,6 +28,8 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             public bool IsBusy { get; set; }
             public bool IsDisposed { get; set; }
             public IFindReplaceService FindReplaceService { get; } = new FindReplaceService();
+            public ObservableCollection<QueueItemModel> StagingQueue { get; } = new ObservableCollection<QueueItemModel>();
+            public List<SerializationResultModel> LastExecutionResults { get; } = new List<SerializationResultModel>();
             public List<QueueItemModel> QueueItems { get; set; } = new List<QueueItemModel>();
 
             public void GetElementModelsFromHierarchy(SourceTreeItemViewModel node, List<ElementModel> list)

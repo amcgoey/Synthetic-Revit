@@ -27,6 +27,7 @@ namespace Synthetic.Features.StandardsManagement.Adapters
         private readonly Func<IEnumerable<Document>?>? _mockDocumentsProvider;
         private readonly IStandardSerializationEngine _serializationEngine;
         private readonly IStandardsExtractionOrchestrator _orchestrator;
+        private readonly IStandardsExecutionPipeline _pipeline;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="RevitStandardsManagementAdapter"/> class.
@@ -36,13 +37,26 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             Document? activeDoc = null,
             Func<IEnumerable<Document>?>? mockDocumentsProvider = null,
             IStandardSerializationEngine? serializationEngine = null,
-            IStandardsExtractionOrchestrator? orchestrator = null)
+            IStandardsExtractionOrchestrator? orchestrator = null,
+            IStandardsExecutionPipeline? pipeline = null)
         {
             _uiapp = uiapp;
             _activeDocOverride = activeDoc;
             _mockDocumentsProvider = mockDocumentsProvider;
             _serializationEngine = serializationEngine ?? new StandardSerializationEngine();
             _orchestrator = orchestrator ?? new StandardsExtractionOrchestrator(new RevitIdentityService(), _serializationEngine);
+            _pipeline = pipeline ?? new StandardsExecutionPipeline(
+                _serializationEngine,
+                new NoOpStandardsExportService(),
+                new RevitFamilyEnforcer(_serializationEngine));
+        }
+
+        /// <summary>
+        /// Captures the active Revit document context for UI initialization.
+        /// </summary>
+        public ActiveDocumentContext GetActiveDocumentContext()
+        {
+            return BuildActiveDocumentContext(ResolveActiveDocument());
         }
 
         /// <inheritdoc />
@@ -319,6 +333,58 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                 Clusters = clusters.AsReadOnly(),
                 ActiveDocument = activeContext
             };
+        }
+
+        /// <inheritdoc />
+        public StandardsExecutionResult ExecuteStandardsPlan(
+            StandardsExecutionRequest request,
+            CancellationToken cancellationToken = default,
+            IProgress<ProgressState>? progress = null)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Document? activeDoc = ResolveActiveDocument();
+            if (activeDoc == null || !IsValidDocument(activeDoc))
+            {
+                throw new InvalidOperationException("No active Revit document is available.");
+            }
+
+            var phase1Options = new StandardsExecutionOptions
+            {
+                ProcessFamilies = request.Options.ProcessFamilies,
+                CategoryFilter = request.Options.CategoryFilter,
+                PurgeUnusedStyleTypes = request.Options.PurgeUnusedStyleTypes,
+                StandardsFilePath = string.Empty,
+                WriteRevitDatabase = request.Options.WriteRevitDatabase,
+                SaveLocalFiles = false,
+                UseTransactionGroup = request.Options.UseTransactionGroup,
+                ProtectedPaths = new List<string>()
+            };
+
+            StandardsExecutionResult result = _pipeline.Execute(
+                activeDoc,
+                request.Items,
+                phase1Options,
+                progress,
+                cancellationToken);
+
+            result.ActiveDocument = BuildActiveDocumentContext(activeDoc);
+            return result;
+        }
+
+        private sealed class NoOpStandardsExportService : IStandardsExportService
+        {
+            public List<SerializationResultModel> Export(
+                List<ViewModels.QueueItemModel> fileItems,
+                string? targetPath,
+                List<SerializationResultModel> dbResults,
+                HashSet<string> protectedPaths,
+                out string? finalPathUsed)
+            {
+                finalPathUsed = null;
+                return new List<SerializationResultModel>();
+            }
         }
 
         private static CategoryGraphicOverridesModel CreateDefaultCategoryOverride(Category category, Document doc)

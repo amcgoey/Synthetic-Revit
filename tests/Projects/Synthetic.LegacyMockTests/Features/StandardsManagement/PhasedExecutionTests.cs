@@ -50,6 +50,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             ProgressCoordinator.ForceCancel = false;
         }
 
+#if false // Migrated to StandardsExecutionPipelineViewModelTests (#296); pending #297 deletion.
         [Test]
         public void RunQueue_FailureStripping_ShouldSaveOnlySuccessfulPhase1ItemsToDisk()
         {
@@ -115,6 +116,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             Assert.IsFalse(cancelResult!.Success, "Cancelled results must show as failed.");
             Assert.AreEqual("Execution cancelled by user.", cancelResult.ErrorMessage);
         }
+#endif
 
         [Test]
         public void ProcessFamilyUpdates_WhenDisabled_ShouldNotScanForFamilies()

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using NUnit.Framework;
+using Synthetic.Features.StandardsManagement;
 using Synthetic.Features.StandardsManagement.Adapters;
 using Synthetic.Features.StandardsManagement.Models;
 using Synthetic.Platform.Revit;
@@ -206,6 +207,57 @@ namespace SyntheticTests.Features.StandardsManagement
             Assert.IsNotNull(outcome);
             Assert.IsFalse(outcome.ActiveDocument.HasActiveDocument);
             Assert.AreEqual(0, outcome.Clusters.Count);
+        }
+
+        [Test]
+        public void ExecuteStandardsPlan_EnforcesDatabasePhase1Only_AndPopulatesActiveDocumentContext()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                string matName = "AdapterPlanMat_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var materialModel = new MaterialModel
+                {
+                    Name = matName,
+                    Class = "Autodesk.Revit.DB.Material"
+                };
+
+                var itemKey = Guid.NewGuid();
+                var request = new StandardsExecutionRequest
+                {
+                    Items = new[]
+                    {
+                        new StandardsExecutionItem(materialModel)
+                        {
+                            ItemKey = itemKey,
+                            WillEnforce = true,
+                            WillSave = true
+                        }
+                    },
+                    Options = new StandardsExecutionOptions
+                    {
+                        WriteRevitDatabase = true,
+                        SaveLocalFiles = true,
+                        StandardsFilePath = @"C:\ShouldNotBeWrittenByAdapter\standards.json",
+                        UseTransactionGroup = true
+                    }
+                };
+
+                var adapter = new RevitStandardsManagementAdapter(null, doc);
+                StandardsExecutionResult result = adapter.ExecuteStandardsPlan(request);
+
+                Assert.IsTrue(result.Success);
+                Assert.IsTrue(result.ActiveDocument.HasActiveDocument);
+                Assert.AreEqual(1, result.Items.Count);
+                Assert.AreEqual(itemKey, result.Items[0].ItemKey);
+                Assert.IsTrue(result.RawResults.All(r => r.OperationTarget != StandardsPipelineConstants.TargetFile),
+                    "Adapter Phase 1 must never execute Phase 2 file I/O.");
+
+                Material? created = new FilteredElementCollector(doc)
+                    .OfClass(typeof(Material))
+                    .Cast<Material>()
+                    .FirstOrDefault(m => m.Name == matName);
+                Assert.IsNotNull(created, "ExecuteStandardsPlan should create the material in Revit.");
+            });
         }
     }
 

@@ -51,58 +51,40 @@ namespace SyntheticTests.Platform.Host
             // Resolve types dynamically via reflection based on the live Revit VersionNumber
             string revitVersion = _uiapp!.Application.VersionNumber;
             
-            var vmType = Type.GetType($"Synthetic.Features.StandardsManagement.ViewModels.ProjectStandardsDashboardViewModel, Synthetic{revitVersion}");
-            Assert.IsNotNull(vmType, $"ProjectStandardsDashboardViewModel type could not be loaded for Revit version {revitVersion}.");
+            var vmType = Type.GetType("Synthetic.Features.StandardsManagement.ViewModels.ProjectStandardsDashboardViewModel, Synthetic.Core");
+            Assert.IsNotNull(vmType, "ProjectStandardsDashboardViewModel type could not be loaded from Synthetic.Core.");
 
             var windowType = Type.GetType($"Synthetic.Features.StandardsManagement.Views.ProjectStandardsDashboardWindow, Synthetic{revitVersion}");
             Assert.IsNotNull(windowType, $"ProjectStandardsDashboardWindow type could not be loaded for Revit version {revitVersion}.");
 
             var fakeDialog = new FakeFileDialogService();
 
-            var suffix = $", Synthetic{revitVersion}";
             var coreSuffix = ", Synthetic.Core";
             var guardrail = new SyntheticTests.Modules.StandardsManagement.FakeGuardrailPromptService();
             var userPromptService = new SyntheticTests.Modules.StandardsManagement.FakeUserPromptService();
 
-            var exportServiceType = Type.GetType($"Synthetic.Features.StandardsManagement.StandardsExportService{suffix}");
-            var exportService = Activator.CreateInstance(exportServiceType, guardrail, fakeDialog);
+            var exportServiceType = Type.GetType($"Synthetic.Features.StandardsManagement.StandardsExportService{coreSuffix}");
+            var exportService = Activator.CreateInstance(exportServiceType!, guardrail, fakeDialog);
 
             var findReplaceType = Type.GetType($"Synthetic.Features.StandardsManagement.FindReplaceService{coreSuffix}");
-            var findReplaceService = Activator.CreateInstance(findReplaceType);
-
-            var serializationEngineType = Type.GetType($"Synthetic.RevitDOM.Operations.StandardSerializationEngine{suffix}");
-            var serializationEngine = Activator.CreateInstance(serializationEngineType);
-
-            var revitIdentityType = Type.GetType($"Synthetic.RevitDOM.Translation.RevitIdentityService{suffix}");
-            var revitIdentity = Activator.CreateInstance(revitIdentityType);
-
-            var orchestratorType = Type.GetType($"Synthetic.Features.StandardsManagement.StandardsExtractionOrchestrator{suffix}");
-            var orchestrator = Activator.CreateInstance(orchestratorType, revitIdentity, serializationEngine);
+            var findReplaceService = Activator.CreateInstance(findReplaceType!);
 
             var pocoIdentityType = Type.GetType($"Synthetic.RevitDOM.Translation.PocoIdentityService{coreSuffix}");
-            var pocoIdentityService = Activator.CreateInstance(pocoIdentityType);
+            var pocoIdentityService = Activator.CreateInstance(pocoIdentityType!);
 
-            var diffEngineType = Type.GetType($"Synthetic.RevitDOM.Operations.Diffing.PocoToRevitDiffEngine{suffix}");
-            var diffEngine = Activator.CreateInstance(diffEngineType, revitIdentity);
+            var dispatcher = new SyntheticTests.Fixtures.SynchronousRevitDispatcher<Synthetic.Features.StandardsManagement.Adapters.IStandardsManagementAdapter>(
+                new SyntheticTests.Fixtures.FakeStandardsManagementAdapter());
+            var standardsDialogService = new SyntheticTests.Fixtures.FakeStandardsDialogService();
 
-            var revitFamilyEnforcerType = Type.GetType($"Synthetic.Features.StandardsManagement.RevitFamilyEnforcer{suffix}");
-            var revitFamilyEnforcer = Activator.CreateInstance(revitFamilyEnforcerType, serializationEngine);
-
-            var pipelineType = Type.GetType($"Synthetic.Features.StandardsManagement.StandardsExecutionPipeline{suffix}");
-            var pipeline = Activator.CreateInstance(pipelineType, serializationEngine, exportService, revitFamilyEnforcer);
-
-            var vm = Activator.CreateInstance(vmType, 
-                _uiapp!, 
-                fakeDialog, 
-                exportService, 
-                null, 
-                userPromptService, 
-                findReplaceService, 
-                orchestrator, 
-                pocoIdentityService, 
-                diffEngine, 
-                serializationEngine, 
-                pipeline);
+            var vm = Activator.CreateInstance(vmType!,
+                dispatcher,
+                standardsDialogService,
+                fakeDialog,
+                exportService,
+                userPromptService,
+                findReplaceService,
+                pocoIdentityService,
+                null);
 
             using (var harness = new WpfBindingSmokeHarness())
             {
