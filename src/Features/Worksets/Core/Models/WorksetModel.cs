@@ -1,18 +1,9 @@
-using Synthetic.Features.Worksets.Commands;
-using Synthetic.Features.Worksets.Models;
-using Synthetic.Features.Worksets.Utilities;
-
-using System;
-using System.Collections.Generic;
-using System.Linq;
-
-using Synthetic.RevitDOM.Models;
 namespace Synthetic.Features.Worksets.Models
 {
     /// <summary>
-    /// Represents a model representation of a Revit Workset, mapping its name, visibility, alias, and description.
+    /// Represents a pure domain model of a Revit Workset, mapping its name, visibility, alias, and description.
     /// </summary>
-    public class WorksetModel : ObjectModel
+    public class WorksetModel
     {
         /// <summary>
         /// Gets or sets the name of the workset.
@@ -35,7 +26,7 @@ namespace Synthetic.Features.Worksets.Models
         public string? Description { get; set; }
 
         /// <summary>
-        /// Initializes a new instance of the WorksetModel class.
+        /// Initializes a new instance of the <see cref="WorksetModel"/> class.
         /// </summary>
         /// <param name="name">The name of the workset.</param>
         /// <param name="visibility">Visibility state, default is true.</param>
@@ -43,18 +34,10 @@ namespace Synthetic.Features.Worksets.Models
         /// <param name="description">The description.</param>
         public WorksetModel(string name, bool visibility = true, string? alias = null, string? description = null)
         {
-            this.Name = name;
-            this.Visibility = visibility;
-            this.Alias = alias;
-            this.Description = description;
+            Name = name;
+            Visibility = visibility;
+            Alias = alias;
+            Description = description;
         }
-
-        //public WorksetModel(object[] excelRow)
-        //{
-        //    this.name = excelRow[0].ToString();
-        //    if (excelRow[1].ToString() == "True") { this.visibility = true; }
-        //    else { this.visibility = false; }
-        //    this.description = excelRow[2].ToString();
-        //}
     }
 }
