@@ -24,8 +24,10 @@ namespace Synthetic.Features.ViewManagement.Settings
             {
                 var symbol = new FilteredElementCollector(doc)
                     .OfClass(typeof(FamilySymbol))
+                    .OfCategory(BuiltInCategory.OST_GenericAnnotation)
                     .Cast<FamilySymbol>()
-                    .FirstOrDefault(fs => fs.Name.Equals(settings.ViewAutoNumFamilyType, StringComparison.OrdinalIgnoreCase) &&
+                    .FirstOrDefault(fs => fs.Family != null &&
+                                          fs.Name.Equals(settings.ViewAutoNumFamilyType, StringComparison.OrdinalIgnoreCase) &&
                                           fs.Family.Name.Equals(settings.ViewAutoNumFamily, StringComparison.OrdinalIgnoreCase));
                 return symbol != null;
             }
@@ -36,7 +38,7 @@ namespace Synthetic.Features.ViewManagement.Settings
         }
 
         /// <summary>
-        /// Returns sorted, distinct annotation family names loaded in <paramref name="doc"/>.
+        /// Returns sorted, distinct Generic Annotation family names loaded in <paramref name="doc"/>.
         /// </summary>
         public static IReadOnlyList<string> GetAnnotationFamilyNames(Document doc)
         {
@@ -49,8 +51,8 @@ namespace Synthetic.Features.ViewManagement.Settings
             {
                 return new FilteredElementCollector(doc)
                     .OfClass(typeof(FamilySymbol))
+                    .OfCategory(BuiltInCategory.OST_GenericAnnotation)
                     .Cast<FamilySymbol>()
-                    .Where(fs => fs.Category != null && fs.Category.CategoryType == CategoryType.Annotation)
                     .Select(fs => fs.Family?.Name)
                     .Where(name => !string.IsNullOrEmpty(name))
                     .Cast<string>()
@@ -65,7 +67,7 @@ namespace Synthetic.Features.ViewManagement.Settings
         }
 
         /// <summary>
-        /// Returns sorted, distinct family type names for <paramref name="familyName"/> in <paramref name="doc"/>.
+        /// Returns sorted, distinct Generic Annotation family type names for <paramref name="familyName"/> in <paramref name="doc"/>.
         /// </summary>
         public static IReadOnlyList<string> GetAnnotationTypeNames(Document doc, string familyName)
         {
@@ -78,6 +80,7 @@ namespace Synthetic.Features.ViewManagement.Settings
             {
                 return new FilteredElementCollector(doc)
                     .OfClass(typeof(FamilySymbol))
+                    .OfCategory(BuiltInCategory.OST_GenericAnnotation)
                     .Cast<FamilySymbol>()
                     .Where(fs => fs.Family != null && fs.Family.Name.Equals(familyName, StringComparison.OrdinalIgnoreCase))
                     .Select(fs => fs.Name)

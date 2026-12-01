@@ -315,9 +315,7 @@ namespace SyntheticTests.Architecture
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ProjectStandardsDashboardViewModel", "Spec 7"),
 
             // ViewManagement (Spec 8)
-            Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumModel", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "ConvertLegendToDrafting", "Spec 8"),
-            Transitional("ViewManagement", FitnessRule.TransactionFailureGuard, "ViewsAutoNumber", "Spec 8"),
 
             // Worksets (Specs 6 & 9)
             Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9"),
