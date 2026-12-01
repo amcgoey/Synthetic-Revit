@@ -1,0 +1,1597 @@
+<!--
+  THROW-AWAY UI PROTOTYPE (Spec 9 — Worksets)
+  Question: What should WorksetWizardWindow look like when shared by WorksetSetFile and Settings Dashboard?
+  Plan: Three structurally different UI variants for WorksetWizardWindow (shared by WorksetSetFile ribbon command and Settings Dashboard), switchable via ?variant=A|B|C and floating bottom bar.
+  Revision 2: Refined Variant B with worksheet tabs (replacing dropdown), taller list viewport, Synthetic checkboxes per workset, "Save" + "Save & Import (N)" actions, and Launch Context simulator.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Prototype: WorksetWizardWindow UI Variants (Spec 9)</title>
+<style>
+  :root {
+    --bg-base: #1C1B1A;
+    --bg-surface: #252423;
+    --bg-control: #2E2D2C;
+    --accent: #E65100;
+    --accent-hover: #FF6D1F;
+    --accent-text: #121111;
+    --border: #3A3938;
+    --success: #7A8F75;
+    --warning: #C2A26A;
+    --error: #D37B75;
+    --text-primary: #F1F1F1;
+    --text-secondary: #A1A1AA;
+    --radius: 4px;
+    --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-cond: "Barlow Condensed", "Segoe UI", sans-serif;
+    --font-mono: Consolas, "Cascadia Code", monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #141312;
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.4;
+    min-height: 100vh;
+  }
+
+  /* Outer prototype harness (outside the Revit dialog frame) */
+  .harness {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 18px 20px 88px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .harness-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    background: #1B1A19;
+    border: 1px dashed #4E4C4A;
+    border-radius: var(--radius);
+  }
+
+  .harness-banner-title {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--warning);
+  }
+
+  .harness-banner-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  /* Context Simulator Strip */
+  .sim-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 14px;
+    background: #1B1A19;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .sim-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .sim-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+    min-width: 112px;
+  }
+
+  .sim-btn {
+    background: var(--bg-control);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: var(--font-ui);
+  }
+
+  .sim-btn:hover {
+    color: var(--text-primary);
+    border-color: #5A5856;
+  }
+
+  .sim-btn.active {
+    background: rgba(230, 81, 0, 0.16);
+    color: var(--text-primary);
+    border-color: var(--accent);
+  }
+
+  /* Main Stage: Dialog + Live State Panel */
+  .stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 330px;
+    gap: 18px;
+    align-items: start;
+  }
+
+  @media (max-width: 1020px) {
+    .stage {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .dialog-stage {
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 18px 10px;
+    background: radial-gradient(circle at top, #22211F 0%, #161514 100%);
+    border: 1px solid #2A2927;
+    border-radius: var(--radius);
+    min-height: 580px;
+  }
+
+  /* Synthetic Window Chrome (flat elevation, 1px border, zero drop shadow) */
+  .syn-window {
+    background: var(--bg-base);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    width: 100%;
+  }
+
+  .syn-window.w-560 { max-width: 560px; }
+  .syn-window.w-820 { max-width: 820px; }
+  .syn-window.w-580 { max-width: 580px; }
+
+  .syn-titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 36px;
+    padding: 0 12px 0 14px;
+    background: var(--bg-base);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .syn-title {
+    font-family: var(--font-cond);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-primary);
+  }
+
+  .syn-close {
+    width: 26px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius);
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 14px;
+  }
+
+  .syn-close:hover {
+    background: var(--error);
+    color: #121111;
+  }
+
+  .syn-body {
+    padding: 16px;
+  }
+
+  /* Shared Synthetic Controls */
+  .syn-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 5px;
+    display: block;
+  }
+
+  .syn-input, .syn-select {
+    width: 100%;
+    background: var(--bg-control);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 7px 10px;
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    line-height: 1.25;
+    outline: none;
+  }
+
+  .syn-input:focus, .syn-select:focus {
+    border-color: var(--accent);
+  }
+
+  .syn-input[readonly] {
+    color: var(--text-secondary);
+    cursor: default;
+  }
+
+  .syn-select:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .syn-btn-primary {
+    background: var(--accent);
+    color: var(--accent-text);
+    border: none;
+    border-radius: var(--radius);
+    padding: 7px 16px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: var(--font-ui);
+  }
+
+  .syn-btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .syn-btn-primary:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .syn-btn-secondary {
+    background: var(--bg-control);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 7px 13px;
+    font-size: 12.5px;
+    cursor: pointer;
+    font-family: var(--font-ui);
+  }
+
+  .syn-btn-secondary:hover:not(:disabled) {
+    border-color: #62605E;
+  }
+
+  .syn-btn-secondary:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .syn-btn-neutral {
+    background: transparent;
+    color: var(--text-secondary);
+    border: none;
+    border-radius: var(--radius);
+    padding: 7px 12px;
+    font-size: 12.5px;
+    cursor: pointer;
+    font-family: var(--font-ui);
+  }
+
+  .syn-btn-neutral:hover {
+    color: var(--text-primary);
+  }
+
+  .syn-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+
+  .syn-footer-between {
+    justify-content: space-between;
+  }
+
+  /* Custom Synthetic Checkbox (Section 4.3 of UI Spec: #2E2D2C resting, #E65100 checked, #121111 check) */
+  .syn-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    background: var(--bg-control);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    position: relative;
+    flex-shrink: 0;
+    padding: 0;
+  }
+
+  .syn-check:hover {
+    border-color: #62605E;
+  }
+
+  .syn-check.checked,
+  .syn-check.indeterminate {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .syn-check.checked::after {
+    content: "";
+    width: 9px;
+    height: 5px;
+    border-left: 2px solid #121111;
+    border-bottom: 2px solid #121111;
+    transform: rotate(-45deg);
+    margin-top: -2px;
+  }
+
+  .syn-check.indeterminate::after {
+    content: "";
+    width: 8px;
+    height: 2px;
+    background: #121111;
+  }
+
+  /* Status Pills */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: var(--radius);
+    font-size: 11.5px;
+    font-weight: 500;
+    border: 1px solid transparent;
+  }
+
+  .pill.success {
+    color: var(--success);
+    background: rgba(122, 143, 117, 0.12);
+    border-color: rgba(122, 143, 117, 0.35);
+  }
+
+  .pill.warning {
+    color: var(--warning);
+    background: rgba(194, 162, 106, 0.12);
+    border-color: rgba(194, 162, 106, 0.35);
+  }
+
+  .pill.error {
+    color: var(--error);
+    background: rgba(211, 123, 117, 0.12);
+    border-color: rgba(211, 123, 117, 0.35);
+  }
+
+  .pill.loading {
+    color: var(--accent);
+    background: rgba(230, 81, 0, 0.12);
+    border-color: rgba(230, 81, 0, 0.35);
+  }
+
+  /* Variant A: Compact Preset Form */
+  .seg-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 3px;
+    gap: 3px;
+    margin-bottom: 14px;
+  }
+
+  .seg-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 7px 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: var(--font-ui);
+    text-align: center;
+  }
+
+  .seg-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+  }
+
+  .seg-btn.active {
+    background: var(--bg-control);
+    color: var(--text-primary);
+    border-color: var(--accent);
+  }
+
+  .form-row {
+    display: grid;
+    grid-template-columns: 112px 1fr;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+
+  .path-group {
+    display: flex;
+    gap: 8px;
+  }
+
+  /* Variant B: Master-Detail Split + Worksheet Tabs + Import Checkboxes */
+  .split-grid {
+    display: grid;
+    grid-template-columns: 265px 1fr;
+    gap: 16px;
+    align-items: stretch;
+  }
+
+  @media (max-width: 760px) {
+    .split-grid { grid-template-columns: 1fr; }
+  }
+
+  .source-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .source-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 11px;
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    font-family: var(--font-ui);
+    color: var(--text-primary);
+  }
+
+  .source-card:hover {
+    border-color: #575553;
+  }
+
+  .source-card.active {
+    background: var(--bg-control);
+    border-color: var(--accent);
+  }
+
+  .source-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  .source-card-title {
+    font-weight: 600;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .radio-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 1.5px solid var(--text-secondary);
+    display: inline-block;
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .source-card.active .radio-dot {
+    border-color: var(--accent);
+  }
+
+  .source-card.active .radio-dot::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .source-card-path {
+    font-size: 11px;
+    color: var(--text-secondary);
+    word-break: break-all;
+    margin-top: 4px;
+    font-family: var(--font-mono);
+  }
+
+  .detail-pane {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  /* Excel Worksheet Tabs */
+  .sheet-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    padding-bottom: 0;
+  }
+
+  .sheet-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 11px;
+    background: var(--bg-base);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-bottom: none;
+    border-radius: 4px 4px 0 0;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: var(--font-ui);
+    white-space: nowrap;
+    position: relative;
+  }
+
+  .sheet-tab:hover {
+    color: var(--text-primary);
+    background: var(--bg-control);
+  }
+
+  .sheet-tab.active {
+    background: var(--bg-control);
+    color: var(--text-primary);
+    font-weight: 600;
+    border-color: var(--border);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+
+  .tab-count {
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: var(--bg-base);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+  }
+
+  .sheet-tab.active .tab-count {
+    color: var(--text-primary);
+    border-color: #555250;
+  }
+
+  /* Flat table per UI spec: #252423, 1px #3A3938 bottom borders, NO zebra striping */
+  .syn-table-wrap {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-surface);
+    min-height: 330px;
+    max-height: 380px;
+    overflow-y: auto;
+  }
+
+  .syn-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+
+  .syn-table th {
+    text-align: left;
+    padding: 7px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-secondary);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-base);
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+
+  .syn-table td {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-primary);
+  }
+
+  .syn-table tr:last-child td {
+    border-bottom: none;
+  }
+
+  .syn-table tbody tr {
+    cursor: pointer;
+  }
+
+  .syn-table tbody tr:hover {
+    background: rgba(46, 45, 44, 0.55);
+  }
+
+  .syn-table tbody tr.row-unchecked td {
+    color: var(--text-secondary);
+    opacity: 0.65;
+  }
+
+  /* Variant C: Progressive 2-Step Stepper */
+  .step-box {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    margin-bottom: 12px;
+  }
+
+  .step-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .step-header.collapsed {
+    margin-bottom: 0;
+  }
+
+  .step-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 12.5px;
+  }
+
+  .step-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--bg-control);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .step-num.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .step-num.done {
+    background: rgba(122, 143, 117, 0.2);
+    border-color: var(--success);
+    color: var(--success);
+  }
+
+  .preset-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .chip-btn {
+    background: var(--bg-control);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 7px 11px;
+    color: var(--text-primary);
+    font-size: 12px;
+    cursor: pointer;
+    font-family: var(--font-ui);
+  }
+
+  .chip-btn:hover { border-color: #62605E; }
+  .chip-btn.active { border-color: var(--accent); background: rgba(230, 81, 0, 0.14); }
+
+  .sheet-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-base);
+    overflow: hidden;
+  }
+
+  .sheet-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 11px;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-primary);
+    cursor: pointer;
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    text-align: left;
+    width: 100%;
+  }
+
+  .sheet-row:last-child { border-bottom: none; }
+  .sheet-row:hover { background: rgba(46, 45, 44, 0.55); }
+  .sheet-row.active {
+    background: rgba(230, 81, 0, 0.16);
+    border-left: 3px solid var(--accent);
+    padding-left: 8px;
+  }
+
+  .drawer-toggle {
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 6px 0 0;
+    font-family: var(--font-ui);
+  }
+
+  .drawer-toggle:hover { color: var(--text-primary); }
+
+  /* Live State Panel */
+  .state-panel {
+    background: #1B1A19;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .state-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+  }
+
+  .state-pre {
+    margin: 0;
+    padding: 10px;
+    background: #131211;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: #D4D4D8;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+
+  .state-kv {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    padding: 4px 0;
+    border-bottom: 1px solid #2A2927;
+  }
+
+  /* Floating Bottom Switcher Bar */
+  .floating-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 999;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    background: #0F0E0E;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  }
+
+  .bar-arrow {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--bg-control);
+    color: var(--text-primary);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+  }
+
+  .bar-arrow:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .bar-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    padding: 0 6px;
+    min-width: 230px;
+    text-align: center;
+  }
+
+  .bar-hint {
+    font-size: 11px;
+    color: var(--text-secondary);
+    padding-right: 6px;
+  }
+</style>
+</head>
+<body>
+  <div class="harness">
+    <div class="harness-banner">
+      <div>
+        <div class="harness-banner-title">Throwaway UI Prototype (Rev 2) — Spec 9 (Worksets)</div>
+        <div class="harness-banner-sub">Variant B updated with Excel worksheet tabs, taller list viewport, Synthetic checkboxes, and <code>Save &amp; Import</code>. Zero Revit mutations.</div>
+      </div>
+      <div class="harness-banner-sub">Switch variants with <code>?variant=A|B|C</code>, floating bar, or <code>←</code> / <code>→</code> keys</div>
+    </div>
+
+    <div class="sim-strip">
+      <div class="sim-row">
+        <span class="sim-label">Revit Context:</span>
+        <button class="sim-btn" data-sim="central-exists">Central Model (Project File Exists)</button>
+        <button class="sim-btn" data-sim="central-missing">Central Model (Project File Missing)</button>
+        <button class="sim-btn" data-sim="unsaved">Unsaved New Model</button>
+        <button class="sim-btn" data-sim="com-error">Excel COM / Locked File Error</button>
+        <button class="sim-btn" id="btnSimLoading" style="margin-left:auto;">Simulate 650ms Sheet Load</button>
+      </div>
+      <div class="sim-row">
+        <span class="sim-label">Launch Caller:</span>
+        <button class="sim-btn" data-launch="ribbon-workshared">Ribbon: WorksetSetFile (Workshared)</button>
+        <button class="sim-btn" data-launch="ribbon-nonworkshared">Ribbon: Non-Workshared Doc</button>
+        <button class="sim-btn" data-launch="settings-dashboard">Settings Dashboard</button>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="dialog-stage" id="dialogStage"></div>
+
+      <aside class="state-panel">
+        <div class="state-title">Live State &amp; Transaction Guard</div>
+        <div class="state-kv">
+          <span>Active Variant</span>
+          <strong id="stVariant">B</strong>
+        </div>
+        <div class="state-kv">
+          <span>Open Revit Transaction</span>
+          <strong style="color: var(--success);">false (Atomic on OK)</strong>
+        </div>
+        <div class="state-kv">
+          <span>IsValid / CanSave</span>
+          <strong id="stValid">true</strong>
+        </div>
+        <div class="state-kv">
+          <span>Checked Worksets</span>
+          <strong id="stCheckedCount">8 / 8</strong>
+        </div>
+        <div class="state-kv">
+          <span>Last Action</span>
+          <strong id="stAction" style="text-align:right;">None</strong>
+        </div>
+        <div class="state-title" style="margin-top:4px;">Resulting Outcome Payload</div>
+        <pre class="state-pre" id="stJson"></pre>
+      </aside>
+    </div>
+  </div>
+
+  <div class="floating-bar" role="region" aria-label="Prototype Variant Switcher">
+    <button class="bar-arrow" id="btnPrev" title="Previous variant (Left Arrow)">←</button>
+    <div class="bar-label" id="barLabel">B (Master-Detail Split + Tabs + Import)</div>
+    <button class="bar-arrow" id="btnNext" title="Next variant (Right Arrow)">→</button>
+    <span class="bar-hint">← / →</span>
+  </div>
+
+<script>
+(() => {
+  const VARIANTS = [
+    { key: "A", name: "Compact Preset Form" },
+    { key: "B", name: "Master-Detail Split + Tabs + Import" },
+    { key: "C", name: "Progressive 2-Step Stepper" }
+  ];
+
+  const WORKBOOKS = {
+    firmwide: {
+      file: "SyntheticWorksets.xlsx",
+      path: null,
+      displayDir: "C:\\ProgramData\\Synthetic\\Addins\\2027\\",
+      sheets: {
+        "Worksets": [
+          { name: "A Datums", vis: true, alias: "Shared Levels and Grids" },
+          { name: "A Interiors", vis: true, alias: "" },
+          { name: "A Shell", vis: true, alias: "Workset1" },
+          { name: "A FF&E", vis: true, alias: "" },
+          { name: "A Finishes", vis: true, alias: "" },
+          { name: "A Hidden", vis: false, alias: "" },
+          { name: "A Rendering", vis: true, alias: "" },
+          { name: "A Scope Boxes", vis: false, alias: "" }
+        ],
+        "Core & Shell": [
+          { name: "A Datums", vis: true, alias: "Shared Levels and Grids" },
+          { name: "A Shell", vis: true, alias: "Workset1" },
+          { name: "A Structure", vis: true, alias: "" },
+          { name: "A Site", vis: false, alias: "" }
+        ],
+        "Interiors": [
+          { name: "A Interiors", vis: true, alias: "" },
+          { name: "A FF&E", vis: true, alias: "" },
+          { name: "A Finishes", vis: true, alias: "" },
+          { name: "A Signage", vis: false, alias: "" }
+        ]
+      }
+    },
+    project: {
+      file: "TowerA_Central Worksets.xlsx",
+      path: "\\\\studio\\Projects\\2026-TowerA\\BIM\\",
+      displayDir: "\\\\studio\\Projects\\2026-TowerA\\BIM\\",
+      sheets: {
+        "Project Worksets": [
+          { name: "A Datums", vis: true, alias: "Shared Levels and Grids" },
+          { name: "A Podium", vis: true, alias: "" },
+          { name: "A Tower", vis: true, alias: "" },
+          { name: "A Facade", vis: true, alias: "" },
+          { name: "A Scope Boxes", vis: false, alias: "" }
+        ],
+        "MEP Coordination": [
+          { name: "Z Linked MEP", vis: true, alias: "" },
+          { name: "Z Clashes", vis: false, alias: "" }
+        ]
+      }
+    },
+    custom: {
+      file: "CustomClientStandards.xlsx",
+      path: "D:\\Standards\\ClientX\\",
+      displayDir: "D:\\Standards\\ClientX\\",
+      sheets: {
+        "ClientX Standard": [
+          { name: "00_Grid_Level", vis: true, alias: "Shared Levels and Grids" },
+          { name: "10_Architecture", vis: true, alias: "Workset1" },
+          { name: "20_Furniture", vis: true, alias: "" },
+          { name: "90_NonPlot", vis: false, alias: "" }
+        ],
+        "Renovation Phase": [
+          { name: "01_Existing", vis: true, alias: "" },
+          { name: "02_Demo", vis: false, alias: "" },
+          { name: "03_New", vis: true, alias: "" }
+        ]
+      }
+    }
+  };
+
+  const state = {
+    variant: getInitialVariant(),
+    simContext: "central-exists",       // central-exists | central-missing | unsaved | com-error
+    launchCaller: "ribbon-workshared",  // ribbon-workshared | ribbon-nonworkshared | settings-dashboard
+    sourceMode: "firmwide",             // firmwide | project | custom
+    selectedGroup: "Worksets",
+    checkedBySheet: {},                 // key `${sourceMode}::${sheetName}` -> Set<string>
+    isLoading: false,
+    step1Collapsed: true,
+    previewOpen: false,
+    lastAction: "Initialized (0 transactions open)",
+    lastActionMode: null
+  };
+
+  function getInitialVariant() {
+    const p = new URLSearchParams(window.location.search).get("variant");
+    return VARIANTS.some(v => v.key === p) ? p : "B";
+  }
+
+  function setVariant(key) {
+    state.variant = key;
+    const url = new URL(window.location.href);
+    url.searchParams.set("variant", key);
+    window.history.replaceState({}, "", url.toString());
+    render();
+  }
+
+  function getSourceStatus(mode) {
+    if (mode === "firmwide") {
+      if (state.simContext === "com-error") {
+        return { ok: false, kind: "error", msg: "Excel COM failed to read worksheets (file locked)." };
+      }
+      return { ok: true, kind: "success", msg: "Found (3 worksheets)" };
+    }
+    if (mode === "project") {
+      if (state.simContext === "unsaved") {
+        return { ok: false, kind: "warning", msg: "Save the Revit model first to use a Project Folder workbook." };
+      }
+      if (state.simContext === "central-missing") {
+        return { ok: false, kind: "error", msg: "Missing: TowerA_Central Worksets.xlsx not found in central folder." };
+      }
+      if (state.simContext === "com-error") {
+        return { ok: false, kind: "error", msg: "Excel COM failed to read worksheets (file locked)." };
+      }
+      return { ok: true, kind: "success", msg: "Found in Central folder (2 worksheets)" };
+    }
+    if (state.simContext === "com-error") {
+      return { ok: false, kind: "error", msg: "Excel COM failed to read worksheets (file locked)." };
+    }
+    return { ok: true, kind: "success", msg: "Found (2 worksheets)" };
+  }
+
+  function getActiveWorkbook() {
+    return WORKBOOKS[state.sourceMode];
+  }
+
+  function getSheetNames() {
+    const status = getSourceStatus(state.sourceMode);
+    if (!status.ok) return [];
+    return Object.keys(getActiveWorkbook().sheets);
+  }
+
+  function ensureValidGroup() {
+    const names = getSheetNames();
+    if (names.length === 0) {
+      state.selectedGroup = "";
+    } else if (!names.includes(state.selectedGroup)) {
+      state.selectedGroup = names[0];
+    }
+  }
+
+  function getCheckedSet(sheetName) {
+    if (!sheetName) return new Set();
+    const key = `${state.sourceMode}::${sheetName}`;
+    if (!state.checkedBySheet[key]) {
+      const rows = getActiveWorkbook().sheets[sheetName] || [];
+      state.checkedBySheet[key] = new Set(rows.map(r => r.name));
+    }
+    return state.checkedBySheet[key];
+  }
+
+  function selectSource(mode) {
+    state.sourceMode = mode;
+    state.lastAction = `Selected source '${mode}' (no Revit transaction)`;
+    triggerSimulatedLoad();
+  }
+
+  function triggerSimulatedLoad() {
+    state.isLoading = true;
+    render();
+    setTimeout(() => {
+      state.isLoading = false;
+      ensureValidGroup();
+      render();
+    }, 320);
+  }
+
+  function simulateBrowseCustom() {
+    state.sourceMode = "custom";
+    state.lastAction = "Picked custom Excel via IFileDialogService (no Revit transaction)";
+    triggerSimulatedLoad();
+  }
+
+  function handleSave(andImport) {
+    ensureValidGroup();
+    const status = getSourceStatus(state.sourceMode);
+    if (!status.ok || !state.selectedGroup) return;
+
+    if (andImport) {
+      const checked = getCheckedSet(state.selectedGroup);
+      if (checked.size === 0 || state.launchCaller !== "ribbon-workshared") return;
+      state.lastActionMode = "SaveAndImport";
+      state.lastAction = `Save & Import (${checked.size}) -> Atomic BatchGroup: Save Settings + Create/Update ${checked.size} Worksets`;
+    } else {
+      state.lastActionMode = "SaveOnly";
+      state.lastAction = state.launchCaller === "settings-dashboard"
+        ? "Save -> Returned draft WorksetSettings to Settings Dashboard"
+        : "Save -> Atomic ExecuteCommittedBatchGroup(SettingsManager.Save)";
+    }
+    render();
+  }
+
+  function handleCancel() {
+    state.lastActionMode = "Cancel";
+    state.lastAction = "Cancelled -> Result.Cancelled (settings unchanged, 0 transactions)";
+    render();
+  }
+
+  function renderTableRowsReadOnly(rows) {
+    if (!rows || rows.length === 0) {
+      return `<tr><td colspan="3" style="color:var(--text-secondary);">No worksets to preview.</td></tr>`;
+    }
+    return rows.map(r => `
+      <tr>
+        <td>${escapeHtml(r.name)}</td>
+        <td><span style="color:${r.vis ? "var(--success)" : "var(--text-secondary)"}">${r.vis ? "Visible" : "Hidden"}</span></td>
+        <td style="color:var(--text-secondary)">${r.alias ? escapeHtml(r.alias) : "—"}</td>
+      </tr>
+    `).join("");
+  }
+
+  function renderVariantA() {
+    const wb = getActiveWorkbook();
+    const status = getSourceStatus(state.sourceMode);
+    const sheets = getSheetNames();
+    const fullPath = wb.displayDir + wb.file;
+    const canSave = status.ok && !state.isLoading && Boolean(state.selectedGroup);
+
+    return `
+      <div class="syn-window w-560">
+        <div class="syn-titlebar">
+          <span class="syn-title">Configure Worksets Settings</span>
+          <button class="syn-close" data-action="cancel" title="Close">✕</button>
+        </div>
+        <div class="syn-body">
+          <div style="margin-bottom:10px;font-weight:600;font-size:13.5px;">Excel Mapping &amp; Configuration</div>
+
+          <div class="seg-bar" role="tablist" aria-label="Workbook Source Presets">
+            <button class="seg-btn ${state.sourceMode === "firmwide" ? "active" : ""}" data-source="firmwide">Firmwide Standard</button>
+            <button class="seg-btn ${state.sourceMode === "project" ? "active" : ""}" data-source="project">Project Folder</button>
+            <button class="seg-btn ${state.sourceMode === "custom" ? "active" : ""}" data-source="custom">Custom File</button>
+          </div>
+
+          <div class="form-row">
+            <span class="syn-label" style="margin:0;">Excel File:</span>
+            <div class="path-group">
+              <input class="syn-input" type="text" readonly value="${escapeHtml(fullPath)}" />
+              <button class="syn-btn-secondary" data-action="browse">Browse...</button>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <span></span>
+            <div>
+              ${state.isLoading
+                ? `<span class="pill loading">Reading Excel worksheets...</span>`
+                : `<span class="pill ${status.kind}">${escapeHtml(status.msg)}</span>`}
+            </div>
+          </div>
+
+          <div class="form-row" style="margin-bottom:4px;">
+            <span class="syn-label" style="margin:0;">Workset Group:</span>
+            <select class="syn-select" id="ddlGroupA" ${(!status.ok || state.isLoading) ? "disabled" : ""}>
+              ${sheets.length === 0
+                ? `<option value="">(No worksheets available)</option>`
+                : sheets.map(s => `<option value="${escapeHtml(s)}" ${s === state.selectedGroup ? "selected" : ""}>${escapeHtml(s)}</option>`).join("")}
+            </select>
+          </div>
+
+          <div class="syn-footer">
+            <button class="syn-btn-neutral" data-action="cancel">Cancel</button>
+            <button class="syn-btn-primary" data-action="save-only" ${canSave ? "" : "disabled"}>Save</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderVariantB() {
+    const statusFirm = getSourceStatus("firmwide");
+    const statusProj = getSourceStatus("project");
+    const statusCust = getSourceStatus("custom");
+    const activeStatus = getSourceStatus(state.sourceMode);
+    const sheets = getSheetNames();
+    const wb = getActiveWorkbook();
+    const rows = (activeStatus.ok && state.selectedGroup && wb.sheets[state.selectedGroup]) ? wb.sheets[state.selectedGroup] : [];
+    const checkedSet = getCheckedSet(state.selectedGroup);
+    const checkedCount = rows.filter(r => checkedSet.has(r.name)).length;
+    const allChecked = rows.length > 0 && checkedCount === rows.length;
+    const someChecked = checkedCount > 0 && checkedCount < rows.length;
+
+    const canSave = activeStatus.ok && !state.isLoading && Boolean(state.selectedGroup);
+    const isDashboard = state.launchCaller === "settings-dashboard";
+    const isNonWorkshared = state.launchCaller === "ribbon-nonworkshared";
+    const canSaveAndImport = canSave && !isDashboard && !isNonWorkshared && checkedCount > 0;
+
+    let importHint = "";
+    if (isDashboard) {
+      importHint = "Launched from Settings Dashboard: Save returns draft settings.";
+    } else if (isNonWorkshared) {
+      importHint = "Document is not workshared — Save works now; enable worksharing to import.";
+    } else {
+      importHint = `${checkedCount} of ${rows.length} worksets selected for import`;
+    }
+
+    const card = (mode, title, pathText, st, showBrowse) => `
+      <div class="source-card ${state.sourceMode === mode ? "active" : ""}" data-source="${mode}">
+        <div class="source-card-top">
+          <span class="source-card-title"><span class="radio-dot"></span>${title}</span>
+          <span class="pill ${st.kind}" style="padding:1px 6px;font-size:10.5px;">${st.ok ? "Ready" : (st.kind === "warning" ? "Unsaved" : "Error")}</span>
+        </div>
+        <div class="source-card-path">${escapeHtml(pathText)}</div>
+        ${showBrowse ? `<div style="margin-top:8px;"><button class="syn-btn-secondary" style="padding:4px 9px;font-size:11.5px;" data-action="browse">Browse Excel...</button></div>` : ""}
+      </div>
+    `;
+
+    return `
+      <div class="syn-window w-820">
+        <div class="syn-titlebar">
+          <span class="syn-title">Configure Worksets Settings</span>
+          <button class="syn-close" data-action="cancel" title="Close">✕</button>
+        </div>
+        <div class="syn-body">
+          <div class="split-grid">
+            <div class="source-list">
+              <span class="syn-label" style="margin-bottom:2px;">1. Workbook Source</span>
+              ${card("firmwide", "Firmwide Standard", WORKBOOKS.firmwide.displayDir + WORKBOOKS.firmwide.file, statusFirm, false)}
+              ${card("project", "Project Folder", state.simContext === "unsaved" ? "(Requires saved project)" : WORKBOOKS.project.displayDir + WORKBOOKS.project.file, statusProj, false)}
+              ${card("custom", "Custom Location", WORKBOOKS.custom.displayDir + WORKBOOKS.custom.file, statusCust, true)}
+            </div>
+
+            <div class="detail-pane">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="syn-label" style="margin:0;">2. Workset Groups</span>
+                ${state.isLoading
+                  ? `<span class="pill loading">Reading Workset Groups...</span>`
+                  : (!activeStatus.ok ? `<span class="pill ${activeStatus.kind}">${escapeHtml(activeStatus.msg)}</span>` : "")}
+              </div>
+
+              <!-- Workset Group Tabs (replaces dropdown) -->
+              <div class="sheet-tabs" role="tablist" aria-label="Workset Groups">
+                ${sheets.length === 0
+                  ? `<span style="font-size:12px;color:var(--text-secondary);padding:6px 2px;">No Workset Groups available</span>`
+                  : sheets.map(s => `
+                        <button class="sheet-tab ${s === state.selectedGroup ? "active" : ""}" role="tab" aria-selected="${s === state.selectedGroup}" data-sheet="${escapeHtml(s)}">
+                          <span>${escapeHtml(s)}</span>
+                        </button>
+                      `).join("")}
+              </div>
+
+              <!-- Taller flat table with Synthetic Checkboxes -->
+              <div class="syn-table-wrap">
+                <table class="syn-table">
+                  <thead>
+                    <tr>
+                      <th style="width:36px;">
+                        <button class="syn-check ${allChecked ? "checked" : (someChecked ? "indeterminate" : "")}" data-action="toggle-all" title="Select / Deselect All" ${rows.length === 0 ? "disabled" : ""}></button>
+                      </th>
+                      <th>Workset Name</th>
+                      <th style="width:86px;">Default Vis</th>
+                      <th>Alias</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${rows.length === 0
+                      ? `<tr><td colspan="4" style="color:var(--text-secondary);padding:18px 10px;">Select a valid workbook to inspect worksets.</td></tr>`
+                      : rows.map(r => {
+                          const isChecked = checkedSet.has(r.name);
+                          return `
+                            <tr class="${isChecked ? "" : "row-unchecked"}" data-row-workset="${escapeHtml(r.name)}">
+                              <td>
+                                <button class="syn-check ${isChecked ? "checked" : ""}" aria-label="Include ${escapeHtml(r.name)}"></button>
+                              </td>
+                              <td>${escapeHtml(r.name)}</td>
+                              <td><span style="color:${r.vis ? "var(--success)" : "var(--text-secondary)"}">${r.vis ? "Visible" : "Hidden"}</span></td>
+                              <td style="color:var(--text-secondary)">${r.alias ? escapeHtml(r.alias) : "—"}</td>
+                            </tr>
+                          `;
+                        }).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="syn-footer syn-footer-between">
+            <span style="font-size:11.5px;color:${isNonWorkshared ? "var(--warning)" : "var(--text-secondary)"};">${escapeHtml(importHint)}</span>
+            <div style="display:flex;gap:8px;">
+              <button class="syn-btn-neutral" data-action="cancel">Cancel</button>
+              <button class="${isDashboard ? "syn-btn-primary" : "syn-btn-secondary"}" data-action="save-only" ${canSave ? "" : "disabled"}>Save</button>
+              ${isDashboard ? "" : `<button class="syn-btn-primary" data-action="save-import" ${canSaveAndImport ? "" : "disabled"}>Save &amp; Import (${checkedCount})</button>`}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderVariantC() {
+    const wb = getActiveWorkbook();
+    const status = getSourceStatus(state.sourceMode);
+    const sheets = getSheetNames();
+    const rows = (status.ok && state.selectedGroup && wb.sheets[state.selectedGroup]) ? wb.sheets[state.selectedGroup] : [];
+    const canSave = status.ok && !state.isLoading && Boolean(state.selectedGroup);
+    const step1Done = status.ok && state.step1Collapsed;
+
+    return `
+      <div class="syn-window w-580">
+        <div class="syn-titlebar">
+          <span class="syn-title">Configure Worksets Settings</span>
+          <button class="syn-close" data-action="cancel" title="Close">✕</button>
+        </div>
+        <div class="syn-body">
+          <div class="step-box">
+            <div class="step-header ${step1Done ? "collapsed" : ""}">
+              <div class="step-title">
+                <span class="step-num ${step1Done ? "done" : "active"}">${step1Done ? "✓" : "1"}</span>
+                <span>${step1Done ? `Workbook: ${escapeHtml(wb.file)}` : "Choose Workset Workbook"}</span>
+              </div>
+              ${step1Done
+                ? `<button class="syn-btn-secondary" style="padding:3px 9px;font-size:11.5px;" data-action="expand-step1">Change</button>`
+                : `<span class="pill ${status.kind}">${status.ok ? "Ready" : "Action needed"}</span>`}
+            </div>
+
+            ${step1Done ? "" : `
+              <div class="preset-chips">
+                <button class="chip-btn ${state.sourceMode === "firmwide" ? "active" : ""}" data-source="firmwide">Use Firmwide Standard</button>
+                <button class="chip-btn ${state.sourceMode === "project" ? "active" : ""}" data-source="project">Use Project Folder</button>
+                <button class="chip-btn ${state.sourceMode === "custom" ? "active" : ""}" data-action="browse">Browse Custom...</button>
+              </div>
+              <input class="syn-input" type="text" readonly value="${escapeHtml(wb.displayDir + wb.file)}" style="margin-bottom:8px;" />
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span class="pill ${status.kind}">${escapeHtml(status.msg)}</span>
+                ${status.ok ? `<button class="syn-btn-secondary" style="padding:4px 10px;font-size:11.5px;" data-action="collapse-step1">Continue ↓</button>` : ""}
+              </div>
+            `}
+          </div>
+
+          <div class="step-box" style="margin-bottom:0;opacity:${status.ok ? 1 : 0.5};">
+            <div class="step-header">
+              <div class="step-title">
+                <span class="step-num ${status.ok ? "active" : ""}">2</span>
+                <span>Choose Workset Group (Worksheet)</span>
+              </div>
+              ${state.isLoading ? `<span class="pill loading">Loading...</span>` : ""}
+            </div>
+
+            <div class="sheet-list">
+              ${sheets.length === 0
+                ? `<div style="padding:10px;color:var(--text-secondary);font-size:12px;">Select a valid workbook in Step 1 to list worksheets.</div>`
+                : sheets.map(s => `
+                    <button class="sheet-row ${s === state.selectedGroup ? "active" : ""}" data-sheet="${escapeHtml(s)}">
+                      <span>${escapeHtml(s)}</span>
+                      <span style="font-size:11.5px;color:var(--text-secondary);">${wb.sheets[s].length} worksets</span>
+                    </button>
+                  `).join("")}
+            </div>
+
+            ${status.ok && rows.length > 0 ? `
+              <button class="drawer-toggle" data-action="toggle-preview">${state.previewOpen ? "▾ Hide workset preview" : "▸ Preview " + rows.length + " worksets in '" + escapeHtml(state.selectedGroup) + "'"}</button>
+              ${state.previewOpen ? `
+                <div class="syn-table-wrap" style="margin-top:8px;min-height:120px;max-height:170px;">
+                  <table class="syn-table">
+                    <thead><tr><th>Workset Name</th><th>Default Vis</th><th>Alias</th></tr></thead>
+                    <tbody>${renderTableRowsReadOnly(rows)}</tbody>
+                  </table>
+                </div>
+              ` : ""}
+            ` : ""}
+          </div>
+
+          <div class="syn-footer">
+            <button class="syn-btn-neutral" data-action="cancel">Cancel</button>
+            <button class="syn-btn-primary" data-action="save-only" ${canSave ? "" : "disabled"}>Save Settings</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    ensureValidGroup();
+
+    document.querySelectorAll("[data-sim]").forEach(btn => {
+      btn.classList.toggle("active", btn.getAttribute("data-sim") === state.simContext);
+    });
+    document.querySelectorAll("[data-launch]").forEach(btn => {
+      btn.classList.toggle("active", btn.getAttribute("data-launch") === state.launchCaller);
+    });
+
+    const stage = document.getElementById("dialogStage");
+    if (state.variant === "A") stage.innerHTML = renderVariantA();
+    else if (state.variant === "B") stage.innerHTML = renderVariantB();
+    else stage.innerHTML = renderVariantC();
+
+    const wb = getActiveWorkbook();
+    const status = getSourceStatus(state.sourceMode);
+    const rows = (status.ok && state.selectedGroup && wb.sheets[state.selectedGroup]) ? wb.sheets[state.selectedGroup] : [];
+    const checkedSet = getCheckedSet(state.selectedGroup);
+    const checkedNames = rows.filter(r => checkedSet.has(r.name)).map(r => r.name);
+    const isValid = status.ok && !state.isLoading && Boolean(state.selectedGroup);
+
+    document.getElementById("stVariant").textContent = state.variant;
+    const stValid = document.getElementById("stValid");
+    stValid.textContent = String(isValid);
+    stValid.style.color = isValid ? "var(--success)" : "var(--error)";
+    document.getElementById("stCheckedCount").textContent = `${checkedNames.length} / ${rows.length}`;
+    document.getElementById("stAction").textContent = state.lastAction;
+
+    document.getElementById("stJson").textContent = JSON.stringify({
+      ActionMode: state.lastActionMode || "Pending",
+      Settings: {
+        WorksetFile: wb.file,
+        WorksetPath: wb.path,
+        WorksetGroup: state.selectedGroup || null,
+        FullPath: wb.displayDir + wb.file
+      },
+      SelectedWorksetsToImport: state.launchCaller === "settings-dashboard" ? "(N/A in Dashboard)" : checkedNames
+    }, null, 2);
+
+    const meta = VARIANTS.find(v => v.key === state.variant) || VARIANTS[1];
+    document.getElementById("barLabel").textContent = `${meta.key} (${meta.name})`;
+
+    bindStageEvents();
+  }
+
+  function bindStageEvents() {
+    const stage = document.getElementById("dialogStage");
+
+    stage.querySelectorAll("[data-source]").forEach(el => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("[data-action='browse']")) return;
+        selectSource(el.getAttribute("data-source"));
+      });
+    });
+
+    stage.querySelectorAll("[data-action='browse']").forEach(el => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        simulateBrowseCustom();
+      });
+    });
+
+    stage.querySelectorAll("[data-action='save-only']").forEach(el => {
+      el.addEventListener("click", () => handleSave(false));
+    });
+
+    stage.querySelectorAll("[data-action='save-import']").forEach(el => {
+      el.addEventListener("click", () => handleSave(true));
+    });
+
+    stage.querySelectorAll("[data-action='cancel']").forEach(el => {
+      el.addEventListener("click", handleCancel);
+    });
+
+    stage.querySelectorAll("[data-action='expand-step1']").forEach(el => {
+      el.addEventListener("click", () => { state.step1Collapsed = false; render(); });
+    });
+
+    stage.querySelectorAll("[data-action='collapse-step1']").forEach(el => {
+      el.addEventListener("click", () => { state.step1Collapsed = true; render(); });
+    });
+
+    stage.querySelectorAll("[data-action='toggle-preview']").forEach(el => {
+      el.addEventListener("click", () => { state.previewOpen = !state.previewOpen; render(); });
+    });
+
+    stage.querySelectorAll("[data-action='toggle-all']").forEach(el => {
+      el.addEventListener("click", () => {
+        const wb = getActiveWorkbook();
+        const rows = wb.sheets[state.selectedGroup] || [];
+        const set = getCheckedSet(state.selectedGroup);
+        if (set.size === rows.length) {
+          set.clear();
+          state.lastAction = `Deselected all worksets in '${state.selectedGroup}'`;
+        } else {
+          rows.forEach(r => set.add(r.name));
+          state.lastAction = `Selected all ${rows.length} worksets in '${state.selectedGroup}'`;
+        }
+        render();
+      });
+    });
+
+    stage.querySelectorAll("[data-row-workset]").forEach(el => {
+      el.addEventListener("click", () => {
+        const name = el.getAttribute("data-row-workset");
+        const set = getCheckedSet(state.selectedGroup);
+        if (set.has(name)) set.delete(name);
+        else set.add(name);
+        state.lastAction = `Toggled '${name}' (${set.size} selected)`;
+        render();
+      });
+    });
+
+    stage.querySelectorAll("[data-sheet]").forEach(el => {
+      el.addEventListener("click", () => {
+        state.selectedGroup = el.getAttribute("data-sheet");
+        state.lastAction = `Switched Workset Group tab to '${state.selectedGroup}'`;
+        render();
+      });
+    });
+
+    const ddlA = document.getElementById("ddlGroupA");
+    if (ddlA) {
+      ddlA.addEventListener("change", () => {
+        state.selectedGroup = ddlA.value;
+        state.lastAction = `Selected worksheet '${state.selectedGroup}'`;
+        render();
+      });
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  document.querySelectorAll("[data-sim]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.simContext = btn.getAttribute("data-sim");
+      state.lastAction = `Switched Revit context to '${state.simContext}'`;
+      if (state.simContext === "central-missing" || state.simContext === "unsaved") {
+        state.step1Collapsed = false;
+      }
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-launch]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.launchCaller = btn.getAttribute("data-launch");
+      state.lastAction = `Switched launch caller to '${state.launchCaller}'`;
+      render();
+    });
+  });
+
+  document.getElementById("btnSimLoading").addEventListener("click", () => {
+    state.isLoading = true;
+    state.lastAction = "Simulating background Excel COM tab discovery...";
+    render();
+    setTimeout(() => {
+      state.isLoading = false;
+      ensureValidGroup();
+      state.lastAction = "Worksheet discovery completed";
+      render();
+    }, 650);
+  });
+
+  function stepVariant(delta) {
+    const idx = VARIANTS.findIndex(v => v.key === state.variant);
+    const next = (idx + delta + VARIANTS.length) % VARIANTS.length;
+    setVariant(VARIANTS[next].key);
+  }
+
+  document.getElementById("btnPrev").addEventListener("click", () => stepVariant(-1));
+  document.getElementById("btnNext").addEventListener("click", () => stepVariant(1));
+
+  document.addEventListener("keydown", (e) => {
+    const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || (document.activeElement && document.activeElement.isContentEditable)) {
+      return;
+    }
+    if (e.key === "ArrowLeft") stepVariant(-1);
+    else if (e.key === "ArrowRight") stepVariant(1);
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
