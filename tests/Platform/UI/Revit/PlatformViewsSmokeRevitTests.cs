@@ -62,13 +62,19 @@ namespace SyntheticTests.Platform.UI
                 };
                 WpfBindingSmokeHarness.ExerciseWindow(new DropdownSelectionView(ownerHandle) { DataContext = dropdownVm });
 
-                // 2. ExportCompletionWindow
+                // 2. ExportCompletionWindow (batch & single-file legacy constructor)
                 var exportVm = ExportCompletionViewModel.ForBatch(
                     outputFolder: @"C:\Temp\SyntheticSmoke",
                     generatedCount: 2,
                     primaryFilePath: @"C:\Temp\SyntheticSmoke\Output.png",
                     warningNotices: new[] { "Sample smoke notice." });
                 WpfBindingSmokeHarness.ExerciseWindow(new ExportCompletionWindow(exportVm, ownerHandle));
+
+                var singleFileWindow = new ExportCompletionWindow(@"C:\Temp\SyntheticSmoke\Dot Sheet Index.xlsx", ownerHandle);
+                Assert.IsNotNull(singleFileWindow.ViewModel);
+                Assert.AreEqual("Open File", singleFileWindow.ViewModel.PrimaryActionLabel);
+                Assert.AreEqual(@"C:\Temp\SyntheticSmoke\Dot Sheet Index.xlsx", singleFileWindow.ViewModel.DestinationPath);
+                WpfBindingSmokeHarness.ExerciseWindow(singleFileWindow);
 
                 // 3. GuardrailPromptWindow
                 WpfBindingSmokeHarness.ExerciseWindow(new GuardrailPromptWindow(@"C:\Temp\SyntheticSmoke\Master.json", ownerHandle));
@@ -150,6 +156,39 @@ namespace SyntheticTests.Platform.UI
             {
                 RevitWindowHelper.MainWindowHandle = original;
             }
+        }
+
+        [Test]
+        public void SharedProgressWindow_UserClose_TriggersCancellation()
+        {
+            Assert.IsNotNull(_uiapp, "Revit UIApplication context should not be null.");
+            using var cts = new CancellationTokenSource();
+            var vm = new SharedProgressViewModel(cts);
+            var window = new SharedProgressWindow(_uiapp!.MainWindowHandle, vm);
+            window.Show();
+
+            window.Close();
+
+            Assert.IsTrue(vm.IsCancellationRequested, "User closing SharedProgressWindow must trigger cancellation.");
+            Assert.IsTrue(cts.IsCancellationRequested, "CancellationTokenSource must be cancelled on user close.");
+        }
+
+        [Test]
+        public void SharedProgressWindow_ProgrammaticClose_DoesNotTriggerCancellation()
+        {
+            Assert.IsNotNull(_uiapp, "Revit UIApplication context should not be null.");
+            using var cts = new CancellationTokenSource();
+            var vm = new SharedProgressViewModel(cts);
+            var window = new SharedProgressWindow(_uiapp!.MainWindowHandle, vm)
+            {
+                AllowProgrammaticClose = true
+            };
+            window.Show();
+
+            window.Close();
+
+            Assert.IsFalse(vm.IsCancellationRequested, "Programmatic close must not trigger cancellation.");
+            Assert.IsFalse(cts.IsCancellationRequested, "CancellationTokenSource must remain active on programmatic close.");
         }
     }
 }
