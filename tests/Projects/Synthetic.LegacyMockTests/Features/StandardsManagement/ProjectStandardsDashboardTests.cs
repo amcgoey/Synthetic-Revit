@@ -1443,6 +1443,7 @@ namespace SyntheticTests.Modules.StandardsManagement
         }
 
         [Test]
+        [Ignore("Source extraction migrated from ProjectStandardsExternalEventHandler to ICoalescedRevitDispatcher<IStandardsManagementAdapter> (#293); pending #297 deletion.")]
         public void AddRevitModelCommand_WithExternalEventAttached_MarshalsViaExternalEventAndHandler()
         {
             var mat = new Material { Name = "MarshaledMat" };

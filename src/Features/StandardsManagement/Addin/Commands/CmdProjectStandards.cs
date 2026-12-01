@@ -5,6 +5,8 @@ using Autodesk.Revit.UI;
 
 using Synthetic.Platform.UI;
 using Synthetic.Features.StandardsManagement;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.Features.StandardsManagement.ViewModels;
 using Synthetic.Features.StandardsManagement.Views;
 using Synthetic.RevitDOM.Translation;
@@ -52,6 +54,13 @@ namespace Synthetic.Features.StandardsManagement.Commands
                 var diffEngine = new PocoToRevitDiffEngine(new RevitIdentityService());
                 var pipeline = new StandardsExecutionPipeline(serializationEngine, exportService, new RevitFamilyEnforcer(serializationEngine));
 
+                var standardsDispatcher = new CoalescedExternalEventDispatcher<IStandardsManagementAdapter>(
+                    (app, activeDoc) => new RevitStandardsManagementAdapter(app, activeDoc, null, serializationEngine, orchestrator),
+                    bindingMode: DocumentBindingMode.ActiveDocument,
+                    cancelOnDispose: true,
+                    handlerName: "Synthetic Project Standards Dispatcher");
+                var standardsDialogService = new WindowsStandardsDialogService(uiapp.MainWindowHandle);
+
                 var vm = new ProjectStandardsDashboardViewModel(
                     uiapp,
                     fileDialog,
@@ -63,7 +72,9 @@ namespace Synthetic.Features.StandardsManagement.Commands
                     pocoIdentityService,
                     diffEngine,
                     serializationEngine,
-                    pipeline);
+                    pipeline,
+                    standardsDispatcher,
+                    standardsDialogService);
 
                 // Create external event for modeless execution
                 var handler = new ProjectStandardsExternalEventHandler();
@@ -74,7 +85,11 @@ namespace Synthetic.Features.StandardsManagement.Commands
                 _windowInstance = new ProjectStandardsDashboardWindow(uiapp.MainWindowHandle) { DataContext = vm };
                 
                 // Clear instance reference on close to allow reopening later
-                _windowInstance.Closed += (s, e) => { _windowInstance = null; };
+                _windowInstance.Closed += (s, e) =>
+                {
+                    standardsDispatcher.Dispose();
+                    _windowInstance = null;
+                };
 
                 _windowInstance.Show(); // Modeless execution!
                 return Result.Succeeded;

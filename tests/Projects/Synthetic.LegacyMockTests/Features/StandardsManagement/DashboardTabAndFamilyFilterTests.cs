@@ -100,7 +100,9 @@ namespace SyntheticTests.Modules.StandardsManagement
             parent.MockOpenDocuments = new List<Document> { (Document)mockDoc1, (Document)mockDoc2 };
 
             var fakeOrchestrator = new FakeExtractionOrchestrator();
-            var treeVM = new StandardsSourceTreeViewModel(parent, null, _doc, _fakeDialogService, fakeOrchestrator, new StandardSerializationEngine());
+            var parent2 = DashboardTestFactory.Create(_doc, _fakeDialogService, orchestrator: fakeOrchestrator);
+            parent2.MockOpenDocuments = parent.MockOpenDocuments;
+            var treeVM = parent2.SourceTreeViewModel;
 
             // Act
             treeVM.AddRevitModelCommand.Execute(null);
@@ -126,7 +128,7 @@ namespace SyntheticTests.Modules.StandardsManagement
 
             parent.MockOpenDocuments = new List<Document> { (Document)mockDoc };
 
-            var treeVM = new StandardsSourceTreeViewModel(parent, null, _doc, _fakeDialogService, new StandardsExtractionOrchestrator(new RevitIdentityService(), new StandardSerializationEngine()), new StandardSerializationEngine());
+            var treeVM = parent.SourceTreeViewModel;
             treeVM.AddRevitModelCommand.Execute(null);
 
             var addedSource = treeVM.AvailableSources.FirstOrDefault(s => s.DisplayName == "Model A");
@@ -208,7 +210,9 @@ namespace SyntheticTests.Modules.StandardsManagement
             fakeOrchestrator.ExtractedModels[(Document)doc1] = new List<ObjectModel> { new MaterialModel { Name = "Aluminum", UniqueId = "601" } };
             fakeOrchestrator.ExtractedModels[(Document)doc2] = new List<ObjectModel> { new MaterialModel { Name = "Copper", UniqueId = "602" } };
 
-            var treeVM = new StandardsSourceTreeViewModel(parent, null, _doc, _fakeDialogService, fakeOrchestrator, new StandardSerializationEngine());
+            var parent2 = DashboardTestFactory.Create(_doc, _fakeDialogService, orchestrator: fakeOrchestrator);
+            parent2.MockOpenDocuments = parent.MockOpenDocuments;
+            var treeVM = parent2.SourceTreeViewModel;
 
             // Act
             treeVM.AddRevitModelCommand.Execute(null);
@@ -265,7 +269,7 @@ namespace SyntheticTests.Modules.StandardsManagement
                 return true;
             };
 
-            var treeVM = new StandardsSourceTreeViewModel(parent, null, _doc, _fakeDialogService, new StandardsExtractionOrchestrator(new RevitIdentityService(), new StandardSerializationEngine()), new StandardSerializationEngine());
+            var treeVM = parent.SourceTreeViewModel;
 
             // Act
             treeVM.AddRevitModelCommand.Execute(null);
@@ -335,7 +339,7 @@ namespace SyntheticTests.Modules.StandardsManagement
         {
             // Arrange
             var parent = DashboardTestFactory.Create(_doc, _fakeDialogService);
-            var treeVM = new StandardsSourceTreeViewModel(parent, null, _doc, _fakeDialogService, new FakeExtractionOrchestrator(), new StandardSerializationEngine());
+            var treeVM = new StandardsSourceTreeViewModel(_fakeDialogService);
             var source = new ProjectStandardsSourceViewModel { DisplayName = "Test Source" };
 
             var group = new StandardGroupModel { Name = "Materials" };

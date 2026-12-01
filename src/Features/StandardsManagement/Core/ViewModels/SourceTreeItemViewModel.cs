@@ -1,4 +1,3 @@
-using System;
 using System.Collections.ObjectModel;
 using Synthetic.Platform.UI;
 
@@ -123,7 +122,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
                 if (allChecked) state = true;
                 else if (allUnchecked) state = false;
-                else state = null; // Indeterminate
+                else state = null;
             }
 
             SetIsChecked(state, false, true);

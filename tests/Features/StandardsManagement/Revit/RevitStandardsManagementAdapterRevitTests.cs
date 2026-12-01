@@ -1,0 +1,145 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.DB;
+using NUnit.Framework;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Platform.Revit;
+using Synthetic.RevitDOM.Models;
+using SyntheticTests.Fixtures;
+
+namespace SyntheticTests.Features.StandardsManagement
+{
+    [TestFixture]
+    [RevitAdapterTest]
+    public class RevitStandardsManagementAdapterRevitTests : RevitTemplateRollbackFixture
+    {
+        [Test]
+        public void GetOpenDocuments_ReturnsActiveDocumentDescriptorAndContext()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var adapter = new RevitStandardsManagementAdapter(null, doc);
+
+                StandardsSessionSnapshot snapshot = adapter.GetOpenDocuments();
+
+                Assert.IsNotNull(snapshot);
+                Assert.AreEqual(1, snapshot.OpenDocuments.Count);
+                RevitDocumentDescriptor descriptor = snapshot.OpenDocuments[0];
+                Assert.IsFalse(string.IsNullOrWhiteSpace(descriptor.DocumentKey));
+                Assert.AreEqual(doc.Title, descriptor.Title);
+                Assert.IsTrue(descriptor.IsActive);
+                Assert.IsTrue(snapshot.ActiveDocument.HasActiveDocument);
+                Assert.AreEqual(descriptor.DocumentKey, snapshot.ActiveDocument.DocumentKey);
+                Assert.IsFalse(string.IsNullOrWhiteSpace(snapshot.ActiveDocument.DefaultSaveFilePath));
+            });
+        }
+
+        [Test]
+        public void ExtractStandards_WhenGroupingsNull_ExtractsElementsAndClearsLiveReferences()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                string materialName = "Synthetic_Adapter_Mat_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                doc.ExecuteTransaction("Create Test Material", FailurePipelines.ObserveOnly(), () =>
+                {
+                    Material.Create(doc, materialName);
+                });
+
+                var adapter = new RevitStandardsManagementAdapter(null, doc);
+                StandardsSessionSnapshot session = adapter.GetOpenDocuments();
+                string docKey = session.OpenDocuments[0].DocumentKey;
+
+                StandardsExtractionOutcome outcome = adapter.ExtractStandards(new StandardsExtractionRequest
+                {
+                    DocumentKeys = new[] { docKey },
+                    SelectedGroupings = null
+                });
+
+                Assert.AreEqual(1, outcome.Sources.Count);
+                Assert.AreEqual(0, outcome.SkippedDocumentWarnings.Count);
+                StandardsExtractedSource source = outcome.Sources[0];
+                Assert.AreEqual(doc.Title, source.DisplayName);
+                Assert.IsTrue(source.Elements.Any(e => e.Name == materialName));
+                Assert.IsTrue(source.Elements.All(e => e.Element == null && e.Document == null));
+            });
+        }
+
+        [Test]
+        public void ExtractStandards_WhenSpecificGroupingSelected_ExtractsOnlySelectedClass()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                string materialName = "Synthetic_Scoped_Mat_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                doc.ExecuteTransaction("Create Scoped Material", FailurePipelines.ObserveOnly(), () =>
+                {
+                    Material.Create(doc, materialName);
+                });
+
+                var adapter = new RevitStandardsManagementAdapter(null, doc);
+                string docKey = adapter.GetOpenDocuments().OpenDocuments[0].DocumentKey;
+
+                StandardsExtractionOutcome outcome = adapter.ExtractStandards(new StandardsExtractionRequest
+                {
+                    DocumentKeys = new[] { docKey },
+                    SelectedGroupings = new[] { "Materials" }
+                });
+
+                Assert.AreEqual(1, outcome.Sources.Count);
+                IReadOnlyList<ElementModel> elements = outcome.Sources[0].Elements;
+                Assert.IsTrue(elements.Any(e => e.Name == materialName));
+                Assert.IsFalse(elements.Any(e => e.Class == "Autodesk.Revit.DB.WallType"));
+            });
+        }
+
+        [Test]
+        public void ExtractStandards_WhenViewsOrViewTemplatesSelected_DistinguishesViewsFromTemplates()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var adapter = new RevitStandardsManagementAdapter(null, doc);
+                string docKey = adapter.GetOpenDocuments().OpenDocuments[0].DocumentKey;
+
+                StandardsExtractionOutcome viewsOutcome = adapter.ExtractStandards(new StandardsExtractionRequest
+                {
+                    DocumentKeys = new[] { docKey },
+                    SelectedGroupings = new[] { "Views" }
+                });
+
+                Assert.AreEqual(1, viewsOutcome.Sources.Count);
+                Assert.IsTrue(viewsOutcome.Sources[0].Elements.OfType<ViewModel>().All(v => !v.IsTemplate));
+
+                StandardsExtractionOutcome templatesOutcome = adapter.ExtractStandards(new StandardsExtractionRequest
+                {
+                    DocumentKeys = new[] { docKey },
+                    SelectedGroupings = new[] { "View Templates" }
+                });
+
+                Assert.AreEqual(1, templatesOutcome.Sources.Count);
+                Assert.IsTrue(templatesOutcome.Sources[0].Elements.OfType<ViewModel>().All(v => v.IsTemplate));
+            });
+        }
+
+        [Test]
+        public void ExtractStandards_WithMissingDocumentKey_EmitsSkippedDocumentWarning()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var adapter = new RevitStandardsManagementAdapter(null, doc);
+                string validDocKey = adapter.GetOpenDocuments().OpenDocuments[0].DocumentKey;
+
+                StandardsExtractionOutcome outcome = adapter.ExtractStandards(new StandardsExtractionRequest
+                {
+                    DocumentKeys = new[] { validDocKey, "missing-closed-doc-key" },
+                    SelectedGroupings = new[] { "Materials" }
+                });
+
+                Assert.AreEqual(1, outcome.Sources.Count);
+                Assert.AreEqual(validDocKey, outcome.Sources[0].DocumentKey);
+                Assert.AreEqual(1, outcome.SkippedDocumentWarnings.Count);
+                Assert.IsTrue(outcome.SkippedDocumentWarnings[0].Contains("missing-closed-doc-key"));
+            });
+        }
+    }
+}

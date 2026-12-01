@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using Synthetic.Features.StandardsManagement.ViewModels;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
-using Synthetic.Features.StandardsManagement.ViewModels;
 
 namespace Synthetic.Features.StandardsManagement
 {
@@ -79,7 +79,7 @@ namespace Synthetic.Features.StandardsManagement
         public static ObservableCollection<StandardGroupModel> GenerateTemplateHierarchy()
         {
             var hierarchy = new ObservableCollection<StandardGroupModel>();
-            var templateTaxonomies = StandardTypeRegistry.GetAllTemplateTaxonomies();
+            var templateTaxonomies = StandardTypeMetadataRegistry.GetAllTemplateTaxonomies();
 
             var groups = templateTaxonomies
                 .GroupBy(t => t.Group)
@@ -113,7 +113,7 @@ namespace Synthetic.Features.StandardsManagement
         public static string GetGroupName(ElementModel element)
         {
             if (element == null) throw new ArgumentNullException(nameof(element));
-            return StandardTypeRegistry.GetTaxonomy(element).Group;
+            return StandardTypeMetadataRegistry.GetTaxonomy(element).Group;
         }
 
         /// <summary>
@@ -122,7 +122,7 @@ namespace Synthetic.Features.StandardsManagement
         public static string GetClassName(ElementModel element)
         {
             if (element == null) throw new ArgumentNullException(nameof(element));
-            return StandardTypeRegistry.GetTaxonomy(element).Class;
+            return StandardTypeMetadataRegistry.GetTaxonomy(element).Class;
         }
     }
 }

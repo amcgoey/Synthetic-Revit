@@ -19,29 +19,24 @@ namespace SyntheticTests.Modules.StandardsManagement
     public class ProjectStandardsScannerTests
     {
         private Document _doc = null!;
-        private ProjectStandardsDashboardViewModel _vm = null!;
-        private System.Reflection.MethodInfo _extractMethod = null!;
+        private Synthetic.Features.StandardsManagement.Adapters.RevitStandardsManagementAdapter _adapter = null!;
 
         [SetUp]
         public void SetUp()
         {
-            // Set up mock Document and ViewModel
             _doc = (Document)Activator.CreateInstance(typeof(Document), true)!;
-            
-            var fakeFileDialog = new FakeFileDialogService();
-            var fakeGuardrail = new FakeGuardrailPromptService(GuardrailResult.Overwrite);
-            var settings = new StandardsSettings();
-
-            _vm = DashboardTestFactory.Create(_doc, fakeFileDialog, new StandardsExportService(fakeGuardrail, fakeFileDialog), settings);
-
-            _extractMethod = typeof(StandardsSourceTreeViewModel)
-                .GetMethod("ExtractRevitElements", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-            Assert.IsNotNull(_extractMethod, "ExtractRevitElements method not found.");
+            _adapter = new Synthetic.Features.StandardsManagement.Adapters.RevitStandardsManagementAdapter(null, _doc);
         }
 
         private List<ElementModel> InvokeExtract(List<string>? selectedGroupings)
         {
-            return (List<ElementModel>)_extractMethod.Invoke(_vm.SourceTreeViewModel, new object?[] { _doc, false, false, selectedGroupings })!;
+            string docKey = _adapter.GetOpenDocuments().OpenDocuments[0].DocumentKey;
+            var outcome = _adapter.ExtractStandards(new Synthetic.Features.StandardsManagement.Models.StandardsExtractionRequest
+            {
+                DocumentKeys = new[] { docKey },
+                SelectedGroupings = selectedGroupings
+            });
+            return outcome.Sources[0].Elements.ToList();
         }
 
         [Test]

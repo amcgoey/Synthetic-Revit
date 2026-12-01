@@ -1,5 +1,5 @@
-using System;
 using System.Collections.ObjectModel;
+using System.Windows.Input;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
@@ -12,7 +12,6 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private string _displayName = string.Empty;
         private string _sourcePath = string.Empty;
         private bool _isRevitSource;
-
 
         /// <summary>
         /// Gets or sets the display name shown on the source tab.
@@ -41,8 +40,6 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             set => SetProperty(ref _isRevitSource, value);
         }
 
-
-
         /// <summary>
         /// Gets the hierarchical tree view dataset for this source.
         /// </summary>
@@ -51,12 +48,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// <summary>
         /// Gets the command to select all elements in the source hierarchy.
         /// </summary>
-        public System.Windows.Input.ICommand SelectAllCommand { get; }
+        public ICommand SelectAllCommand { get; }
 
         /// <summary>
         /// Gets the command to deselect all elements in the source hierarchy.
         /// </summary>
-        public System.Windows.Input.ICommand SelectNoneCommand { get; }
+        public ICommand SelectNoneCommand { get; }
 
         /// <summary>
         /// Initializes a new instance of the <see cref="ProjectStandardsSourceViewModel"/> class.
@@ -67,7 +64,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             SelectNoneCommand = new RelayCommand(ExecuteSelectNone);
         }
 
-        private void ExecuteSelectAll(object parameter)
+        private void ExecuteSelectAll(object? parameter)
         {
             foreach (var group in SourceHierarchy)
             {
@@ -75,7 +72,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
         }
 
-        private void ExecuteSelectNone(object parameter)
+        private void ExecuteSelectNone(object? parameter)
         {
             foreach (var group in SourceHierarchy)
             {

@@ -1,0 +1,503 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Features.StandardsManagement.Settings;
+using Synthetic.Platform.Settings;
+using Synthetic.Platform.UI;
+using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Operations;
+using Synthetic.RevitDOM.Translation;
+
+namespace Synthetic.Features.StandardsManagement.Adapters
+{
+    /// <summary>
+    /// Concrete Revit adapter implementing <see cref="IStandardsManagementAdapter"/>.
+    /// Isolates open-document enumeration, active-document settings/path resolution, and BIM standards extraction.
+    /// </summary>
+    public sealed class RevitStandardsManagementAdapter : IStandardsManagementAdapter
+    {
+        private readonly UIApplication? _uiapp;
+        private readonly Document? _activeDocOverride;
+        private readonly Func<IEnumerable<Document>?>? _mockDocumentsProvider;
+        private readonly IStandardSerializationEngine _serializationEngine;
+        private readonly IStandardsExtractionOrchestrator _orchestrator;
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="RevitStandardsManagementAdapter"/> class.
+        /// </summary>
+        public RevitStandardsManagementAdapter(
+            UIApplication? uiapp,
+            Document? activeDoc = null,
+            Func<IEnumerable<Document>?>? mockDocumentsProvider = null,
+            IStandardSerializationEngine? serializationEngine = null,
+            IStandardsExtractionOrchestrator? orchestrator = null)
+        {
+            _uiapp = uiapp;
+            _activeDocOverride = activeDoc;
+            _mockDocumentsProvider = mockDocumentsProvider;
+            _serializationEngine = serializationEngine ?? new StandardSerializationEngine();
+            _orchestrator = orchestrator ?? new StandardsExtractionOrchestrator(new RevitIdentityService(), _serializationEngine);
+        }
+
+        /// <inheritdoc />
+        public StandardsSessionSnapshot GetOpenDocuments(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Document? activeDoc = ResolveActiveDocument();
+            List<Document> openDocs = ResolveOpenDocuments(activeDoc);
+
+            var descriptors = new List<RevitDocumentDescriptor>(openDocs.Count);
+            foreach (Document doc in openDocs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsValidDocument(doc)) continue;
+
+                descriptors.Add(new RevitDocumentDescriptor
+                {
+                    DocumentKey = BuildDocumentKey(doc),
+                    Title = SafeGetTitle(doc),
+                    PathName = SafeGetPathName(doc),
+                    IsFamilyDocument = SafeGetIsFamilyDocument(doc),
+                    IsActive = activeDoc != null && ReferenceEquals(doc, activeDoc)
+                });
+            }
+
+            return new StandardsSessionSnapshot
+            {
+                OpenDocuments = descriptors.AsReadOnly(),
+                ActiveDocument = BuildActiveDocumentContext(activeDoc)
+            };
+        }
+
+        /// <inheritdoc />
+        public StandardsExtractionOutcome ExtractStandards(
+            StandardsExtractionRequest request,
+            CancellationToken cancellationToken = default,
+            IProgress<ProgressState>? progress = null)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Document? activeDoc = ResolveActiveDocument();
+            List<Document> openDocs = ResolveOpenDocuments(activeDoc);
+
+            var docsByKey = new Dictionary<string, Document>(StringComparer.Ordinal);
+            foreach (Document doc in openDocs)
+            {
+                if (!IsValidDocument(doc)) continue;
+                string key = BuildDocumentKey(doc);
+                if (!docsByKey.ContainsKey(key))
+                {
+                    docsByKey[key] = doc;
+                }
+            }
+
+            var sources = new List<StandardsExtractedSource>();
+            var warnings = new List<string>();
+            int total = request.DocumentKeys.Count;
+
+            for (int i = 0; i < total; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string docKey = request.DocumentKeys[i];
+
+                if (!docsByKey.TryGetValue(docKey, out Document? doc) || !IsValidDocument(doc))
+                {
+                    warnings.Add($"Document '{docKey}' is no longer open and was skipped.");
+                    continue;
+                }
+
+                string title = SafeGetTitle(doc);
+                if (string.IsNullOrEmpty(title))
+                {
+                    title = "Linked Revit Model";
+                }
+
+                progress?.Report(new ProgressState
+                {
+                    TaskDescription = $"Extracting from: {title}",
+                    CurrentItemName = title,
+                    ProgressIndex = i + 1,
+                    MaximumBounds = total
+                });
+
+                try
+                {
+                    List<ElementModel> elements = ExtractDocumentElements(
+                        doc,
+                        request.SelectedGroupings,
+                        cancellationToken,
+                        progress);
+
+                    string pathName = SafeGetPathName(doc);
+                    sources.Add(new StandardsExtractedSource
+                    {
+                        DocumentKey = docKey,
+                        DisplayName = title,
+                        SourcePath = string.IsNullOrEmpty(pathName) ? "ActiveDoc" : pathName,
+                        Elements = elements.AsReadOnly()
+                    });
+                }
+                catch (Exception ex) when (ex.GetType().Name == "InvalidObjectException")
+                {
+                    warnings.Add($"Document '{docKey}' is no longer open and was skipped.");
+                }
+            }
+
+            return new StandardsExtractionOutcome
+            {
+                Sources = sources.AsReadOnly(),
+                SkippedDocumentWarnings = warnings.AsReadOnly(),
+                ActiveDocument = BuildActiveDocumentContext(activeDoc)
+            };
+        }
+
+        internal static string BuildDocumentKey(Document doc)
+        {
+            string creationGuid = string.Empty;
+            try
+            {
+                Guid guid = SafeGetCreationGuid(doc);
+                if (guid != Guid.Empty)
+                {
+                    creationGuid = guid.ToString("N");
+                }
+            }
+            catch
+            {
+                // RevitAPIMock or uninitialized document
+            }
+
+            if (string.IsNullOrEmpty(creationGuid))
+            {
+                creationGuid = RuntimeHelpers.GetHashCode(doc).ToString("X8");
+            }
+
+            string pathName = SafeGetPathName(doc);
+            string normalizedPath = string.IsNullOrEmpty(pathName) ? string.Empty : Path.GetFullPath(pathName);
+            string title = SafeGetTitle(doc);
+
+            return $"{creationGuid}|{normalizedPath}|{title}";
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Guid SafeGetCreationGuid(Document doc)
+        {
+            return doc.CreationGUID;
+        }
+
+        private List<ElementModel> ExtractDocumentElements(
+            Document doc,
+            IReadOnlyList<string>? selectedGroupings,
+            CancellationToken cancellationToken,
+            IProgress<ProgressState>? progress)
+        {
+            var list = new List<ElementModel>();
+
+            if (selectedGroupings == null || selectedGroupings.Contains("Categories"))
+            {
+                foreach (Category cat in doc.Settings.Categories)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        ObjectModel? model = _serializationEngine.ExtractCategory(cat, doc, false);
+                        if (model is CategoryModel categoryModel)
+                        {
+                            list.Add(categoryModel);
+                        }
+                    }
+                    catch
+                    {
+                        // Skip non-extractable built-in categories
+                    }
+                }
+            }
+
+            IEnumerable<Element> rootElements = _serializationEngine.GatherRootElements(
+                doc,
+                selectedGroupings?.ToList(),
+                cancellationToken);
+
+            IProgress<string>? stringProgress = progress == null
+                ? null
+                : new Progress<string>(msg => progress.Report(new ProgressState { TaskDescription = msg }));
+
+            List<ObjectModel> extractedPocos = _orchestrator.Extract(doc, rootElements, stringProgress, false);
+
+            foreach (ObjectModel poco in extractedPocos)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (poco is ElementModel elementModel)
+                {
+                    var representation = (ElementModel)elementModel.Clone();
+                    representation.Element = null;
+                    representation.Document = null;
+                    list.Add(representation);
+                }
+            }
+
+            return list;
+        }
+
+        private Document? ResolveActiveDocument()
+        {
+            if (_activeDocOverride != null && IsValidDocument(_activeDocOverride))
+            {
+                return _activeDocOverride;
+            }
+
+            try
+            {
+                return _uiapp?.ActiveUIDocument?.Document;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private List<Document> ResolveOpenDocuments(Document? activeDoc)
+        {
+            var docs = new List<Document>();
+
+            IEnumerable<Document>? mockDocs = _mockDocumentsProvider?.Invoke();
+            if (mockDocs != null)
+            {
+                foreach (Document doc in mockDocs)
+                {
+                    if (IsValidDocument(doc))
+                    {
+                        docs.Add(doc);
+                    }
+                }
+                return docs;
+            }
+
+            try
+            {
+                if (_uiapp?.Application?.Documents != null)
+                {
+                    foreach (Document doc in _uiapp.Application.Documents)
+                    {
+                        if (IsValidDocument(doc))
+                        {
+                            docs.Add(doc);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore if UIApplication is unavailable in isolated doc tests
+            }
+
+            if (docs.Count == 0 && activeDoc != null && IsValidDocument(activeDoc))
+            {
+                docs.Add(activeDoc);
+            }
+
+            return docs;
+        }
+
+        private ActiveDocumentContext BuildActiveDocumentContext(Document? activeDoc)
+        {
+            string fallbackDirectory = GetRevitLocalFileSaveLocation(activeDoc);
+
+            if (activeDoc == null || !IsValidDocument(activeDoc))
+            {
+                return new ActiveDocumentContext
+                {
+                    HasActiveDocument = false,
+                    DefaultSaveFilePath = Path.Combine(fallbackDirectory, "Project Standards.json"),
+                    ProtectedPaths = GetProtectedPaths(null)
+                };
+            }
+
+            StandardsSettings? settings = null;
+            try
+            {
+                settings = SettingsManager.Get<StandardsSettings>(activeDoc);
+            }
+            catch
+            {
+                // Graceful fallback when SettingsManager is unregistered
+            }
+
+            string title = SafeGetTitle(activeDoc);
+            bool isModelInCloud = false;
+            bool isWorkshared = false;
+            string? centralModelPathString = null;
+            string localPathName = SafeGetPathName(activeDoc);
+
+            try
+            {
+                isModelInCloud = SafeGetIsModelInCloud(activeDoc);
+            }
+            catch { }
+
+            try
+            {
+                isWorkshared = SafeGetIsWorkshared(activeDoc);
+            }
+            catch { }
+
+            if (isWorkshared)
+            {
+                try
+                {
+                    centralModelPathString = SafeGetCentralModelPath(activeDoc);
+                }
+                catch { }
+            }
+
+            string defaultSavePath = PathResolutionUtility.GetDefaultSavePath(
+                title,
+                isModelInCloud,
+                isWorkshared,
+                centralModelPathString,
+                localPathName,
+                fallbackDirectory);
+
+            return new ActiveDocumentContext
+            {
+                DocumentKey = BuildDocumentKey(activeDoc),
+                StandardsSettings = settings,
+                ProtectedPaths = GetProtectedPaths(settings),
+                DefaultSaveFilePath = defaultSavePath,
+                HasActiveDocument = true
+            };
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool SafeGetIsModelInCloud(Document activeDoc)
+        {
+            return activeDoc.IsModelInCloud;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool SafeGetIsWorkshared(Document activeDoc)
+        {
+            return activeDoc.IsWorkshared;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string? SafeGetCentralModelPath(Document activeDoc)
+        {
+            ModelPath? centralModelPath = activeDoc.GetWorksharingCentralModelPath();
+            return centralModelPath != null
+                ? ModelPathUtils.ConvertModelPathToUserVisiblePath(centralModelPath)
+                : null;
+        }
+
+        private string GetRevitLocalFileSaveLocation(Document? activeDoc)
+        {
+            string? fallbackPath = null;
+            try
+            {
+                object? appObj = (object?)_uiapp?.Application ?? activeDoc?.Application;
+                fallbackPath = appObj?.GetType().GetProperty("DefaultUserFilePath")?.GetValue(appObj) as string;
+            }
+            catch { }
+
+            if (string.IsNullOrEmpty(fallbackPath) || !Directory.Exists(fallbackPath))
+            {
+                fallbackPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            }
+
+            return fallbackPath!;
+        }
+
+        private static IReadOnlyList<string> GetProtectedPaths(StandardsSettings? projectSettings)
+        {
+            var protectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (!string.IsNullOrEmpty(projectSettings?.StandardsFilePath))
+            {
+                protectedPaths.Add(Path.GetFullPath(projectSettings!.StandardsFilePath));
+            }
+
+            try
+            {
+                Config? appConfig = Config.ReadAppConfig();
+                if (appConfig != null && appConfig.Contains(StandardsSettings.Name))
+                {
+                    var appSettings = appConfig.GetSettings<StandardsSettings>(StandardsSettings.Name);
+                    if (appSettings != null && !string.IsNullOrEmpty(appSettings.StandardsFilePath))
+                    {
+                        protectedPaths.Add(Path.GetFullPath(appSettings.StandardsFilePath));
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                string defaultPath = Path.Combine(Config.addinPath, "SyntheticSettings.json");
+                if (File.Exists(defaultPath))
+                {
+                    Config? defaultConfig = Config.ReadFromFile(defaultPath);
+                    if (defaultConfig != null && defaultConfig.Contains(StandardsSettings.Name))
+                    {
+                        var appSettings = defaultConfig.GetSettings<StandardsSettings>(StandardsSettings.Name);
+                        if (appSettings != null && !string.IsNullOrEmpty(appSettings.StandardsFilePath))
+                        {
+                            protectedPaths.Add(Path.GetFullPath(appSettings.StandardsFilePath));
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return protectedPaths.ToList().AsReadOnly();
+        }
+
+        private static bool IsValidDocument(Document? doc)
+        {
+            return doc != null;
+        }
+
+        private static string SafeGetTitle(Document doc)
+        {
+            try
+            {
+                return doc.Title ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static string SafeGetPathName(Document doc)
+        {
+            try
+            {
+                return doc.PathName ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static bool SafeGetIsFamilyDocument(Document doc)
+        {
+            try
+            {
+                return doc.IsFamilyDocument;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+}

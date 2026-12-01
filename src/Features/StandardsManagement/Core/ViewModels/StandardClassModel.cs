@@ -1,5 +1,3 @@
-using System;
-
 namespace Synthetic.Features.StandardsManagement.ViewModels
 {
     /// <summary>
