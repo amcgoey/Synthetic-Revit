@@ -38,9 +38,11 @@ namespace Synthetic.Features.StandardsManagement
             if (items == null) throw new ArgumentNullException(nameof(items));
             if (options == null) throw new ArgumentNullException(nameof(options));
 
+            var sharedReport = new FailureProcessingReport();
             var result = new StandardsExecutionResult
             {
-                Items = items.ToList()
+                Items = items.ToList(),
+                FailureReport = sharedReport
             };
 
             var allResults = new List<SerializationResultModel>();
@@ -55,7 +57,8 @@ namespace Synthetic.Features.StandardsManagement
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    dbResults = RunRevitDbPhase(doc, itemsToEnforce, options, progress, cancellationToken);
+                    dbResults = RunRevitDbPhase(doc, itemsToEnforce, options, progress, sharedReport, cancellationToken, out bool hostAssimilated);
+                    dbPhaseSucceeded = hostAssimilated;
                     allResults.AddRange(dbResults);
                 }
                 catch (OperationCanceledException)
@@ -205,6 +208,10 @@ namespace Synthetic.Features.StandardsManagement
                     {
                         action = "Alias Fail";
                     }
+                    else if (res.Action == StandardsPipelineConstants.ActionRolledBack)
+                    {
+                        action = StandardsPipelineConstants.ActionRolledBack;
+                    }
                     else
                     {
                         action = res.OperationTarget == StandardsPipelineConstants.TargetFile ? StandardsPipelineConstants.ActionSaveFailed : StandardsPipelineConstants.ActionFailed;
@@ -261,22 +268,14 @@ namespace Synthetic.Features.StandardsManagement
             }
 
             // Generate report markdown
-            string markdown = StandardsReportGenerator.GenerateMarkdown(logItems);
+            string markdown = StandardsReportGenerator.GenerateMarkdown(logItems, sharedReport);
             result.ReportMarkdown = markdown;
 
             // Write markdown log file next to target path
-            if (!string.IsNullOrEmpty(actualFilePath) && File.Exists(actualFilePath))
+            string? logPath = StandardsReportGenerator.TryWriteMarkdownLog(actualFilePath, () => markdown);
+            if (logPath != null)
             {
-                try
-                {
-                    string logPath = Path.ChangeExtension(actualFilePath, ".log.md");
-                    File.WriteAllText(logPath, markdown);
-                    result.LogFilePath = logPath;
-                }
-                catch (Exception logEx)
-                {
-                    Console.WriteLine($"Error writing automatic Markdown log next to target path: {logEx.Message}");
-                }
+                result.LogFilePath = logPath;
             }
 
             // Populate results on individual items
@@ -306,7 +305,11 @@ namespace Synthetic.Features.StandardsManagement
             }
 
             // Overall success requires that the database writes succeeded (if attempted) and all input items are successful
-            result.Success = dbPhaseSucceeded && result.Items.All(i => i.Action != StandardsPipelineConstants.ActionFailed && i.Action != StandardsPipelineConstants.ActionSaveFailed && i.Action != StandardsPipelineConstants.ActionCanceled);
+            result.Success = dbPhaseSucceeded && result.Items.All(i =>
+                i.Action != StandardsPipelineConstants.ActionFailed &&
+                i.Action != StandardsPipelineConstants.ActionRolledBack &&
+                i.Action != StandardsPipelineConstants.ActionSaveFailed &&
+                i.Action != StandardsPipelineConstants.ActionCanceled);
 
             // Update progress as completed
             if (progress != null)
@@ -330,10 +333,16 @@ namespace Synthetic.Features.StandardsManagement
             List<StandardsExecutionItem> dbItems,
             StandardsExecutionOptions options,
             IProgress<ProgressState>? progress,
-            CancellationToken cancellationToken)
+            FailureProcessingReport sharedReport,
+            CancellationToken cancellationToken,
+            out bool hostAssimilated)
         {
             var dbResults = new List<SerializationResultModel>();
-            if (doc == null) return dbResults;
+            if (doc == null)
+            {
+                hostAssimilated = true;
+                return dbResults;
+            }
 
             int totalWorkItems = dbItems.Count;
 
@@ -356,53 +365,73 @@ namespace Synthetic.Features.StandardsManagement
 
             if (options.UseTransactionGroup)
             {
-                using (var txGroup = new TransactionGroup(doc, "Consolidate Project Standards"))
+                hostAssimilated = doc.ExecuteCommittedBatchGroup("Consolidate Project Standards", () =>
                 {
-                    txGroup.Start();
-                    try
-                    {
-                        ProcessDbPhaseInternal(doc, dbItems, options, ReportProgress, dbResults, cancellationToken);
-                        txGroup.Assimilate();
-                    }
-                    catch (Exception)
-                    {
-                        txGroup.RollBack();
-                        throw;
-                    }
-                }
+                    return ProcessHostDbPhase(doc, dbItems, sharedReport, dbResults, cancellationToken);
+                });
             }
             else
             {
-                ProcessDbPhaseInternal(doc, dbItems, options, ReportProgress, dbResults, cancellationToken);
+                hostAssimilated = ProcessHostDbPhase(doc, dbItems, sharedReport, dbResults, cancellationToken);
+            }
+
+            if (hostAssimilated && options.ProcessFamilies)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var elementPocos = dbItems.Select(q => q.Model).OfType<ElementModel>().ToList();
+                _familyEnforcer.Enforce(doc, elementPocos, options, ReportProgress, dbResults, cancellationToken, sharedReport);
             }
 
             return dbResults;
         }
 
-        private void ProcessDbPhaseInternal(
+        private bool ProcessHostDbPhase(
             Document doc,
             List<StandardsExecutionItem> dbItems,
-            StandardsExecutionOptions options,
-            Action<string, string, int> reportProgress,
+            FailureProcessingReport sharedReport,
             List<SerializationResultModel> dbResults,
             CancellationToken cancellationToken)
         {
-            if (dbItems.Count > 0)
+            if (dbItems.Count == 0)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var elementPocos = dbItems.Select(q => q.Model).ToList();
-                var results = _serializationEngine.ToRevit(elementPocos, doc, null, cancellationToken, FailurePipelines.DeleteAllWarningsRecorded()).ToList();
-                dbResults.AddRange(results);
+                return true;
             }
 
-            if (options.ProcessFamilies)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
-                var elementPocos = dbItems.Select(q => q.Model).OfType<ElementModel>().ToList();
-                _familyEnforcer.Enforce(doc, elementPocos, options, reportProgress, dbResults, cancellationToken);
+            var elementPocos = dbItems.Select(q => q.Model).ToList();
+            CompositeFailuresPreprocessor hostPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(sharedReport);
+            hostPreprocessor.SetContext("Host");
+
+            var results = _serializationEngine.ToRevit(elementPocos, doc, null, cancellationToken, hostPreprocessor).ToList();
+            bool anyHostFailure = results.Any(r => !r.Success);
+
+            if (anyHostFailure)
+            {
+                foreach (var r in results)
+                {
+                    if (!r.Success)
+                    {
+                        dbResults.Add(r);
+                    }
+                    else
+                    {
+                        var rolledBack = new SerializationResultModel(r.Model, "Host transaction rolled back due to failure in batch.")
+                        {
+                            OperationTarget = StandardsPipelineConstants.TargetDatabase,
+                            Action = StandardsPipelineConstants.ActionRolledBack,
+                            Message = "Rolled back due to failure in another item."
+                        };
+                        dbResults.Add(rolledBack);
+                    }
+                }
+
+                return false;
             }
+
+            dbResults.AddRange(results);
+            return true;
         }
 
 

@@ -16,7 +16,7 @@ Keep `ExternalEvent` construction inside `IExternalCommand.Execute` (never `stat
   * `RevitDispatchMode.RejectIfBusy` (default for writes/exports): returns `DispatchStatus.BusyRejected` whenever an active turn or pending slot exists.
   * `RevitDispatchMode.CoalesceLatest` (for non-mutating reads/refreshes): supersedes any unstarted `CoalesceLatest` pending slot (`DispatchStatus.Superseded`) or queues behind a non-mutation active turn; returns `BusyRejected` if an active or pending `RejectIfBusy` turn exists.
 * **Typed Outcome ([`RevitDispatchOutcome<TOutcome>`](../../../../../src/Platform/UI/Core/RevitDispatchOutcome.cs)):** Every `DispatchAsync(...)` resolves on the WPF UI thread with `Status` ([`DispatchStatus`](../../../../../src/Platform/UI/Core/DispatchStatus.cs)), `Value`, and `ErrorMessage`. Keep modal dialogs (`ShowDialog()`, `TaskDialog.Show`) out of adapters and handlers; for modal commands, run synchronously inside `IExternalCommand.Execute` with [`ProgressCoordinator`](../../../../../src/Platform/UI/Addin/ProgressCoordinator.cs).
-* **Transitional Slices (Spec 7):** [`CmdProjectStandards.cs`](../../../../../src/Features/StandardsManagement/Addin/Commands/CmdProjectStandards.cs) retains window-scoped `IExternalEventHandler` injection until migrated in Spec 7.
+* **Active-Document vs. Pinned-Document Binding:** [`CmdMergeDuplicates.cs`](../../../../../src/Features/MergeDuplicates/Addin/Commands/CmdMergeDuplicates.cs) binds to `DocumentBindingMode.PinnedDocument`, whereas [`CmdProjectStandards.cs`](../../../../../src/Features/StandardsManagement/Addin/Commands/CmdProjectStandards.cs) binds to `DocumentBindingMode.ActiveDocument` over `ICoalescedRevitDispatcher<IStandardsManagementAdapter>`.
 
 ## 2. `DocumentBindingMode` Guards
 

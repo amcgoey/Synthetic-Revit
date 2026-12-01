@@ -15,6 +15,8 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCRIPT_PATH = os.path.join(
     REPO_ROOT,
     ".agents",
+    "plugins",
+    "revit-development",
     "skills",
     "revit-tests",
     "scripts",
@@ -23,6 +25,8 @@ SCRIPT_PATH = os.path.join(
 WHITELISTER_PATH = os.path.join(
     REPO_ROOT,
     ".agents",
+    "plugins",
+    "revit-development",
     "skills",
     "revit-tests",
     "scripts",
@@ -280,7 +284,6 @@ public class ExcludedSheetIndexTests {}
             tdir = os.path.join(tmp, "tests")
             for rel, csproj_name in (
                 (os.path.join("Projects", "Synthetic.LogicTests"), "Synthetic.LogicTests.csproj"),
-                (os.path.join("Projects", "Synthetic.LegacyMockTests"), "Synthetic.LegacyMockTests.csproj"),
                 (os.path.join("Projects", "Synthetic.RevitTests.2026"), "Synthetic.RevitTests.2026.csproj"),
                 ("SyntheticTests.Logic", "SyntheticTests.Logic.csproj"),
                 ("SyntheticTests2026", "SyntheticTests2026.csproj"),
@@ -297,39 +300,28 @@ public class ExcludedSheetIndexTests {}
                 discovered["Logic"],
                 [os.path.join(tdir, "Projects", "Synthetic.LogicTests", "Synthetic.LogicTests.csproj")],
             )
-            self.assertEqual(
-                discovered["LegacyMock"],
-                [os.path.join(tdir, "Projects", "Synthetic.LegacyMockTests", "Synthetic.LegacyMockTests.csproj")],
-            )
+            self.assertNotIn("LegacyMock", discovered)
             self.assertEqual(
                 discovered["2026"],
                 [os.path.join(tdir, "Projects", "Synthetic.RevitTests.2026", "Synthetic.RevitTests.2026.csproj")],
             )
             self.assertNotIn("Shared", discovered)
 
-            # --version Logic bundles LegacyMock once
+            # --version Logic selects only Logic (no LegacyMock bundling)
             logic_selected = te.select_run_projects(discovered, target_version="Logic")
-            self.assertEqual(list(logic_selected.keys()), ["Logic", "LegacyMock"])
+            self.assertEqual(list(logic_selected.keys()), ["Logic"])
 
-            # --version LegacyMock selects only LegacyMock
-            mock_selected = te.select_run_projects(discovered, target_version="LegacyMock")
-            self.assertEqual(list(mock_selected.keys()), ["LegacyMock"])
+            # --version LegacyMock is retired and fails fast
+            with self.assertRaises(ValueError):
+                te.select_run_projects(discovered, target_version="LegacyMock")
 
-            # Omitting --version selects every project once (never double-runs LegacyMock)
+            # Omitting --version selects every project once
             all_selected = te.select_run_projects(discovered, target_version="")
-            self.assertEqual(list(all_selected.keys()), ["Logic", "LegacyMock", "2026"])
-            self.assertEqual(len(all_selected["LegacyMock"]), 1)
-
-            # --framework net48 skips single-TFM net8.0-windows8.0 LegacyMockTests
-            with open(discovered["LegacyMock"][0], "w", encoding="utf-8") as f:
-                f.write("<Project><PropertyGroup><TargetFramework>net8.0-windows8.0</TargetFramework></PropertyGroup></Project>")
-            mock_tfms, _ = te.get_project_target_frameworks(discovered["LegacyMock"][0])
-            self.assertEqual([t for t in mock_tfms if t.casefold() == "net48"], [])
+            self.assertEqual(list(all_selected.keys()), ["Logic", "2026"])
 
     def test_select_run_projects_comma_separated_deduplication_ordering_and_validation(self):
         discovered = {
             "Logic": ["Logic.csproj"],
-            "LegacyMock": ["LegacyMock.csproj"],
             "2025": ["2025.csproj"],
             "2026": ["2026.csproj"],
             "2027": ["2027.csproj"],
@@ -339,15 +331,12 @@ public class ExcludedSheetIndexTests {}
         selected_revit = te.select_run_projects(discovered, target_version=" 2027 , 2025 , 2027 , 2026 ")
         self.assertEqual(list(selected_revit.keys()), ["2027", "2025", "2026"])
 
-        # Overlapping Logic,LegacyMock deduplicates LegacyMock (case-insensitive)
-        selected_overlap1 = te.select_run_projects(discovered, target_version="logic, LEGACYMOCK, 2026")
-        self.assertEqual(list(selected_overlap1.keys()), ["Logic", "LegacyMock", "2026"])
+        # Case-insensitive deduplication
+        selected_overlap = te.select_run_projects(discovered, target_version="logic, LOGIC, 2026")
+        self.assertEqual(list(selected_overlap.keys()), ["Logic", "2026"])
 
-        selected_overlap2 = te.select_run_projects(discovered, target_version="LegacyMock, Logic")
-        self.assertEqual(list(selected_overlap2.keys()), ["LegacyMock", "Logic"])
-
-        # Fails fast on empty tokens or unknown tokens
-        for bad_spec in ("2026,,2027", ",2026", "2026,", " , ", "2026,2099", "unknown"):
+        # Fails fast on empty tokens, retired LegacyMock, or unknown tokens
+        for bad_spec in ("2026,,2027", ",2026", "2026,", " , ", "2026,2099", "LegacyMock", "logic, LEGACYMOCK, 2026", "unknown"):
             with self.subTest(bad_spec=bad_spec):
                 with self.assertRaises(ValueError):
                     te.select_run_projects(discovered, target_version=bad_spec)
@@ -402,20 +391,16 @@ public class ExcludedSheetIndexTests {}
         with tempfile.TemporaryDirectory() as tmp:
             tdir = os.path.join(tmp, "tests")
             logic_dir = os.path.join(tdir, "Projects", "Synthetic.LogicTests")
-            mock_dir = os.path.join(tdir, "Projects", "Synthetic.LegacyMockTests")
             os.makedirs(logic_dir, exist_ok=True)
-            os.makedirs(mock_dir, exist_ok=True)
             with open(os.path.join(logic_dir, "Synthetic.LogicTests.csproj"), "w", encoding="utf-8") as f:
                 f.write("<Project><PropertyGroup><TargetFrameworks>net48;net8.0-windows8.0;net10.0-windows8.0</TargetFrameworks></PropertyGroup></Project>")
-            with open(os.path.join(mock_dir, "Synthetic.LegacyMockTests.csproj"), "w", encoding="utf-8") as f:
-                f.write("<Project><PropertyGroup><TargetFramework>net8.0-windows8.0</TargetFramework></PropertyGroup></Project>")
 
             temp_build_root = os.path.join(tmp, "temp_builds")
             os.makedirs(temp_build_root, exist_ok=True)
 
             cases = [
                 ("net48", [("Synthetic.LogicTests.csproj", "net48")]),
-                ("net8.0-windows8.0", [("Synthetic.LogicTests.csproj", "net8.0-windows8.0"), ("Synthetic.LegacyMockTests.csproj", None)]),
+                ("net8.0-windows8.0", [("Synthetic.LogicTests.csproj", "net8.0-windows8.0")]),
                 ("net10.0-windows8.0", [("Synthetic.LogicTests.csproj", "net10.0-windows8.0")]),
             ]
             for fw_filter, expected_runs in cases:
@@ -2774,7 +2759,6 @@ class TestMultiVersionParallelExecution(unittest.TestCase):
         self.tests_dir = os.path.join(self.root, "tests")
         for rel_dir, proj_name, tfm in (
             ("Synthetic.LogicTests", "Synthetic.LogicTests", "net10.0-windows8.0"),
-            ("Synthetic.LegacyMockTests", "Synthetic.LegacyMockTests", "net10.0-windows8.0"),
             ("Synthetic.RevitTests.2023", "Synthetic.RevitTests.2023", "net48"),
             ("Synthetic.RevitTests.2024", "Synthetic.RevitTests.2024", "net48"),
             ("Synthetic.RevitTests.2025", "Synthetic.RevitTests.2025", "net8.0-windows8.0"),
@@ -2844,7 +2828,7 @@ namespace SyntheticTests.Platform.Host
             "error": error,
         }
 
-    def test_logic_and_legacymock_run_first_in_isolated_subfolders_and_fail_fast_before_revit(self):
+    def test_logic_runs_first_in_isolated_subfolders_and_fail_fast_before_revit(self):
         import contextlib
         from unittest import mock
 
@@ -2883,13 +2867,13 @@ namespace SyntheticTests.Platform.Host
              mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_run), \
              contextlib.redirect_stdout(out_buf):
             with self.assertRaises(SystemExit) as exit_ctx:
-                te.run_test_suite(target_version="2027,Logic,LegacyMock,2026")
+                te.run_test_suite(target_version="2027,Logic,2026")
 
         self.assertEqual(exit_ctx.exception.code, 1)
         out_text = out_buf.getvalue()
         self.assertIn("FailingLogicTest", out_text)
         self.assertIn("Preserving failed isolated build root", out_text)
-        # Headless targets built/tested in <RunBuildRoot>\Logic and <RunBuildRoot>\LegacyMock; no Revit builds occurred
+        # Headless targets built/tested in <RunBuildRoot>\Logic; no Revit builds occurred
         self.assertTrue(all("RevitTests" not in ev[1] for ev in events), msg=events)
         self.assertIn(("build", "Synthetic.LogicTests.csproj", "Logic"), events)
         self.assertIn(("test", "Synthetic.LogicTests.csproj", "Logic"), events)
@@ -3310,19 +3294,19 @@ namespace SyntheticTests.Platform.Host
         self.assertIn("disk full", warn_msgs[0])
         self.assertIn("[TESTS] Build succeeded for Synthetic.RevitTests.2027.", messages)
 
-    def test_real_concurrent_two_process_dotnet_build_2026_2027_and_legacymock_2027(self):
+    def test_real_concurrent_two_process_dotnet_build_2026_2027_and_logic_2027(self):
         import concurrent.futures
 
         # Verify real concurrent 2-process dotnet build isolation against the actual repo projects:
         # 1) 2026 + 2027 (shares Synthetic.Core)
-        # 2) LegacyMock + 2027 (shares Synthetic.Core and Synthetic2027)
+        # 2) Logic + 2027 (shares Synthetic.Core)
         sdk_info = te.configure_dotnet_environment(env=os.environ.copy())
         dotnet_exe = te.resolve_dotnet_exe(sdk_info)
         build_env = os.environ.copy()
         te.configure_dotnet_environment(env=build_env)
 
         real_projects = te.discover_test_projects(os.path.join(REPO_ROOT, "tests"))
-        for pair in (("2026", "2027"), ("LegacyMock", "2027")):
+        for pair in (("2026", "2027"), ("Logic", "2027")):
             with self.subTest(pair=pair):
                 run_id = te.generate_run_id()
                 run_root = os.path.join(self.temp_build_root, f"real_concurrent_{'_'.join(pair)}_{run_id}")

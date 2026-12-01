@@ -1,0 +1,86 @@
+using NUnit.Framework;
+using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Operations;
+
+namespace SyntheticTests.RevitDOM
+{
+    [TestFixture]
+    [UnitTest]
+    public class StandardTypeMetadataRegistryTests
+    {
+        [Test]
+        public void GetDocumentScope_ResolvesCorrectScopeForEachStandardType()
+        {
+            // Universal types
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new LinePatternElementModel { Class = "Autodesk.Revit.DB.LinePatternElement" }));
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new FillPatternElementModel { Class = "Autodesk.Revit.DB.FillPatternElement" }));
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new PropertySetElementModel { Class = "Autodesk.Revit.DB.PropertySetElement" }));
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new MaterialModel { Class = "Autodesk.Revit.DB.Material" }));
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new CategoryModel { Class = "Autodesk.Revit.DB.Category" }));
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new DimensionTypeModel { Class = "Autodesk.Revit.DB.DimensionType" }));
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new FilledRegionTypeModel { Class = "Autodesk.Revit.DB.FilledRegionType" }));
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new ElementTypeModel { Class = "Autodesk.Revit.DB.TextNoteType" }));
+            Assert.AreEqual(DocumentScope.Universal, StandardTypeMetadataRegistry.GetDocumentScope(new ElementTypeModel { Class = "Autodesk.Revit.DB.ModelTextType" }));
+
+            // FamilyOnly types
+            Assert.AreEqual(DocumentScope.FamilyOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ElementTypeModel { Class = "Autodesk.Revit.DB.TextElementType" }));
+
+            // ProjectOnly types
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.WallType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.FloorType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.RoofType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.CeilingType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.BuildingPadType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.ToposolidType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.CurtainSystemType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.MullionType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.Architecture.FasciaType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new HostObjTypeModel { Class = "Autodesk.Revit.DB.Architecture.GutterType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ElementTypeModel { Class = "Autodesk.Revit.DB.GridType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ElementTypeModel { Class = "Autodesk.Revit.DB.LevelType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ElementTypeModel { Class = "Autodesk.Revit.DB.SpotDimensionType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ParameterElementModel { Class = "Autodesk.Revit.DB.ParameterElement" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ParameterElementModel { Class = "Autodesk.Revit.DB.SharedParameterElement" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ElementTypeModel { Class = "Autodesk.Revit.DB.FamilySymbol" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ElementTypeModel { Class = "Autodesk.Revit.DB.ViewFamilyType" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ParameterFilterElementModel { Class = "Autodesk.Revit.DB.ParameterFilterElement" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new BrowserOrganizationModel { Class = "Autodesk.Revit.DB.BrowserOrganization" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ViewModel { Class = "Autodesk.Revit.DB.View" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ViewModel { Class = "Autodesk.Revit.DB.ViewDrafting" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ViewModel { Class = "Autodesk.Revit.DB.ViewSection" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ViewModel { Class = "Autodesk.Revit.DB.ViewPlan" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ViewModel { Class = "Autodesk.Revit.DB.ViewSheet" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ViewModel { Class = "Autodesk.Revit.DB.ViewSchedule" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ViewModel { Class = "Autodesk.Revit.DB.View3D" }));
+
+            // Unknown / fallback classes treat as ProjectOnly
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ElementModel { Class = "Custom.Unknown.LegacyClass" }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(new ElementModel { Class = null! }));
+            Assert.AreEqual(DocumentScope.ProjectOnly, StandardTypeMetadataRegistry.GetDocumentScope(null));
+        }
+
+        [Test]
+        public void IsInDocumentScope_CorrectlyFiltersForProjectAndFamilyDocuments()
+        {
+            var universalModel = new MaterialModel { Class = "Autodesk.Revit.DB.Material" };
+            var familyOnlyModel = new ElementTypeModel { Class = "Autodesk.Revit.DB.TextElementType" };
+            var projectOnlyModel = new HostObjTypeModel { Class = "Autodesk.Revit.DB.WallType" };
+            var unknownModel = new ElementModel { Class = "Unknown.Class" };
+            var nullClassModel = new ElementModel { Class = null! };
+
+            // Family Document (isFamilyDocument = true)
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(universalModel, isFamilyDocument: true), "Universal models must be in scope in family documents.");
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(familyOnlyModel, isFamilyDocument: true), "FamilyOnly models must be in scope in family documents.");
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsInDocumentScope(projectOnlyModel, isFamilyDocument: true), "ProjectOnly models must NOT be in scope in family documents.");
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsInDocumentScope(unknownModel, isFamilyDocument: true), "Unknown classes must NOT be in scope in family documents.");
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsInDocumentScope(nullClassModel, isFamilyDocument: true), "Null-class models must NOT be in scope in family documents.");
+
+            // Project Document (isFamilyDocument = false)
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(universalModel, isFamilyDocument: false), "Universal models must be in scope in project documents.");
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsInDocumentScope(familyOnlyModel, isFamilyDocument: false), "FamilyOnly models must NOT be in scope in project documents.");
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(projectOnlyModel, isFamilyDocument: false), "ProjectOnly models must be in scope in project documents.");
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(unknownModel, isFamilyDocument: false), "Unknown classes remain in scope in project documents.");
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(nullClassModel, isFamilyDocument: false), "Null-class models remain in scope in project documents.");
+        }
+    }
+}

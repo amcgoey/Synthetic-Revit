@@ -9,6 +9,8 @@ using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
 using Synthetic.RevitDOM;
 using Synthetic.Features.StandardsManagement;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Models;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.Features.StandardsManagement
@@ -91,27 +93,29 @@ namespace SyntheticTests.Features.StandardsManagement
         }
 
         [Test]
-        public void RunDeepScan_ShouldDelegateToAnalyze_Correctly()
+        public void AnalyzeDiff_ShouldDelegateToAnalyze_Correctly()
         {
             WithRolledBackDocument(doc =>
             {
                 var context = CreateMutatedTextNoteTypeContext(doc);
 
                 var serializationEngine = new StandardSerializationEngine();
-                var listModels = new List<ElementModel> { context.Model };
+                var listModels = new List<ObjectModel> { context.Model };
+                var adapter = new RevitStandardsManagementAdapter(null, doc, serializationEngine: serializationEngine);
 
                 var analyzeClusters = serializationEngine.Analyze(listModels, doc).ToList();
-                var deepScanClusters = StandardsDiffEngine.RunDeepScan(doc, listModels, serializationEngine).ToList();
+                StandardsDiffOutcome outcome = adapter.AnalyzeDiff(listModels);
 
                 Assert.IsNotNull(analyzeClusters);
-                Assert.IsNotNull(deepScanClusters);
-                Assert.AreEqual(analyzeClusters.Count, deepScanClusters.Count, "Analyze and RunDeepScan should return the same number of clusters.");
+                Assert.IsNotNull(outcome);
+                Assert.IsNotNull(outcome.Clusters);
+                Assert.AreEqual(analyzeClusters.Count, outcome.Clusters.Count, "Analyze and AnalyzeDiff should return the same number of clusters.");
 
                 if (analyzeClusters.Count > 0)
                 {
                     var clusterAnalyze = analyzeClusters[0];
-                    var clusterDeepScan = deepScanClusters[0];
-                    Assert.AreEqual(clusterAnalyze.TypeMappings.Count, clusterDeepScan.TypeMappings.Count, "Mappings count should match.");
+                    var clusterAdapter = outcome.Clusters[0];
+                    Assert.AreEqual(clusterAnalyze.TypeMappings.Count, clusterAdapter.TypeMappings.Count, "Mappings count should match.");
                 }
             });
         }

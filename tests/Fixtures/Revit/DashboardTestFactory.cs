@@ -1,17 +1,16 @@
 using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
-using Synthetic.RevitDOM.Operations.Diffing;
-using Synthetic.RevitDOM.Models;
-using Synthetic.RevitDOM.Translation;
-using Synthetic.RevitDOM.Operations;
-using Synthetic.RevitDOM;
 using Synthetic.Features.StandardsManagement;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Features.StandardsManagement.Services;
+using Synthetic.Features.StandardsManagement.Settings;
 using Synthetic.Features.StandardsManagement.ViewModels;
 using Synthetic.Platform.UI;
-using Synthetic.Platform.Settings;
-using Synthetic.Features.StandardsManagement.Settings;
-using SyntheticTests.Modules.RevitDOM;
+using Synthetic.RevitDOM.Operations;
+using Synthetic.RevitDOM.Translation;
+using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.Modules.StandardsManagement
 {
@@ -19,19 +18,19 @@ namespace SyntheticTests.Modules.StandardsManagement
     {
         public static ProjectStandardsDashboardViewModel Create(
             Document doc,
-            IFileDialogService dialogService = null,
-            IStandardsExportService exportService = null,
-            StandardsSettings settings = null,
-            IUserPromptService userPromptService = null,
-            IFindReplaceService findReplaceService = null,
-            IStandardsExtractionOrchestrator orchestrator = null,
-            IPocoIdentityService pocoIdentityService = null,
-            IDiffEngine<IEnumerable<ObjectModel>, Document> diffEngine = null,
-            IStandardSerializationEngine serializationEngine = null,
-            IStandardsExecutionPipeline pipeline = null)
+            IFileDialogService? dialogService = null,
+            IStandardsExportService? exportService = null,
+            StandardsSettings? settings = null,
+            IUserPromptService? userPromptService = null,
+            IFindReplaceService? findReplaceService = null,
+            IStandardsExtractionOrchestrator? orchestrator = null,
+            IPocoIdentityService? pocoIdentityService = null,
+            IStandardSerializationEngine? serializationEngine = null,
+            IStandardsExecutionPipeline? pipeline = null,
+            IStandardsDialogService? standardsDialogService = null)
         {
             dialogService ??= new FakeFileDialogService();
-            if (exportService == null) 
+            if (exportService == null)
             {
                 var guardrail = new FakeGuardrailPromptService();
                 exportService = new StandardsExportService(guardrail, dialogService);
@@ -40,49 +39,42 @@ namespace SyntheticTests.Modules.StandardsManagement
             findReplaceService ??= new FindReplaceService();
             serializationEngine ??= new StandardSerializationEngine();
             pocoIdentityService ??= new PocoIdentityService();
-            diffEngine ??= new PocoToRevitDiffEngine(new FakeIdentityService());
-            orchestrator ??= new StandardsExtractionOrchestrator(new FakeIdentityService(), serializationEngine);
+            orchestrator ??= new StandardsExtractionOrchestrator(new RevitIdentityService(), serializationEngine);
             pipeline ??= new StandardsExecutionPipeline(serializationEngine, exportService, new FakeFamilyEnforcer());
+            standardsDialogService ??= new FakeStandardsDialogService();
 
-            var vm = new ProjectStandardsDashboardViewModel(
+            var adapter = new RevitStandardsManagementAdapter(
+                null,
                 doc,
+                serializationEngine,
+                orchestrator,
+                pipeline);
+
+            ActiveDocumentContext initialContext = adapter.GetActiveDocumentContext();
+            if (settings != null)
+            {
+                initialContext.StandardsSettings = settings;
+                if (!string.IsNullOrEmpty(settings.StandardsFilePath))
+                {
+                    var protectedSet = new HashSet<string>(initialContext.ProtectedPaths, StringComparer.OrdinalIgnoreCase)
+                    {
+                        System.IO.Path.GetFullPath(settings.StandardsFilePath)
+                    };
+                    initialContext.ProtectedPaths = new List<string>(protectedSet).AsReadOnly();
+                }
+            }
+
+            var dispatcher = new SynchronousRevitDispatcher<IStandardsManagementAdapter>(adapter);
+
+            return new ProjectStandardsDashboardViewModel(
+                dispatcher,
+                standardsDialogService,
                 dialogService,
                 exportService,
-                settings,
                 userPromptService,
                 findReplaceService,
-                orchestrator,
                 pocoIdentityService,
-                diffEngine,
-                serializationEngine,
-                pipeline
-            );
-
-            // Match test setup
-            vm.ShowDocumentSelectionDialog = dialogVM =>
-            {
-                foreach (var docItem in dialogVM.OpenDocuments)
-                {
-                    docItem.IsSelected = true;
-                }
-                return true;
-            };
-
-            vm.ShowMergeDialog = dialogVM =>
-            {
-                if (dialogVM.Items != null)
-                {
-                    var enumerator = dialogVM.Items.GetEnumerator();
-                    if (enumerator.MoveNext())
-                    {
-                        dialogVM.SelectedItem = enumerator.Current;
-                    }
-                }
-                return true;
-            };
-
-            return vm;
+                initialContext);
         }
     }
 }
-

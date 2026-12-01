@@ -2,7 +2,7 @@
 
 Synthetic splits automated verification across two seams:
 
-1. **Headless Logic seam (`Synthetic.LogicTests`):** Pure `Core/` modules, ViewModels, `Fake<Slice>Adapter` test doubles, **RevitDOM** POCOs, and **Architecture Fitness Tests** running across `net48`, `net8.0-windows8.0`, and `net10.0-windows8.0` (plus quarantined `Synthetic.LegacyMockTests`).
+1. **Headless Logic seam (`Synthetic.LogicTests`):** Pure `Core/` modules, ViewModels, `Fake<Slice>Adapter` test doubles, **RevitDOM** POCOs, and **Architecture Fitness Tests** running across `net48`, `net8.0-windows8.0`, and `net10.0-windows8.0`.
 2. **Revit Database seam (`Synthetic.RevitTests.<Year>`):** Live `Revit<Slice>Adapter` implementations, transactions, and **RevitDOM** translators executing inside real Revit processes via `RevitTemplateRollbackFixture` or `RevitIsolatedDocumentFixture`.
 
 ## Hard Boundary: `Autodesk.Revit.DB` Is Not Mockable

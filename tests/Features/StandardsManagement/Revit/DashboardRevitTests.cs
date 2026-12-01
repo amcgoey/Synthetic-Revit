@@ -137,33 +137,30 @@ namespace SyntheticTests.Features.StandardsManagement
                     }
 
                     // Create the Dashboard View Model
-                    var vm = DashboardTestFactory.Create(doc, dialogService: fakeFileDialog, exportService: new StandardsExportService(fakeGuardrail, fakeFileDialog), settings: settings);
-                    vm.MockOpenDocuments = new List<Document> { doc };
-
-                    // Setup dialog handler to only select "Materials & Assets" grouping
-                    vm.ShowDocumentSelectionDialog = (dialogVM) =>
+                    var fakeStandardsDialog = new FakeStandardsDialogService
                     {
-                        foreach (var item in dialogVM.OpenDocuments)
+                        ConfigureDocumentPicker = dialogVM =>
                         {
-                            item.IsSelected = true;
-                        }
-                        dialogVM.ScanFamilies = false;
-                        dialogVM.IncludeNestedFamilies = false;
+                            foreach (var item in dialogVM.OpenDocuments)
+                            {
+                                item.IsSelected = true;
+                            }
+                            dialogVM.ScanFamilies = false;
+                            dialogVM.IncludeNestedFamilies = false;
 
-                        // Check only "Materials & Assets" group
-                        foreach (var group in dialogVM.FilterHierarchy)
-                        {
-                            if (group.Name == "Materials & Assets")
+                            // Check only "Materials & Assets" group
+                            foreach (var group in dialogVM.FilterHierarchy)
                             {
-                                group.IsChecked = true;
-                            }
-                            else
-                            {
-                                group.IsChecked = false;
+                                group.IsChecked = group.Name == "Materials & Assets";
                             }
                         }
-                        return true;
                     };
+                    var vm = DashboardTestFactory.Create(
+                        doc,
+                        dialogService: fakeFileDialog,
+                        exportService: new StandardsExportService(fakeGuardrail, fakeFileDialog),
+                        settings: settings,
+                        standardsDialogService: fakeStandardsDialog);
 
                     // Act
                     vm.AddRevitModelCommand.Execute(null);
@@ -209,7 +206,7 @@ namespace SyntheticTests.Features.StandardsManagement
         {
             var fakeFileDialog = new IntegrationFakeFileDialogService();
             var fakeGuardrail = new IntegrationFakeGuardrailPromptService(GuardrailResult.Overwrite);
-            var fakeSummaryService = new FakeSummaryDisplayService();
+            var fakeStandardsDialog = new FakeStandardsDialogService();
 
             WithRolledBackDocument(doc =>
             {
@@ -223,8 +220,12 @@ namespace SyntheticTests.Features.StandardsManagement
                 }
 
                 // Create the dashboard ViewModel
-                var vm = DashboardTestFactory.Create(doc, dialogService: fakeFileDialog, exportService: new StandardsExportService(fakeGuardrail, fakeFileDialog), settings: null);
-                vm.SummaryDisplayService = fakeSummaryService;
+                var vm = DashboardTestFactory.Create(
+                    doc,
+                    dialogService: fakeFileDialog,
+                    exportService: new StandardsExportService(fakeGuardrail, fakeFileDialog),
+                    settings: null,
+                    standardsDialogService: fakeStandardsDialog);
 
                 // Enqueue the primary material with the alias
                 var primaryModel = new MaterialModel
@@ -241,12 +242,12 @@ namespace SyntheticTests.Features.StandardsManagement
                 vm.RunQueueCommand.Execute(null);
 
                 // Assert
-                Assert.AreEqual(1, fakeSummaryService.ShowCallCount, "Summary dialog should be displayed.");
-                var summaryVM = fakeSummaryService.LastViewModel as ImportSummaryViewModel;
+                Assert.AreEqual(1, fakeStandardsDialog.ShownImportSummaries.Count, "Summary dialog should be displayed.");
+                var summaryVM = fakeStandardsDialog.ShownImportSummaries[0];
                 Assert.IsNotNull(summaryVM, "ViewModel should be ImportSummaryViewModel.");
 
                 // Check that the log items contain both the creation and the alias merge
-                var logItems = summaryVM!.LogItems.ToList();
+                var logItems = summaryVM.LogItems.ToList();
                 Assert.IsTrue(logItems.Any(l => l.ElementName == "PrimaryMaterial_DashboardTest" && l.Action == "Created"), 
                     "Should contain a log item for the primary element creation.");
                 Assert.IsTrue(logItems.Any(l => l.ElementName == "PrimaryMaterial_DashboardTest" && l.Action == "Merged Alias" && l.Message.Contains("AliasMaterial_DashboardTest")), 
@@ -281,18 +282,6 @@ namespace SyntheticTests.Features.StandardsManagement
             public GuardrailResult PromptProtectedFileOverwrite(string filePath)
             {
                 return _result;
-            }
-        }
-
-        private class FakeSummaryDisplayService : ISummaryDisplayService
-        {
-            public int ShowCallCount { get; set; }
-            public object? LastViewModel { get; set; }
-
-            public void ShowSummary(object viewModel, IntPtr parentWindowHandle)
-            {
-                ShowCallCount++;
-                LastViewModel = viewModel;
             }
         }
     }

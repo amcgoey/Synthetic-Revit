@@ -3,13 +3,15 @@ using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 
-using Synthetic.Platform.UI;
 using Synthetic.Features.StandardsManagement;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.Features.StandardsManagement.ViewModels;
 using Synthetic.Features.StandardsManagement.Views;
-using Synthetic.RevitDOM.Translation;
+using Synthetic.Platform.UI;
 using Synthetic.RevitDOM.Operations;
-using Synthetic.RevitDOM.Operations.Diffing;
+using Synthetic.RevitDOM.Translation;
 
 namespace Synthetic.Features.StandardsManagement.Commands
 {
@@ -40,7 +42,7 @@ namespace Synthetic.Features.StandardsManagement.Commands
                     return Result.Succeeded;
                 }
 
-                // Initialize ViewModel with uiapp context and injected services
+                // Initialize ViewModel with Pure DI services and coalesced ExternalEvent dispatcher
                 var fileDialog = new WindowsFileDialogService();
                 var guardrail = new WindowsGuardrailPromptService();
                 var exportService = new StandardsExportService(guardrail, fileDialog);
@@ -49,34 +51,48 @@ namespace Synthetic.Features.StandardsManagement.Commands
                 var serializationEngine = new StandardSerializationEngine();
                 var orchestrator = new StandardsExtractionOrchestrator(new RevitIdentityService(), serializationEngine);
                 var pocoIdentityService = new PocoIdentityService();
-                var diffEngine = new PocoToRevitDiffEngine(new RevitIdentityService());
                 var pipeline = new StandardsExecutionPipeline(serializationEngine, exportService, new RevitFamilyEnforcer(serializationEngine));
 
-                var vm = new ProjectStandardsDashboardViewModel(
+                ActiveDocumentContext initialContext = new RevitStandardsManagementAdapter(
                     uiapp,
+                    uiapp.ActiveUIDocument?.Document,
+                    serializationEngine,
+                    orchestrator,
+                    pipeline).GetActiveDocumentContext();
+
+                var standardsDispatcher = new CoalescedExternalEventDispatcher<IStandardsManagementAdapter>(
+                    (app, activeDoc) => new RevitStandardsManagementAdapter(app, activeDoc, serializationEngine, orchestrator, pipeline),
+                    bindingMode: DocumentBindingMode.ActiveDocument,
+                    cancelOnDispose: true,
+                    handlerName: "Synthetic Project Standards Dispatcher");
+                var standardsDialogService = new WindowsStandardsDialogService(uiapp.MainWindowHandle);
+
+                var vm = new ProjectStandardsDashboardViewModel(
+                    standardsDispatcher,
+                    standardsDialogService,
                     fileDialog,
                     exportService,
-                    null, // settings
                     userPromptService,
                     findReplaceService,
-                    orchestrator,
                     pocoIdentityService,
-                    diffEngine,
-                    serializationEngine,
-                    pipeline);
+                    initialContext);
 
-                // Create external event for modeless execution
-                var handler = new ProjectStandardsExternalEventHandler();
-                var externalEvent = ExternalEvent.Create(handler);
-                vm.SetExternalEvent(externalEvent, handler);
+                var window = new ProjectStandardsDashboardWindow(uiapp.MainWindowHandle) { DataContext = vm };
+                _windowInstance = window;
 
-                // Create the modeless window instance
-                _windowInstance = new ProjectStandardsDashboardWindow(uiapp.MainWindowHandle) { DataContext = vm };
-                
-                // Clear instance reference on close to allow reopening later
-                _windowInstance.Closed += (s, e) => { _windowInstance = null; };
+                // Clear instance reference and dispose resources on close to allow reopening later
+                window.Closed += (s, e) =>
+                {
+                    vm.Dispose();
+                    standardsDispatcher.Dispose();
+                    window.DataContext = null;
+                    if (ReferenceEquals(_windowInstance, window))
+                    {
+                        _windowInstance = null;
+                    }
+                };
 
-                _windowInstance.Show(); // Modeless execution!
+                window.Show(); // Modeless execution!
                 return Result.Succeeded;
             }
             catch (Exception ex)
@@ -87,4 +103,3 @@ namespace Synthetic.Features.StandardsManagement.Commands
         }
     }
 }
-
