@@ -11,6 +11,7 @@ using Autodesk.Revit.DB.Visual;
 using Newtonsoft.Json;
 
 using Synthetic.Features.Worksets.Utilities;
+using Synthetic.Platform.Revit;
 namespace Synthetic.Features.Worksets.Models
 {
     /// <summary>
@@ -121,7 +122,11 @@ namespace Synthetic.Features.Worksets.Models
                     {
                         try
                         {
-                            var createdWorksets = WorksetUtil.Create(document, WorksetName, true);
+                            Dictionary<string, Workset>? createdWorksets = null;
+                            document.ExecuteTransaction("Create Workset", FailurePipelines.ObserveOnly(), () =>
+                            {
+                                createdWorksets = WorksetUtil.Create(document, WorksetName, true);
+                            });
                             if (createdWorksets != null && createdWorksets.ContainsKey(WorksetName))
                             {
                                 workset = createdWorksets[WorksetName];
