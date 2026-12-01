@@ -9,6 +9,8 @@ namespace Synthetic.Features.Worksets.Settings
     /// </summary>
     public partial class WorksetWizardWindow : Window
     {
+        private WorksetWizardViewModel? _boundViewModel;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="WorksetWizardWindow"/> class.
         /// </summary>
@@ -17,6 +19,49 @@ namespace Synthetic.Features.Worksets.Settings
         {
             InitializeComponent();
             RevitWindowHelper.SetOwner(this, mainWindowHandle);
+
+            DataContextChanged += OnDataContextChanged;
+            Closed += OnWindowClosed;
+        }
+
+        private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            DetachViewModel(_boundViewModel);
+            _boundViewModel = e.NewValue as WorksetWizardViewModel;
+            if (_boundViewModel != null)
+            {
+                _boundViewModel.CloseRequested += OnCloseRequested;
+            }
+        }
+
+        private void OnCloseRequested(WorksetWizardResult result)
+        {
+            try
+            {
+                DialogResult = result.Confirmed;
+            }
+            catch (InvalidOperationException)
+            {
+                // Window is closing or was shown modelessly.
+            }
+
+            Close();
+        }
+
+        private void OnWindowClosed(object? sender, EventArgs e)
+        {
+            DetachViewModel(_boundViewModel);
+            _boundViewModel = null;
+            DataContextChanged -= OnDataContextChanged;
+            Closed -= OnWindowClosed;
+        }
+
+        private void DetachViewModel(WorksetWizardViewModel? vm)
+        {
+            if (vm != null)
+            {
+                vm.CloseRequested -= OnCloseRequested;
+            }
         }
     }
 }
