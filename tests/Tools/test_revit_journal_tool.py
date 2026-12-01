@@ -319,6 +319,28 @@ class TestTransactionSeamAndExceptions(unittest.TestCase):
         self.assertEqual(res["orphaned_transactions"], {})
         self.assertTrue(res["is_clean"])
 
+    def test_antecedent_manage_doc_preview_ignored_while_api_orphan_caught(self):
+        clean_res = self._analyze(
+            [
+                "' 5:< ANTECEDENT:",
+                "'inTransaction ManageDocPreview_1:-1 Preview",
+                "'C 20-Nov-2026 22:00:42.402;  <-desktop ExitNativeInstance",
+            ]
+        )
+        self.assertEqual(clean_res["orphaned_transactions"], {})
+        self.assertTrue(clean_res["is_clean"])
+
+        dirty_res = self._analyze(
+            [
+                "' 5:< ANTECEDENT:",
+                "'inTransaction ManageDocPreview_1:-1 Preview",
+                "'inTransaction APITransactionIdentity_1:-1 LeakedApiTx",
+                "'C 20-Nov-2026 22:00:42.402;  <-desktop ExitNativeInstance",
+            ]
+        )
+        self.assertEqual(dirty_res["orphaned_transactions"], {"LeakedApiTx": 3})
+        self.assertFalse(dirty_res["is_clean"])
+
     def test_end_or_abort_undo_moves_open_tx_to_rolled_back_excluding_checks(self):
         res = self._analyze(
             [

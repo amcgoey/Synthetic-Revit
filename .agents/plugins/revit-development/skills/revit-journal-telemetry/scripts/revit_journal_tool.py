@@ -28,6 +28,9 @@ BENIGN_LOG_PATTERNS = (
 # Verified 2023-2027 journal transaction patterns
 IN_TRANSACTION_RE = re.compile(r"'inTransaction\s+(\S+)\s+(.+)")
 CPP_SOURCE_RE = re.compile(r"\.cpp:\d+$", re.IGNORECASE)
+INTERNAL_ANTECEDENT_SOURCE_RE = re.compile(
+    r"^ManageDocPreview_[^:]*:-?\d+$", re.IGNORECASE
+)
 TRANSACTION_SUCCESS_RE = re.compile(r'"Transaction Successful"\s*,\s*"([^"]+)"')
 END_OR_ABORT_UNDO_RE = re.compile(r"<<EndOrAbortUndoTransaction\(\)(?!--)")
 EXPLICIT_ROLLBACK_QUOTED_RE = re.compile(
@@ -409,7 +412,7 @@ def analyze_line_for_diagnostics(line, line_idx, state_dict, limit_actions=10):
     if in_tx:
         source = in_tx.group(1).strip()
         name = in_tx.group(2).strip()
-        if not CPP_SOURCE_RE.search(source):
+        if not _is_internal_transaction_source(source):
             if name not in state_dict["active_transactions"]:
                 state_dict["active_transactions"][name] = line_idx + 1
     else:
@@ -461,6 +464,13 @@ def analyze_line_for_diagnostics(line, line_idx, state_dict, limit_actions=10):
             if not state_dict["synthetic_first_ts"]:
                 state_dict["synthetic_first_ts"] = ts
             state_dict["synthetic_last_ts"] = ts
+
+
+def _is_internal_transaction_source(source):
+    """Return True for Revit internal C++ or ManageDocPreview diagnostic sources."""
+    return bool(
+        CPP_SOURCE_RE.search(source) or INTERNAL_ANTECEDENT_SOURCE_RE.match(source)
+    )
 
 
 def find_crash_dumps(filepath):
@@ -725,7 +735,7 @@ def watch_journal(filepath, limit_actions=10):
                     print(f"\033[94m[MEMORY] Line {line_idx + 1}: {line_clean}\033[0m")
                 elif IN_TRANSACTION_RE.search(line_clean):
                     m = IN_TRANSACTION_RE.search(line_clean)
-                    if not CPP_SOURCE_RE.search(m.group(1)):
+                    if not _is_internal_transaction_source(m.group(1).strip()):
                         print(
                             f"\033[92m[TRANSACTION START] Line {line_idx + 1}: {line_clean}\033[0m"
                         )
