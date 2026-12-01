@@ -19,7 +19,7 @@
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(SyntheticIsolatedBuildRoot)' == '' And '$(MSBuildProjectName)' != 'RevitAPIMock' And '$(MSBuildProjectName)' != 'RevitAPIUIMock' And !$(MSBuildProjectName.EndsWith('_wpftmp'))">
+  <PropertyGroup Condition="'$(SyntheticIsolatedBuildRoot)' == '' And !$(MSBuildProjectName.EndsWith('_wpftmp'))">
     <BaseIntermediateOutputPath>$(LocalAppData)\Temp\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
     <OutputPath>$(LocalAppData)\Temp\bin\$(MSBuildProjectName)\</OutputPath>
   </PropertyGroup>

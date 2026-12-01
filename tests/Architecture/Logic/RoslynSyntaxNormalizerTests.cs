@@ -340,6 +340,34 @@ namespace SyntheticTests.Features.Sample
         }
 
         [Test]
+        public void Rule07_TestCategoryAndLegacyMockRatchet_LocksCeilingAtZeroAndRejectsLegacyMockFiles()
+        {
+            Assert.AreEqual(0, ArchitectureFitnessRules.ExpectedLegacyMockTestFileCount);
+
+            WorkspaceSourceFile legacyMockFile = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Tests,
+                "Projects/Synthetic.LegacyMockTests/LegacyMockSampleTests.cs",
+                @"
+using NUnit.Framework;
+namespace SyntheticTests.LegacyMock
+{
+    [TestFixture]
+    [QuarantineTest]
+    public class LegacyMockSampleTests
+    {
+        [Test] public void Smoke() { }
+    }
+}");
+
+            var snapshot = ArchitectureWorkspaceSnapshot.CreateSyntheticForTest(2027, new[] { legacyMockFile });
+            IReadOnlyList<string> violations = ArchitectureFitnessRules.EvaluateTestCategoryAndLegacyMockRatchet(snapshot);
+
+            Assert.IsTrue(
+                violations.Any(v => v.Contains("Expected exactly 0 .cs files in tests/Projects/Synthetic.LegacyMockTests/, found 1.")),
+                string.Join(Environment.NewLine, violations));
+        }
+
+        [Test]
         public void Rule05_RibbonConfigIntegrity_DetectsMissingCommandClassAndMissingPngAsset()
         {
             WorkspaceSourceFile validCommand = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(

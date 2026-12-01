@@ -29,8 +29,7 @@ namespace SyntheticTests.Architecture
         Logic,
         Revit,
         Shared,
-        ProjectHead,
-        Mock
+        ProjectHead
     }
 
     public sealed class WorkspaceSourceFile
@@ -882,12 +881,6 @@ namespace SyntheticTests.Architecture
             }
             else
             {
-                if (string.Equals(topFolder, "RevitAPIMock", StringComparison.Ordinal) ||
-                    string.Equals(topFolder, "RevitAPIUIMock", StringComparison.Ordinal))
-                {
-                    return (topFolder, null, null, PartitionKind.Mock, false);
-                }
-
                 if (string.Equals(topFolder, "Projects", StringComparison.Ordinal))
                 {
                     bool isLegacyMock = segments.Length >= 2 &&
