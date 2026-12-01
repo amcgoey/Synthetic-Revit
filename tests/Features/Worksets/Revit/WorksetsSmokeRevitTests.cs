@@ -4,8 +4,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autodesk.Revit.UI;
 using NUnit.Framework;
+using Synthetic.Features.Worksets.Models;
 using Synthetic.Features.Worksets.Services;
 using Synthetic.Features.Worksets.Settings;
+using Synthetic.Features.Worksets.ViewModels;
+using Synthetic.Features.Worksets.Views;
 using Synthetic.Platform.Host;
 using SyntheticTests.Fixtures;
 using SyntheticTests.Helpers;
@@ -99,6 +102,30 @@ namespace SyntheticTests.Features.Worksets
                     new WorksetWizardWindow(ownerHandle) { DataContext = vm },
                     clearDataContextOnClose: true);
                 harness.AssertNoBindingErrors($"WorksetWizardWindow (Dashboard={isDashboardMode})");
+            }
+        }
+
+        [Test]
+        public void WorksetsImportWindow_ConstructsShowsAndBinds_WithoutIOExceptionOrBindingErrors()
+        {
+            Assert.IsNotNull(_uiapp, "Revit UIApplication context should not be null.");
+            IntPtr ownerHandle = _uiapp!.MainWindowHandle;
+
+            using (var harness = new WpfBindingSmokeHarness())
+            {
+                var vm = new WorksetsImportViewModel(
+                    new[]
+                    {
+                        new WorksetModel("A-Walls", true, "Wall", "Wall elements"),
+                        new WorksetModel("A-Doors", false)
+                    },
+                    "Architecture",
+                    "SyntheticWorksets.xlsx");
+
+                WpfBindingSmokeHarness.ExerciseWindow(
+                    new WorksetsImportWindow(ownerHandle) { DataContext = vm },
+                    clearDataContextOnClose: true);
+                harness.AssertNoBindingErrors("WorksetsImportWindow");
             }
         }
     }
