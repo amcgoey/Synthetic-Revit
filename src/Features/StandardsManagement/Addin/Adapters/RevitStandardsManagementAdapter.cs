@@ -24,7 +24,6 @@ namespace Synthetic.Features.StandardsManagement.Adapters
     {
         private readonly UIApplication? _uiapp;
         private readonly Document? _activeDocOverride;
-        private readonly Func<IEnumerable<Document>?>? _mockDocumentsProvider;
         private readonly IStandardSerializationEngine _serializationEngine;
         private readonly IStandardsExtractionOrchestrator _orchestrator;
         private readonly IStandardsExecutionPipeline _pipeline;
@@ -35,14 +34,12 @@ namespace Synthetic.Features.StandardsManagement.Adapters
         public RevitStandardsManagementAdapter(
             UIApplication? uiapp,
             Document? activeDoc = null,
-            Func<IEnumerable<Document>?>? mockDocumentsProvider = null,
             IStandardSerializationEngine? serializationEngine = null,
             IStandardsExtractionOrchestrator? orchestrator = null,
             IStandardsExecutionPipeline? pipeline = null)
         {
             _uiapp = uiapp;
             _activeDocOverride = activeDoc;
-            _mockDocumentsProvider = mockDocumentsProvider;
             _serializationEngine = serializationEngine ?? new StandardSerializationEngine();
             _orchestrator = orchestrator ?? new StandardsExtractionOrchestrator(new RevitIdentityService(), _serializationEngine);
             _pipeline = pipeline ?? new StandardsExecutionPipeline(
@@ -287,9 +284,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                             refNamesByClass[className] = names;
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // Ignore unsupported or abstract Revit class names
+                        System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Failed to query reference class '{className}': {ex.Message}");
                     }
                 }
             }
@@ -422,9 +419,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                     creationGuid = guid.ToString("N");
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // RevitAPIMock or uninitialized document
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read document CreationGUID: {ex.Message}");
             }
 
             if (string.IsNullOrEmpty(creationGuid))
@@ -466,9 +463,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                             list.Add(categoryModel);
                         }
                     }
-                    catch
+                    catch (Exception ex) when (!(ex is OperationCanceledException))
                     {
-                        // Skip non-extractable built-in categories
+                        System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Skipping non-extractable category '{cat?.Name}': {ex.Message}");
                     }
                 }
             }
@@ -510,8 +507,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             {
                 return _uiapp?.ActiveUIDocument?.Document;
             }
-            catch
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to resolve active UIDocument: {ex.Message}");
                 return null;
             }
         }
@@ -519,19 +517,6 @@ namespace Synthetic.Features.StandardsManagement.Adapters
         private List<Document> ResolveOpenDocuments(Document? activeDoc)
         {
             var docs = new List<Document>();
-
-            IEnumerable<Document>? mockDocs = _mockDocumentsProvider?.Invoke();
-            if (mockDocs != null)
-            {
-                foreach (Document doc in mockDocs)
-                {
-                    if (IsValidDocument(doc))
-                    {
-                        docs.Add(doc);
-                    }
-                }
-                return docs;
-            }
 
             try
             {
@@ -546,9 +531,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore if UIApplication is unavailable in isolated doc tests
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to enumerate open Revit documents: {ex.Message}");
             }
 
             if (docs.Count == 0 && activeDoc != null && IsValidDocument(activeDoc))
@@ -578,9 +563,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             {
                 settings = SettingsManager.Get<StandardsSettings>(activeDoc);
             }
-            catch
+            catch (Exception ex)
             {
-                // Graceful fallback when SettingsManager is unregistered
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read project StandardsSettings: {ex.Message}");
             }
 
             string title = SafeGetTitle(activeDoc);
@@ -593,13 +578,19 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             {
                 isModelInCloud = SafeGetIsModelInCloud(activeDoc);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read IsModelInCloud: {ex.Message}");
+            }
 
             try
             {
                 isWorkshared = SafeGetIsWorkshared(activeDoc);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read IsWorkshared: {ex.Message}");
+            }
 
             if (isWorkshared)
             {
@@ -607,7 +598,10 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                 {
                     centralModelPathString = SafeGetCentralModelPath(activeDoc);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read central model path: {ex.Message}");
+                }
             }
 
             string defaultSavePath = PathResolutionUtility.GetDefaultSavePath(
@@ -657,7 +651,10 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                 object? appObj = (object?)_uiapp?.Application ?? activeDoc?.Application;
                 fallbackPath = appObj?.GetType().GetProperty("DefaultUserFilePath")?.GetValue(appObj) as string;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read DefaultUserFilePath: {ex.Message}");
+            }
 
             if (string.IsNullOrEmpty(fallbackPath) || !Directory.Exists(fallbackPath))
             {
@@ -688,7 +685,10 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read app config protected paths: {ex.Message}");
+            }
 
             try
             {
@@ -706,7 +706,10 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read default settings protected paths: {ex.Message}");
+            }
 
             return protectedPaths.ToList().AsReadOnly();
         }
@@ -722,8 +725,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             {
                 return doc.Title ?? string.Empty;
             }
-            catch
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read document Title: {ex.Message}");
                 return string.Empty;
             }
         }
@@ -734,8 +738,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             {
                 return doc.PathName ?? string.Empty;
             }
-            catch
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read document PathName: {ex.Message}");
                 return string.Empty;
             }
         }
@@ -746,8 +751,9 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             {
                 return doc.IsFamilyDocument;
             }
-            catch
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read document IsFamilyDocument: {ex.Message}");
                 return false;
             }
         }

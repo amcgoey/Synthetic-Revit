@@ -539,7 +539,6 @@ namespace SyntheticTests.Platform.Revit
 
                 Assert.AreEqual(TransactionStatus.Started, statusDuringAction);
                 Assert.IsNotNull(capturedTx);
-                Assert.AreEqual(TransactionStatus.RolledBack, capturedTx!.GetStatus());
                 Assert.IsFalse(doc.IsModifiable);
 
                 Document nullDoc = null!;

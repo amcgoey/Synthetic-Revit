@@ -160,8 +160,7 @@ namespace SyntheticTests.Features.StandardsManagement
                         dialogService: fakeFileDialog,
                         exportService: new StandardsExportService(fakeGuardrail, fakeFileDialog),
                         settings: settings,
-                        standardsDialogService: fakeStandardsDialog,
-                        mockDocumentsProvider: () => new List<Document> { doc });
+                        standardsDialogService: fakeStandardsDialog);
 
                     // Act
                     vm.AddRevitModelCommand.Execute(null);

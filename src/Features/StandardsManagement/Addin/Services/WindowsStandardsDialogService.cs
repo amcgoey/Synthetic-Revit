@@ -27,17 +27,7 @@ namespace Synthetic.Features.StandardsManagement.Services
             if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
 
             var window = new SelectRevitDocumentWindow(viewModel, _mainWindowHandle);
-            try
-            {
-                if (System.Windows.Application.Current?.MainWindow != null)
-                {
-                    window.Owner = System.Windows.Application.Current.MainWindow;
-                }
-            }
-            catch
-            {
-                // Ignore if Application.Current is unavailable
-            }
+            TryAssignOwner(window, onlyWhenZeroHandle: false);
 
             return window.ShowDialog();
         }
@@ -48,17 +38,7 @@ namespace Synthetic.Features.StandardsManagement.Services
             if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
 
             var window = new NestedDataEditorWindow(_mainWindowHandle, viewModel);
-            try
-            {
-                if (_mainWindowHandle == IntPtr.Zero && System.Windows.Application.Current?.MainWindow != null)
-                {
-                    window.Owner = System.Windows.Application.Current.MainWindow;
-                }
-            }
-            catch
-            {
-                // Ignore if Application.Current is unavailable
-            }
+            TryAssignOwner(window, onlyWhenZeroHandle: true);
 
             return window.ShowDialog();
         }
@@ -72,17 +52,7 @@ namespace Synthetic.Features.StandardsManagement.Services
             {
                 DataContext = viewModel
             };
-            try
-            {
-                if (_mainWindowHandle == IntPtr.Zero && System.Windows.Application.Current?.MainWindow != null)
-                {
-                    window.Owner = System.Windows.Application.Current.MainWindow;
-                }
-            }
-            catch
-            {
-                // Ignore if Application.Current is unavailable
-            }
+            TryAssignOwner(window, onlyWhenZeroHandle: true);
 
             return window.ShowDialog();
         }
@@ -93,19 +63,29 @@ namespace Synthetic.Features.StandardsManagement.Services
             if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
 
             var window = new ImportSummaryWindow(_mainWindowHandle, viewModel);
+            TryAssignOwner(window, onlyWhenZeroHandle: true);
+
+            window.ShowDialog();
+        }
+
+        private void TryAssignOwner(System.Windows.Window window, bool onlyWhenZeroHandle)
+        {
+            if (onlyWhenZeroHandle && _mainWindowHandle != IntPtr.Zero)
+            {
+                return;
+            }
+
             try
             {
-                if (_mainWindowHandle == IntPtr.Zero && System.Windows.Application.Current?.MainWindow != null)
+                if (System.Windows.Application.Current?.MainWindow != null)
                 {
                     window.Owner = System.Windows.Application.Current.MainWindow;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore if Application.Current is unavailable
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to assign dialog owner: {ex.Message}");
             }
-
-            window.ShowDialog();
         }
     }
 }

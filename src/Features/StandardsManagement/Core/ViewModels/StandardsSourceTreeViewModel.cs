@@ -128,9 +128,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 AvailableSources.Add(source);
                 SelectedSource = source;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Handle I/O or deserialization errors silently per Robustness directive
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Failed to load standards file '{path}': {ex.Message}");
             }
         }
 

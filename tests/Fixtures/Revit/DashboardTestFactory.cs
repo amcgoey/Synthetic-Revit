@@ -27,8 +27,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             IPocoIdentityService? pocoIdentityService = null,
             IStandardSerializationEngine? serializationEngine = null,
             IStandardsExecutionPipeline? pipeline = null,
-            IStandardsDialogService? standardsDialogService = null,
-            Func<IEnumerable<Document>?>? mockDocumentsProvider = null)
+            IStandardsDialogService? standardsDialogService = null)
         {
             dialogService ??= new FakeFileDialogService();
             if (exportService == null)
@@ -47,7 +46,6 @@ namespace SyntheticTests.Modules.StandardsManagement
             var adapter = new RevitStandardsManagementAdapter(
                 null,
                 doc,
-                mockDocumentsProvider,
                 serializationEngine,
                 orchestrator,
                 pipeline);

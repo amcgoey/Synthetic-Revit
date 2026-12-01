@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Events;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
 using Synthetic.Platform.Revit;
@@ -131,6 +132,14 @@ namespace Synthetic.Features.StandardsManagement
 
             string familyName = family.Name;
             Document? familyDoc = null;
+            CompositeFailuresPreprocessor editPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(failureReport);
+            editPreprocessor.SetContext($"EditFamily:{familyName}");
+            EventHandler<FailuresProcessingEventArgs> editFailuresHandler = (_, args) =>
+            {
+                args.SetProcessingResult(editPreprocessor.PreprocessFailures(args.GetFailuresAccessor()));
+            };
+
+            parentDoc.Application.FailuresProcessing += editFailuresHandler;
             try
             {
                 familyDoc = parentDoc.EditFamily(family);
@@ -143,6 +152,10 @@ namespace Synthetic.Features.StandardsManagement
             {
                 RecordFamilyFailure(dbResults, familyName, $"Failed to open family {familyName} for editing: {ex.Message}", ex);
                 return;
+            }
+            finally
+            {
+                parentDoc.Application.FailuresProcessing -= editFailuresHandler;
             }
 
             if (familyDoc == null)

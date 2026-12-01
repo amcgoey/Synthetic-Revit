@@ -38,7 +38,8 @@ namespace SyntheticTests.Features.StandardsManagement
             var options = new StandardsExecutionOptions
             {
                 ProcessFamilies = true,
-                PurgeUnusedStyleTypes = false
+                PurgeUnusedStyleTypes = false,
+                CategoryFilter = "Title Blocks Only"
             };
 
             string beforeTempSnapshot = string.Join("|", Directory.GetDirectories(Path.GetTempPath(), "SyntheticFamilyEnforce_*"));
@@ -138,7 +139,11 @@ namespace SyntheticTests.Features.StandardsManagement
 
             var enforcer = new RevitFamilyEnforcer(fakeEngine);
             var dbResults = new List<SerializationResultModel>();
-            var options = new StandardsExecutionOptions { ProcessFamilies = true };
+            var options = new StandardsExecutionOptions
+            {
+                ProcessFamilies = true,
+                CategoryFilter = "Title Blocks Only"
+            };
 
             enforcer.Enforce(projDoc, Array.Empty<ElementModel>(), options, (_, _, _) => { }, dbResults, CancellationToken.None, new FailureProcessingReport());
 
@@ -164,7 +169,11 @@ namespace SyntheticTests.Features.StandardsManagement
 
             var enforcer = new RevitFamilyEnforcer(fakeEngine);
             var dbResults = new List<SerializationResultModel>();
-            var options = new StandardsExecutionOptions { ProcessFamilies = true };
+            var options = new StandardsExecutionOptions
+            {
+                ProcessFamilies = true,
+                CategoryFilter = "Title Blocks Only"
+            };
 
             Assert.Throws<OperationCanceledException>(() =>
                 enforcer.Enforce(projDoc, Array.Empty<ElementModel>(), options, (_, _, _) => { }, dbResults, cts.Token, new FailureProcessingReport()));

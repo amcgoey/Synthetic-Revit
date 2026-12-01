@@ -56,13 +56,12 @@ namespace Synthetic.Features.StandardsManagement.Commands
                 ActiveDocumentContext initialContext = new RevitStandardsManagementAdapter(
                     uiapp,
                     uiapp.ActiveUIDocument?.Document,
-                    null,
                     serializationEngine,
                     orchestrator,
                     pipeline).GetActiveDocumentContext();
 
                 var standardsDispatcher = new CoalescedExternalEventDispatcher<IStandardsManagementAdapter>(
-                    (app, activeDoc) => new RevitStandardsManagementAdapter(app, activeDoc, null, serializationEngine, orchestrator, pipeline),
+                    (app, activeDoc) => new RevitStandardsManagementAdapter(app, activeDoc, serializationEngine, orchestrator, pipeline),
                     bindingMode: DocumentBindingMode.ActiveDocument,
                     cancelOnDispose: true,
                     handlerName: "Synthetic Project Standards Dispatcher");
