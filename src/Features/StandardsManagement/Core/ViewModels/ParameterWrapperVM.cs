@@ -1,15 +1,14 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Windows.Input;
-
-using Synthetic.RevitDOM.Models;
-using Autodesk.Revit.DB;
-using Select = Synthetic.Platform.Revit.Select;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.Platform.UI;
-using Synthetic.Features.StandardsManagement.Views;
+using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
 {
@@ -19,6 +18,8 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
     /// </summary>
     public class ParameterWrapperVM : ViewModelBase, INotifyDataErrorInfo
     {
+        private const long SolidLinePatternIdSentinel = -3000010L;
+
         private readonly ParameterModel _model;
         private readonly ElementModel? _parentModel;
         private readonly ParameterModel? _baselineParamModel;
@@ -26,7 +27,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private readonly Dictionary<string, List<string>> _errors = new Dictionary<string, List<string>>();
         private ICommand? _editNestedDataCommand;
         private readonly object? _nestedDataTarget;
-        private readonly IUserPromptService _userPromptService;
+        private readonly IUserPromptService? _userPromptService;
+        private readonly IStandardsDialogService? _dialogService;
+        private readonly StandardsEditorCatalogSnapshot? _editorCatalog;
+        private readonly Func<IEnumerable<ElementTypeWrapperVM>>? _wrappedElementsProvider;
 
         /// <summary>
         /// Event raised when validation errors change for a property.
@@ -39,13 +43,27 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// <param name="model">The underlying ParameterModel POCO.</param>
         /// <param name="parentModel">The parent element model of this parameter.</param>
         /// <param name="baselineParamModel">The matching baseline parameter model for on-the-fly dirty tracking.</param>
-        public ParameterWrapperVM(ParameterModel model, ElementModel? parentModel = null, ParameterModel? baselineParamModel = null, IUserPromptService? userPromptService = null)
+        /// <param name="userPromptService">Optional user prompt service for nested editor notifications.</param>
+        /// <param name="dialogService">Optional standards dialog service for opening the nested data editor.</param>
+        /// <param name="editorCatalog">Optional active-document catalog snapshot for reference lookups.</param>
+        /// <param name="wrappedElementsProvider">Optional provider for staged/source element wrappers.</param>
+        public ParameterWrapperVM(
+            ParameterModel model,
+            ElementModel? parentModel = null,
+            ParameterModel? baselineParamModel = null,
+            IUserPromptService? userPromptService = null,
+            IStandardsDialogService? dialogService = null,
+            StandardsEditorCatalogSnapshot? editorCatalog = null,
+            Func<IEnumerable<ElementTypeWrapperVM>>? wrappedElementsProvider = null)
         {
             _model = model ?? throw new ArgumentNullException(nameof(model));
             _parentModel = parentModel;
             _baselineParamModel = baselineParamModel;
-            _userPromptService = userPromptService ?? new WindowsUserPromptService();
-            
+            _userPromptService = userPromptService;
+            _dialogService = dialogService;
+            _editorCatalog = editorCatalog;
+            _wrappedElementsProvider = wrappedElementsProvider;
+
             // If the model's initial value is "<Varies>", reflect that in IsMixedValue
             if (_model.Value == "<Varies>")
             {
@@ -61,7 +79,17 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// </summary>
         /// <param name="propertyName">The name of the complex property.</param>
         /// <param name="nestedDataTarget">The nested data object target.</param>
-        public ParameterWrapperVM(string propertyName, object nestedDataTarget, IUserPromptService? userPromptService = null)
+        /// <param name="userPromptService">Optional user prompt service for nested editor notifications.</param>
+        /// <param name="dialogService">Optional standards dialog service for opening the nested data editor.</param>
+        /// <param name="editorCatalog">Optional active-document catalog snapshot for reference lookups.</param>
+        /// <param name="wrappedElementsProvider">Optional provider for staged/source element wrappers.</param>
+        public ParameterWrapperVM(
+            string propertyName,
+            object nestedDataTarget,
+            IUserPromptService? userPromptService = null,
+            IStandardsDialogService? dialogService = null,
+            StandardsEditorCatalogSnapshot? editorCatalog = null,
+            Func<IEnumerable<ElementTypeWrapperVM>>? wrappedElementsProvider = null)
         {
             _model = new ParameterModel(
                 Name: propertyName,
@@ -74,7 +102,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 IsReadOnly: false
             );
             _nestedDataTarget = nestedDataTarget ?? throw new ArgumentNullException(nameof(nestedDataTarget));
-            _userPromptService = userPromptService ?? new WindowsUserPromptService();
+            _userPromptService = userPromptService;
+            _dialogService = dialogService;
+            _editorCatalog = editorCatalog;
+            _wrappedElementsProvider = wrappedElementsProvider;
         }
 
         /// <summary>
@@ -149,7 +180,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             get
             {
                 if (_model.IsReadOnly) return true;
-                
+
                 if (_parentModel is CategoryModel cat)
                 {
                     // Cuttable Validation: If category is not cuttable, lock cut weight and pattern parameters
@@ -167,7 +198,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         return true;
                     }
                 }
-                
+
                 return false;
             }
         }
@@ -256,20 +287,16 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         {
                             _model.ValueElemId = new ElementIdModel { Class = "", Category = "" };
                         }
-                        
+
                         // Keep Name as what the user selected so mapping functions have a reference to defaults
-                        _model.ValueElemId.Name = value; 
+                        _model.ValueElemId.Name = value;
 
                         bool isLinePattern = (string.Equals(ValueElemIdClass, "Autodesk.Revit.DB.LinePatternElement", StringComparison.OrdinalIgnoreCase) ||
                                               Name.IndexOf("LinePattern", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                               Name.IndexOf("Line Pattern", StringComparison.OrdinalIgnoreCase) >= 0);
                         if (isLinePattern && value == "Solid")
                         {
-#if REVIT2023
-                            _model.ValueElemId.Id = LinePatternElement.GetSolidPatternId().IntegerValue;
-#else
-                            _model.ValueElemId.Id = LinePatternElement.GetSolidPatternId().Value;
-#endif
+                            _model.ValueElemId.Id = SolidLinePatternIdSentinel;
                         }
                         else
                         {
@@ -357,63 +384,45 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     list.Add("<None>");
                 }
 
-                // 1. Harvest from Revit document if online
-                var uiapp = ProjectStandardsDashboardViewModel.Instance?.UIApplication;
-                var doc = uiapp?.ActiveUIDocument?.Document;
-                if (doc != null && !string.IsNullOrEmpty(targetClass))
+                // 1. Harvest from active-document editor catalog snapshot if available
+                if (_editorCatalog != null && !string.IsNullOrEmpty(targetClass))
                 {
                     if (string.Equals(targetClass, "Autodesk.Revit.DB.Material", StringComparison.OrdinalIgnoreCase))
                     {
-                        foreach (var mat in Select.AllMaterials(doc))
+                        foreach (string name in _editorCatalog.AvailableMaterials)
                         {
-                            if (!string.IsNullOrEmpty(mat.Name)) list.Add(mat.Name);
+                            if (!string.IsNullOrEmpty(name)) list.Add(name);
                         }
                     }
                     else if (string.Equals(targetClass, "Autodesk.Revit.DB.FillPatternElement", StringComparison.OrdinalIgnoreCase))
                     {
-                        var fillPatterns = new FilteredElementCollector(doc)
-                            .OfClass(typeof(FillPatternElement))
-                            .Cast<FillPatternElement>();
-                        foreach (var fp in fillPatterns)
+                        foreach (string name in _editorCatalog.AvailablePatterns)
                         {
-                            if (!string.IsNullOrEmpty(fp.Name)) list.Add(fp.Name);
+                            if (!string.IsNullOrEmpty(name)) list.Add(name);
                         }
                     }
                     else if (string.Equals(targetClass, "Autodesk.Revit.DB.LinePatternElement", StringComparison.OrdinalIgnoreCase))
                     {
-                        var linePatterns = new FilteredElementCollector(doc)
-                            .OfClass(typeof(LinePatternElement))
-                            .Cast<LinePatternElement>();
-                        foreach (var lp in linePatterns)
+                        foreach (string name in _editorCatalog.AvailableLinePatterns)
                         {
-                            if (!string.IsNullOrEmpty(lp.Name)) list.Add(lp.Name);
+                            if (!string.IsNullOrEmpty(name)) list.Add(name);
                         }
                     }
-                    else
+                    else if (_editorCatalog.ElementReferenceNamesByClass != null &&
+                             _editorCatalog.ElementReferenceNamesByClass.TryGetValue(targetClass!, out IReadOnlyList<string>? classNames))
                     {
-                        try
+                        foreach (string name in classNames)
                         {
-                            System.Reflection.Assembly assembly = typeof(Element).Assembly;
-                            Type? t = assembly.GetType(targetClass!);
-                            if (t != null)
-                            {
-                                var elements = new FilteredElementCollector(doc)
-                                    .OfClass(t)
-                                    .ToElements();
-                                foreach (var e in elements)
-                                {
-                                    if (!string.IsNullOrEmpty(e.Name)) list.Add(e.Name);
-                                }
-                            }
+                            if (!string.IsNullOrEmpty(name)) list.Add(name);
                         }
-                        catch {}
                     }
                 }
 
-                // 2. Also harvest from JSON pool
-                if (ProjectStandardsDashboardViewModel.Instance != null && ProjectStandardsDashboardViewModel.Instance.WrappedElements != null)
+                // 2. Also harvest from staged/source wrapped elements pool
+                IEnumerable<ElementTypeWrapperVM>? pool = _wrappedElementsProvider?.Invoke();
+                if (pool != null)
                 {
-                    foreach (var el in ProjectStandardsDashboardViewModel.Instance.WrappedElements)
+                    foreach (var el in pool)
                     {
                         bool isMatch = false;
                         if (!string.IsNullOrEmpty(targetClass) && string.Equals(el.Class, targetClass, StringComparison.OrdinalIgnoreCase))
@@ -432,46 +441,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     }
                 }
 
-                if (ProjectStandardsDashboardViewModel.Instance != null)
-                {
-                    var activeSource = ProjectStandardsDashboardViewModel.Instance.SelectedSource;
-                    if (activeSource != null && !string.IsNullOrEmpty(targetClass))
-                    {
-                        foreach (var group in activeSource.SourceHierarchy)
-                        {
-                            GetElementsFromHierarchy(group, targetClass, list);
-                        }
-                    }
-
-                    foreach (var qItem in ProjectStandardsDashboardViewModel.Instance.StagingQueue)
-                    {
-                        if (qItem.Model is ElementModel el && string.Equals(el.Class, targetClass, StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (!string.IsNullOrEmpty(el.Name)) list.Add(el.Name);
-                        }
-                    }
-                }
-
                 return list.Distinct().OrderBy(s => (s == "<None>" || s == "<By Category>" || s == "Solid") ? "" : s).ToList();
-            }
-        }
-
-        private void GetElementsFromHierarchy(SourceTreeItemViewModel node, string targetClass, List<string> names)
-        {
-            if (node == null) return;
-            if (node is StandardElementModel sem && sem.Element != null)
-            {
-                if (string.Equals(sem.Element.Class, targetClass, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(sem.Element.Name))
-                {
-                    names.Add(sem.Element.Name);
-                }
-            }
-            if (node.Children != null)
-            {
-                foreach (var child in node.Children)
-                {
-                    GetElementsFromHierarchy(child, targetClass, names);
-                }
             }
         }
 
@@ -492,18 +462,21 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
         private void EditNestedData()
         {
-            var dashboardVM = ProjectStandardsDashboardViewModel.Instance;
-            if (dashboardVM == null) return;
-
-            IntPtr ownerHandle = dashboardVM.MainWindowHandle;
-            
             ElementTypeWrapperVM? selectedWrapper = null;
             if (_parentModel != null)
             {
-                selectedWrapper = new ElementTypeWrapperVM(_parentModel);
+                selectedWrapper = new ElementTypeWrapperVM(
+                    _parentModel,
+                    null,
+                    _userPromptService,
+                    _dialogService,
+                    _editorCatalog,
+                    _wrappedElementsProvider);
             }
-
-            if (selectedWrapper == null) return;
+            else if (_nestedDataTarget == null)
+            {
+                return;
+            }
 
             object? targetData = null;
 
@@ -515,7 +488,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 targetData = graphicOverrides;
             }
-            else if (Name == "CompoundStructure")
+            else if (Name == "CompoundStructure" && selectedWrapper != null)
             {
                 var model = selectedWrapper.GetUpdatedModel();
                 if (model is HostObjTypeModel hostModel)
@@ -527,7 +500,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     targetData = hostModel.Structure;
                 }
             }
-            else if (Name == "VisibilityGraphics")
+            else if (Name == "VisibilityGraphics" && selectedWrapper != null)
             {
                 var model = selectedWrapper.GetUpdatedModel();
                 if (model is ViewModel viewModel)
@@ -542,20 +515,20 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             if (targetData != null)
             {
-                var elementsPool = new System.Collections.ObjectModel.ObservableCollection<ElementTypeWrapperVM>(dashboardVM.AllWrappedElements);
-                var nestedVM = new NestedDataEditorViewModel(targetData, elementsPool);
-                var window = new Views.NestedDataEditorWindow(ownerHandle, nestedVM);
-                
-                bool? result = window.ShowDialog();
+                var elementsPool = new ObservableCollection<ElementTypeWrapperVM>(
+                    _wrappedElementsProvider?.Invoke() ?? Enumerable.Empty<ElementTypeWrapperVM>());
+                var nestedVM = new NestedDataEditorViewModel(targetData, elementsPool, _editorCatalog);
+
+                bool? result = _dialogService?.ShowNestedDataEditor(nestedVM);
                 if (result == true)
                 {
                     OnPropertyChanged(nameof(Value));
-                    selectedWrapper.GetUpdatedModel();
+                    selectedWrapper?.GetUpdatedModel();
                 }
             }
             else
             {
-                _userPromptService.ShowMessage(
+                _userPromptService?.ShowMessage(
                     $"Editing nested structures (like compound layers or visibility-graphics overrides) for '{Name}' is not supported in the offline editor.",
                     "Nested Data Editor");
             }

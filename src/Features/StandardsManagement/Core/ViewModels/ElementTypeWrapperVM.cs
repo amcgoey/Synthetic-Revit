@@ -4,21 +4,25 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
-using System.Runtime.CompilerServices;
-
-using Synthetic.RevitDOM.Models;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.Platform.UI;
+using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
 {
     /// <summary>
-    /// ViewModel wrapper for the ElementTypeModel POCO.
+    /// ViewModel wrapper for the ElementModel POCO.
     /// Provides change notification, data binding, and editable/read-only field policies.
     /// </summary>
     public class ElementTypeWrapperVM : ViewModelBase, INotifyDataErrorInfo
     {
         private readonly ElementModel _model;
         private readonly ElementModel? _baselineModel;
+        private readonly IUserPromptService? _userPromptService;
+        private readonly IStandardsDialogService? _dialogService;
+        private readonly StandardsEditorCatalogSnapshot? _editorCatalog;
+        private readonly Func<IEnumerable<ElementTypeWrapperVM>>? _wrappedElementsProvider;
         private readonly Dictionary<string, List<string>> _errors = new Dictionary<string, List<string>>();
         private string _originalName = string.Empty;
         private List<ParameterWrapperVM>? _harvestedProperties;
@@ -72,10 +76,24 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// </summary>
         /// <param name="model">The underlying ElementModel POCO.</param>
         /// <param name="baselineModel">The matching baseline ElementModel for on-the-fly dirty tracking.</param>
-        public ElementTypeWrapperVM(ElementModel model, ElementModel? baselineModel = null)
+        /// <param name="userPromptService">Optional user prompt service for nested editor notifications.</param>
+        /// <param name="dialogService">Optional standards dialog service for opening nested data editors.</param>
+        /// <param name="editorCatalog">Optional active-document catalog snapshot for reference lookups.</param>
+        /// <param name="wrappedElementsProvider">Optional provider for staged/source element wrappers.</param>
+        public ElementTypeWrapperVM(
+            ElementModel model,
+            ElementModel? baselineModel = null,
+            IUserPromptService? userPromptService = null,
+            IStandardsDialogService? dialogService = null,
+            StandardsEditorCatalogSnapshot? editorCatalog = null,
+            Func<IEnumerable<ElementTypeWrapperVM>>? wrappedElementsProvider = null)
         {
             _model = model ?? throw new ArgumentNullException(nameof(model));
             _baselineModel = baselineModel;
+            _userPromptService = userPromptService;
+            _dialogService = dialogService;
+            _editorCatalog = editorCatalog;
+            _wrappedElementsProvider = wrappedElementsProvider;
 
             // Populate the Parameters collection by iterating over the POCO's parameters
             Parameters = new ObservableCollection<ParameterWrapperVM>();
@@ -88,14 +106,14 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     {
                         baselineParam = _baselineModel.Parameters.FirstOrDefault(p => p.Name == param.Name);
                     }
-                    Parameters.Add(new ParameterWrapperVM(param, _model, baselineParam));
+                    Parameters.Add(CreateParameterWrapper(param, _model, baselineParam));
                 }
             }
 
             // Add pseudo-parameters for complex structures
             if (_model is HostObjTypeModel)
             {
-                Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                Parameters.Add(CreateParameterWrapper(new ParameterModel(
                     "CompoundStructure",
                     "Complex structure data",
                     null,
@@ -104,11 +122,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     null,
                     false,
                     false
-                )));
+                ), _model, null));
             }
             else if (_model is ViewModel)
             {
-                Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                Parameters.Add(CreateParameterWrapper(new ParameterModel(
                     "VisibilityGraphics",
                     "Complex graphics override data",
                     null,
@@ -117,7 +135,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     null,
                     false,
                     false
-                )));
+                ), _model, null));
             }
 
             // Expose native readable properties for special classes:
@@ -125,161 +143,94 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 if (_model is FillPatternElementModel fpModel)
                 {
-                    Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
                         "Target",
                         fpModel.Pattern?.Target.ToString() ?? "",
                         null, "String", 0, "", false, true
-                    )));
-                    Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                    ), _model, null));
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
                         "HostOrientation",
                         fpModel.Pattern?.HostOrientation.ToString() ?? "",
                         null, "String", 0, "", false, true
-                    )));
-                    Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                    ), _model, null));
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
                         "GridCount",
                         fpModel.Pattern?.FillGrids?.Count.ToString() ?? "0",
                         null, "Integer", 0, "", false, true
-                    )));
+                    ), _model, null));
                 }
             }
             else if (string.Equals(_model.Class, "Autodesk.Revit.DB.LinePatternElement", StringComparison.OrdinalIgnoreCase))
             {
                 if (_model is LinePatternElementModel lpModel)
                 {
-                    Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
                         "SegmentCount",
                         lpModel.Segments?.Count.ToString() ?? "0",
                         null, "Integer", 0, "", false, true
-                    )));
+                    ), _model, null));
                     if (lpModel.Segments != null)
                     {
                         string desc = string.Join(", ", lpModel.Segments.Select(s => $"{s.Type}: {s.Length}"));
-                        Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                        Parameters.Add(CreateParameterWrapper(new ParameterModel(
                             "Segments",
                             desc,
                             null, "String", 0, "", false, true
-                        )));
+                        ), _model, null));
                     }
                 }
             }
             else if (string.Equals(_model.Class, "Autodesk.Revit.DB.ParameterFilterElement", StringComparison.OrdinalIgnoreCase))
             {
-                if (_model.Element is Autodesk.Revit.DB.ParameterFilterElement filter)
+                if (_model is ParameterFilterElementModel pfm && pfm.Categories != null)
                 {
-                    try
-                    {
-                        var catNames = new List<string>();
-                        foreach (var catId in filter.GetCategories())
-                        {
-                            var cat = Autodesk.Revit.DB.Category.GetCategory(filter.Document, catId);
-                            if (cat != null) catNames.Add(cat.Name);
-                        }
-                        Parameters.Add(new ParameterWrapperVM(new ParameterModel(
-                            "FilterCategories",
-                            string.Join(", ", catNames),
-                            null, "String", 0, "", false, true
-                        )));
-                    }
-                    catch {}
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                        "FilterCategories",
+                        string.Join(", ", pfm.Categories.Select(c => c.Name)),
+                        null, "String", 0, "", false, true
+                    ), _model, null));
                 }
                 else
                 {
-                    Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
                         "FilterCategories",
                         "Offline / Not loaded",
                         null, "String", 0, "", false, true
-                    )));
+                    ), _model, null));
                 }
             }
-            else if (string.Equals(_model.Class, "Autodesk.Revit.DB.SharedParameterElement", StringComparison.OrdinalIgnoreCase) ||
-                     _model.Element is Autodesk.Revit.DB.SharedParameterElement)
+            else if (string.Equals(_model.Class, "Autodesk.Revit.DB.SharedParameterElement", StringComparison.OrdinalIgnoreCase))
             {
-                if (_model.Element is Autodesk.Revit.DB.SharedParameterElement spe)
+                if (_model is ParameterElementModel pem && !string.IsNullOrEmpty(pem.SharedParameterGuid))
                 {
-                    try
-                    {
-                        Parameters.Add(new ParameterWrapperVM(new ParameterModel(
-                            "GUID",
-                            spe.GuidValue.ToString(),
-                            null, "String", 0, "", false, true
-                        )));
-                        var def = spe.GetDefinition();
-                        if (def != null)
-                        {
-                            Parameters.Add(new ParameterWrapperVM(new ParameterModel(
-                                "ParameterName",
-                                def.Name,
-                                null, "String", 0, "", false, true
-                            )));
-                            string groupStr = "";
-                            try
-                            {
-                                var groupProp = def.GetType().GetProperty("ParameterGroup");
-                                if (groupProp != null)
-                                {
-                                    groupStr = groupProp.GetValue(def)?.ToString() ?? "";
-                                }
-                            }
-                            catch {}
-                            if (string.IsNullOrEmpty(groupStr))
-                            {
-                                try
-                                {
-                                    var getGroupMethod = def.GetType().GetMethod("GetGroupTypeId");
-                                    if (getGroupMethod != null)
-                                    {
-                                        var gt = getGroupMethod.Invoke(def, null);
-                                        groupStr = gt?.GetType().GetProperty("TypeId")?.GetValue(gt)?.ToString() ?? "";
-                                    }
-                                }
-                                catch {}
-                            }
-
-                            Parameters.Add(new ParameterWrapperVM(new ParameterModel(
-                                "ParameterGroup",
-                                groupStr,
-                                null, "String", 0, "", false, true
-                            )));
-                            
-                            string pType = "";
-                            try
-                            {
-                                var typeProp = def.GetType().GetProperty("ParameterType");
-                                if (typeProp != null)
-                                {
-                                    pType = typeProp.GetValue(def)?.ToString() ?? "";
-                                }
-                            }
-                            catch {}
-                            if (string.IsNullOrEmpty(pType))
-                            {
-                                try
-                                {
-                                    var getDataType = def.GetType().GetMethod("GetDataType");
-                                    if (getDataType != null)
-                                    {
-                                        var dt = getDataType.Invoke(def, null);
-                                        pType = dt?.GetType().GetProperty("TypeId")?.GetValue(dt)?.ToString() ?? "";
-                                    }
-                                }
-                                catch {}
-                            }
-                            Parameters.Add(new ParameterWrapperVM(new ParameterModel(
-                                "ParameterType",
-                                pType,
-                                null, "String", 0, "", false, true
-                            )));
-                        }
-                    }
-                    catch {}
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                        "GUID",
+                        pem.SharedParameterGuid!,
+                        null, "String", 0, "", false, true
+                    ), _model, null));
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                        "ParameterName",
+                        pem.Name,
+                        null, "String", 0, "", false, true
+                    ), _model, null));
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                        "ParameterGroup",
+                        pem.ParameterGroup ?? string.Empty,
+                        null, "String", 0, "", false, true
+                    ), _model, null));
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                        "ParameterType",
+                        pem.ParameterType ?? string.Empty,
+                        null, "String", 0, "", false, true
+                    ), _model, null));
                 }
                 else
                 {
-                    Parameters.Add(new ParameterWrapperVM(new ParameterModel(
+                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
                         "GUID",
                         "Offline / Not loaded",
                         null, "String", 0, "", false, true
-                    )));
+                    ), _model, null));
                 }
             }
 
@@ -305,6 +256,18 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     }
                 };
             }
+        }
+
+        private ParameterWrapperVM CreateParameterWrapper(ParameterModel model, ElementModel? parentModel, ParameterModel? baselineParamModel)
+        {
+            return new ParameterWrapperVM(
+                model,
+                parentModel,
+                baselineParamModel,
+                _userPromptService,
+                _dialogService,
+                _editorCatalog,
+                _wrappedElementsProvider);
         }
 
         /// <summary>
@@ -416,9 +379,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         }
 
         /// <summary>
-        /// Synchronizes and returns the updated ElementTypeModel POCO for future serialization.
+        /// Synchronizes and returns the updated ElementModel POCO for future serialization.
         /// </summary>
-        /// <returns>The updated ElementTypeModel POCO.</returns>
+        /// <returns>The updated ElementModel POCO.</returns>
         public ElementModel GetUpdatedModel()
         {
             // Sync parameters list from ObservableCollection back to the model list
@@ -523,16 +486,16 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 // Exclude base properties of ElementModel and basic metadata
                 if (prop.DeclaringType == typeof(ElementModel) ||
-                    prop.Name == "Name" || 
-                    prop.Name == "Class" || 
-                    prop.Name == "Aliases" || 
-                    prop.Name == "Id" || 
-                    prop.Name == "UniqueId" || 
-                    prop.Name == "Parameters" || 
-                    prop.Name == "Category" || 
-                    prop.Name == "ElementId" || 
-                    prop.Name == "Element" || 
-                    prop.Name == "Document" || 
+                    prop.Name == "Name" ||
+                    prop.Name == "Class" ||
+                    prop.Name == "Aliases" ||
+                    prop.Name == "Id" ||
+                    prop.Name == "UniqueId" ||
+                    prop.Name == "Parameters" ||
+                    prop.Name == "Category" ||
+                    prop.Name == "ElementId" ||
+                    prop.Name == "Element" ||
+                    prop.Name == "Document" ||
                     prop.Name == "IsTemplate")
                 {
                     continue;
@@ -557,11 +520,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 var underlyingType = Nullable.GetUnderlyingType(propType);
                 var targetType = underlyingType ?? propType;
 
-                bool isPrimitive = targetType.IsPrimitive || 
-                                   targetType.IsEnum || 
-                                   targetType == typeof(string) || 
-                                   targetType == typeof(decimal) || 
-                                   targetType == typeof(DateTime) || 
+                bool isPrimitive = targetType.IsPrimitive ||
+                                   targetType.IsEnum ||
+                                   targetType == typeof(string) ||
+                                   targetType == typeof(decimal) ||
+                                   targetType == typeof(DateTime) ||
                                    targetType == typeof(Guid);
 
                 if (isPrimitive)
@@ -602,8 +565,8 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         }
                     }
 
-                    var wrapper = new ParameterWrapperVM(dummyParam, _model, baselineParam);
-                    
+                    var wrapper = CreateParameterWrapper(dummyParam, _model, baselineParam);
+
                     // Event-driven primitive syncing: listen to wrapper's PropertyChanged event
                     wrapper.PropertyChanged += (sender, e) =>
                     {
@@ -660,7 +623,13 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     var val = prop.GetValue(_model);
                     if (val != null)
                     {
-                        var wrapper = new ParameterWrapperVM(prop.Name, val);
+                        var wrapper = new ParameterWrapperVM(
+                            prop.Name,
+                            val,
+                            _userPromptService,
+                            _dialogService,
+                            _editorCatalog,
+                            _wrappedElementsProvider);
                         list.Add(wrapper);
                     }
                 }

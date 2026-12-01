@@ -9,6 +9,9 @@ using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
 using Synthetic.Features.StandardsManagement;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.Platform.UI;
 using Synthetic.RevitDOM.Operations.Diffing;
 using Autodesk.Revit.DB;
@@ -665,11 +668,51 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _parent.ActiveWorkspace = WorkspaceMode.Idle;
         }
 
+        private void ResolveEditorContext()
+        {
+            if (_parent is ProjectStandardsDashboardViewModel dashboardVm)
+            {
+                _activeUserPromptService = dashboardVm._userPromptService;
+                _activeDialogService = new WindowsStandardsDialogService(dashboardVm.MainWindowHandle);
+                _activeWrappedElementsProvider = () => dashboardVm.AllWrappedElements;
+
+                if (dashboardVm.UIApplication != null && dashboardVm.Document != null)
+                {
+                    var requestedClasses = SelectedQueueItems
+                        .Select(q => q.TargetModel)
+                        .OfType<ElementModel>()
+                        .Where(m => m.Parameters != null)
+                        .SelectMany(m => m.Parameters!)
+                        .Select(p => p.ValueElemId?.Class)
+                        .Where(c => !string.IsNullOrWhiteSpace(c))
+                        .Cast<string>()
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    try
+                    {
+                        _activeEditorCatalog = new RevitStandardsManagementAdapter(dashboardVm.UIApplication, dashboardVm.Document)
+                            .GetEditorCatalog(requestedClasses);
+                    }
+                    catch
+                    {
+                        _activeEditorCatalog = null;
+                    }
+                }
+            }
+        }
+
+        private StandardsEditorCatalogSnapshot? _activeEditorCatalog;
+        private IStandardsDialogService? _activeDialogService;
+        private IUserPromptService? _activeUserPromptService;
+        private Func<IEnumerable<ElementTypeWrapperVM>>? _activeWrappedElementsProvider;
+
         private void RefreshUIState(bool clearWrappers = false)
         {
             if (clearWrappers)
             {
                 _activeWrappers.Clear();
+                _activeEditorCatalog = null;
                 foreach (var param in DisplayParameters)
                 {
                     param.PropertyChanged -= DisplayParam_PropertyChanged;
@@ -678,7 +721,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
             else
             {
-                _activeWrappers = SelectedQueueItems.Select(q => q.GetWrapper()).ToList();
+                ResolveEditorContext();
+                _activeWrappers = SelectedQueueItems.Select(q => q.GetWrapper(
+                    _activeUserPromptService,
+                    _activeDialogService,
+                    _activeEditorCatalog,
+                    _activeWrappedElementsProvider)).ToList();
             }
 
             OnPropertyChanged(nameof(SelectedElement));
@@ -822,7 +870,14 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     isReadOnly
                 );
 
-                var displayParam = new ParameterWrapperVM(dummyModel, matchingParams[0].GetModel() != null ? _activeWrappers[0].GetUpdatedModel() : null);
+                var displayParam = new ParameterWrapperVM(
+                    dummyModel,
+                    matchingParams[0].GetModel() != null ? _activeWrappers[0].GetUpdatedModel() : null,
+                    null,
+                    _activeUserPromptService,
+                    _activeDialogService,
+                    _activeEditorCatalog,
+                    _activeWrappedElementsProvider);
                 if (isMixed)
                 {
                     displayParam.IsMixedValue = true;

@@ -470,7 +470,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             _sourceTreeViewModel = new StandardsSourceTreeViewModel(
                 dialogService,
-                standardsDialogService ?? new DelegateStandardsDialogService(vm => ShowDocumentSelectionDialog?.Invoke(vm)),
+                standardsDialogService ?? new DelegateStandardsDialogService(vm => ShowDocumentSelectionDialog?.Invoke(vm), () => MainWindowHandle),
                 userPromptService,
                 standardsDispatcher,
                 () => IsBusy);
@@ -556,7 +556,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             _sourceTreeViewModel = new StandardsSourceTreeViewModel(
                 dialogService,
-                standardsDialogService ?? new DelegateStandardsDialogService(vm => ShowDocumentSelectionDialog?.Invoke(vm)),
+                standardsDialogService ?? new DelegateStandardsDialogService(vm => ShowDocumentSelectionDialog?.Invoke(vm), () => MainWindowHandle),
                 userPromptService,
                 standardsDispatcher,
                 () => IsBusy);
@@ -734,15 +734,24 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private sealed class DelegateStandardsDialogService : IStandardsDialogService
         {
             private readonly Func<SelectRevitDocumentViewModel, bool?> _showDocumentPicker;
+            private readonly Func<IntPtr> _getMainWindowHandle;
 
-            public DelegateStandardsDialogService(Func<SelectRevitDocumentViewModel, bool?> showDocumentPicker)
+            public DelegateStandardsDialogService(
+                Func<SelectRevitDocumentViewModel, bool?> showDocumentPicker,
+                Func<IntPtr> getMainWindowHandle)
             {
                 _showDocumentPicker = showDocumentPicker;
+                _getMainWindowHandle = getMainWindowHandle;
             }
 
             public bool? ShowDocumentPicker(SelectRevitDocumentViewModel viewModel)
             {
                 return _showDocumentPicker(viewModel);
+            }
+
+            public bool? ShowNestedDataEditor(NestedDataEditorViewModel viewModel)
+            {
+                return new WindowsStandardsDialogService(_getMainWindowHandle()).ShowNestedDataEditor(viewModel);
             }
         }
 
