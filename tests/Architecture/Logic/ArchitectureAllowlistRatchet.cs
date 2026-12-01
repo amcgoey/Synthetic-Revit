@@ -290,8 +290,6 @@ namespace SyntheticTests.Architecture
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
             // StandardsManagement (Specs 6 & 7)
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "CategorySelectionItem", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "CategorySelectionViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "CompoundLayerRowVM", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "ElementTypeWrapperVM", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "IProjectStandardsDashboard", "Spec 7"),
@@ -304,13 +302,8 @@ namespace SyntheticTests.Architecture
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "SelectRevitDocumentViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StagingQueueViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsExecutionPipelineViewModel", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsReviewViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsSourceTreeViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "VisibilityOverrideRowVM", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.TransactionPlacement, "RevitFamilyEnforcer", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.TransactionPlacement, "StandardsExecutionPipeline", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.TransactionPlacement, "StandardsReviewViewModel", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.TransactionFailureGuard, "StandardsReviewViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ParameterWrapperVM", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ProjectStandardsDashboardViewModel", "Spec 7"),
 
