@@ -217,5 +217,121 @@ namespace SyntheticTests.Features.ShadowStudy
                 harness.AssertNoBindingErrors("ShadowStudy views");
             }
         }
+
+        [Test]
+        public void ShadowStudyWindow_CompactHeight_KeepsExportAndCancelFooterWithinWindowBounds()
+        {
+            Assert.IsNotNull(_uiapp, "Revit UIApplication context should not be null.");
+            IntPtr ownerHandle = _uiapp!.MainWindowHandle;
+
+            var adapter = new FakeShadowStudyAdapter
+            {
+                ActiveView = null
+            };
+            adapter.EligibleViews.Add(new ShadowStudyViewItem
+            {
+                Id = "v1",
+                Name = "Level 1",
+                ViewType = "FloorPlan",
+                IsCropped = true
+            });
+
+            var folderDialog = new FakeFolderDialogService();
+            var vm = new ShadowStudyViewModel(adapter, folderDialog);
+            vm.OutputFolder = @"C:\Temp\ShadowOut";
+            vm.FilteredViews[0].IsSelected = true;
+
+            var window = new ShadowStudyWindow(ownerHandle) { DataContext = vm };
+            try
+            {
+                Assert.AreEqual(ResizeMode.CanResizeWithGrip, window.ResizeMode);
+
+                var rootGrid = window.Content as System.Windows.Controls.Grid;
+                Assert.IsNotNull(rootGrid);
+
+                rootGrid!.Measure(new Size(640, 520));
+                rootGrid.Arrange(new Rect(0, 0, 640, 520));
+                rootGrid.UpdateLayout();
+
+                System.Windows.Controls.Button? exportButton = FindButtonByContent(rootGrid, "Export");
+                System.Windows.Controls.Button? cancelButton = FindButtonByContent(rootGrid, "Cancel");
+                Assert.IsNotNull(exportButton, "Export button must exist in ShadowStudyWindow.");
+                Assert.IsNotNull(cancelButton, "Cancel button must exist in ShadowStudyWindow.");
+
+                System.Windows.Point exportBottomRight = exportButton!.TranslatePoint(
+                    new System.Windows.Point(exportButton.RenderSize.Width, exportButton.RenderSize.Height),
+                    rootGrid);
+                Assert.LessOrEqual(exportBottomRight.Y, 520.5,
+                    "Pinned Export footer button must remain visible inside compact 520px content bounds without clipping.");
+
+                var mainScroller = window.FindName("MainScrollViewer") as System.Windows.Controls.ScrollViewer;
+                Assert.IsNotNull(mainScroller, "MainScrollViewer must exist in ShadowStudyWindow.");
+                Assert.Greater(mainScroller!.ScrollableHeight, 0.0,
+                    "MainScrollViewer must provide vertical scrolling when sections exceed compact window height.");
+
+                System.Windows.Controls.ListBox? viewsListBox = FindFirstOfType<System.Windows.Controls.ListBox>(rootGrid);
+                Assert.IsNotNull(viewsListBox);
+                var wheelArgs = new System.Windows.Input.MouseWheelEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice,
+                    Environment.TickCount,
+                    -120)
+                {
+                    RoutedEvent = UIElement.PreviewMouseWheelEvent,
+                    Source = viewsListBox
+                };
+                viewsListBox!.RaiseEvent(wheelArgs);
+                rootGrid.UpdateLayout();
+
+                Assert.IsTrue(wheelArgs.Handled, "Boundary mouse-wheel event on inner ListBox must be forwarded to MainScrollViewer.");
+                Assert.Greater(mainScroller.VerticalOffset, 0.0, "MainScrollViewer must scroll downward when wheel rolls over non-overflowing inner ListBox.");
+            }
+            finally
+            {
+                window.DataContext = null;
+                window.Close();
+            }
+        }
+
+        private static T? FindFirstOfType<T>(DependencyObject parent) where T : DependencyObject
+        {
+            int count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+                if (child is T typed)
+                {
+                    return typed;
+                }
+
+                T? nested = FindFirstOfType<T>(child);
+                if (nested != null)
+                {
+                    return nested;
+                }
+            }
+
+            return null;
+        }
+
+        private static System.Windows.Controls.Button? FindButtonByContent(DependencyObject parent, string expectedContent)
+        {
+            int count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+                if (child is System.Windows.Controls.Button btn && string.Equals(btn.Content as string, expectedContent, StringComparison.Ordinal))
+                {
+                    return btn;
+                }
+
+                System.Windows.Controls.Button? nested = FindButtonByContent(child, expectedContent);
+                if (nested != null)
+                {
+                    return nested;
+                }
+            }
+
+            return null;
+        }
     }
 }
