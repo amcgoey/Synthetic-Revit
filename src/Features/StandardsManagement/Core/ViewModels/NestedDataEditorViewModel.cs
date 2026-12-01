@@ -372,14 +372,23 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         }
                         else if (prop.PropertyType == typeof(int))
                         {
-                            prop.SetValue(poco, int.Parse(wrapper.Value));
+                            if (int.TryParse(wrapper.Value, out int intVal))
+                            {
+                                prop.SetValue(poco, intVal);
+                            }
                         }
                         else if (prop.PropertyType == typeof(double))
                         {
-                            prop.SetValue(poco, double.Parse(wrapper.Value));
+                            if (double.TryParse(wrapper.Value, out double doubleVal))
+                            {
+                                prop.SetValue(poco, doubleVal);
+                            }
                         }
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Error setting property {prop.Name}: {ex.Message}");
+                    }
                 }
             }
         }

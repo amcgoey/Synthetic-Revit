@@ -303,19 +303,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             ObservableCollection<ImportLogItem> tracker = BuildImportLogItems(allResults, stagedItems, itemKeyByModel);
 
-            if (!string.IsNullOrEmpty(finalPathUsed) && File.Exists(finalPathUsed))
-            {
-                try
-                {
-                    string markdown = StandardsReportGenerator.GenerateMarkdown(tracker, failureReport);
-                    string logPath = Path.ChangeExtension(finalPathUsed, ".log.md");
-                    File.WriteAllText(logPath, markdown);
-                }
-                catch (Exception logEx)
-                {
-                    Console.WriteLine($"Error writing automatic Markdown log next to target path: {logEx.Message}");
-                }
-            }
+            StandardsReportGenerator.TryWriteMarkdownLog(
+                finalPathUsed,
+                () => StandardsReportGenerator.GenerateMarkdown(tracker, failureReport));
 
             if (tracker.Count > 0)
             {

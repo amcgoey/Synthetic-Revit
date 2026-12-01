@@ -272,18 +272,10 @@ namespace Synthetic.Features.StandardsManagement
             result.ReportMarkdown = markdown;
 
             // Write markdown log file next to target path
-            if (!string.IsNullOrEmpty(actualFilePath) && File.Exists(actualFilePath))
+            string? logPath = StandardsReportGenerator.TryWriteMarkdownLog(actualFilePath, () => markdown);
+            if (logPath != null)
             {
-                try
-                {
-                    string logPath = Path.ChangeExtension(actualFilePath, ".log.md");
-                    File.WriteAllText(logPath, markdown);
-                    result.LogFilePath = logPath;
-                }
-                catch (Exception logEx)
-                {
-                    Console.WriteLine($"Error writing automatic Markdown log next to target path: {logEx.Message}");
-                }
+                result.LogFilePath = logPath;
             }
 
             // Populate results on individual items

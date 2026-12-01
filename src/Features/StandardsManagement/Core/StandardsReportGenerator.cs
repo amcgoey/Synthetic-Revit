@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using Synthetic.Platform.Revit;
@@ -88,6 +89,35 @@ namespace Synthetic.Features.StandardsManagement
             }
 
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// Writes a markdown log file next to <paramref name="targetFilePath"/> when it exists.
+        /// </summary>
+        /// <param name="targetFilePath">The target file path alongside which the <c>.log.md</c> file is written.</param>
+        /// <param name="generateMarkdown">Factory invoked to generate the markdown content when <paramref name="targetFilePath"/> exists.</param>
+        /// <returns>The written log file path on success, or <see langword="null"/> otherwise.</returns>
+        public static string? TryWriteMarkdownLog(string? targetFilePath, Func<string> generateMarkdown)
+        {
+            if (generateMarkdown == null) throw new ArgumentNullException(nameof(generateMarkdown));
+            if (string.IsNullOrEmpty(targetFilePath) || !File.Exists(targetFilePath))
+            {
+                return null;
+            }
+
+            try
+            {
+                string markdown = generateMarkdown();
+                string logPath = Path.ChangeExtension(targetFilePath, ".log.md");
+                File.WriteAllText(logPath, markdown);
+                return logPath;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error writing automatic Markdown log next to target path: {ex.Message}");
+                Console.WriteLine($"Error writing automatic Markdown log next to target path: {ex.Message}");
+                return null;
+            }
         }
     }
 }
