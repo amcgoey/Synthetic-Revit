@@ -1,291 +1,294 @@
-﻿using Synthetic.Features.ViewManagement.Commands;
-using Synthetic.Features.ViewManagement.Models;
-using Synthetic.Features.ViewManagement.Utilities;
-
-using System;
+﻿using System;
 using System.Collections.Generic;
-using System.Text;
 using System.Linq;
 using Autodesk.Revit.DB;
 using View = Autodesk.Revit.DB.View;
 
-using Synthetic.Platform.UI;
-using Synthetic.Platform.Revit;
-
 namespace Synthetic.Features.ViewManagement.Utilities
 {
     /// <summary>
-    /// Utility functions for dealing with legends
+    /// Tracks temporary group types and drafting-view group instances created during
+    /// pre-swap so they can be restored and cleaned up after copying to a Legend.
+    /// </summary>
+    public sealed class DraftingGroupSwapState
+    {
+        public DraftingGroupSwapState(
+            IReadOnlyDictionary<ElementId, ElementId> tempToOriginalTypeMap,
+            IReadOnlyList<ElementId> groupsToRestoreInDrafting)
+        {
+            TempToOriginalTypeMap = tempToOriginalTypeMap ?? throw new ArgumentNullException(nameof(tempToOriginalTypeMap));
+            GroupsToRestoreInDrafting = groupsToRestoreInDrafting ?? throw new ArgumentNullException(nameof(groupsToRestoreInDrafting));
+        }
+
+        public IReadOnlyDictionary<ElementId, ElementId> TempToOriginalTypeMap { get; }
+
+        public IReadOnlyList<ElementId> GroupsToRestoreInDrafting { get; }
+    }
+
+    /// <summary>
+    /// Result of duplicating a base Legend and copying elements from a Drafting View.
+    /// </summary>
+    public sealed class LegendCopyResult
+    {
+        public LegendCopyResult(View newLegend, IReadOnlyList<ElementId> copiedElementIds)
+        {
+            NewLegend = newLegend ?? throw new ArgumentNullException(nameof(newLegend));
+            CopiedElementIds = copiedElementIds ?? throw new ArgumentNullException(nameof(copiedElementIds));
+        }
+
+        public View NewLegend { get; }
+
+        public IReadOnlyList<ElementId> CopiedElementIds { get; }
+    }
+
+    /// <summary>
+    /// Transaction-agnostic utility functions for converting between Drafting Views and Legends.
     /// </summary>
     public class LegendsUtil
     {
-        /// <summary>
-        /// Convert a Drafting view to a Legend
-        /// </summary>
-        /// <param name="drafting">Drafting View</param>
-        /// <param name="warningTripped">Flag set to true if any constraint warnings were suppressed</param>
-        /// <returns>A Legend view</returns>
-        public static View? ConvertFromDrafting(View drafting, ref bool warningTripped)
+        private static void EnsureModifiable(Document doc, string operationName)
         {
-            if (drafting == null || drafting.ViewType != ViewType.DraftingView)
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (!doc.IsModifiable)
+            {
+                throw new InvalidOperationException($"{operationName} requires an active modifiable Revit transaction.");
+            }
+        }
+
+        /// <summary>
+        /// Groups any ungrouped <see cref="ReferencePlane"/> elements in <paramref name="drafting"/>
+        /// so they can be copied into a Legend view.
+        /// </summary>
+        public static Group? GroupUngroupedReferencePlanes(Document doc, View drafting)
+        {
+            EnsureModifiable(doc, nameof(GroupUngroupedReferencePlanes));
+            if (drafting == null) throw new ArgumentNullException(nameof(drafting));
+            if (drafting.ViewType != ViewType.DraftingView)
+            {
+                throw new ArgumentException("Source view must be a Drafting View.", nameof(drafting));
+            }
+
+            List<ElementId> ungroupedPlaneIds = new FilteredElementCollector(doc, drafting.Id)
+                .OfClass(typeof(ReferencePlane))
+                .Cast<ReferencePlane>()
+                .Where(rp => rp.GroupId == ElementId.InvalidElementId)
+                .Select(rp => rp.Id)
+                .ToList();
+
+            if (ungroupedPlaneIds.Count == 0)
             {
                 return null;
             }
 
-            Document doc = drafting.Document;
+            Group planesGroup = doc.Create.NewGroup(ungroupedPlaneIds);
+            planesGroup.GroupType.Name = "RefPlanes_" + drafting.Name + "_" + Guid.NewGuid().ToString().Substring(0, 8);
+            return planesGroup;
+        }
 
-            // --- Transaction 1: Group Ungrouped Reference Planes ---
-            if (ProgressCoordinator.IsCancelled()) return null;
-            ProgressCoordinator.UpdateStatus($"[{drafting.Name}] Grouping loose reference planes...");
-
-            Group? planesGroup = null;
-            using (Transaction t1 = new Transaction(doc, "Group Reference Planes"))
+        /// <summary>
+        /// Temporarily swaps detail <see cref="Group"/> instances in <paramref name="drafting"/>
+        /// to unique temporary <see cref="GroupType"/>s so they can be copied cleanly to a Legend.
+        /// </summary>
+        public static DraftingGroupSwapState PreSwapDraftingGroups(Document doc, View drafting)
+        {
+            EnsureModifiable(doc, nameof(PreSwapDraftingGroups));
+            if (drafting == null) throw new ArgumentNullException(nameof(drafting));
+            if (drafting.ViewType != ViewType.DraftingView)
             {
-                t1.Start();
-
-                FailureHandlingOptions options = t1.GetFailureHandlingOptions();
-                CompositeFailuresPreprocessor preprocessor = FailurePipelines.SuppressConstraints(out FailureProcessingReport report);
-                options.SetFailuresPreprocessor(preprocessor);
-                t1.SetFailureHandlingOptions(options);
-
-                List<ReferencePlane> refPlanes = new FilteredElementCollector(doc, drafting.Id)
-                    .OfClass(typeof(ReferencePlane))
-                    .Cast<ReferencePlane>()
-                    .ToList();
-
-                List<ReferencePlane> ungroupedPlanes = refPlanes
-                    .Where(rp => rp.GroupId == ElementId.InvalidElementId)
-                    .ToList();
-
-                if (ungroupedPlanes.Any())
-                {
-                    ICollection<ElementId> planeIds = ungroupedPlanes.Select(rp => rp.Id).ToList();
-                    planesGroup = doc.Create.NewGroup(planeIds);
-
-                    string uniqueGroupName = "RefPlanes_" + drafting.Name + "_" + Guid.NewGuid().ToString().Substring(0, 8);
-                    planesGroup.GroupType.Name = uniqueGroupName;
-                }
-
-                t1.Commit();
-                if (report.WarningTripped)
-                {
-                    warningTripped = true;
-                }
+                throw new ArgumentException("Source view must be a Drafting View.", nameof(drafting));
             }
 
-            // --- Transaction 2: Temp Group Creation & Pre-Swap mapping ---
-            if (ProgressCoordinator.IsCancelled()) return null;
-            ProgressCoordinator.UpdateStatus($"[{drafting.Name}] Generating temporary swap groups...");
+            var tempToOriginalTypeMap = new Dictionary<ElementId, ElementId>();
+            var groupsToRestoreInDrafting = new List<ElementId>();
 
-            Dictionary<ElementId, ElementId> tempToOriginalTypeMap = new Dictionary<ElementId, ElementId>();
-            List<ElementId> groupsToRestoreInDrafting = new List<ElementId>();
+            List<Group> draftingGroups = new FilteredElementCollector(doc, drafting.Id)
+                .OfClass(typeof(Group))
+                .Cast<Group>()
+                .ToList();
 
-            using (Transaction t2 = new Transaction(doc, "Pre-Swap Groups"))
+            List<GroupType> distinctGroupTypes = draftingGroups
+                .Select(g => g.GroupType)
+                .GroupBy(gt => gt.Id)
+                .Select(g => g.First())
+                .ToList();
+
+            foreach (GroupType origType in distinctGroupTypes)
             {
-                t2.Start();
+                Line line = Line.CreateBound(XYZ.Zero, new XYZ(0.1, 0, 0));
+                DetailCurve detailLine = doc.Create.NewDetailCurve(drafting, line);
 
-                List<Group> draftingGroups = new FilteredElementCollector(doc, drafting.Id)
-                    .OfClass(typeof(Group))
-                    .Cast<Group>()
-                    .ToList();
+                Group tempGroupInstance = doc.Create.NewGroup(new List<ElementId> { detailLine.Id });
+                GroupType tempGroupType = tempGroupInstance.GroupType;
+                tempGroupType.Name = "TEMP_SWAP_" + Guid.NewGuid().ToString();
 
-                List<GroupType> distinctGroupTypes = draftingGroups
-                    .Select(g => g.GroupType)
-                    .GroupBy(gt => gt.Id)
-                    .Select(g => g.First())
-                    .ToList();
+                tempToOriginalTypeMap.Add(tempGroupType.Id, origType.Id);
 
-                foreach (GroupType origType in distinctGroupTypes)
+                foreach (Group g in draftingGroups.Where(g => g.GroupType.Id == origType.Id))
                 {
-                    Line line = Line.CreateBound(XYZ.Zero, new XYZ(0.1, 0, 0));
-                    DetailCurve detailLine = doc.Create.NewDetailCurve(drafting, line);
-
-                    Group tempGroupInstance = doc.Create.NewGroup(new List<ElementId> { detailLine.Id });
-                    GroupType tempGroupType = tempGroupInstance.GroupType;
-                    tempGroupType.Name = "TEMP_SWAP_" + Guid.NewGuid().ToString();
-
-                    tempToOriginalTypeMap.Add(tempGroupType.Id, origType.Id);
-
-                    foreach (Group g in draftingGroups.Where(g => g.GroupType.Id == origType.Id))
-                    {
-                        g.GroupType = tempGroupType;
-                        groupsToRestoreInDrafting.Add(g.Id);
-                    }
-
-                    doc.Delete(tempGroupInstance.Id);
+                    g.GroupType = tempGroupType;
+                    groupsToRestoreInDrafting.Add(g.Id);
                 }
 
-                t2.Commit();
+                doc.Delete(tempGroupInstance.Id);
             }
 
-            // --- Transaction 3: Copy elements to Legend ---
-            if (ProgressCoordinator.IsCancelled()) return null;
-            ProgressCoordinator.UpdateStatus($"[{drafting.Name}] Copying elements to Legend view...");
+            return new DraftingGroupSwapState(tempToOriginalTypeMap, groupsToRestoreInDrafting);
+        }
 
-            View? newLegend = null;
-            List<ElementId>? copiedElementIds = null;
-
-            using (Transaction t3 = new Transaction(doc, "Copy Elements to Legend"))
+        /// <summary>
+        /// Duplicates <paramref name="baseLegend"/>, copies top-level elements (excluding group members)
+        /// from <paramref name="drafting"/>, preserves element graphic overrides, and assigns <paramref name="targetLegendName"/>.
+        /// </summary>
+        public static LegendCopyResult CopyDraftingElementsToNewLegend(
+            Document doc,
+            View drafting,
+            View baseLegend,
+            string targetLegendName)
+        {
+            EnsureModifiable(doc, nameof(CopyDraftingElementsToNewLegend));
+            if (drafting == null) throw new ArgumentNullException(nameof(drafting));
+            if (baseLegend == null) throw new ArgumentNullException(nameof(baseLegend));
+            if (string.IsNullOrWhiteSpace(targetLegendName))
             {
-                t3.Start();
+                throw new ArgumentException("Target legend name cannot be null or whitespace.", nameof(targetLegendName));
+            }
+            if (baseLegend.IsTemplate || baseLegend.ViewType != ViewType.Legend || !baseLegend.CanViewBeDuplicated(ViewDuplicateOption.Duplicate))
+            {
+                throw new ArgumentException("Base legend must be a non-template duplicable Legend view.", nameof(baseLegend));
+            }
 
-                // Get base legend
-                View? baseLegend = new FilteredElementCollector(doc)
-                    .OfClass(typeof(View))
-                    .OfCategory(BuiltInCategory.OST_Views)
-                    .OfType<View>()
-                    .FirstOrDefault(v => v.ViewType == ViewType.Legend);
+            View newLegend = (View)doc.GetElement(baseLegend.Duplicate(ViewDuplicateOption.Duplicate));
+            newLegend.Scale = drafting.Scale;
 
-                if (baseLegend == null)
-                {
-                    t3.RollBack();
-                    throw new InvalidOperationException("No base Legend view found in the document.");
-                }
+            List<ElementId> elementsToCopy = new FilteredElementCollector(doc, drafting.Id)
+                .ToElements()
+                .Where(element =>
+                    element != null &&
+                    element.Category != null &&
+                    element.Id != drafting.Id &&
+                    !(element is View) &&
+                    element.GroupId == ElementId.InvalidElementId)
+                .Select(element => element.Id)
+                .ToList();
 
-                // Duplicate base legend
-                newLegend = (View)doc.GetElement(baseLegend.Duplicate(ViewDuplicateOption.Duplicate));
-                newLegend.Scale = drafting.Scale;
-
-                // Collect elements to copy
-                IList<Element> draftingElements = new FilteredElementCollector(doc, drafting.Id).ToElements();
-                List<ElementId> elementsToCopy = new List<ElementId>();
-
-                foreach (Element element in draftingElements)
-                {
-                    if (element != null && element.Category != null)
-                    {
-                        if (element.Id != drafting.Id && !(element is View))
-                        {
-                            elementsToCopy.Add(element.Id);
-                        }
-                    }
-                }
-
+            IReadOnlyList<ElementId> copiedElementIds;
+            if (elementsToCopy.Count == 0)
+            {
+                copiedElementIds = Array.Empty<ElementId>();
+            }
+            else
+            {
                 CopyPasteOptions copyPasteOptions = new CopyPasteOptions();
                 copyPasteOptions.SetDuplicateTypeNamesHandler(new CopyUseDestination());
 
-                // Execute copy
-                copiedElementIds = (List<ElementId>)ElementTransformUtils.CopyElements(
-                    drafting,
-                    elementsToCopy,
-                    newLegend,
-                    null,
-                    copyPasteOptions);
-
-                // Set overrides
-                List<Tuple<ElementId, ElementId>> zipped = copiedElementIds
-                    .Zip(elementsToCopy, (a, b) => new Tuple<ElementId, ElementId>(a, b))
+                copiedElementIds = ElementTransformUtils.CopyElements(
+                        drafting,
+                        elementsToCopy,
+                        newLegend,
+                        null,
+                        copyPasteOptions)
                     .ToList();
 
-                foreach (Tuple<ElementId, ElementId> tuple in zipped)
+                if (copiedElementIds.Count == elementsToCopy.Count)
                 {
-                    newLegend.SetElementOverrides(tuple.Item1, drafting.GetElementOverrides(tuple.Item2));
-                }
-
-                // Unique naming collision checking with numerical suffix iteration
-                IList<string> allLegends = new FilteredElementCollector(doc)
-                    .OfClass(typeof(View))
-                    .OfCategory(BuiltInCategory.OST_Views)
-                    .OfType<View>()
-                    .Where(v => v.ViewType == ViewType.Legend)
-                    .Select(v => v.Name)
-                    .ToList();
-
-                string newName = drafting.Name;
-                int suffix = 1;
-                while (allLegends.Contains(newName))
-                {
-                    newName = $"{drafting.Name} (Converted from Drafting)_{suffix++}";
-                }
-                newLegend.Name = newName;
-
-                t3.Commit();
-            }
-
-            // --- Transaction 4: Post-Swap back to Original GroupTypes & Delete Temp GroupTypes ---
-            if (ProgressCoordinator.IsCancelled()) return null;
-            ProgressCoordinator.UpdateStatus($"[{drafting.Name}] Reverting group types and cleaning up...");
-
-            using (Transaction t4 = new Transaction(doc, "Restore Group Types and Cleanup"))
-            {
-                t4.Start();
-
-                // Swap Legend groups back
-                List<Group> legendGroups = copiedElementIds
-                    .Select(id => doc.GetElement(id))
-                    .OfType<Group>()
-                    .ToList();
-
-                foreach (Group lg in legendGroups)
-                {
-                    if (tempToOriginalTypeMap.TryGetValue(lg.GroupType.Id, out ElementId? originalTypeId) && originalTypeId != null)
+                    for (int i = 0; i < elementsToCopy.Count; i++)
                     {
-                        lg.GroupType = (GroupType)doc.GetElement(originalTypeId);
+                        newLegend.SetElementOverrides(copiedElementIds[i], drafting.GetElementOverrides(elementsToCopy[i]));
                     }
                 }
-
-                // Swap Drafting groups back
-                foreach (ElementId dgId in groupsToRestoreInDrafting)
-                {
-                    Group? dg = doc.GetElement(dgId) as Group;
-                    if (dg != null && tempToOriginalTypeMap.TryGetValue(dg.GroupType.Id, out ElementId? originalTypeId) && originalTypeId != null)
-                    {
-                        dg.GroupType = (GroupType)doc.GetElement(originalTypeId);
-                    }
-                }
-
-                // Delete temporary group types
-                foreach (ElementId tempTypeId in tempToOriginalTypeMap.Keys)
-                {
-                    doc.Delete(tempTypeId);
-                }
-
-                t4.Commit();
             }
 
-            // --- Transaction 5: Viewport Replacement ---
-            if (ProgressCoordinator.IsCancelled()) return null;
-            ProgressCoordinator.UpdateStatus($"[{drafting.Name}] Swapping view on sheet...");
+            newLegend.Name = targetLegendName;
+            return new LegendCopyResult(newLegend, copiedElementIds);
+        }
 
-            try
+        /// <summary>
+        /// Restores original <see cref="GroupType"/>s on both the newly copied Legend groups and
+        /// the source Drafting View groups, then deletes all temporary swap <see cref="GroupType"/>s.
+        /// </summary>
+        public static void RestoreSwappedGroupsAndCleanup(
+            Document doc,
+            DraftingGroupSwapState swapState,
+            IReadOnlyList<ElementId> copiedElementIds)
+        {
+            EnsureModifiable(doc, nameof(RestoreSwappedGroupsAndCleanup));
+            if (swapState == null) throw new ArgumentNullException(nameof(swapState));
+            if (copiedElementIds == null) throw new ArgumentNullException(nameof(copiedElementIds));
+
+            if (swapState.TempToOriginalTypeMap.Count == 0 && swapState.GroupsToRestoreInDrafting.Count == 0)
             {
-                using (Transaction t5 = new Transaction(doc, "Replace Viewport on Sheet"))
+                return;
+            }
+
+            List<Group> legendGroups = copiedElementIds
+                .Select(id => doc.GetElement(id))
+                .OfType<Group>()
+                .ToList();
+
+            foreach (Group lg in legendGroups)
+            {
+                if (swapState.TempToOriginalTypeMap.TryGetValue(lg.GroupType.Id, out ElementId? originalTypeId) && originalTypeId != null)
                 {
-                    t5.Start();
-
-                    Viewport? oldViewport = new FilteredElementCollector(doc)
-                        .OfClass(typeof(Viewport))
-                        .Cast<Viewport>()
-                        .FirstOrDefault(vp => vp.ViewId == drafting.Id);
-
-                    if (oldViewport != null && newLegend != null)
-                    {
-                        ElementId sheetId = oldViewport.SheetId;
-                        XYZ boxCenter = oldViewport.GetBoxCenter();
-                        ElementId typeId = oldViewport.GetTypeId();
-
-                        // Delete the old viewport
-                        doc.Delete(oldViewport.Id);
-
-                        // Create the new viewport for the legend view
-                        Viewport newViewport = Viewport.Create(doc, sheetId, newLegend.Id, boxCenter);
-                        if (newViewport != null && typeId != ElementId.InvalidElementId)
-                        {
-                            newViewport.ChangeTypeId(typeId);
-                        }
-                    }
-
-                    t5.Commit();
+                    lg.GroupType = (GroupType)doc.GetElement(originalTypeId);
                 }
             }
-            catch (Exception)
+
+            foreach (ElementId dgId in swapState.GroupsToRestoreInDrafting)
             {
-                // Gracefully skip and let conversion succeed normally if viewport replacement fails
+                Group? dg = doc.GetElement(dgId) as Group;
+                if (dg != null && swapState.TempToOriginalTypeMap.TryGetValue(dg.GroupType.Id, out ElementId? originalTypeId) && originalTypeId != null)
+                {
+                    dg.GroupType = (GroupType)doc.GetElement(originalTypeId);
+                }
             }
 
-            if (ProgressCoordinator.IsCancelled()) return null;
+            foreach (ElementId tempTypeId in swapState.TempToOriginalTypeMap.Keys)
+            {
+                doc.Delete(tempTypeId);
+            }
+        }
 
-            return newLegend;
+        /// <summary>
+        /// Replaces a sheet viewport referencing <paramref name="drafting"/> with <paramref name="newLegend"/>.
+        /// Throws <see cref="InvalidOperationException"/> if the Legend cannot be placed on the sheet or creation returns null.
+        /// </summary>
+        public static void ReplaceDraftingViewportOnSheet(Document doc, View drafting, View newLegend)
+        {
+            EnsureModifiable(doc, nameof(ReplaceDraftingViewportOnSheet));
+            if (drafting == null) throw new ArgumentNullException(nameof(drafting));
+            if (newLegend == null) throw new ArgumentNullException(nameof(newLegend));
+
+            Viewport? oldViewport = new FilteredElementCollector(doc)
+                .OfClass(typeof(Viewport))
+                .Cast<Viewport>()
+                .FirstOrDefault(vp => vp.ViewId == drafting.Id);
+
+            if (oldViewport == null)
+            {
+                return;
+            }
+
+            ElementId sheetId = oldViewport.SheetId;
+            XYZ boxCenter = oldViewport.GetBoxCenter();
+            ElementId typeId = oldViewport.GetTypeId();
+
+            if (!Viewport.CanAddViewToSheet(doc, sheetId, newLegend.Id))
+            {
+                throw new InvalidOperationException($"Legend '{newLegend.Name}' cannot be placed on sheet '{sheetId}'.");
+            }
+
+            doc.Delete(oldViewport.Id);
+
+            Viewport? newViewport = Viewport.Create(doc, sheetId, newLegend.Id, boxCenter);
+            if (newViewport == null)
+            {
+                throw new InvalidOperationException($"Viewport.Create returned null for Legend '{newLegend.Name}'.");
+            }
+
+            if (typeId != ElementId.InvalidElementId)
+            {
+                newViewport.ChangeTypeId(typeId);
+            }
         }
 
         /// <summary>
