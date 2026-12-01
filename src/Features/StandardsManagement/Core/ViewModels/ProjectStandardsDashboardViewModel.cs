@@ -1,0 +1,555 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Linq;
+using System.Windows.Input;
+using Synthetic.Features.StandardsManagement.Adapters;
+using Synthetic.Features.StandardsManagement.Models;
+using Synthetic.Features.StandardsManagement.Services;
+using Synthetic.Features.StandardsManagement.Settings;
+using Synthetic.Platform.UI;
+using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Translation;
+
+namespace Synthetic.Features.StandardsManagement.ViewModels
+{
+    /// <summary>
+    /// ViewModel that manages the Project Standards Dashboard modeless window.
+    /// Orchestrates multiple source tabs, hierarchical trees, search filtering, staging, and execution.
+    /// </summary>
+    public class ProjectStandardsDashboardViewModel : ViewModelBase, IProjectStandardsDashboard, IDisposable
+    {
+        private readonly ICoalescedRevitDispatcher<IStandardsManagementAdapter>? _dispatcher;
+        private readonly IStandardsDialogService _standardsDialogService;
+        private readonly IFileDialogService _dialogService;
+        private readonly IStandardsExportService _exportService;
+        private readonly IUserPromptService _userPromptService;
+        private readonly IFindReplaceService _findReplaceService;
+        private readonly IPocoIdentityService _pocoIdentityService;
+
+        private readonly StandardsSourceTreeViewModel _sourceTreeViewModel;
+        private readonly StagingQueueViewModel _stagingQueueViewModel;
+        private readonly StandardsExecutionPipelineViewModel _standardsExecutionViewModel;
+
+        private ActiveDocumentContext _activeDocumentContext = new ActiveDocumentContext();
+        private WorkspaceMode _activeWorkspace = WorkspaceMode.Idle;
+        private bool _disposed;
+
+        public IPocoIdentityService PocoIdentityService => _pocoIdentityService;
+        public IFindReplaceService FindReplaceService => _findReplaceService;
+        public IFileDialogService DialogService => _dialogService;
+
+        public StandardsSourceTreeViewModel SourceTreeViewModel => _sourceTreeViewModel;
+        public StagingQueueViewModel StagingQueueViewModel => _stagingQueueViewModel;
+        public StandardsExecutionPipelineViewModel StandardsExecutionPipelineViewModel => _standardsExecutionViewModel;
+
+        /// <summary>
+        /// Gets a value indicating whether an asynchronous Revit external event operation is currently pending or executing.
+        /// </summary>
+        public bool IsBusy => _dispatcher?.IsBusy ?? false;
+
+        /// <summary>
+        /// Gets a value indicating whether this ViewModel has been disposed.
+        /// </summary>
+        public bool IsDisposed => _disposed;
+
+        /// <summary>
+        /// Gets the active document context tracked across adapter turns.
+        /// </summary>
+        public ActiveDocumentContext ActiveDocumentContext => _activeDocumentContext;
+
+        /// <summary>
+        /// Gets the session-scoped key of the active Revit document.
+        /// </summary>
+        public string ActiveDocumentKey => _activeDocumentContext.DocumentKey;
+
+        /// <summary>
+        /// Gets the active document's standards settings, if available.
+        /// </summary>
+        public StandardsSettings? Settings => _activeDocumentContext.StandardsSettings;
+
+        /// <summary>
+        /// Gets the staging queue collection.
+        /// </summary>
+        public ObservableCollection<QueueItemModel> StagingQueue => _stagingQueueViewModel.StagingQueue;
+
+        /// <summary>
+        /// Gets the grouped collection view of the staging queue.
+        /// </summary>
+        public ICollectionView StagingQueueView => _stagingQueueViewModel.StagingQueueView;
+
+        public ObservableCollection<ParameterWrapperVM> DisplayParameters => _stagingQueueViewModel.DisplayParameters;
+        public ElementTypeWrapperVM? SelectedElement => _stagingQueueViewModel.SelectedElement;
+        public bool IsSingleElementSelected => _stagingQueueViewModel.IsSingleElementSelected;
+
+        public string SelectedNameOrCount
+        {
+            get => _stagingQueueViewModel.SelectedNameOrCount;
+            set => _stagingQueueViewModel.SelectedNameOrCount = value;
+        }
+
+        public string SelectedDisplayClass => _stagingQueueViewModel.SelectedDisplayClass;
+
+        public string SelectedAliasesString
+        {
+            get => _stagingQueueViewModel.SelectedAliasesString;
+            set => _stagingQueueViewModel.SelectedAliasesString = value;
+        }
+
+        public IEnumerable<ElementTypeWrapperVM> WrappedElements => AllWrappedElements;
+
+        public IEnumerable<ElementTypeWrapperVM> AllWrappedElements
+        {
+            get
+            {
+                var list = new List<ElementTypeWrapperVM>();
+                foreach (var qItem in StagingQueue)
+                {
+                    list.Add(qItem.GetWrapper(_userPromptService, _standardsDialogService));
+                }
+                if (SelectedSource != null)
+                {
+                    var sourceElements = new List<ElementModel>();
+                    foreach (var node in SelectedSource.SourceHierarchy)
+                    {
+                        GetElementModelsFromHierarchy(node, sourceElements);
+                    }
+                    foreach (var elem in sourceElements)
+                    {
+                        list.Add(new ElementTypeWrapperVM(elem, null, _userPromptService, _standardsDialogService));
+                    }
+                }
+                return list;
+            }
+        }
+
+        /// <summary>
+        /// Gets or sets the active right pane sub-workspace mode.
+        /// </summary>
+        public WorkspaceMode ActiveWorkspace
+        {
+            get => _activeWorkspace;
+            set => SetProperty(ref _activeWorkspace, value);
+        }
+
+        /// <summary>
+        /// Gets or sets the target file path for save actions.
+        /// </summary>
+        public string? SaveFilePath
+        {
+            get => _standardsExecutionViewModel.SaveFilePath;
+            set => _standardsExecutionViewModel.SaveFilePath = value;
+        }
+
+        /// <summary>
+        /// Gets whether the save path panel should be active/visible in the UI.
+        /// </summary>
+        public bool IsSavePathActive => _standardsExecutionViewModel.IsSavePathActive;
+
+        public string FindText
+        {
+            get => _stagingQueueViewModel.FindText;
+            set => _stagingQueueViewModel.FindText = value;
+        }
+
+        public string ReplaceText
+        {
+            get => _stagingQueueViewModel.ReplaceText;
+            set => _stagingQueueViewModel.ReplaceText = value;
+        }
+
+        public SearchScope FindReplaceScope
+        {
+            get => _stagingQueueViewModel.FindReplaceScope;
+            set => _stagingQueueViewModel.FindReplaceScope = value;
+        }
+
+        public IEnumerable<SearchScope> AvailableSearchScopes => Enum.GetValues(typeof(SearchScope)).Cast<SearchScope>();
+
+        public string SelectedItemName
+        {
+            get => _stagingQueueViewModel.SelectedItemName;
+            set => _stagingQueueViewModel.SelectedItemName = value;
+        }
+
+        public string? SelectedItemErrorMessage => _stagingQueueViewModel.SelectedItemErrorMessage;
+        public ObservableCollection<QueueItemModel> SelectedQueueItems => _stagingQueueViewModel.SelectedQueueItems;
+        public ObservableCollection<DuplicateClusterModel> ActiveDiffClusters => _stagingQueueViewModel.ActiveDiffClusters;
+        public List<SerializationResultModel> LastExecutionResults { get; } = new List<SerializationResultModel>();
+
+        public ObservableCollection<ProjectStandardsSourceViewModel> AvailableSources
+        {
+            get => _sourceTreeViewModel.AvailableSources;
+            set => _sourceTreeViewModel.AvailableSources = value;
+        }
+
+        public ProjectStandardsSourceViewModel? SelectedSource
+        {
+            get => _sourceTreeViewModel.SelectedSource;
+            set => _sourceTreeViewModel.SelectedSource = value;
+        }
+
+        public string SearchText
+        {
+            get => _sourceTreeViewModel.SearchText;
+            set => _sourceTreeViewModel.SearchText = value;
+        }
+
+        public bool UpdateFamilies
+        {
+            get => _standardsExecutionViewModel.UpdateFamilies;
+            set => _standardsExecutionViewModel.UpdateFamilies = value;
+        }
+
+        public bool ProcessNestedRecursive
+        {
+            get => _standardsExecutionViewModel.ProcessNestedRecursive;
+            set => _standardsExecutionViewModel.ProcessNestedRecursive = value;
+        }
+
+        public bool PurgeUnusedStyleTypes
+        {
+            get => _standardsExecutionViewModel.PurgeUnusedStyleTypes;
+            set => _standardsExecutionViewModel.PurgeUnusedStyleTypes = value;
+        }
+
+        public string CategoryFilter
+        {
+            get => _standardsExecutionViewModel.CategoryFilter;
+            set => _standardsExecutionViewModel.CategoryFilter = value;
+        }
+
+        public List<string> AvailableCategoryFilters => _standardsExecutionViewModel.AvailableCategoryFilters;
+
+        #region Commands
+        public ICommand AddFileSourceCommand => _sourceTreeViewModel.AddFileSourceCommand;
+        public ICommand AddRevitModelCommand => _sourceTreeViewModel.AddRevitModelCommand;
+        public ICommand CloseSourceCommand => _sourceTreeViewModel.CloseSourceCommand;
+        public ICommand EnforceCommand => _standardsExecutionViewModel.EnforceCommand;
+        public ICommand SaveCommand => _standardsExecutionViewModel.SaveCommand;
+        public ICommand SaveAndEnforceCommand => _standardsExecutionViewModel.SaveAndEnforceCommand;
+        public ICommand BrowseSavePathCommand => _standardsExecutionViewModel.BrowseSavePathCommand;
+        public ICommand PushToQueueCommand => _stagingQueueViewModel.PushToQueueCommand;
+        public ICommand RemoveFromQueueCommand => _stagingQueueViewModel.RemoveFromQueueCommand;
+        public ICommand MergeQueueCommand => _stagingQueueViewModel.MergeQueueCommand;
+        public ICommand EditCommand => _stagingQueueViewModel.EditCommand;
+        public ICommand DiffCommand => _stagingQueueViewModel.DiffCommand;
+        public ICommand RunQueueCommand => _standardsExecutionViewModel.RunQueueCommand;
+        public ICommand BatchFindReplaceCommand => _stagingQueueViewModel.BatchFindReplaceCommand;
+        public ICommand ApplyEditsCommand => _stagingQueueViewModel.ApplyEditsCommand;
+        public ICommand CancelEditsCommand => _stagingQueueViewModel.CancelEditsCommand;
+        public ICommand ResolveConflictCommand => _stagingQueueViewModel.ResolveConflictCommand;
+        #endregion
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="ProjectStandardsDashboardViewModel"/> class.
+        /// </summary>
+        public ProjectStandardsDashboardViewModel(
+            ICoalescedRevitDispatcher<IStandardsManagementAdapter>? standardsDispatcher,
+            IStandardsDialogService standardsDialogService,
+            IFileDialogService dialogService,
+            IStandardsExportService exportService,
+            IUserPromptService userPromptService,
+            IFindReplaceService findReplaceService,
+            IPocoIdentityService pocoIdentityService,
+            ActiveDocumentContext? initialActiveDocument = null)
+        {
+            _dispatcher = standardsDispatcher;
+            _standardsDialogService = standardsDialogService ?? throw new ArgumentNullException(nameof(standardsDialogService));
+            _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+            _exportService = exportService ?? throw new ArgumentNullException(nameof(exportService));
+            _userPromptService = userPromptService ?? throw new ArgumentNullException(nameof(userPromptService));
+            _findReplaceService = findReplaceService ?? throw new ArgumentNullException(nameof(findReplaceService));
+            _pocoIdentityService = pocoIdentityService ?? throw new ArgumentNullException(nameof(pocoIdentityService));
+
+            if (_dispatcher != null)
+            {
+                _dispatcher.IsBusyChanged += OnDispatcherIsBusyChanged;
+            }
+
+            _sourceTreeViewModel = new StandardsSourceTreeViewModel(
+                dialogService,
+                standardsDialogService,
+                userPromptService,
+                standardsDispatcher,
+                () => IsBusy,
+                ApplyActiveDocumentContext);
+
+            _stagingQueueViewModel = new StagingQueueViewModel(
+                this,
+                _pocoIdentityService,
+                standardsDispatcher,
+                standardsDialogService,
+                userPromptService,
+                () => AllWrappedElements,
+                ApplyActiveDocumentContext);
+
+            _standardsExecutionViewModel = new StandardsExecutionPipelineViewModel(
+                this,
+                dialogService,
+                exportService,
+                standardsDialogService,
+                userPromptService,
+                standardsDispatcher,
+                () => _activeDocumentContext,
+                ApplyActiveDocumentContext);
+
+            RegisterPropertyChangedHandlers();
+            Initialize(initialActiveDocument);
+        }
+
+        private void Initialize(ActiveDocumentContext? initialActiveDocument)
+        {
+            if (initialActiveDocument != null)
+            {
+                _activeDocumentContext = initialActiveDocument;
+
+                StandardsSettings? settings = initialActiveDocument.StandardsSettings;
+                if (settings != null && !string.IsNullOrEmpty(settings.StandardsFilePath))
+                {
+                    _sourceTreeViewModel.LoadFileSource(settings.StandardsFilePath, "Default Firm Standard");
+                    if (SelectedSource != null)
+                    {
+                        foreach (var group in SelectedSource.SourceHierarchy)
+                        {
+                            group.IsChecked = true;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(initialActiveDocument.DefaultSaveFilePath))
+                {
+                    SaveFilePath = initialActiveDocument.DefaultSaveFilePath;
+                    return;
+                }
+            }
+
+            string fallbackDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            SaveFilePath = Path.Combine(fallbackDirectory, "Project Standards.json");
+        }
+
+        private void ApplyActiveDocumentContext(ActiveDocumentContext? context)
+        {
+            if (_disposed || context == null)
+            {
+                return;
+            }
+
+            bool keyChanged = !string.Equals(_activeDocumentContext.DocumentKey, context.DocumentKey, StringComparison.Ordinal);
+            _activeDocumentContext = context;
+
+            if (keyChanged)
+            {
+                ActiveDiffClusters.Clear();
+                if (!string.IsNullOrEmpty(context.DefaultSaveFilePath))
+                {
+                    SaveFilePath = context.DefaultSaveFilePath;
+                }
+                OnPropertyChanged(nameof(ActiveDocumentKey));
+                OnPropertyChanged(nameof(Settings));
+                OnPropertyChanged(nameof(ActiveDocumentContext));
+            }
+        }
+
+        private void OnDispatcherIsBusyChanged(object? sender, EventArgs e)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsBusy));
+            if (System.Windows.Application.Current != null)
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+
+        public void GetElementModelsFromHierarchy(SourceTreeItemViewModel node, List<ElementModel> list)
+        {
+            if (node == null) return;
+            if (node is StandardElementModel sem && sem.Element != null)
+            {
+                list.Add(sem.Element);
+            }
+            if (node.Children != null)
+            {
+                foreach (var child in node.Children)
+                {
+                    GetElementModelsFromHierarchy(child, list);
+                }
+            }
+        }
+
+        public List<StandardElementModel> GetCheckedElements()
+        {
+            var list = new List<StandardElementModel>();
+            if (SelectedSource == null) return list;
+
+            foreach (var group in SelectedSource.SourceHierarchy)
+            {
+                foreach (var classNode in group.Children.OfType<StandardClassModel>())
+                {
+                    foreach (var elemNode in classNode.Children.OfType<StandardElementModel>())
+                    {
+                        if (elemNode.IsChecked == true)
+                        {
+                            list.Add(elemNode);
+                        }
+                    }
+                }
+            }
+
+            return list;
+        }
+
+        public void ReplaceReferences(ObjectModel oldElement, string oldName, string newName)
+        {
+            var nameAndAliases = new List<string> { oldName };
+            if (oldElement is ElementModel oldEl && oldEl.Aliases != null)
+            {
+                nameAndAliases.AddRange(oldEl.Aliases);
+            }
+
+            foreach (var qItem in StagingQueue)
+            {
+                var el = qItem.TargetModel;
+                if (el == oldElement) continue;
+
+                UpdateModelReferences(el, nameAndAliases, newName);
+            }
+        }
+
+        public void ReplaceQueueReferences(List<QueueItemModel> oldElements, string newName)
+        {
+            var nameAndAliases = new List<string>();
+            foreach (var oldEl in oldElements)
+            {
+                nameAndAliases.Add(oldEl.Name);
+                if (oldEl.Model is ElementModel oldElementModel && oldElementModel.Aliases != null)
+                {
+                    nameAndAliases.AddRange(oldElementModel.Aliases);
+                }
+            }
+
+            foreach (var qItem in StagingQueue)
+            {
+                var el = qItem.TargetModel;
+                if (oldElements.Contains(qItem)) continue;
+
+                UpdateModelReferences(el, nameAndAliases, newName);
+            }
+        }
+
+        private static void UpdateModelReferences(ObjectModel el, List<string> nameAndAliases, string newName)
+        {
+            void UpdateReferencedId(ElementIdModel? idModel)
+            {
+                if (idModel != null && nameAndAliases.Contains(idModel.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    idModel.Name = newName;
+                    idModel.Id = 0;
+                    idModel.UniqueId = null;
+                }
+            }
+
+            if (el is ElementModel elModel && elModel.Parameters != null)
+            {
+                foreach (var param in elModel.Parameters)
+                {
+                    if (param.StorageType == "ElementId" && nameAndAliases.Contains(param.Value, StringComparer.OrdinalIgnoreCase))
+                    {
+                        param.Value = newName;
+                    }
+                }
+            }
+
+            if (el is HostObjTypeModel hostObj && hostObj.Structure != null && hostObj.Structure.Layers != null)
+            {
+                foreach (var layer in hostObj.Structure.Layers)
+                {
+                    UpdateReferencedId(layer.MaterialId);
+                }
+            }
+
+            if (el is MaterialModel mat)
+            {
+                UpdateReferencedId(mat.SurfaceForegroundPatternId);
+                UpdateReferencedId(mat.SurfaceBackgroundPatternId);
+                UpdateReferencedId(mat.CutForegroundPatternId);
+                UpdateReferencedId(mat.CutBackgroundPatternId);
+                UpdateReferencedId(mat.AppearanceAssetId);
+            }
+        }
+
+        private void RegisterPropertyChangedHandlers()
+        {
+            _sourceTreeViewModel.PropertyChanged += OnSubViewModelPropertyChanged;
+            _stagingQueueViewModel.PropertyChanged += OnSubViewModelPropertyChanged;
+            _standardsExecutionViewModel.PropertyChanged += OnSubViewModelPropertyChanged;
+        }
+
+        private void OnSubViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (sender == _sourceTreeViewModel)
+            {
+                if (e.PropertyName == nameof(StandardsSourceTreeViewModel.AvailableSources) ||
+                    e.PropertyName == nameof(StandardsSourceTreeViewModel.SelectedSource) ||
+                    e.PropertyName == nameof(StandardsSourceTreeViewModel.SearchText))
+                {
+                    OnPropertyChanged(e.PropertyName);
+                }
+            }
+            else if (sender == _stagingQueueViewModel)
+            {
+                if (e.PropertyName == nameof(StagingQueueViewModel.StagingQueue) ||
+                    e.PropertyName == nameof(StagingQueueViewModel.StagingQueueView) ||
+                    e.PropertyName == nameof(StagingQueueViewModel.SelectedQueueItems) ||
+                    e.PropertyName == nameof(StagingQueueViewModel.SelectedNameOrCount) ||
+                    e.PropertyName == nameof(StagingQueueViewModel.SelectedDisplayClass) ||
+                    e.PropertyName == nameof(StagingQueueViewModel.SelectedAliasesString) ||
+                    e.PropertyName == nameof(StagingQueueViewModel.SelectedElement) ||
+                    e.PropertyName == nameof(StagingQueueViewModel.IsSingleElementSelected) ||
+                    e.PropertyName == nameof(StagingQueueViewModel.SelectedItemErrorMessage))
+                {
+                    OnPropertyChanged(e.PropertyName);
+                }
+            }
+            else if (sender == _standardsExecutionViewModel)
+            {
+                if (e.PropertyName == nameof(StandardsExecutionPipelineViewModel.UpdateFamilies) ||
+                    e.PropertyName == nameof(StandardsExecutionPipelineViewModel.ProcessNestedRecursive) ||
+                    e.PropertyName == nameof(StandardsExecutionPipelineViewModel.PurgeUnusedStyleTypes) ||
+                    e.PropertyName == nameof(StandardsExecutionPipelineViewModel.CategoryFilter) ||
+                    e.PropertyName == nameof(StandardsExecutionPipelineViewModel.AvailableCategoryFilters) ||
+                    e.PropertyName == nameof(StandardsExecutionPipelineViewModel.SaveFilePath) ||
+                    e.PropertyName == nameof(StandardsExecutionPipelineViewModel.IsSavePathActive))
+                {
+                    OnPropertyChanged(e.PropertyName);
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+
+            if (_dispatcher != null)
+            {
+                _dispatcher.IsBusyChanged -= OnDispatcherIsBusyChanged;
+            }
+
+            _sourceTreeViewModel.PropertyChanged -= OnSubViewModelPropertyChanged;
+            _stagingQueueViewModel.PropertyChanged -= OnSubViewModelPropertyChanged;
+            _standardsExecutionViewModel.PropertyChanged -= OnSubViewModelPropertyChanged;
+        }
+    }
+}

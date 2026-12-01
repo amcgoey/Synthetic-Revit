@@ -33,8 +33,10 @@
     <Compile Include="..\..\Fixtures\Shared\FakeGuardrailPromptService.cs" Link="Fixtures\Shared\FakeGuardrailPromptService.cs" />
     <Compile Include="..\..\Fixtures\Shared\FakeShadowStudyAdapter.cs" Link="Fixtures\Shared\FakeShadowStudyAdapter.cs" />
     <Compile Include="..\..\Fixtures\Shared\FakeSharedCoordinatesAdapter.cs" Link="Fixtures\Shared\FakeSharedCoordinatesAdapter.cs" />
-    <Compile Include="..\..\Fixtures\Shared\FakeSummaryDisplayService.cs" Link="Fixtures\Shared\FakeSummaryDisplayService.cs" />
+    <Compile Include="..\..\Fixtures\Shared\FakeStandardsDialogService.cs" Link="Fixtures\Shared\FakeStandardsDialogService.cs" />
+    <Compile Include="..\..\Fixtures\Shared\FakeStandardsManagementAdapter.cs" Link="Fixtures\Shared\FakeStandardsManagementAdapter.cs" />
     <Compile Include="..\..\Fixtures\Shared\FakeUserPromptService.cs" Link="Fixtures\Shared\FakeUserPromptService.cs" />
+    <Compile Include="..\..\Fixtures\Shared\SynchronousRevitDispatcher.cs" Link="Fixtures\Shared\SynchronousRevitDispatcher.cs" />
     <Compile Include="..\..\Fixtures\Shared\TestPathHelper.cs" Link="Fixtures\Shared\TestPathHelper.cs" />
     <Compile Include="..\..\Fixtures\Shared\TypedCategoryAttributes.cs" Link="Fixtures\Shared\TypedCategoryAttributes.cs" />
     <Compile Include="..\..\Fixtures\Revit\DashboardTestFactory.cs" Link="Fixtures\Revit\DashboardTestFactory.cs" />

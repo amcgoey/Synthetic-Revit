@@ -53,7 +53,7 @@ namespace Synthetic.Features.StandardsManagement
             foreach (var model in models)
             {
                 var result = new SerializationResultModel(model, null);
-                result.OperationTarget = "File";
+                result.OperationTarget = StandardsPipelineConstants.TargetFile;
                 results.Add(result);
             }
         }
@@ -86,7 +86,7 @@ namespace Synthetic.Features.StandardsManagement
                 foreach (var item in fileItems)
                 {
                     var result = new SerializationResultModel(item.Model, "Save aborted: No save path selected.");
-                    result.OperationTarget = "File";
+                    result.OperationTarget = StandardsPipelineConstants.TargetFile;
                     results.Add(result);
                 }
                 return results;
@@ -127,7 +127,7 @@ namespace Synthetic.Features.StandardsManagement
                         if (File.Exists(fullTargetPath))
                         {
                             string existingJson = File.ReadAllText(fullTargetPath);
-                            var deserialized = StandardSerializationEngine.FromJson(existingJson);
+                            var deserialized = PocoJsonSerializer.FromJson(existingJson);
                             if (deserialized != null)
                             {
                                 existingElements = deserialized.ToList();
@@ -138,7 +138,7 @@ namespace Synthetic.Features.StandardsManagement
                         var newElements = validFileModels.OfType<ElementModel>().ToList();
 
                         var mergedElements = StandardsMergeUtility.Merge(existingElements, newElements, overwriteDuplicates);
-                        string serializedJson = StandardSerializationEngine.ToJson(mergedElements.Cast<ObjectModel>());
+                        string serializedJson = PocoJsonSerializer.ToJson(mergedElements.Cast<ObjectModel>());
                         File.WriteAllText(fullTargetPath, serializedJson);
 
                         AppendSuccessfulFileResults(results, validFileModels);
@@ -151,7 +151,7 @@ namespace Synthetic.Features.StandardsManagement
                         foreach (var item in fileItems)
                         {
                             var result = new SerializationResultModel(item.Model, $"File Merge Failed: {ex.Message}", ex);
-                            result.OperationTarget = "File";
+                            result.OperationTarget = StandardsPipelineConstants.TargetFile;
                             results.Add(result);
                         }
                         proceedWithSave = false;
@@ -165,7 +165,7 @@ namespace Synthetic.Features.StandardsManagement
                 foreach (var item in fileItems)
                 {
                     var result = new SerializationResultModel(item.Model, "Save aborted by user at guardrail prompt.");
-                    result.OperationTarget = "File";
+                    result.OperationTarget = StandardsPipelineConstants.TargetFile;
                     results.Add(result);
                 }
             }
@@ -178,8 +178,8 @@ namespace Synthetic.Features.StandardsManagement
 
                     if (modelsToSave.Count > 0)
                     {
-                        string serializedJson = StandardSerializationEngine.ToJson(modelsToSave);
-                        File.WriteAllText(targetPath, serializedJson);
+                        string serializedJson = PocoJsonSerializer.ToJson(modelsToSave);
+                        File.WriteAllText(targetPath!, serializedJson);
 
                         AppendSuccessfulFileResults(results, modelsToSave);
                     }
@@ -190,7 +190,7 @@ namespace Synthetic.Features.StandardsManagement
                     foreach (var item in fileItems)
                     {
                         var result = new SerializationResultModel(item.Model, $"File Write Failed: {ex.Message}", ex);
-                        result.OperationTarget = "File";
+                        result.OperationTarget = StandardsPipelineConstants.TargetFile;
                         results.Add(result);
                     }
                 }

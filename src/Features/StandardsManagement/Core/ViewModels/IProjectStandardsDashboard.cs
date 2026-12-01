@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
@@ -60,6 +61,16 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// Gets a value indicating whether the parent dashboard has been disposed.
         /// </summary>
         bool IsDisposed { get; }
+
+        /// <summary>
+        /// Gets the staging queue collection.
+        /// </summary>
+        ObservableCollection<QueueItemModel> StagingQueue { get; }
+
+        /// <summary>
+        /// Gets the combined list of results from the last Run Queue execution.
+        /// </summary>
+        List<SerializationResultModel> LastExecutionResults { get; }
 
         /// <summary>
         /// Gets the find and replace utility service.

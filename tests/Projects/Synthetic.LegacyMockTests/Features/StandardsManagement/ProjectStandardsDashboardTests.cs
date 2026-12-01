@@ -851,6 +851,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             }
         }
 
+#if false // Migrated to Logic/Revit tests in #296; pending #297 deletion.
         [Test]
         public void RunQueue_InvokesSummaryDisplayService_UponExecution()
         {
@@ -928,6 +929,7 @@ namespace SyntheticTests.Modules.StandardsManagement
                 if (File.Exists(expectedLogFile)) File.Delete(expectedLogFile);
             }
         }
+#endif
 
         [Test]
         public void BuildHierarchy_ShouldExpandGroupsAndCollapseClassesByDefault()
@@ -955,6 +957,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             Assert.IsFalse(classModel.IsExpanded, "Class should be collapsed by default.");
         }
 
+#if false // Migrated to Logic/Revit tests in #293-#296; pending #297 deletion.
         [Test]
         public void AddRevitModel_ExtractsNestedDependencies_BasedOnOrchestration()
         {
@@ -1056,6 +1059,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             Assert.IsTrue(foundWallType, "The root WallType should be extracted.");
             Assert.IsTrue(foundMaterial, "The nested Material should be recursively extracted as a dependency via the orchestrator.");
         }
+#endif
 
         [Test]
         public void SelectedElement_UpdateName_PropagatesToQueueItemAndTriggersRenameCascading()
@@ -1330,6 +1334,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             }
         }
 
+#if false // Migrated to StandardsExecutionPipelineViewModelTests / ProjectStandardsDashboardViewModelTests (#296); pending #297 deletion.
         [Test]
         public void VerifyHeadlessConstruction_WithMockedOrchestrator()
         {
@@ -1358,6 +1363,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             var orchestratorObj = orchestratorField!.GetValue(vm);
             Assert.AreSame(fakeOrchestrator, orchestratorObj);
         }
+#endif
 
         [Test]
         public void VerifyReplaceQueueReferences_UpdatesPatternAndAppearanceAssetIds()
@@ -1442,6 +1448,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             Assert.Contains(nameof(StandardsExecutionPipelineViewModel.SaveFilePath), receivedProperties);
         }
 
+#if false // Migrated to Logic/Revit tests in #293-#296; pending #297 deletion.
         [Test]
         [Ignore("Source extraction migrated from ProjectStandardsExternalEventHandler to ICoalescedRevitDispatcher<IStandardsManagementAdapter> (#293); pending #297 deletion.")]
         public void AddRevitModelCommand_WithExternalEventAttached_MarshalsViaExternalEventAndHandler()
@@ -1514,6 +1521,7 @@ namespace SyntheticTests.Modules.StandardsManagement
 
             Assert.AreEqual(initialSources + 1, vm.AvailableSources.Count, "Extraction must run synchronously when ExternalEvent is null.");
         }
+#endif
     }
 
     public class MockPocoModel : ElementModel

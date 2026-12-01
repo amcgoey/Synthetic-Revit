@@ -84,6 +84,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             }
         }
 
+#if false // Migrated to Logic/Revit tests in #293-#296; pending #297 deletion.
         [Test]
         public void VerifyTabCreationAndLifecycle_AddsTabsForSelectedDocuments()
         {
@@ -142,6 +143,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             Assert.IsFalse(treeVM.AvailableSources.Contains(addedSource), "Tab should be removed from AvailableSources.");
             Assert.AreEqual(0, addedSource.SourceHierarchy.Count, "Associated hierarchy collections should be cleared to disperse memory.");
         }
+#endif
 
         [Test]
         public void VerifyInitialStateConstraints_PrechecksDefaultStandardAndLeavesQueueEmpty()
@@ -190,6 +192,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             }
         }
 
+#if false // Migrated to Logic/Revit tests in #293-#296; pending #297 deletion.
         [Test]
         public void VerifyMultiModelExtractionIsolation_ExtractsDistinctNonIntersectingHierarchies()
         {
@@ -287,6 +290,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             Assert.Contains("Brass", extractedNames);
             Assert.IsFalse(extractedNames.Contains("Arial 3/32"), "Annotations should be excluded based on filtering.");
         }
+#endif
 
         [Test]
         public void SelectAllCommand_ShouldCheckAllNodes()

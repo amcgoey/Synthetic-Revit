@@ -40,5 +40,13 @@ namespace Synthetic.Features.StandardsManagement.Adapters
         StandardsDiffOutcome AnalyzeDiff(
             IReadOnlyList<ObjectModel> models,
             CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Executes Phase 1 Revit database and family standards enforcement for the requested plan.
+        /// </summary>
+        StandardsExecutionResult ExecuteStandardsPlan(
+            StandardsExecutionRequest request,
+            CancellationToken cancellationToken = default,
+            IProgress<ProgressState>? progress = null);
     }
 }

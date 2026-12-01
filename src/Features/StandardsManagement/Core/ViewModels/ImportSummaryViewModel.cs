@@ -3,7 +3,6 @@ using System.Linq;
 
 using Synthetic.Platform.Revit;
 using Synthetic.Platform.UI;
-using Synthetic.Features.StandardsManagement;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
 {

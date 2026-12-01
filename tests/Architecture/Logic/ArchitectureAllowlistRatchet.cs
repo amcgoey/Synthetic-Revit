@@ -265,6 +265,7 @@ namespace SyntheticTests.Architecture
             "ShadowStudy",
             "SharedCoordinates",
             "SheetIndex",
+            "StandardsManagement",
             "Platform/Revit",
             "Platform/Settings",
             "RevitDOM"
@@ -272,7 +273,6 @@ namespace SyntheticTests.Architecture
 
         public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
         {
-            "StandardsManagement",
             "ViewManagement",
             "Worksets"
         };
@@ -289,12 +289,6 @@ namespace SyntheticTests.Architecture
         /// </summary>
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
-            // StandardsManagement (Specs 6 & 7)
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectStandardsDashboardViewModel", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectStandardsExternalEventHandler", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsExecutionPipelineViewModel", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ProjectStandardsDashboardViewModel", "Spec 7"),
-
             // ViewManagement (Spec 8)
             Transitional("ViewManagement", FitnessRule.InteractiveSliceSeamPurity, "ViewAutoNumModel", "Spec 8"),
             Transitional("ViewManagement", FitnessRule.TransactionPlacement, "ConvertDraftingToLegend", "Spec 8"),

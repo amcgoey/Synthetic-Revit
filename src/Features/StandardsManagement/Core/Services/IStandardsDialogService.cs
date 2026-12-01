@@ -22,5 +22,10 @@ namespace Synthetic.Features.StandardsManagement.Services
         /// Shows the single-item merge target selection modal dialog.
         /// </summary>
         bool? ShowMergeTargetDialog(SingleItemSelectionViewModel<QueueItemModel> viewModel);
+
+        /// <summary>
+        /// Shows the import summary modal dialog.
+        /// </summary>
+        void ShowImportSummary(ImportSummaryViewModel viewModel);
     }
 }

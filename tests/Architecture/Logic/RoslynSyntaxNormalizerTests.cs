@@ -537,18 +537,6 @@ namespace Synthetic.Platform.UI
     }
 }");
 
-            WorkspaceSourceFile summaryDisplayService = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
-                SourceArea.Src,
-                "Features/StandardsManagement/Addin/WindowsSummaryDisplayService.cs",
-                @"
-namespace Synthetic.Features.StandardsManagement
-{
-    public class WindowsSummaryDisplayService
-    {
-        public void ShowSummary(System.Windows.Window w) => w.ShowDialog();
-    }
-}");
-
             WorkspaceSourceFile platformSettingsSchema = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
                 SourceArea.Src,
                 "Platform/Settings/Addin/SettingsSchema.cs",
@@ -688,7 +676,6 @@ namespace Synthetic.Features.AutoTagger.Repositories
                     cleanAdapter,
                     platformRevitHelper,
                     platformUiAdapter,
-                    summaryDisplayService,
                     platformSettingsSchema,
                     directSliceCommandWithTxGroup,
                     sequentialTxCommand,
@@ -725,7 +712,6 @@ namespace Synthetic.Features.AutoTagger.Repositories
             Assert.IsTrue(rule11.Any(v => v.TypeName == "LeakyRepo" && v.Detail.Contains("DeleteAllWarnings")));
             Assert.IsFalse(rule11.Any(v => v.TypeName == "RevitSampleAdapter"), "TaskDialogShowingEventArgs interception must be ignored.");
             Assert.IsFalse(rule11.Any(v => v.TypeName == "WindowsPromptAdapter"), "Platform/UI/Addin must be exempt.");
-            Assert.IsFalse(rule11.Any(v => v.TypeName == "WindowsSummaryDisplayService"), "WindowsSummaryDisplayService must be exempt.");
             Assert.IsFalse(rule11.Any(v => v.TypeName == "DocumentTransactionExtensions"));
 
             IReadOnlyList<TypeLevelViolation> rule12 = ArchitectureFitnessRules.CollectSingleSchemaExtensibleStorageViolations(snapshot);

@@ -21,6 +21,9 @@ namespace SyntheticTests.Fixtures
         public Action<SingleItemSelectionViewModel<QueueItemModel>>? ConfigureMergeTargetDialog { get; set; }
         public List<SingleItemSelectionViewModel<QueueItemModel>> ShownMergeTargetDialogs { get; } = new List<SingleItemSelectionViewModel<QueueItemModel>>();
 
+        public List<ImportSummaryViewModel> ShownImportSummaries { get; } = new List<ImportSummaryViewModel>();
+        public Action<ImportSummaryViewModel>? ConfigureImportSummary { get; set; }
+
         public bool? ShowDocumentPicker(SelectRevitDocumentViewModel viewModel)
         {
             if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
@@ -50,6 +53,13 @@ namespace SyntheticTests.Fixtures
                 viewModel.SelectedItem = viewModel.Items?.FirstOrDefault();
             }
             return MergeTargetDialogResult;
+        }
+
+        public void ShowImportSummary(ImportSummaryViewModel viewModel)
+        {
+            if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
+            ShownImportSummaries.Add(viewModel);
+            ConfigureImportSummary?.Invoke(viewModel);
         }
     }
 }
