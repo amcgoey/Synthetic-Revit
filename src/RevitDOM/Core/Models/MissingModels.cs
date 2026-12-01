@@ -94,6 +94,21 @@ namespace Synthetic.RevitDOM.Models
         public bool IsVaryByGroup { get; set; }
 
         /// <summary>
+        /// Gets or sets the shared parameter GUID string when the element is a SharedParameterElement; null for non-shared parameters.
+        /// </summary>
+        public string? SharedParameterGuid { get; set; }
+
+        /// <summary>
+        /// Gets or sets the parameter group identifier string when the element is a SharedParameterElement; null for non-shared parameters.
+        /// </summary>
+        public string? ParameterGroup { get; set; }
+
+        /// <summary>
+        /// Gets or sets the parameter data type identifier string when the element is a SharedParameterElement; null for non-shared parameters.
+        /// </summary>
+        public string? ParameterType { get; set; }
+
+        /// <summary>
         /// Initializes a new instance of the ParameterElementModel class.
         /// </summary>
         public ParameterElementModel() : base() { }

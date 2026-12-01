@@ -91,6 +91,10 @@ META	2	1
                         Assert.IsTrue(model.IsInstanceBinding);
                         Assert.IsTrue(model.IsVaryByGroup);
                         Assert.AreEqual(2, model.Categories.Count);
+                        Assert.AreEqual(extDef.GUID.ToString(), model.SharedParameterGuid);
+                        Assert.IsFalse(string.IsNullOrEmpty(model.ParameterGroup));
+                        Assert.AreEqual(extDef.GetGroupTypeId()?.TypeId, model.ParameterGroup);
+                        Assert.AreEqual("autodesk.spec:spec.string-2.0.0", model.ParameterType);
 
                         var categoryNames = model.Categories.Select(c => c.Name).ToList();
                         CollectionAssert.Contains(categoryNames, wallsCat.Name);
@@ -106,6 +110,56 @@ META	2	1
                     {
                         try { File.Delete(tempFilePath); } catch { }
                     }
+                }
+            });
+        }
+
+        [Test]
+        public void ParameterElementTranslator_Extract_NonSharedParameter_LeavesSharedMetadataNull()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                using (var tg = new TransactionGroup(doc, "Test Non-Shared Parameter"))
+                {
+                    tg.Start();
+
+                    ParameterElement? nonSharedParam = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ParameterElement))
+                        .Cast<ParameterElement>()
+                        .FirstOrDefault(p => !(p is SharedParameterElement));
+
+                    if (nonSharedParam == null)
+                    {
+                        using (var t = new Transaction(doc, "Create Global Parameter"))
+                        {
+                            t.Start();
+                            nonSharedParam = GlobalParameter.Create(doc, "TestNonSharedGlobalParam", SpecTypeId.String.Text);
+                            t.Commit();
+                        }
+                    }
+
+                    Assert.IsNotNull(nonSharedParam);
+                    Assert.IsNotInstanceOf<SharedParameterElement>(nonSharedParam);
+
+                    var translator = new ParameterElementTranslator();
+                    var model = new ParameterElementModel
+                    {
+                        IsTemplate = false,
+                        SharedParameterGuid = "stale-guid",
+                        ParameterGroup = "stale-group",
+                        ParameterType = "stale-type"
+                    };
+                    model.Populate(nonSharedParam!, false);
+
+                    // Act
+                    translator.ExtractSpecifics(nonSharedParam!, model, doc);
+
+                    // Assert
+                    Assert.IsNull(model.SharedParameterGuid);
+                    Assert.IsNull(model.ParameterGroup);
+                    Assert.IsNull(model.ParameterType);
+
+                    tg.RollBack();
                 }
             });
         }
