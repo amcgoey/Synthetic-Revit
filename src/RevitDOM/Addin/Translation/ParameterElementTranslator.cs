@@ -18,6 +18,20 @@ namespace Synthetic.RevitDOM.Translation
 
             model.Categories = new List<CategoryIdModel>();
 
+            if (revitElement is SharedParameterElement spe)
+            {
+                model.SharedParameterGuid = spe.GuidValue.ToString();
+                Definition? def = spe.GetDefinition();
+                model.ParameterGroup = def?.GetGroupTypeId()?.TypeId;
+                model.ParameterType = def?.GetDataType()?.TypeId;
+            }
+            else
+            {
+                model.SharedParameterGuid = null;
+                model.ParameterGroup = null;
+                model.ParameterType = null;
+            }
+
             // Find the ElementBinding associated with the ParameterElement
             ElementBinding? elementBinding = null;
             DefinitionBindingMapIterator iter = doc.ParameterBindings.ForwardIterator();

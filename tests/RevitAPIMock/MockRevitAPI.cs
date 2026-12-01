@@ -240,6 +240,16 @@ namespace Autodesk.Revit.DB
             return new Family();
         }
 
+        public bool LoadFamily(string filename, IFamilyLoadOptions familyLoadOptions, out Family family)
+        {
+            family = new Family();
+            return true;
+        }
+
+        public void SaveAs(string filepath, SaveAsOptions options)
+        {
+        }
+
         public bool Close(bool saveChanges)
         {
             return true;
@@ -1658,6 +1668,11 @@ namespace Autodesk.Revit.DB
         Committed = 3,
         Pending = 4,
         Error = 5
+    }
+
+    public class SaveAsOptions
+    {
+        public bool OverwriteExistingFile { get; set; }
     }
 
     public class TransactionGroup : IDisposable

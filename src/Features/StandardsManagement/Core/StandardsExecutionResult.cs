@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Synthetic.Platform.Revit;
 
 namespace Synthetic.Features.StandardsManagement
 {
@@ -7,6 +8,7 @@ namespace Synthetic.Features.StandardsManagement
         public bool Success { get; set; }
         public List<StandardsExecutionItem> Items { get; set; } = new List<StandardsExecutionItem>();
         public List<Synthetic.RevitDOM.Models.SerializationResultModel> RawResults { get; set; } = new List<Synthetic.RevitDOM.Models.SerializationResultModel>();
+        public FailureProcessingReport FailureReport { get; set; } = new FailureProcessingReport();
         public string ReportMarkdown { get; set; } = string.Empty;
         public string LogFilePath { get; set; } = string.Empty;
     }
@@ -18,6 +20,7 @@ namespace Synthetic.Features.StandardsManagement
 
         public const string ActionCanceled = "Canceled";
         public const string ActionFailed = "Failed";
+        public const string ActionRolledBack = "Rolled Back";
         public const string ActionSaveFailed = "Save Failed";
         public const string ActionSaved = "Saved";
         public const string ActionCreated = "Created";

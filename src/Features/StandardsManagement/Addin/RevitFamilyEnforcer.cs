@@ -25,9 +25,13 @@ namespace Synthetic.Features.StandardsManagement
             StandardsExecutionOptions options,
             Action<string, string, int> reportProgress,
             List<SerializationResultModel> dbResults,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            FailureProcessingReport? failureReport = null)
         {
             if (doc == null || !options.ProcessFamilies) return;
+            if (dbResults == null) throw new ArgumentNullException(nameof(dbResults));
+
+            FailureProcessingReport effectiveReport = failureReport ?? new FailureProcessingReport();
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -98,22 +102,15 @@ namespace Synthetic.Features.StandardsManagement
                 {
                     try
                     {
-                        UpdateFamilyRecursively(doc, family, standards, options, cancellationToken);
+                        UpdateFamilyRecursively(doc, family, standards, options, dbResults, effectiveReport, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
                     }
                     catch (Exception ex)
                     {
-                        var failedModel = new ElementModel
-                        {
-                            Name = familyName,
-                            Class = "Autodesk.Revit.DB.Family"
-                        };
-                        var result = new SerializationResultModel(failedModel, $"Family update failed for {familyName}: {ex.Message}", ex)
-                        {
-                            OperationTarget = StandardsPipelineConstants.TargetDatabase,
-                            Action = StandardsPipelineConstants.ActionFailed,
-                            Message = ex.Message
-                        };
-                        dbResults.Add(result);
+                        RecordFamilyFailure(dbResults, familyName, $"Family update failed for {familyName}: {ex.Message}", ex);
                     }
                 }
             }
@@ -124,26 +121,35 @@ namespace Synthetic.Features.StandardsManagement
             Family family,
             IEnumerable<ElementModel> standards,
             StandardsExecutionOptions options,
+            List<SerializationResultModel> dbResults,
+            FailureProcessingReport failureReport,
             CancellationToken cancellationToken)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                throw new OperationCanceledException();
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (family == null || !family.IsEditable) return;
 
+            string familyName = family.Name;
             Document? familyDoc = null;
             try
             {
                 familyDoc = parentDoc.EditFamily(family);
             }
-            catch (Exception)
+            catch (OperationCanceledException)
             {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                RecordFamilyFailure(dbResults, familyName, $"Failed to open family {familyName} for editing: {ex.Message}", ex);
                 return;
             }
 
-            if (familyDoc == null) return;
+            if (familyDoc == null)
+            {
+                RecordFamilyFailure(dbResults, familyName, $"EditFamily returned null for {familyName}.");
+                return;
+            }
 
             try
             {
@@ -158,10 +164,7 @@ namespace Synthetic.Features.StandardsManagement
 
                 foreach (var nfInfo in nestedFamiliesInfo)
                 {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        throw new OperationCanceledException();
-                    }
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (nfInfo.IsEditable)
                     {
                         Family? freshNestedFamily = new FilteredElementCollector(familyDoc)
@@ -170,70 +173,144 @@ namespace Synthetic.Features.StandardsManagement
                             .FirstOrDefault(nf => nf.Name == nfInfo.Name);
                         if (freshNestedFamily != null && freshNestedFamily.IsValidObject)
                         {
-                            UpdateFamilyRecursively(familyDoc, freshNestedFamily, standards, options, cancellationToken);
+                            try
+                            {
+                                UpdateFamilyRecursively(familyDoc, freshNestedFamily, standards, options, dbResults, failureReport, cancellationToken);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                throw;
+                            }
+                            catch (Exception ex)
+                            {
+                                RecordFamilyFailure(dbResults, nfInfo.Name, $"Nested family update failed for {nfInfo.Name}: {ex.Message}", ex);
+                            }
                         }
                     }
                 }
 
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    throw new OperationCanceledException();
-                }
+                cancellationToken.ThrowIfCancellationRequested();
 
-                using (TransactionGroup familyTg = new TransactionGroup(familyDoc, "Update Family Standards"))
-                {
-                    familyTg.Start();
+                CompositeFailuresPreprocessor familyPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(failureReport);
+                familyPreprocessor.SetContext($"Family:{familyName}");
 
-                    _serializationEngine.ToRevit(standards, familyDoc, null, cancellationToken, FailurePipelines.DeleteAllWarningsRecorded());
+                familyDoc.ExecuteCommittedBatchGroup("Update Family Standards", () =>
+                {
+                    _serializationEngine.ToRevit(standards, familyDoc, null, cancellationToken, familyPreprocessor);
 
                     if (options.PurgeUnusedStyleTypes)
                     {
-                        if (cancellationToken.IsCancellationRequested)
-                        {
-                            familyTg.RollBack();
-                            throw new OperationCanceledException();
-                        }
+                        cancellationToken.ThrowIfCancellationRequested();
                         try
                         {
                             DocumentUtil.Purge(parentDoc.Application, familyDoc);
                         }
-                        catch (Exception)
+                        catch (OperationCanceledException)
                         {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Family purge warning for {familyName}: {ex.Message}");
                         }
                     }
+                });
 
-                    familyTg.Assimilate();
-                }
+                // Mark dirty outside any host transaction (SetIsChanged manages its own familyDoc transactions).
+                Synthetic.Platform.Revit.FamilyUtil.SetIsChanged(parentDoc, familyDoc);
 
-                using (Transaction parentTx = new Transaction(parentDoc, "Load Family"))
+                string tempDir = Path.Combine(Path.GetTempPath(), "SyntheticFamilyEnforce_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempDir);
+                try
                 {
-                    FailureHandlingOptions parentOptions = parentTx.GetFailureHandlingOptions();
-                    parentOptions.SetFailuresPreprocessor(FailurePipelines.DeleteAllWarningsRecorded());
-                    parentTx.SetFailureHandlingOptions(parentOptions);
+                    string sanitizedName = SanitizeFileName(familyName);
+                    string tempPath = Path.Combine(tempDir, $"{sanitizedName}.rfa");
+                    familyDoc.SaveAs(tempPath, new SaveAsOptions { OverwriteExistingFile = true });
 
-                    parentTx.Start();
+                    // Close before loading from disk so the .rfa file is unlocked.
+                    familyDoc.Close(false);
+                    familyDoc = null;
 
-                    try
+                    CompositeFailuresPreprocessor loadPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(failureReport);
+                    loadPreprocessor.SetContext($"LoadFamily:{familyName}");
+                    parentDoc.ExecuteTransaction("Load Family", loadPreprocessor, () =>
                     {
-                        Synthetic.Platform.Revit.FamilyUtil.SetIsChanged(parentDoc, familyDoc);
-                        familyDoc.LoadFamily(parentDoc, new ImportFamilyLoadOptions());
-                    }
-                    catch (Exception)
-                    {
-                    }
-
-                    parentTx.Commit();
+                        parentDoc.LoadFamily(tempPath, new ImportFamilyLoadOptions(), out _);
+                    });
+                }
+                finally
+                {
+                    TryDeleteDirectory(tempDir);
                 }
             }
             finally
             {
-                try
+                if (familyDoc != null)
                 {
-                    familyDoc.Close(false);
+                    try
+                    {
+                        familyDoc.Close(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Failed closing family doc {familyName}: {ex.Message}");
+                    }
                 }
-                catch (Exception)
+            }
+        }
+
+        private static void RecordFamilyFailure(
+            List<SerializationResultModel> dbResults,
+            string familyName,
+            string message,
+            Exception? ex = null)
+        {
+            var failedModel = new ElementModel
+            {
+                Name = familyName,
+                Class = "Autodesk.Revit.DB.Family"
+            };
+            var result = ex != null
+                ? new SerializationResultModel(failedModel, message, ex)
+                : new SerializationResultModel(failedModel, message);
+            result.OperationTarget = StandardsPipelineConstants.TargetDatabase;
+            result.Action = StandardsPipelineConstants.ActionFailed;
+            result.Message = message;
+            dbResults.Add(result);
+        }
+
+        private static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return "Family";
+            }
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var chars = name.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                if (Array.IndexOf(invalid, chars[i]) >= 0)
                 {
+                    chars[i] = '_';
                 }
+            }
+
+            return new string(chars);
+        }
+
+        private static void TryDeleteDirectory(string directoryPath)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(directoryPath) && Directory.Exists(directoryPath))
+                {
+                    Directory.Delete(directoryPath, recursive: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Failed cleaning up temp family directory {directoryPath}: {ex.Message}");
             }
         }
 

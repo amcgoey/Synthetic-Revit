@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Linq;
 
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.UI;
 using Synthetic.Features.StandardsManagement;
 
@@ -39,9 +40,31 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private readonly IFileDialogService? _dialogService;
 
         /// <summary>
-        /// Gets the count of failed import operations.
+        /// Gets the count of failed or rolled-back import operations.
         /// </summary>
-        public int ErrorsCount => LogItems.Count(item => item.Action == "Failed");
+        public int ErrorsCount => LogItems.Count(item =>
+            item.Action == StandardsPipelineConstants.ActionFailed ||
+            item.Action == StandardsPipelineConstants.ActionRolledBack);
+
+        /// <summary>
+        /// Gets the failure processing report captured during execution.
+        /// </summary>
+        public FailureProcessingReport FailureReport { get; }
+
+        /// <summary>
+        /// Gets the recorded failure and suppressed warning telemetry records.
+        /// </summary>
+        public ObservableCollection<FailureRecord> FailureRecords { get; }
+
+        /// <summary>
+        /// Gets the count of recorded warnings and failures in <see cref="FailureReport"/>.
+        /// </summary>
+        public int WarningsCount => FailureRecords.Count;
+
+        /// <summary>
+        /// Gets a value indicating whether any failure or warning telemetry records were captured.
+        /// </summary>
+        public bool HasWarnings => FailureRecords.Count > 0;
 
         /// <summary>
         /// Gets the command to export the execution log to a markdown file.
@@ -53,19 +76,25 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// </summary>
         /// <param name="logItems">The list of import log items to summarize.</param>
         /// <param name="dialogService">The dialog service for choosing file save paths.</param>
-        public ImportSummaryViewModel(ObservableCollection<ImportLogItem> logItems, IFileDialogService? dialogService = null)
+        /// <param name="failureReport">Optional failure processing report captured during execution.</param>
+        public ImportSummaryViewModel(
+            ObservableCollection<ImportLogItem> logItems,
+            IFileDialogService? dialogService = null,
+            FailureProcessingReport? failureReport = null)
         {
             LogItems = logItems;
             _dialogService = dialogService;
+            FailureReport = failureReport ?? new FailureProcessingReport();
+            FailureRecords = new ObservableCollection<FailureRecord>(FailureReport.Records);
             ExportLogCommand = new RelayCommand(ExecuteExportLog, CanExecuteExportLog);
         }
 
         /// <summary>
-        /// Generates a formatted markdown report from the summary log items.
+        /// Generates a formatted markdown report from the summary log items and failure telemetry.
         /// </summary>
         public string GenerateMarkdown()
         {
-            return StandardsReportGenerator.GenerateMarkdown(LogItems);
+            return StandardsReportGenerator.GenerateMarkdown(LogItems, FailureReport);
         }
 
         private void ExecuteExportLog(object parameter)

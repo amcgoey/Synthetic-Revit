@@ -440,6 +440,127 @@ namespace SyntheticTests.Platform.Revit
             });
         }
 
+        [Test]
+        public void CreateTransaction_ConfiguresNamePreprocessorAndClearAfterRollback()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                IFailuresPreprocessor observeOnly = FailurePipelines.ObserveOnly();
+                using (Transaction defaultTx = doc.CreateTransaction("Default Transaction", observeOnly))
+                {
+                    Assert.IsNotNull(defaultTx);
+                    Assert.AreEqual("Default Transaction", defaultTx.GetName());
+                    FailureHandlingOptions options = defaultTx.GetFailureHandlingOptions();
+                    Assert.IsNotNull(options);
+                    Assert.AreSame(observeOnly, options.GetFailuresPreprocessor());
+                    Assert.IsFalse(options.GetClearAfterRollback());
+                }
+
+                IFailuresPreprocessor purge = FailurePipelines.Purge();
+                using (Transaction purgeTx = doc.CreateTransaction("Purge Transaction", purge))
+                {
+                    FailureHandlingOptions options = purgeTx.GetFailureHandlingOptions();
+                    Assert.AreSame(purge, options.GetFailuresPreprocessor());
+                    Assert.IsFalse(options.GetClearAfterRollback());
+                }
+
+                IFailuresPreprocessor deleteAll = FailurePipelines.DeleteAllWarningsRecorded();
+                using (Transaction clearTx = doc.CreateTransaction("Composite ClearRollback Transaction", deleteAll, clearAfterRollback: true))
+                {
+                    FailureHandlingOptions options = clearTx.GetFailureHandlingOptions();
+                    Assert.AreSame(deleteAll, options.GetFailuresPreprocessor());
+                    Assert.IsTrue(options.GetClearAfterRollback());
+                }
+
+                Document nullDoc = null!;
+#pragma warning disable CS8625
+                Assert.Throws<ArgumentNullException>(() => nullDoc.CreateTransaction("Null Doc Tx", observeOnly));
+                Assert.Throws<ArgumentNullException>(() => doc.CreateTransaction("Null Preprocessor Tx", null));
+                Assert.Throws<ArgumentException>(() => doc.CreateTransaction("   ", observeOnly));
+#pragma warning restore CS8625
+            });
+        }
+
+        [Test]
+        public void ExecuteTransaction_AllDelegateOverloads_CommitAndReturnPreprocessorReport()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                bool txActionExecuted = false;
+                var statusDuringAction = (TransactionStatus)(-1);
+                FailureProcessingReport txReport = doc.ExecuteTransaction("Tx Action Test", FailurePipelines.ObserveOnly(), (Transaction tx) =>
+                {
+                    txActionExecuted = true;
+                    statusDuringAction = tx.GetStatus();
+                });
+                Assert.IsTrue(txActionExecuted);
+                Assert.AreEqual(TransactionStatus.Started, statusDuringAction);
+                Assert.IsNotNull(txReport);
+
+                Document? passedDoc = null;
+                FailureProcessingReport docReport = doc.ExecuteTransaction("Doc Action Test", FailurePipelines.ObserveOnly(), (Document d) =>
+                {
+                    passedDoc = d;
+                });
+                Assert.AreSame(doc, passedDoc);
+                Assert.IsNotNull(docReport);
+
+                bool voidActionExecuted = false;
+                FailureProcessingReport voidReport = doc.ExecuteTransaction("Parameterless Action Test", FailurePipelines.ObserveOnly(), () =>
+                {
+                    voidActionExecuted = true;
+                });
+                Assert.IsTrue(voidActionExecuted);
+                Assert.IsNotNull(voidReport);
+
+                CompositeFailuresPreprocessor composite = FailurePipelines.Purge();
+                FailureProcessingReport compositeReport = doc.ExecuteTransaction("Composite Preprocessor Test", composite, (Transaction _) => { });
+                Assert.AreSame(composite.Report, compositeReport);
+            });
+        }
+
+        [Test]
+        public void ExecuteTransaction_OnDelegateFailure_RollsBackAndGuardsNullArguments()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var statusDuringAction = (TransactionStatus)(-1);
+                Transaction? capturedTx = null;
+
+                Assert.Throws<InvalidOperationException>(() =>
+                {
+                    doc.ExecuteTransaction("Failing Transaction", FailurePipelines.ObserveOnly(), (Transaction tx) =>
+                    {
+                        capturedTx = tx;
+                        statusDuringAction = tx.GetStatus();
+                        throw new InvalidOperationException("Simulated transaction failure");
+                    });
+                });
+
+                Assert.AreEqual(TransactionStatus.Started, statusDuringAction);
+                Assert.IsNotNull(capturedTx);
+                Assert.AreEqual(TransactionStatus.RolledBack, capturedTx!.GetStatus());
+                Assert.IsFalse(doc.IsModifiable);
+
+                Document nullDoc = null!;
+                IFailuresPreprocessor preprocessor = FailurePipelines.ObserveOnly();
+#pragma warning disable CS8625
+                Assert.Throws<ArgumentNullException>(() => nullDoc.ExecuteTransaction("Null Doc Tx", preprocessor, (Transaction _) => { }));
+                Assert.Throws<ArgumentNullException>(() => nullDoc.ExecuteTransaction("Null Doc Doc", preprocessor, (Document _) => { }));
+                Assert.Throws<ArgumentNullException>(() => nullDoc.ExecuteTransaction("Null Doc Void", preprocessor, () => { }));
+
+                Assert.Throws<ArgumentNullException>(() => doc.ExecuteTransaction("Null Preprocessor Tx", null, (Transaction _) => { }));
+                Assert.Throws<ArgumentNullException>(() => doc.ExecuteTransaction("Null Preprocessor Doc", null, (Document _) => { }));
+                Assert.Throws<ArgumentNullException>(() => doc.ExecuteTransaction("Null Preprocessor Void", null, () => { }));
+
+                Assert.Throws<ArgumentNullException>(() => doc.ExecuteTransaction("Null Action Tx", preprocessor, (Action<Transaction>)null));
+                Assert.Throws<ArgumentNullException>(() => doc.ExecuteTransaction("Null Action Doc", preprocessor, (Action<Document>)null));
+                Assert.Throws<ArgumentNullException>(() => doc.ExecuteTransaction("Null Action Void", preprocessor, (Action)null));
+                Assert.Throws<ArgumentException>(() => doc.ExecuteTransaction("   ", preprocessor, () => { }));
+#pragma warning restore CS8625
+            });
+        }
+
         private static IReadOnlyList<string> GetProjectLocationNames(Document doc)
         {
             return new FilteredElementCollector(doc)

@@ -74,20 +74,17 @@ namespace SyntheticTests.Modules.StandardsManagement
             // Act
             vm.RunQueueCommand.Execute(null!);
 
-            // Assert: valid element was processed, invalid failed and was stripped
-            Assert.AreEqual(3, parent.LastExecutionResults.Count, "Should have 3 execution results logged (2 from Phase 1, 1 from Phase 2).");
-            
+            // Assert: atomic host batch rollback marks all host items unsuccessful and skips Phase 2 file save
+            Assert.AreEqual(2, parent.LastExecutionResults.Count, "Should have 2 execution results logged from Phase 1.");
+
             var validResult = parent.LastExecutionResults.First(r => r.Model == qValid.Model);
             var invalidResult = parent.LastExecutionResults.First(r => r.Model == qInvalid.Model);
 
-            Assert.IsTrue(validResult.Success, "Valid element should succeed Phase 1.");
+            Assert.IsFalse(validResult.Success, "Valid element must be marked rolled back when host batch fails.");
+            Assert.AreEqual(StandardsPipelineConstants.ActionRolledBack, validResult.Action);
             Assert.IsFalse(invalidResult.Success, "Invalid element should fail Phase 1.");
 
-            // Assert: Phase 2 JSON file exists and contains only the valid element
-            Assert.IsTrue(File.Exists(_tempSavePath), "The target JSON file should be written.");
-            string jsonContent = File.ReadAllText(_tempSavePath);
-            Assert.IsTrue(jsonContent.Contains("ValidMaterial"), "JSON file must contain successful elements.");
-            Assert.IsFalse(jsonContent.Contains("InvalidMaterial"), "JSON file must exclude stripped/failed elements.");
+            Assert.IsFalse(File.Exists(_tempSavePath), "Phase 2 JSON file must not be written when host batch rolls back.");
         }
 
         [Test]
@@ -161,9 +158,9 @@ namespace SyntheticTests.Modules.StandardsManagement
             // Act
             vm.RunQueueCommand.Execute(null!);
 
-            // Assert
-            Assert.AreEqual(1, parent.StagingQueue.Count, "Successful items should be purged, failed should remain.");
-            Assert.AreSame(qInvalid, parent.StagingQueue[0], "The failed item should remain in the queue.");
+            // Assert: atomic host rollback preserves all staged items so rolled-back items are not purged
+            Assert.AreEqual(2, parent.StagingQueue.Count, "All items should remain in queue when host batch rolls back.");
+            Assert.IsTrue(qValid.HasError, "Rolled-back item should have error registered.");
             Assert.IsTrue(qInvalid.HasError, "The failed item should have error registered.");
             Assert.IsFalse(string.IsNullOrEmpty(qInvalid.ErrorMessage), "The error message should be populated.");
         }

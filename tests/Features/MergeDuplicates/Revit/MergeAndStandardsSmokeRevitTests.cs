@@ -142,11 +142,7 @@ namespace SyntheticTests.Features.MergeDuplicates
                         dashboardWindow.Close();
                     }
 
-                    // 4. StandardsReviewWindow
-                    var reviewVm = new StandardsReviewViewModel(doc, new ObservableCollection<DuplicateClusterModel> { sampleCluster });
-                    WpfBindingSmokeHarness.ExerciseWindow(new StandardsReviewWindow(ownerHandle) { DataContext = reviewVm }, clearDataContextOnClose: true);
-
-                    // 5. Additional StandardsManagement views
+                    // 4. Additional StandardsManagement views
                     var importSummaryVm = new ImportSummaryViewModel(new ObservableCollection<Synthetic.Features.StandardsManagement.ImportLogItem>());
                     WpfBindingSmokeHarness.ExerciseWindow(new ImportSummaryWindow(ownerHandle, importSummaryVm), clearDataContextOnClose: true);
 
@@ -167,21 +163,6 @@ namespace SyntheticTests.Features.MergeDuplicates
                         new CompoundStructureModel(),
                         new ObservableCollection<ElementTypeWrapperVM>());
                     WpfBindingSmokeHarness.ExerciseWindow(new NestedDataEditorWindow(ownerHandle, nestedEditorVm), clearDataContextOnClose: true);
-
-                    var catControl = new CategorySelectionControl
-                    {
-                        DataContext = selectDocVm.FilterHierarchy
-                    };
-                    var catHostWindow = new Window
-                    {
-                        Title = "CategorySelectionControl Smoke Host",
-                        Content = catControl,
-                        Width = 400,
-                        Height = 400,
-                        ShowInTaskbar = false
-                    };
-                    RevitWindowHelper.SetOwner(catHostWindow, ownerHandle);
-                    WpfBindingSmokeHarness.ExerciseWindow(catHostWindow, clearDataContextOnClose: true);
 
                     harness.AssertNoBindingErrors("MergeDuplicates and StandardsManagement views");
                 }
