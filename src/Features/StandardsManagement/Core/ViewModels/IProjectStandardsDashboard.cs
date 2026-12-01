@@ -1,11 +1,40 @@
 using System;
 using System.Collections.Generic;
-using Autodesk.Revit.DB;
 using Synthetic.RevitDOM.Models;
-using Synthetic.Features.StandardsManagement;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
 {
+    /// <summary>
+    /// Specifies the active panel mode in the right column sub-workspace.
+    /// </summary>
+    public enum WorkspaceMode
+    {
+        Idle,
+        Edit,
+        Diff
+    }
+
+    /// <summary>
+    /// Specifies the scope of a find and replace operation.
+    /// </summary>
+    public enum SearchScope
+    {
+        /// <summary>
+        /// Search within element names.
+        /// </summary>
+        ElementNames,
+
+        /// <summary>
+        /// Search within parameter values.
+        /// </summary>
+        ParameterValues,
+
+        /// <summary>
+        /// Search within both element names and parameter values.
+        /// </summary>
+        Both
+    }
+
     /// <summary>
     /// Defines the contract for the parent Project Standards Dashboard ViewModel.
     /// Breaks tight coupling and reduces Feature Envy/Inappropriate Intimacy between sub-ViewModels.
@@ -23,29 +52,19 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         WorkspaceMode ActiveWorkspace { get; set; }
 
         /// <summary>
-        /// Gets the active Revit document.
+        /// Gets a value indicating whether an asynchronous Revit external event operation is currently pending or executing.
         /// </summary>
-        Document? Document { get; }
+        bool IsBusy { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether the parent dashboard has been disposed.
+        /// </summary>
+        bool IsDisposed { get; }
 
         /// <summary>
         /// Gets the find and replace utility service.
         /// </summary>
         IFindReplaceService FindReplaceService { get; }
-
-        /// <summary>
-        /// Gets or sets the mock open documents list for headless testing.
-        /// </summary>
-        List<Document>? MockOpenDocuments { get; set; }
-
-        /// <summary>
-        /// Shows the document selection dialog callback.
-        /// </summary>
-        Func<SelectRevitDocumentViewModel, bool?>? ShowDocumentSelectionDialog { get; set; }
-
-        /// <summary>
-        /// Shows the consolidation merge dialog callback.
-        /// </summary>
-        Func<Synthetic.Platform.UI.SingleItemSelectionViewModel<QueueItemModel>, bool?>? ShowMergeDialog { get; set; }
 
         /// <summary>
         /// Traverses a source tree node hierarchy recursively and populates a flat list of ElementModels.

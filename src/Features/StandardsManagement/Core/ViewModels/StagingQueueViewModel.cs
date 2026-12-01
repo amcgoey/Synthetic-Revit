@@ -3,30 +3,33 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Data;
 using System.Windows.Input;
-using Synthetic.RevitDOM.Models;
-using Synthetic.RevitDOM.Translation;
-using Synthetic.RevitDOM.Operations;
-using Synthetic.Features.StandardsManagement;
 using Synthetic.Features.StandardsManagement.Adapters;
 using Synthetic.Features.StandardsManagement.Models;
 using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.Platform.UI;
-using Synthetic.RevitDOM.Operations.Diffing;
-using Autodesk.Revit.DB;
+using Synthetic.RevitDOM;
+using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Operations;
+using Synthetic.RevitDOM.Translation;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
 {
     /// <summary>
     /// ViewModel that manages the staging queue collection, queue manipulation commands,
-    /// and the staging elements editing/batch find-replace workflow.
+    /// and the staging elements editing/batch find-replace/diff workflow.
     /// </summary>
     public class StagingQueueViewModel : ViewModelBase
     {
         private readonly IProjectStandardsDashboard _parent;
         private readonly IPocoIdentityService _pocoIdentityService;
-        private readonly IDiffEngine<IEnumerable<ObjectModel>, Document> _diffEngine;
+        private readonly ICoalescedRevitDispatcher<IStandardsManagementAdapter>? _dispatcher;
+        private readonly IStandardsDialogService? _standardsDialogService;
+        private readonly IUserPromptService? _userPromptService;
+        private readonly Func<IEnumerable<ElementTypeWrapperVM>>? _wrappedElementsProvider;
+        private readonly Action<ActiveDocumentContext>? _onActiveDocumentContextUpdated;
 
         private ObservableCollection<QueueItemModel> _stagingQueue = new ObservableCollection<QueueItemModel>();
         private ObservableCollection<QueueItemModel> _selectedQueueItems = new ObservableCollection<QueueItemModel>();
@@ -34,6 +37,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private ObservableCollection<DuplicateClusterModel> _activeDiffClusters = new ObservableCollection<DuplicateClusterModel>();
 
         private List<ElementTypeWrapperVM> _activeWrappers = new List<ElementTypeWrapperVM>();
+        private StandardsEditorCatalogSnapshot? _activeEditorCatalog;
+        private string? _lastActiveDocumentKey;
+
         private class QueueItemStateBackup
         {
             public bool WillEnforce { get; set; }
@@ -221,12 +227,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     {
                         el.Name = value;
                     }
-                    
+
                     SelectedQueueItems[0].IsEdited = true;
                     SelectedQueueItems[0].ErrorMessage = null;
                     SelectedQueueItems[0].RaisePropertyChanged(nameof(QueueItemModel.Name));
                     SelectedQueueItems[0].RaisePropertyChanged(nameof(QueueItemModel.Model));
-                    
+
                     RefreshUIState(false);
                 }
             }
@@ -247,11 +253,25 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
         }
 
-        public StagingQueueViewModel(IProjectStandardsDashboard parent, IPocoIdentityService pocoIdentityService, IDiffEngine<IEnumerable<ObjectModel>, Document> diffEngine)
+        /// <summary>
+        /// Initializes a new instance of the <see cref="StagingQueueViewModel"/> class.
+        /// </summary>
+        public StagingQueueViewModel(
+            IProjectStandardsDashboard parent,
+            IPocoIdentityService pocoIdentityService,
+            ICoalescedRevitDispatcher<IStandardsManagementAdapter>? dispatcher = null,
+            IStandardsDialogService? standardsDialogService = null,
+            IUserPromptService? userPromptService = null,
+            Func<IEnumerable<ElementTypeWrapperVM>>? wrappedElementsProvider = null,
+            Action<ActiveDocumentContext>? onActiveDocumentContextUpdated = null)
         {
             _parent = parent ?? throw new ArgumentNullException(nameof(parent));
             _pocoIdentityService = pocoIdentityService ?? throw new ArgumentNullException(nameof(pocoIdentityService));
-            _diffEngine = diffEngine ?? throw new ArgumentNullException(nameof(diffEngine));
+            _dispatcher = dispatcher;
+            _standardsDialogService = standardsDialogService;
+            _userPromptService = userPromptService;
+            _wrappedElementsProvider = wrappedElementsProvider;
+            _onActiveDocumentContextUpdated = onActiveDocumentContextUpdated;
 
             StagingQueueView = CollectionViewSource.GetDefaultView(StagingQueue);
             StagingQueueView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(QueueItemModel.ClassName)));
@@ -259,19 +279,23 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             PushToQueueCommand = new RelayCommand(ExecutePushToQueue, CanExecuteActions);
             RemoveFromQueueCommand = new RelayCommand(ExecuteRemoveFromQueue, CanExecuteRemove);
             MergeQueueCommand = new RelayCommand(ExecuteMergeQueue, CanExecuteMergeQueue);
-            EditCommand = new RelayCommand(ExecuteEdit, CanExecuteQueueActions);
-            DiffCommand = new RelayCommand(ExecuteDiff, CanExecuteQueueActions);
+            EditCommand = new RelayCommand(p => _ = ExecuteEditAsync(p), CanExecuteQueueActions);
+            DiffCommand = new RelayCommand(p => _ = ExecuteDiffAsync(p), CanExecuteQueueActions);
             BatchFindReplaceCommand = new RelayCommand(ExecuteBatchFindReplace, CanExecuteQueueActions);
             ApplyEditsCommand = new RelayCommand(ExecuteApplyEdits, CanExecuteQueueActions);
-            CancelEditsCommand = new RelayCommand(ExecuteCancelEdits);
+            CancelEditsCommand = new RelayCommand(ExecuteCancelEdits, CanExecuteCancelEdits);
             ResolveConflictCommand = new RelayCommand(ExecuteResolveConflict, CanExecuteQueueActions);
         }
 
-        private bool CanExecuteActions(object parameter) => _parent.SelectedSource != null;
-        private bool CanExecuteQueueActions(object parameter) => StagingQueue.Count > 0;
+        private bool IsBusy => (_dispatcher?.IsBusy ?? false) || _parent.IsBusy;
+        private bool CanExecuteActions(object? parameter) => !IsBusy && _parent.SelectedSource != null;
+        private bool CanExecuteQueueActions(object? parameter) => !IsBusy && StagingQueue.Count > 0;
+        private bool CanExecuteCancelEdits(object? parameter) => !IsBusy;
 
-        private void ExecutePushToQueue(object parameter)
+        private void ExecutePushToQueue(object? parameter)
         {
+            if (IsBusy) return;
+
             bool willEnforce = true;
             bool willSave = false;
 
@@ -286,7 +310,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 willEnforce = true;
                 willSave = true;
             }
-            else // Default or "Enforce"
+            else
             {
                 willEnforce = true;
                 willSave = false;
@@ -327,8 +351,8 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 if (item.Element == null) continue;
 
-                string key = !string.IsNullOrEmpty(item.Element.UniqueId) 
-                    ? item.Element.UniqueId 
+                string key = !string.IsNullOrEmpty(item.Element.UniqueId)
+                    ? item.Element.UniqueId
                     : $"{item.Element.Class}|{item.Element.Name}";
 
                 if (!existingKeys.Contains(key))
@@ -338,13 +362,13 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     {
                         var queueItem = new QueueItemModel(clonedPoco, willEnforce, willSave);
                         StagingQueue.Add(queueItem);
-                        
+
                         if (!string.IsNullOrEmpty(item.Element.UniqueId))
                         {
                             existingKeys.Add(item.Element.UniqueId);
                         }
                         existingKeys.Add($"{item.Element.Class}|{item.Element.Name}");
-                        
+
                         stagingQueue.Enqueue(queueItem);
                     }
                 }
@@ -366,8 +390,8 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     var sourcePoco = _pocoIdentityService.ResolveElement(dep, sourceElements);
                     if (sourcePoco != null)
                     {
-                        string depKey = !string.IsNullOrEmpty(sourcePoco.UniqueId) 
-                            ? sourcePoco.UniqueId 
+                        string depKey = !string.IsNullOrEmpty(sourcePoco.UniqueId)
+                            ? sourcePoco.UniqueId
                             : $"{sourcePoco.Class}|{sourcePoco.Name}";
 
                         if (!existingKeys.Contains(depKey))
@@ -401,8 +425,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
         }
 
-        private bool CanExecuteRemove(object parameter)
+        private bool CanExecuteRemove(object? parameter)
         {
+            if (IsBusy) return false;
+
             if (parameter is System.Collections.IList list)
             {
                 return list.Count > 0;
@@ -410,8 +436,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             return false;
         }
 
-        private void ExecuteRemoveFromQueue(object parameter)
+        private void ExecuteRemoveFromQueue(object? parameter)
         {
+            if (IsBusy) return;
+
             if (parameter is System.Collections.IList list)
             {
                 var itemsToRemove = list.Cast<QueueItemModel>().ToList();
@@ -422,12 +450,14 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
         }
 
-        private bool CanExecuteMergeQueue(object parameter)
+        private bool CanExecuteMergeQueue(object? parameter)
         {
+            if (IsBusy) return false;
+
             if (parameter is System.Collections.IList list && list.Count >= 2)
             {
                 var items = list.Cast<QueueItemModel>().ToList();
-                
+
                 // Block merge if any selected item is a root/built-in category (CategoryModel with ParentCategoryName null/empty)
                 if (items.Any(e => e.Model is CategoryModel cat && string.IsNullOrEmpty(cat.ParentCategoryName)))
                 {
@@ -443,12 +473,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             return false;
         }
 
-        private void ExecuteMergeQueue(object parameter)
+        private void ExecuteMergeQueue(object? parameter)
         {
             if (parameter is System.Collections.IList list && CanExecuteMergeQueue(parameter))
             {
                 var selectedItems = list.Cast<QueueItemModel>().ToList();
-                var vm = new Synthetic.Platform.UI.SingleItemSelectionViewModel<QueueItemModel>(
+                var vm = new SingleItemSelectionViewModel<QueueItemModel>(
                     selectedItems,
                     "Select the primary survivor element. The other selected elements will be deleted, and their names will be appended to the survivor's Aliases list.",
                     q => q.Name)
@@ -456,7 +486,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     Title = "Consolidate Element Types"
                 };
 
-                bool? dialogResult = _parent.ShowMergeDialog?.Invoke(vm);
+                bool? dialogResult = _standardsDialogService?.ShowMergeTargetDialog(vm);
                 if (dialogResult == true)
                 {
                     var primaryItem = vm.SelectedItem;
@@ -507,7 +537,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
                         primaryItem.RaisePropertyChanged(nameof(QueueItemModel.Model));
 
-                        // Scan all other elements in the Staging Queue and replace references!
+                        // Scan all other elements in the Staging Queue and replace references
                         _parent.ReplaceQueueReferences(nonPrimaries, primaryItem.Name);
 
                         // Purge consumed items
@@ -523,8 +553,13 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
         }
 
-        private void ExecuteEdit(object parameter)
+        /// <summary>
+        /// Enters Edit workspace mode for the selected queue items, refreshing the editor catalog when online.
+        /// </summary>
+        public async Task ExecuteEditAsync(object? parameter)
         {
+            if (IsBusy) return;
+
             if (parameter is System.Collections.IList list)
             {
                 SelectedQueueItems.Clear();
@@ -545,13 +580,46 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     };
                 }
 
+                if (_dispatcher != null)
+                {
+                    var requestedClasses = SelectedQueueItems
+                        .Select(q => q.TargetModel)
+                        .OfType<ElementModel>()
+                        .Where(m => m.Parameters != null)
+                        .SelectMany(m => m.Parameters!)
+                        .Select(p => p.ValueElemId?.Class)
+                        .Where(c => !string.IsNullOrWhiteSpace(c))
+                        .Cast<string>()
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    RevitDispatchOutcome<StandardsEditorCatalogSnapshot> catalogOutcome = await _dispatcher.DispatchAsync(
+                        requestedClasses,
+                        (adapter, classes, ct, _) => adapter.GetEditorCatalog(classes, ct),
+                        RevitDispatchMode.RejectIfBusy);
+
+                    if (_parent.IsDisposed) return;
+
+                    if (catalogOutcome.IsSuccess && catalogOutcome.Value != null)
+                    {
+                        _activeEditorCatalog = catalogOutcome.Value;
+                        HandleActiveDocumentContext(catalogOutcome.Value.ActiveDocument);
+                    }
+                }
+
                 RefreshUIState(false);
             }
+
             _parent.ActiveWorkspace = WorkspaceMode.Edit;
         }
 
-        private void ExecuteDiff(object parameter)
+        /// <summary>
+        /// Enters Diff workspace mode and dispatches deep diff analysis against the active Revit document.
+        /// </summary>
+        public async Task ExecuteDiffAsync(object? parameter)
         {
+            if (IsBusy) return;
+
             if (parameter is System.Collections.IList list)
             {
                 SelectedQueueItems.Clear();
@@ -560,22 +628,44 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     SelectedQueueItems.Add(item);
                 }
 
-                if (_parent.Document != null)
+                if (_dispatcher != null)
                 {
-                    try
+                    List<ObjectModel> clonedModels = SelectedQueueItems
+                        .Select(q => q.Model)
+                        .OfType<ElementModel>()
+                        .Select(m => (ObjectModel)m.DeepClone())
+                        .ToList();
+
+                    RevitDispatchOutcome<StandardsDiffOutcome> diffOutcome = await _dispatcher.DispatchAsync(
+                        clonedModels,
+                        (adapter, models, ct, _) => adapter.AnalyzeDiff(models, ct),
+                        RevitDispatchMode.RejectIfBusy);
+
+                    if (_parent.IsDisposed) return;
+
+                    if (diffOutcome.Status == DispatchStatus.Cancelled || diffOutcome.Status == DispatchStatus.BusyRejected)
                     {
-                        var elementPocos = SelectedQueueItems.Select(q => q.Model).OfType<ElementModel>().ToList();
-                        var clusters = _diffEngine.Compare(elementPocos, _parent.Document);
+                        return;
+                    }
+
+                    if (!diffOutcome.IsSuccess)
+                    {
+                        if (!string.IsNullOrWhiteSpace(diffOutcome.ErrorMessage))
+                        {
+                            _userPromptService?.ShowMessage(diffOutcome.ErrorMessage!, "Analyze Diff");
+                        }
+                        return;
+                    }
+
+                    if (diffOutcome.Value != null)
+                    {
+                        HandleActiveDocumentContext(diffOutcome.Value.ActiveDocument);
 
                         ActiveDiffClusters.Clear();
-                        foreach (var cluster in clusters)
+                        foreach (var cluster in diffOutcome.Value.Clusters)
                         {
                             ActiveDiffClusters.Add(cluster);
                         }
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"Diff scan execution skipped or failed: {ex.Message}");
                     }
                 }
 
@@ -583,8 +673,28 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
         }
 
-        private void ExecuteResolveConflict(object parameter)
+        private void HandleActiveDocumentContext(ActiveDocumentContext? context)
         {
+            if (context == null) return;
+
+            if (!string.IsNullOrEmpty(_lastActiveDocumentKey) &&
+                !string.Equals(_lastActiveDocumentKey, context.DocumentKey, StringComparison.Ordinal))
+            {
+                ActiveDiffClusters.Clear();
+            }
+
+            if (!string.IsNullOrEmpty(context.DocumentKey))
+            {
+                _lastActiveDocumentKey = context.DocumentKey;
+            }
+
+            _onActiveDocumentContextUpdated?.Invoke(context);
+        }
+
+        private void ExecuteResolveConflict(object? parameter)
+        {
+            if (IsBusy) return;
+
             foreach (var cluster in ActiveDiffClusters)
             {
                 foreach (var mapping in cluster.TypeMappings)
@@ -613,14 +723,14 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             ActiveDiffClusters.Clear();
         }
 
-        private void ExecuteBatchFindReplace(object parameter)
+        private void ExecuteBatchFindReplace(object? parameter)
         {
-            if (string.IsNullOrEmpty(FindText)) return;
+            if (IsBusy || string.IsNullOrEmpty(FindText)) return;
 
             string findText = FindText;
             string replaceText = ReplaceText ?? string.Empty;
             var scope = FindReplaceScope;
-            
+
             bool searchNames = scope == SearchScope.ElementNames || scope == SearchScope.Both;
             bool searchParams = scope == SearchScope.ParameterValues || scope == SearchScope.Both;
 
@@ -641,8 +751,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             StagingQueueView?.Refresh();
         }
 
-        private void ExecuteApplyEdits(object parameter)
+        private void ExecuteApplyEdits(object? parameter)
         {
+            if (IsBusy) return;
+
             foreach (var item in SelectedQueueItems)
             {
                 item.IsEdited = true;
@@ -651,8 +763,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _parent.ActiveWorkspace = WorkspaceMode.Idle;
         }
 
-        private void ExecuteCancelEdits(object parameter)
+        private void ExecuteCancelEdits(object? parameter)
         {
+            if (IsBusy) return;
+
             foreach (var item in SelectedQueueItems)
             {
                 item.Revert();
@@ -668,45 +782,6 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _parent.ActiveWorkspace = WorkspaceMode.Idle;
         }
 
-        private void ResolveEditorContext()
-        {
-            if (_parent is ProjectStandardsDashboardViewModel dashboardVm)
-            {
-                _activeUserPromptService = dashboardVm._userPromptService;
-                _activeDialogService = new WindowsStandardsDialogService(dashboardVm.MainWindowHandle);
-                _activeWrappedElementsProvider = () => dashboardVm.AllWrappedElements;
-
-                if (dashboardVm.UIApplication != null && dashboardVm.Document != null)
-                {
-                    var requestedClasses = SelectedQueueItems
-                        .Select(q => q.TargetModel)
-                        .OfType<ElementModel>()
-                        .Where(m => m.Parameters != null)
-                        .SelectMany(m => m.Parameters!)
-                        .Select(p => p.ValueElemId?.Class)
-                        .Where(c => !string.IsNullOrWhiteSpace(c))
-                        .Cast<string>()
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-
-                    try
-                    {
-                        _activeEditorCatalog = new RevitStandardsManagementAdapter(dashboardVm.UIApplication, dashboardVm.Document)
-                            .GetEditorCatalog(requestedClasses);
-                    }
-                    catch
-                    {
-                        _activeEditorCatalog = null;
-                    }
-                }
-            }
-        }
-
-        private StandardsEditorCatalogSnapshot? _activeEditorCatalog;
-        private IStandardsDialogService? _activeDialogService;
-        private IUserPromptService? _activeUserPromptService;
-        private Func<IEnumerable<ElementTypeWrapperVM>>? _activeWrappedElementsProvider;
-
         private void RefreshUIState(bool clearWrappers = false)
         {
             if (clearWrappers)
@@ -721,12 +796,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
             else
             {
-                ResolveEditorContext();
                 _activeWrappers = SelectedQueueItems.Select(q => q.GetWrapper(
-                    _activeUserPromptService,
-                    _activeDialogService,
+                    _userPromptService,
+                    _standardsDialogService,
                     _activeEditorCatalog,
-                    _activeWrappedElementsProvider)).ToList();
+                    _wrappedElementsProvider)).ToList();
             }
 
             OnPropertyChanged(nameof(SelectedElement));
@@ -777,12 +851,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         {
                             _parent.ReplaceReferences(queueItem.TargetModel, oldName, newName);
                             _lastSelectedName = newName;
-                            
+
                             queueItem.IsEdited = true;
                             queueItem.ErrorMessage = null;
                             queueItem.RaisePropertyChanged(nameof(QueueItemModel.Name));
                             queueItem.RaisePropertyChanged(nameof(QueueItemModel.Model));
-                            
+
                             OnPropertyChanged(nameof(SelectedItemName));
                             OnPropertyChanged(nameof(SelectedNameOrCount));
                         }
@@ -853,7 +927,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 string firstVal = matchingParams[0].Value;
                 bool isMixed = matchingParams.Any(p => p.Value != firstVal || p.IsMixedValue);
                 bool isReadOnly = matchingParams.Any(p => p.IsReadOnly);
-                
+
                 string? guid = matchingParams[0].GUID;
                 long id = matchingParams[0].Id;
                 bool isShared = matchingParams[0].IsShared;
@@ -862,7 +936,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 var dummyModel = new ParameterModel(
                     common.Name,
                     isMixed ? "<Varies>" : firstVal,
-                    null, // ValueElemId matched simple
+                    null,
                     common.StorageType,
                     (int)id,
                     guid,
@@ -874,10 +948,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     dummyModel,
                     matchingParams[0].GetModel() != null ? _activeWrappers[0].GetUpdatedModel() : null,
                     null,
-                    _activeUserPromptService,
-                    _activeDialogService,
+                    _userPromptService,
+                    _standardsDialogService,
                     _activeEditorCatalog,
-                    _activeWrappedElementsProvider);
+                    _wrappedElementsProvider);
                 if (isMixed)
                 {
                     displayParam.IsMixedValue = true;
@@ -929,4 +1003,3 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         }
     }
 }
-

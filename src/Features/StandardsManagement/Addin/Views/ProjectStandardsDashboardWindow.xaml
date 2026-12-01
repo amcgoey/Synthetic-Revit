@@ -627,7 +627,7 @@
                     </GroupStyle>
                 </ListBox.GroupStyle>
                 <ListBox.ItemTemplate>
-                    <DataTemplate DataType="{x:Type vm:QueueItemModel}">
+                    <DataTemplate DataType="{x:Type vmCore:QueueItemModel}">
                         <Grid Margin="0,2">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -813,11 +813,11 @@
                         </Setter>
                         <Style.Triggers>
                             <!-- Edit Mode Trigger -->
-                            <DataTrigger Binding="{Binding ActiveWorkspace}" Value="{x:Static vm:WorkspaceMode.Edit}">
+                            <DataTrigger Binding="{Binding ActiveWorkspace}" Value="{x:Static vmCore:WorkspaceMode.Edit}">
                                 <Setter Property="ContentTemplate" Value="{StaticResource WorkspaceEditTemplate}"/>
                             </DataTrigger>
                             <!-- Diff Mode Trigger -->
-                            <DataTrigger Binding="{Binding ActiveWorkspace}" Value="{x:Static vm:WorkspaceMode.Diff}">
+                            <DataTrigger Binding="{Binding ActiveWorkspace}" Value="{x:Static vmCore:WorkspaceMode.Diff}">
                                 <Setter Property="ContentTemplate" Value="{StaticResource WorkspaceDiffTemplate}"/>
                             </DataTrigger>
                         </Style.Triggers>

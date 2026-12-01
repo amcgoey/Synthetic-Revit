@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.Features.StandardsManagement.ViewModels;
+using Synthetic.Platform.UI;
 
 namespace SyntheticTests.Fixtures
 {
@@ -14,6 +16,10 @@ namespace SyntheticTests.Fixtures
         public bool? NestedDataEditorResult { get; set; } = true;
         public Action<NestedDataEditorViewModel>? ConfigureNestedDataEditor { get; set; }
         public List<NestedDataEditorViewModel> ShownNestedDataEditors { get; } = new List<NestedDataEditorViewModel>();
+
+        public bool? MergeTargetDialogResult { get; set; } = true;
+        public Action<SingleItemSelectionViewModel<QueueItemModel>>? ConfigureMergeTargetDialog { get; set; }
+        public List<SingleItemSelectionViewModel<QueueItemModel>> ShownMergeTargetDialogs { get; } = new List<SingleItemSelectionViewModel<QueueItemModel>>();
 
         public bool? ShowDocumentPicker(SelectRevitDocumentViewModel viewModel)
         {
@@ -29,6 +35,21 @@ namespace SyntheticTests.Fixtures
             ShownNestedDataEditors.Add(viewModel);
             ConfigureNestedDataEditor?.Invoke(viewModel);
             return NestedDataEditorResult;
+        }
+
+        public bool? ShowMergeTargetDialog(SingleItemSelectionViewModel<QueueItemModel> viewModel)
+        {
+            if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
+            ShownMergeTargetDialogs.Add(viewModel);
+            if (ConfigureMergeTargetDialog != null)
+            {
+                ConfigureMergeTargetDialog(viewModel);
+            }
+            else if (viewModel.SelectedItem == null)
+            {
+                viewModel.SelectedItem = viewModel.Items?.FirstOrDefault();
+            }
+            return MergeTargetDialogResult;
         }
     }
 }

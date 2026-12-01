@@ -22,37 +22,6 @@ using Synthetic.RevitDOM.Operations.Diffing;
 namespace Synthetic.Features.StandardsManagement.ViewModels
 {
     /// <summary>
-    /// Specifies the active panel mode in the right column sub-workspace.
-    /// </summary>
-    public enum WorkspaceMode
-    {
-        Idle,
-        Edit,
-        Diff
-    }
-
-    /// <summary>
-    /// Specifies the scope of a find and replace operation.
-    /// </summary>
-    public enum SearchScope
-    {
-        /// <summary>
-        /// Search within element names.
-        /// </summary>
-        ElementNames,
-
-        /// <summary>
-        /// Search within parameter values.
-        /// </summary>
-        ParameterValues,
-
-        /// <summary>
-        /// Search within both element names and parameter values.
-        /// </summary>
-        Both
-    }
-
-    /// <summary>
     /// ViewModel that manages the Project Standards Dashboard modeless window.
     /// Orchestrates multiple source tabs, hierarchical trees, search filtering, and staging.
     /// </summary>
@@ -97,6 +66,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 }
             }
         }
+        public bool IsDisposed => false;
         public StandardsSettings? Settings => _settings;
         private readonly StandardsSourceTreeViewModel _sourceTreeViewModel;
         private readonly StagingQueueViewModel _stagingQueueViewModel;
@@ -468,14 +438,25 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 return window.ShowDialog();
             };
 
+            var effectiveDialogService = standardsDialogService ?? new DelegateStandardsDialogService(
+                vm => ShowDocumentSelectionDialog?.Invoke(vm),
+                () => MainWindowHandle,
+                vm => ShowMergeDialog?.Invoke(vm));
+
             _sourceTreeViewModel = new StandardsSourceTreeViewModel(
                 dialogService,
-                standardsDialogService ?? new DelegateStandardsDialogService(vm => ShowDocumentSelectionDialog?.Invoke(vm), () => MainWindowHandle),
+                effectiveDialogService,
                 userPromptService,
                 standardsDispatcher,
                 () => IsBusy);
 
-            _stagingQueueViewModel = new StagingQueueViewModel(this, _pocoIdentityService, diffEngine);
+            _stagingQueueViewModel = new StagingQueueViewModel(
+                this,
+                _pocoIdentityService,
+                standardsDispatcher,
+                effectiveDialogService,
+                userPromptService,
+                () => AllWrappedElements);
             _standardsExecutionViewModel = new StandardsExecutionPipelineViewModel(this, _pipeline);
 
             RegisterPropertyChangedHandlers();
@@ -554,14 +535,25 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 return true;
             };
 
+            var effectiveDialogService = standardsDialogService ?? new DelegateStandardsDialogService(
+                vm => ShowDocumentSelectionDialog?.Invoke(vm),
+                () => MainWindowHandle,
+                vm => ShowMergeDialog?.Invoke(vm));
+
             _sourceTreeViewModel = new StandardsSourceTreeViewModel(
                 dialogService,
-                standardsDialogService ?? new DelegateStandardsDialogService(vm => ShowDocumentSelectionDialog?.Invoke(vm), () => MainWindowHandle),
+                effectiveDialogService,
                 userPromptService,
                 standardsDispatcher,
                 () => IsBusy);
 
-            _stagingQueueViewModel = new StagingQueueViewModel(this, _pocoIdentityService, diffEngine);
+            _stagingQueueViewModel = new StagingQueueViewModel(
+                this,
+                _pocoIdentityService,
+                standardsDispatcher,
+                effectiveDialogService,
+                userPromptService,
+                () => AllWrappedElements);
             _standardsExecutionViewModel = new StandardsExecutionPipelineViewModel(this, _pipeline);
 
             RegisterPropertyChangedHandlers();
@@ -735,13 +727,16 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         {
             private readonly Func<SelectRevitDocumentViewModel, bool?> _showDocumentPicker;
             private readonly Func<IntPtr> _getMainWindowHandle;
+            private readonly Func<SingleItemSelectionViewModel<QueueItemModel>, bool?>? _showMergeTargetDialog;
 
             public DelegateStandardsDialogService(
                 Func<SelectRevitDocumentViewModel, bool?> showDocumentPicker,
-                Func<IntPtr> getMainWindowHandle)
+                Func<IntPtr> getMainWindowHandle,
+                Func<SingleItemSelectionViewModel<QueueItemModel>, bool?>? showMergeTargetDialog = null)
             {
                 _showDocumentPicker = showDocumentPicker;
                 _getMainWindowHandle = getMainWindowHandle;
+                _showMergeTargetDialog = showMergeTargetDialog;
             }
 
             public bool? ShowDocumentPicker(SelectRevitDocumentViewModel viewModel)
@@ -752,6 +747,13 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             public bool? ShowNestedDataEditor(NestedDataEditorViewModel viewModel)
             {
                 return new WindowsStandardsDialogService(_getMainWindowHandle()).ShowNestedDataEditor(viewModel);
+            }
+
+            public bool? ShowMergeTargetDialog(SingleItemSelectionViewModel<QueueItemModel> viewModel)
+            {
+                return _showMergeTargetDialog != null
+                    ? _showMergeTargetDialog(viewModel)
+                    : new WindowsStandardsDialogService(_getMainWindowHandle()).ShowMergeTargetDialog(viewModel);
             }
         }
 

@@ -7,6 +7,7 @@ using Synthetic.Features.StandardsManagement.Adapters;
 using Synthetic.Features.StandardsManagement.Models;
 using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Translation;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.Features.StandardsManagement
@@ -164,6 +165,47 @@ namespace SyntheticTests.Features.StandardsManagement
                 Assert.IsTrue(catalog.ElementReferenceNamesByClass.ContainsKey("Autodesk.Revit.DB.WallType"));
                 Assert.IsTrue(catalog.ElementReferenceNamesByClass["Autodesk.Revit.DB.WallType"].Count > 0);
             });
+        }
+
+        [Test]
+        public void AnalyzeDiff_WhenMutatedModelPassed_ReturnsDiffClustersAndActiveDocumentContext()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                TextNoteType? textNoteType = new FilteredElementCollector(doc)
+                    .OfClass(typeof(TextNoteType))
+                    .Cast<TextNoteType>()
+                    .FirstOrDefault();
+                Assert.IsNotNull(textNoteType, "Test template must contain at least one TextNoteType.");
+
+                var model = (ElementTypeModel)textNoteType!.ToModel(true);
+                ParameterModel? writableParam = model.Parameters?.FirstOrDefault(p => !p.IsReadOnly);
+                Assert.IsNotNull(writableParam, "TextNoteType must expose a writable parameter.");
+
+                writableParam!.Value = writableParam.StorageType == "Double" || writableParam.StorageType == "Integer"
+                    ? "999"
+                    : (writableParam.Value ?? string.Empty) + "_AdapterDiffMutated";
+
+                var adapter = new RevitStandardsManagementAdapter(null, doc);
+                StandardsDiffOutcome outcome = adapter.AnalyzeDiff(new ObjectModel[] { model });
+
+                Assert.IsNotNull(outcome);
+                Assert.IsTrue(outcome.ActiveDocument.HasActiveDocument);
+                Assert.IsTrue(outcome.Clusters.Count > 0, "Expected diff clusters for mutated TextNoteType.");
+            });
+        }
+
+        [Test]
+        public void AnalyzeDiff_WhenNoActiveDocument_ReturnsEmptyOutcome()
+        {
+            var adapter = new RevitStandardsManagementAdapter(null, null);
+            var model = new MaterialModel { Class = "Autodesk.Revit.DB.Material", Name = "Oak" };
+
+            StandardsDiffOutcome outcome = adapter.AnalyzeDiff(new ObjectModel[] { model });
+
+            Assert.IsNotNull(outcome);
+            Assert.IsFalse(outcome.ActiveDocument.HasActiveDocument);
+            Assert.AreEqual(0, outcome.Clusters.Count);
         }
     }
 
