@@ -292,11 +292,9 @@ namespace SyntheticTests.Architecture
             // Worksets (Specs 6 & 9)
             Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionPlacement, "ScopeBoxUtil", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionPlacement, "WorksetUtil", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxesMoveToWorkset", "Spec 9"),
             Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxUtil", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetSetFile", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetUtil", "Spec 9")
+            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetSetFile", "Spec 9")
         };
 
         /// <summary>
