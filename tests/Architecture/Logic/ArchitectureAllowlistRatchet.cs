@@ -265,6 +265,7 @@ namespace SyntheticTests.Architecture
             "ShadowStudy",
             "SharedCoordinates",
             "SheetIndex",
+            "ViewManagement",
             "Platform/Revit",
             "Platform/Settings",
             "RevitDOM"
@@ -273,7 +274,6 @@ namespace SyntheticTests.Architecture
         public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
         {
             "StandardsManagement",
-            "ViewManagement",
             "Worksets"
         };
 

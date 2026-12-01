@@ -102,12 +102,12 @@ Enforced in **Logic Tests** (`python .agents/plugins/revit-development/skills/re
 | 11 | `ExternalEventAndDialogPurity` | Ratcheted | Zero `static ExternalEvent`, zero raw `DeleteAllWarnings()`, zero `ExternalEvent.Create` in `ViewModels/`, zero modal dialogs in restricted scopes. |
 | 12 | `SingleSchemaExtensibleStorage` | Ratcheted | `new SchemaBuilder(...)` permitted only in `Platform/Settings/Addin`. |
 
-- **Global vs. Ratcheted Enforcement:** Rules `1–7` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `Diagnostics`, `MaterialManagement`, `MergeDuplicates`, `MultiModelPdfExport`, `SettingsDashboard`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, `Platform/Revit`, `Platform/Settings`, and `RevitDOM`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
+- **Global vs. Ratcheted Enforcement:** Rules `1–7` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `Diagnostics`, `MaterialManagement`, `MergeDuplicates`, `MultiModelPdfExport`, `SettingsDashboard`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, `ViewManagement`, `Platform/Revit`, `Platform/Settings`, and `RevitDOM`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
 - **Deterministic Gates Over Prose:** Encode mechanical review or `/retro` findings (banned APIs, file locations, syntactic patterns) as deterministic `FitnessRule` checks in `ArchitectureFitnessTests.cs` rather than prose rules.
 
 ## 4. 3-Tier Boy-Scout Trigger Rule
 
-Applies to allowlisted legacy types in `TransitionalSpecBacklog` (`StandardsManagement`, `ViewManagement`, `Worksets`) and `DormantBoyScoutAllowlist` (`AutoTagger`, `FamilyManagement`):
+Applies to allowlisted legacy types in `TransitionalSpecBacklog` (`StandardsManagement`, `Worksets`) and `DormantBoyScoutAllowlist` (`AutoTagger`, `FamilyManagement`):
 
 - **Tier A — Mechanical Sweeps (Exempt):** Folder/namespace moves, unused `using` sweeps, Revit version/`#if` updates, or `Platform` helper renames require zero architectural rewrites.
 
