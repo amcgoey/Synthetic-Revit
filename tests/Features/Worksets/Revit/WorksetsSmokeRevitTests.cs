@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Autodesk.Revit.UI;
 using NUnit.Framework;
+using Synthetic.Features.Worksets.Services;
 using Synthetic.Features.Worksets.Settings;
 using Synthetic.Platform.Host;
 using SyntheticTests.Fixtures;
@@ -16,6 +20,24 @@ namespace SyntheticTests.Features.Worksets
     [RevitSmokeTest]
     public class WorksetsSmokeRevitTests
     {
+        private sealed class EmptyWorkbookReader : IWorksetWorkbookReader
+        {
+            public WorksetWorkbookReadResult ReadWorksheet(string filePath, string? worksheetName, CancellationToken cancellationToken = default)
+            {
+                return WorksetWorkbookReadResult.Success(
+                    new[] { "Worksets" },
+                    new IReadOnlyList<object>[]
+                    {
+                        new object[] { "Shared Levels and Grids", "True", "", "Datum" }
+                    });
+            }
+
+            public Task<WorksetWorkbookReadResult> ReadWorksheetAsync(string filePath, string? worksheetName, CancellationToken cancellationToken = default)
+            {
+                return Task.FromResult(ReadWorksheet(filePath, worksheetName, cancellationToken));
+            }
+        }
+
         private UIApplication? _uiapp;
         private int _initialDocCount;
 
@@ -40,21 +62,43 @@ namespace SyntheticTests.Features.Worksets
             }
         }
 
-        [Test]
-        public void WorksetWizardWindow_ConstructsShowsAndBinds_WithoutIOExceptionOrBindingErrors()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void WorksetWizardWindow_ConstructsShowsAndBinds_WithoutIOExceptionOrBindingErrors(bool isDashboardMode)
         {
             Assert.IsNotNull(_uiapp, "Revit UIApplication context should not be null.");
             IntPtr ownerHandle = _uiapp!.MainWindowHandle;
 
+            var context = new WorksetWizardSourceContext(
+                WorksetSourceCardDescriptor.Ready(
+                    WorksetWorkbookSourceKind.FirmwideStandard,
+                    "Firmwide Standard",
+                    "SyntheticWorksets.xlsx",
+                    null,
+                    @"C:\Firmwide\SyntheticWorksets.xlsx"),
+                WorksetSourceCardDescriptor.Unavailable(
+                    WorksetWorkbookSourceKind.ProjectFolder,
+                    "Project Folder",
+                    WorksetSourceStatus.Unsaved,
+                    "Unsaved",
+                    "Requires saved project"),
+                WorksetSourceCardDescriptor.Unselected(
+                    WorksetWorkbookSourceKind.CustomLocation,
+                    "Custom Location"));
+
             using (var harness = new WpfBindingSmokeHarness())
             {
                 var vm = new WorksetWizardViewModel(
-                    new WorksetSettings(string.Empty, string.Empty, string.Empty),
-                    new FakeFileDialogService());
+                    new WorksetSettings("SyntheticWorksets.xlsx", null, "Worksets"),
+                    context,
+                    new FakeFileDialogService(),
+                    new EmptyWorkbookReader(),
+                    isDashboardMode: isDashboardMode);
+
                 WpfBindingSmokeHarness.ExerciseWindow(
                     new WorksetWizardWindow(ownerHandle) { DataContext = vm },
                     clearDataContextOnClose: true);
-                harness.AssertNoBindingErrors("WorksetWizardWindow");
+                harness.AssertNoBindingErrors($"WorksetWizardWindow (Dashboard={isDashboardMode})");
             }
         }
     }

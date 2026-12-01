@@ -40,52 +40,43 @@ namespace Synthetic.Platform.Revit
         /// <returns>A string of the path to the document.</returns>
         public static string? GetFilePath(Document document)
         {
-            string? fullPath = null;
+            if (document == null) throw new ArgumentNullException(nameof(document));
+
             if (document.IsModelInCloud)
             {
-                fullPath = ModelPathUtils.ConvertModelPathToUserVisiblePath(
-                    document.GetCloudModelPath());
+                ModelPath? cloudPath = document.GetCloudModelPath();
+                return cloudPath != null
+                    ? ModelPathUtils.ConvertModelPathToUserVisiblePath(cloudPath)
+                    : document.PathName;
             }
-            else if (document.IsWorkshared)
+
+            if (document.IsWorkshared)
             {
-                fullPath = ModelPathUtils.ConvertModelPathToUserVisiblePath(
-                    document.GetWorksharingCentralModelPath());
+                ModelPath? centralPath = document.GetWorksharingCentralModelPath();
+                return centralPath != null && !centralPath.Empty
+                    ? ModelPathUtils.ConvertModelPathToUserVisiblePath(centralPath)
+                    : document.PathName;
             }
-            else
-            {
-                fullPath = document.PathName;
-            }
-            return fullPath;
+
+            return document.PathName;
         }
 
         /// <summary>
         /// Retrieves the folder path of the document depending on if the file is a cloud model, workshared or just a regular project.
         /// </summary>
         /// <param name="document">An Autodesk.Revit.DB.Document object.</param>
-        /// <returns>A string of the folder path to the document.</returns>
+        /// <returns>A string of the folder path to the document, or <c>null</c> for unsaved or cloud models.</returns>
         public static string? GetFolderPath(Document document)
         {
-            string? fullPath = null;
-            string? folderPath = null;
+            if (document == null) throw new ArgumentNullException(nameof(document));
+
             if (document.IsModelInCloud)
             {
-                fullPath = ModelPathUtils.ConvertModelPathToUserVisiblePath(
-                    document.GetCloudModelPath());
+                return null;
             }
-            else if (document.IsWorkshared)
-            {
-                fullPath = ModelPathUtils.ConvertModelPathToUserVisiblePath(
-                    document.GetWorksharingCentralModelPath());
-            }
-            else
-            {
-                fullPath = document.PathName;
-            }
-            if (fullPath != null && fullPath != String.Empty)
-            {
-                folderPath = Path.GetDirectoryName(fullPath);
-            }
-            return folderPath;
+
+            string? fullPath = GetFilePath(document);
+            return !string.IsNullOrEmpty(fullPath) ? Path.GetDirectoryName(fullPath) : null;
         }
 
         /// <summary>
