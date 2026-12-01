@@ -291,6 +291,36 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             };
         }
 
+        /// <inheritdoc />
+        public StandardsDiffOutcome AnalyzeDiff(
+            IReadOnlyList<ObjectModel> models,
+            CancellationToken cancellationToken = default)
+        {
+            if (models == null) throw new ArgumentNullException(nameof(models));
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Document? activeDoc = ResolveActiveDocument();
+            ActiveDocumentContext activeContext = BuildActiveDocumentContext(activeDoc);
+
+            if (activeDoc == null || !IsValidDocument(activeDoc) || models.Count == 0)
+            {
+                return new StandardsDiffOutcome
+                {
+                    ActiveDocument = activeContext
+                };
+            }
+
+            List<DuplicateClusterModel> clusters = _serializationEngine
+                .Analyze(models, activeDoc, cancellationToken: cancellationToken)
+                .ToList();
+
+            return new StandardsDiffOutcome
+            {
+                Clusters = clusters.AsReadOnly(),
+                ActiveDocument = activeContext
+            };
+        }
+
         private static CategoryGraphicOverridesModel CreateDefaultCategoryOverride(Category category, Document doc)
         {
             var catOverride = new CategoryGraphicOverridesModel

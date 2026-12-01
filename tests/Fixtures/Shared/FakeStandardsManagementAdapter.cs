@@ -19,8 +19,12 @@ namespace SyntheticTests.Fixtures
 
         public int GetOpenDocumentsCallCount { get; private set; }
         public int GetEditorCatalogCallCount { get; private set; }
+        public int AnalyzeDiffCallCount { get; private set; }
         public List<StandardsExtractionRequest> ExecutedExtractionRequests { get; } = new List<StandardsExtractionRequest>();
+        public List<IReadOnlyList<ObjectModel>> ExecutedDiffRequests { get; } = new List<IReadOnlyList<ObjectModel>>();
         public StandardsEditorCatalogSnapshot EditorCatalog { get; set; } = new StandardsEditorCatalogSnapshot();
+        public List<DuplicateClusterModel> DiffClusters { get; } = new List<DuplicateClusterModel>();
+        public Func<IReadOnlyList<ObjectModel>, CancellationToken, StandardsDiffOutcome>? AnalyzeDiffHandler { get; set; }
 
         public StandardsSessionSnapshot GetOpenDocuments(CancellationToken cancellationToken = default)
         {
@@ -88,6 +92,27 @@ namespace SyntheticTests.Fixtures
             cancellationToken.ThrowIfCancellationRequested();
             GetEditorCatalogCallCount++;
             return EditorCatalog;
+        }
+
+        public StandardsDiffOutcome AnalyzeDiff(
+            IReadOnlyList<ObjectModel> models,
+            CancellationToken cancellationToken = default)
+        {
+            if (models == null) throw new ArgumentNullException(nameof(models));
+            cancellationToken.ThrowIfCancellationRequested();
+            AnalyzeDiffCallCount++;
+            ExecutedDiffRequests.Add(models);
+
+            if (AnalyzeDiffHandler != null)
+            {
+                return AnalyzeDiffHandler(models, cancellationToken);
+            }
+
+            return new StandardsDiffOutcome
+            {
+                Clusters = DiffClusters.ToList().AsReadOnly(),
+                ActiveDocument = ActiveDocument
+            };
         }
     }
 }

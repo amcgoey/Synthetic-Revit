@@ -1,4 +1,5 @@
 using Synthetic.Features.StandardsManagement.ViewModels;
+using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.StandardsManagement.Services
 {
@@ -16,5 +17,10 @@ namespace Synthetic.Features.StandardsManagement.Services
         /// Shows the nested data editor modal dialog.
         /// </summary>
         bool? ShowNestedDataEditor(NestedDataEditorViewModel viewModel);
+
+        /// <summary>
+        /// Shows the single-item merge target selection modal dialog.
+        /// </summary>
+        bool? ShowMergeTargetDialog(SingleItemSelectionViewModel<QueueItemModel> viewModel);
     }
 }

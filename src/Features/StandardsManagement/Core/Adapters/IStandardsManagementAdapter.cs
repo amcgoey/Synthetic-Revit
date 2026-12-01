@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using Synthetic.Features.StandardsManagement.Models;
 using Synthetic.Platform.UI;
+using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.Features.StandardsManagement.Adapters
 {
@@ -31,6 +32,13 @@ namespace Synthetic.Features.StandardsManagement.Adapters
         /// </summary>
         StandardsEditorCatalogSnapshot GetEditorCatalog(
             IReadOnlyCollection<string>? requestedReferenceClasses = null,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Compares incoming standard models against live elements in the active Revit document.
+        /// </summary>
+        StandardsDiffOutcome AnalyzeDiff(
+            IReadOnlyList<ObjectModel> models,
             CancellationToken cancellationToken = default);
     }
 }

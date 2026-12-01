@@ -62,5 +62,29 @@ namespace Synthetic.Features.StandardsManagement.Services
 
             return window.ShowDialog();
         }
+
+        /// <inheritdoc />
+        public bool? ShowMergeTargetDialog(SingleItemSelectionViewModel<QueueItemModel> viewModel)
+        {
+            if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
+
+            var window = new SingleItemSelectionWindow(_mainWindowHandle)
+            {
+                DataContext = viewModel
+            };
+            try
+            {
+                if (_mainWindowHandle == IntPtr.Zero && System.Windows.Application.Current?.MainWindow != null)
+                {
+                    window.Owner = System.Windows.Application.Current.MainWindow;
+                }
+            }
+            catch
+            {
+                // Ignore if Application.Current is unavailable
+            }
+
+            return window.ShowDialog();
+        }
     }
 }

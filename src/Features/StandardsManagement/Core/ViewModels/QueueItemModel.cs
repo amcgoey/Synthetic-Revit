@@ -18,6 +18,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private bool _isDiffed;
 
         /// <summary>
+        /// Gets the stable key used to reconcile async execution items and results back to this staged row.
+        /// </summary>
+        public Guid ItemKey { get; } = Guid.NewGuid();
+
+        /// <summary>
         /// Gets the immutable historical snapshot at the moment of queuing.
         /// </summary>
         public ObjectModel BaselineModel { get; }

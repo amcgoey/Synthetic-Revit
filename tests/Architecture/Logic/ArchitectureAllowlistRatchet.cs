@@ -290,10 +290,8 @@ namespace SyntheticTests.Architecture
         public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
         {
             // StandardsManagement (Specs 6 & 7)
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "IProjectStandardsDashboard", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectStandardsDashboardViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "ProjectStandardsExternalEventHandler", "Spec 7"),
-            Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StagingQueueViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.InteractiveSliceSeamPurity, "StandardsExecutionPipelineViewModel", "Spec 7"),
             Transitional("StandardsManagement", FitnessRule.ExternalEventAndDialogPurity, "ProjectStandardsDashboardViewModel", "Spec 7"),
 

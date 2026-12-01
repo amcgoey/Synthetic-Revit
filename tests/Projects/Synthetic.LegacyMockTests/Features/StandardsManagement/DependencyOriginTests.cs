@@ -104,7 +104,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             // Explicitly check ONLY the WallType
             wallNode.IsChecked = true;
 
-            var queueVM = new StagingQueueViewModel(parent, new PocoIdentityService(), new PocoToRevitDiffEngine(new FakeIdentityService()));
+            var queueVM = new StagingQueueViewModel(parent, new PocoIdentityService());
 
             // Act
             queueVM.PushToQueueCommand.Execute("Save");
