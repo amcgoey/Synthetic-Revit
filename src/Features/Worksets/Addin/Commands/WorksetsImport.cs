@@ -47,57 +47,92 @@ namespace Synthetic.Features.Worksets.Commands
                 return Result.Failed;
             }
 
-            WorksetSettings settings = SettingsManager.Get<WorksetSettings>(doc);
-            if (settings == null || settings.IsSettingsEmpty())
-            {
-                ShowFileNotSetDialog();
-                return Result.Cancelled;
-            }
-
-            string? fullPath = settings.FullPath();
-            if (string.IsNullOrWhiteSpace(fullPath))
-            {
-                ShowMissingFileDialog();
-                return Result.Failed;
-            }
-
             IWorksetWorkbookReader workbookReader = new ExcelWorksetWorkbookReader();
-            WorksetWorkbookReadResult readResult = workbookReader.ReadWorksheet(fullPath!, settings.WorksetGroup);
-            if (!readResult.IsSuccess)
+
+            while (true)
             {
-                ShowReadErrorDialog(readResult.ErrorMessage ?? "Workset file could not be read.");
-                return Result.Failed;
+                WorksetSettings settings = SettingsManager.Get<WorksetSettings>(doc);
+                if (settings == null || settings.IsSettingsEmpty())
+                {
+                    ShowFileNotSetDialog();
+                    return Result.Cancelled;
+                }
+
+                string? fullPath = settings.FullPath();
+                if (string.IsNullOrWhiteSpace(fullPath))
+                {
+                    ShowMissingFileDialog();
+                    return Result.Failed;
+                }
+
+                WorksetWorkbookReadResult readResult = workbookReader.ReadWorksheet(fullPath!, settings.WorksetGroup);
+                if (!readResult.IsSuccess)
+                {
+                    ShowReadErrorDialog(readResult.ErrorMessage ?? "Workset file could not be read.");
+                    return Result.Failed;
+                }
+
+                WorksetCatalogParseResult parsed = WorksetCatalogEngine.Parse(readResult.Cells);
+                if (parsed.Worksets.Count == 0)
+                {
+                    ShowReadErrorDialog($"No worksets were found in group '{settings.WorksetGroup}'.");
+                    return Result.Cancelled;
+                }
+
+                var viewModel = new WorksetsImportViewModel(
+                    parsed.Worksets,
+                    settings.WorksetGroup,
+                    settings.WorksetFile);
+
+                var dialog = new WorksetsImportWindow(uiapp.MainWindowHandle)
+                {
+                    DataContext = viewModel
+                };
+
+                bool? dialogResult = dialog.ShowDialog();
+                if (dialogResult != true ||
+                    dialog.Result == null ||
+                    dialog.Result.Action == WorksetsImportDialogAction.Cancel)
+                {
+                    return Result.Cancelled;
+                }
+
+                if (dialog.Result.Action == WorksetsImportDialogAction.Configure)
+                {
+                    WorksetWizardResult wizardResult = WorksetWizardOrchestrator.ShowWizardDialog(
+                        doc,
+                        uiapp.MainWindowHandle,
+                        settings,
+                        isDashboardMode: false);
+
+                    if (!wizardResult.Confirmed || wizardResult.Settings == null)
+                    {
+                        continue;
+                    }
+
+                    if (wizardResult.Action == WorksetWizardAction.SaveAndImport)
+                    {
+                        WorksetImportOutcome wizardOutcome = WorksetWizardOrchestrator.ExecuteSaveAndImport(
+                            doc,
+                            wizardResult.Settings,
+                            wizardResult.SelectedWorksets);
+                        ShowOutcomeDialog(wizardOutcome);
+                        return Result.Succeeded;
+                    }
+
+                    WorksetSetFile.ExecuteSave(doc, wizardResult.Settings);
+                    continue;
+                }
+
+                if (dialog.Result.SelectedWorksets.Count == 0)
+                {
+                    return Result.Cancelled;
+                }
+
+                WorksetImportOutcome outcome = ExecuteCore(doc, dialog.Result.SelectedWorksets);
+                ShowOutcomeDialog(outcome);
+                return Result.Succeeded;
             }
-
-            WorksetCatalogParseResult parsed = WorksetCatalogEngine.Parse(readResult.Cells);
-            if (parsed.Worksets.Count == 0)
-            {
-                ShowReadErrorDialog($"No worksets were found in group '{settings.WorksetGroup}'.");
-                return Result.Cancelled;
-            }
-
-            var viewModel = new WorksetsImportViewModel(
-                parsed.Worksets,
-                settings.WorksetGroup,
-                settings.WorksetFile);
-
-            var dialog = new WorksetsImportWindow(uiapp.MainWindowHandle)
-            {
-                DataContext = viewModel
-            };
-
-            bool? dialogResult = dialog.ShowDialog();
-            if (dialogResult != true ||
-                dialog.Result == null ||
-                dialog.Result.Action == WorksetsImportDialogAction.Cancel ||
-                dialog.Result.SelectedWorksets.Count == 0)
-            {
-                return Result.Cancelled;
-            }
-
-            WorksetImportOutcome outcome = ExecuteCore(doc, dialog.Result.SelectedWorksets);
-            ShowOutcomeDialog(outcome);
-            return Result.Succeeded;
         }
 
         /// <summary>
@@ -209,7 +244,7 @@ namespace Synthetic.Features.Worksets.Commands
             dialog.Show();
         }
 
-        private static void ShowOutcomeDialog(WorksetImportOutcome outcome)
+        internal static void ShowOutcomeDialog(WorksetImportOutcome outcome)
         {
             var dialog = new TaskDialog("Import Worksets")
             {

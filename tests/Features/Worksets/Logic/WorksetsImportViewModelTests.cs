@@ -108,5 +108,26 @@ namespace SyntheticTests.Features.Worksets
             Assert.AreEqual(WorksetsImportDialogAction.Cancel, captured!.Action);
             Assert.IsEmpty(captured.SelectedWorksets);
         }
+
+        [Test]
+        public void ConfigureCommand_RaisesCloseRequestedWithConfigureAndEmptySelection()
+        {
+            var models = new[]
+            {
+                new WorksetModel("A-Walls", true)
+            };
+
+            var vm = new WorksetsImportViewModel(models, "Architecture");
+
+            WorksetsImportCloseResult? captured = null;
+            vm.CloseRequested += result => captured = result;
+
+            Assert.IsTrue(vm.ConfigureCommand.CanExecute(null));
+            vm.ConfigureCommand.Execute(null);
+
+            Assert.IsNotNull(captured);
+            Assert.AreEqual(WorksetsImportDialogAction.Configure, captured!.Action);
+            Assert.IsEmpty(captured.SelectedWorksets);
+        }
     }
 }

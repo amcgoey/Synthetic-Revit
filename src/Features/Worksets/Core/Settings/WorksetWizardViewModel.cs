@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -56,6 +57,7 @@ namespace Synthetic.Features.Worksets.Settings
         private Task _pendingLoadTask = Task.CompletedTask;
         private int _loadGeneration;
         private bool _suppressGroupReload;
+        private bool _isBulkUpdating;
 
         /// <summary>
         /// Occurs when the wizard requests its host window to close with a <see cref="WorksetWizardResult"/>.
@@ -66,6 +68,16 @@ namespace Synthetic.Features.Worksets.Settings
         /// Gets a value indicating whether the wizard was launched from the Settings Dashboard.
         /// </summary>
         public bool IsDashboardMode { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether the active Revit document is workshared.
+        /// </summary>
+        public bool IsWorkshared { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether selection checkboxes and Save &amp; Import are shown.
+        /// </summary>
+        public bool ShowSelectionCheckboxes => !IsDashboardMode;
 
         /// <summary>
         /// Gets the Firmwide Standard source card descriptor.
@@ -111,6 +123,7 @@ namespace Synthetic.Features.Worksets.Settings
                     OnPropertyChanged(nameof(WorksetPath));
                     OnPropertyChanged(nameof(FullPath));
                     OnPropertyChanged(nameof(CanSave));
+                    OnPropertyChanged(nameof(CanSaveAndImport));
                 }
             }
         }
@@ -156,6 +169,7 @@ namespace Synthetic.Features.Worksets.Settings
                 if (SetProperty(ref _selectedGroup, value))
                 {
                     OnPropertyChanged(nameof(CanSave));
+                    OnPropertyChanged(nameof(CanSaveAndImport));
                     CommandManager.InvalidateRequerySuggested();
                     if (!_suppressGroupReload && !string.IsNullOrWhiteSpace(value))
                     {
@@ -177,6 +191,7 @@ namespace Synthetic.Features.Worksets.Settings
                 {
                     OnPropertyChanged(nameof(StatusPillText));
                     OnPropertyChanged(nameof(CanSave));
+                    OnPropertyChanged(nameof(CanSaveAndImport));
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
@@ -194,6 +209,7 @@ namespace Synthetic.Features.Worksets.Settings
                 {
                     OnPropertyChanged(nameof(StatusPillText));
                     OnPropertyChanged(nameof(CanSave));
+                    OnPropertyChanged(nameof(CanSaveAndImport));
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
@@ -224,9 +240,23 @@ namespace Synthetic.Features.Worksets.Settings
         /// <summary>
         /// Gets the footer guidance text.
         /// </summary>
-        public string FooterHint => IsDashboardMode
-            ? "Launched from Settings Dashboard: Save returns draft settings."
-            : "Select a workbook source and Workset Group, then click Save.";
+        public string FooterHint
+        {
+            get
+            {
+                if (IsDashboardMode)
+                {
+                    return "Launched from Settings Dashboard: Save returns draft settings.";
+                }
+
+                if (!IsWorkshared)
+                {
+                    return "Document is not workshared — Save works now; enable worksharing to import.";
+                }
+
+                return $"{SelectedCount} of {TotalCount} worksets selected for import";
+            }
+        }
 
         /// <summary>
         /// Gets a value indicating whether the Save action is enabled.
@@ -237,6 +267,53 @@ namespace Synthetic.Features.Worksets.Settings
             && !string.IsNullOrWhiteSpace(WorksetFile)
             && !string.IsNullOrWhiteSpace(FullPath)
             && !string.IsNullOrWhiteSpace(SelectedGroup);
+
+        /// <summary>
+        /// Gets a value indicating whether the Save &amp; Import action is enabled.
+        /// </summary>
+        public bool CanSaveAndImport =>
+            !IsDashboardMode
+            && IsWorkshared
+            && CanSave
+            && SelectedCount > 0;
+
+        /// <summary>
+        /// Gets the count of selected workset rows.
+        /// </summary>
+        public int SelectedCount => Worksets.Count(w => w.IsSelected);
+
+        /// <summary>
+        /// Gets the total count of workset rows in the current group.
+        /// </summary>
+        public int TotalCount => Worksets.Count;
+
+        /// <summary>
+        /// Gets the dynamic label for the Save &amp; Import button.
+        /// </summary>
+        public string SaveAndImportLabel => $"Save & Import ({SelectedCount})";
+
+        /// <summary>
+        /// Gets or sets the tri-state header checkbox value (<c>true</c> = all, <c>false</c> = none, <c>null</c> = partial).
+        /// </summary>
+        public bool? AllSelected
+        {
+            get
+            {
+                if (Worksets.Count == 0)
+                {
+                    return false;
+                }
+
+                int selected = SelectedCount;
+                if (selected == 0)
+                {
+                    return false;
+                }
+
+                return selected == Worksets.Count ? (bool?)true : null;
+            }
+            set => SetAllSelected(value == true);
+        }
 
         /// <summary>
         /// Gets the available workset group tabs discovered in the active workbook.
@@ -269,6 +346,21 @@ namespace Synthetic.Features.Worksets.Settings
         public ICommand SaveCommand { get; }
 
         /// <summary>
+        /// Gets the Save &amp; Import command.
+        /// </summary>
+        public ICommand SaveAndImportCommand { get; }
+
+        /// <summary>
+        /// Gets the Select All worksets command.
+        /// </summary>
+        public ICommand SelectAllCommand { get; }
+
+        /// <summary>
+        /// Gets the Select None worksets command.
+        /// </summary>
+        public ICommand SelectNoneCommand { get; }
+
+        /// <summary>
         /// Gets the Cancel command.
         /// </summary>
         public ICommand CancelCommand { get; }
@@ -281,13 +373,15 @@ namespace Synthetic.Features.Worksets.Settings
             WorksetWizardSourceContext sourceContext,
             IFileDialogService fileDialogService,
             IWorksetWorkbookReader workbookReader,
-            bool isDashboardMode = false)
+            bool isDashboardMode = false,
+            bool isWorkshared = true)
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             if (sourceContext == null) throw new ArgumentNullException(nameof(sourceContext));
             _fileDialogService = fileDialogService ?? throw new ArgumentNullException(nameof(fileDialogService));
             _workbookReader = workbookReader ?? throw new ArgumentNullException(nameof(workbookReader));
             IsDashboardMode = isDashboardMode;
+            IsWorkshared = isWorkshared;
 
             _firmwideCard = sourceContext.FirmwideStandard;
             _projectFolderCard = sourceContext.ProjectFolder;
@@ -297,6 +391,9 @@ namespace Synthetic.Features.Worksets.Settings
             SelectGroupCommand = new RelayCommand(OnSelectGroup);
             BrowseCommand = new RelayCommand(OnBrowse);
             SaveCommand = new RelayCommand(_ => OnSave(), _ => CanSave);
+            SaveAndImportCommand = new RelayCommand(_ => OnSaveAndImport(), _ => CanSaveAndImport);
+            SelectAllCommand = new RelayCommand(_ => SetAllSelected(true), _ => Worksets.Count > 0);
+            SelectNoneCommand = new RelayCommand(_ => SetAllSelected(false), _ => Worksets.Count > 0);
             CancelCommand = new RelayCommand(_ => OnCancel());
 
             _selectedSourceKind = DetermineInitialSource(settings);
@@ -447,6 +544,18 @@ namespace Synthetic.Features.Worksets.Settings
             CloseRequested?.Invoke(WorksetWizardResult.Saved(settings));
         }
 
+        private void OnSaveAndImport()
+        {
+            if (!CanSaveAndImport)
+            {
+                return;
+            }
+
+            var settings = new WorksetSettings(WorksetFile, WorksetPath, SelectedGroup);
+            List<WorksetModel> selected = Worksets.Where(w => w.IsSelected).Select(w => w.Model).ToList();
+            CloseRequested?.Invoke(WorksetWizardResult.SavedAndImport(settings, selected));
+        }
+
         private void OnCancel()
         {
             CancelPendingLoad();
@@ -471,7 +580,7 @@ namespace Synthetic.Features.Worksets.Settings
             if (string.IsNullOrWhiteSpace(filePath))
             {
                 SetGroupsWithoutReload(Array.Empty<string>(), null);
-                Worksets.Clear();
+                ClearWorksets();
                 HasError = true;
                 StatusMessage = "No workbook path selected.";
                 IsLoading = false;
@@ -533,7 +642,7 @@ namespace Synthetic.Features.Worksets.Settings
                 if (!result.IsSuccess)
                 {
                     SetGroupsWithoutReload(result.WorksheetNames, null);
-                    Worksets.Clear();
+                    ClearWorksets();
                     HasError = true;
                     StatusMessage = result.ErrorMessage ?? "Failed to read workset workbook.";
                     return;
@@ -566,7 +675,7 @@ namespace Synthetic.Features.Worksets.Settings
                 if (!token.IsCancellationRequested && generation == _loadGeneration)
                 {
                     SetGroupsWithoutReload(Array.Empty<string>(), null);
-                    Worksets.Clear();
+                    ClearWorksets();
                     HasError = true;
                     StatusMessage = ex.Message;
                 }
@@ -599,13 +708,70 @@ namespace Synthetic.Features.Worksets.Settings
             }
         }
 
+        private void ClearWorksets()
+        {
+            foreach (WorksetWizardRow existing in Worksets)
+            {
+                existing.PropertyChanged -= OnRowPropertyChanged;
+            }
+
+            Worksets.Clear();
+            NotifySelectionChanged();
+        }
+
         private void ApplyWorksets(IReadOnlyList<WorksetModel> models)
         {
+            foreach (WorksetWizardRow existing in Worksets)
+            {
+                existing.PropertyChanged -= OnRowPropertyChanged;
+            }
+
             Worksets.Clear();
             foreach (WorksetModel model in models)
             {
-                Worksets.Add(new WorksetWizardRow(model));
+                var row = new WorksetWizardRow(model, isSelected: true);
+                row.PropertyChanged += OnRowPropertyChanged;
+                Worksets.Add(row);
             }
+
+            NotifySelectionChanged();
+        }
+
+        private void SetAllSelected(bool isSelected)
+        {
+            _isBulkUpdating = true;
+            try
+            {
+                foreach (WorksetWizardRow row in Worksets)
+                {
+                    row.IsSelected = isSelected;
+                }
+            }
+            finally
+            {
+                _isBulkUpdating = false;
+            }
+
+            NotifySelectionChanged();
+        }
+
+        private void OnRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (!_isBulkUpdating && e.PropertyName == nameof(WorksetWizardRow.IsSelected))
+            {
+                NotifySelectionChanged();
+            }
+        }
+
+        private void NotifySelectionChanged()
+        {
+            OnPropertyChanged(nameof(SelectedCount));
+            OnPropertyChanged(nameof(TotalCount));
+            OnPropertyChanged(nameof(AllSelected));
+            OnPropertyChanged(nameof(SaveAndImportLabel));
+            OnPropertyChanged(nameof(CanSaveAndImport));
+            OnPropertyChanged(nameof(FooterHint));
+            CommandManager.InvalidateRequerySuggested();
         }
     }
 }

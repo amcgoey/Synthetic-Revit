@@ -1,4 +1,5 @@
 <Window x:Class="Synthetic.Features.Worksets.Settings.WorksetWizardWindow"
+        x:Name="WizardRoot"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Synthetic.Platform.UI;assembly=Synthetic.Core"
@@ -402,33 +403,112 @@
                         </TextBlock.Style>
                     </TextBlock>
 
-                    <!-- Flat Workset Preview Table (8+ rows) -->
+                    <!-- Flat Workset Preview / Selection Table (8+ rows) -->
                     <Border Grid.Row="3"
                             MinHeight="330"
                             Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
                             BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
                             BorderThickness="1"
                             CornerRadius="4">
-                        <DataGrid ItemsSource="{Binding Worksets}"
-                                  AutoGenerateColumns="False"
-                                  IsReadOnly="True"
-                                  HeadersVisibility="Column"
-                                  GridLinesVisibility="Horizontal"
-                                  HorizontalGridLinesBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
-                                  RowBackground="{DynamicResource Synthetic.Brushes.ControlSurface}"
-                                  AlternatingRowBackground="{DynamicResource Synthetic.Brushes.ControlSurface}"
-                                  Background="Transparent"
-                                  BorderThickness="0"
-                                  CanUserAddRows="False"
-                                  CanUserDeleteRows="False"
-                                  CanUserResizeRows="False"
-                                  SelectionMode="Single">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="WORKSET NAME" Binding="{Binding Name}" Width="*" />
-                                <DataGridTextColumn Header="DEFAULT VIS" Binding="{Binding VisibilityText}" Width="100" />
-                                <DataGridTextColumn Header="ALIAS" Binding="{Binding AliasText}" Width="160" />
-                            </DataGrid.Columns>
-                        </DataGrid>
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <!-- Table Header -->
+                            <Grid Grid.Row="0"
+                                  Background="{DynamicResource Synthetic.Brushes.BackgroundBase}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="160" />
+                                </Grid.ColumnDefinitions>
+
+                                <CheckBox Grid.Column="0"
+                                          Width="36"
+                                          IsThreeState="True"
+                                          IsChecked="{Binding AllSelected, Mode=TwoWay}"
+                                          Visibility="{Binding ShowSelectionCheckboxes, Converter={StaticResource BoolToVis}}"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          ToolTip="Select or deselect all worksets" />
+                                <TextBlock Grid.Column="1"
+                                           Text="WORKSET NAME"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Margin="8,7"
+                                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                <TextBlock Grid.Column="2"
+                                           Text="DEFAULT VIS"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Margin="8,7"
+                                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                <TextBlock Grid.Column="3"
+                                           Text="ALIAS"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Margin="8,7"
+                                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                            </Grid>
+
+                            <!-- Table Rows -->
+                            <ListBox Grid.Row="1"
+                                     ItemsSource="{Binding Worksets}"
+                                     BorderThickness="0"
+                                     Background="Transparent"
+                                     HorizontalContentAlignment="Stretch"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="100" />
+                                                <ColumnDefinition Width="160" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <CheckBox Grid.Column="0"
+                                                      Width="36"
+                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      Visibility="{Binding DataContext.ShowSelectionCheckboxes, ElementName=WizardRoot, Converter={StaticResource BoolToVis}}"
+                                                      HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding Name, Mode=OneWay}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="8,2"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}" />
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding VisibilityText, Mode=OneWay}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="8,2">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsDefaultVisible}" Value="True">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBlock Grid.Column="3"
+                                                       Text="{Binding AliasText, Mode=OneWay}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="8,2"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
                     </Border>
                 </Grid>
             </Border>
@@ -461,7 +541,17 @@
                             Margin="0,0,10,0" />
                     <Button Content="Save"
                             Command="{Binding SaveCommand}"
-                            Style="{DynamicResource Synthetic.Styles.PrimaryButton}" />
+                            Style="{DynamicResource Synthetic.Styles.PrimaryButton}"
+                            Visibility="{Binding IsDashboardMode, Converter={StaticResource BoolToVis}}" />
+                    <Button Content="Save"
+                            Command="{Binding SaveCommand}"
+                            Style="{DynamicResource Synthetic.Styles.SecondaryButton.Right}"
+                            Visibility="{Binding ShowSelectionCheckboxes, Converter={StaticResource BoolToVis}}"
+                            Margin="0,0,10,0" />
+                    <Button Content="{Binding SaveAndImportLabel}"
+                            Command="{Binding SaveAndImportCommand}"
+                            Style="{DynamicResource Synthetic.Styles.PrimaryButton}"
+                            Visibility="{Binding ShowSelectionCheckboxes, Converter={StaticResource BoolToVis}}" />
                 </StackPanel>
             </Grid>
         </Border>

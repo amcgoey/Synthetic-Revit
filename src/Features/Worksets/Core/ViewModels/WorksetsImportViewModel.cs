@@ -15,7 +15,8 @@ namespace Synthetic.Features.Worksets.ViewModels
     public enum WorksetsImportDialogAction
     {
         Cancel,
-        Import
+        Import,
+        Configure
     }
 
     /// <summary>
@@ -190,6 +191,11 @@ namespace Synthetic.Features.Worksets.ViewModels
         public ICommand CancelCommand { get; }
 
         /// <summary>
+        /// Gets the command that transitions to the workset configuration wizard.
+        /// </summary>
+        public ICommand ConfigureCommand { get; }
+
+        /// <summary>
         /// Initializes a new instance of the <see cref="WorksetsImportViewModel"/> class.
         /// </summary>
         public WorksetsImportViewModel(
@@ -223,6 +229,8 @@ namespace Synthetic.Features.Worksets.ViewModels
                 _ => CanImport);
             CancelCommand = new RelayCommand(
                 _ => CloseRequested?.Invoke(new WorksetsImportCloseResult(WorksetsImportDialogAction.Cancel, Array.Empty<WorksetModel>())));
+            ConfigureCommand = new RelayCommand(
+                _ => CloseRequested?.Invoke(new WorksetsImportCloseResult(WorksetsImportDialogAction.Configure, Array.Empty<WorksetModel>())));
         }
 
         /// <summary>

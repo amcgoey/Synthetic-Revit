@@ -33,27 +33,25 @@ namespace Synthetic.Features.Worksets.Commands
 
             Document doc = uidoc.Document;
             WorksetSettings currentSettings = SettingsManager.Get<WorksetSettings>(doc);
-            WorksetWizardSourceContext sourceContext = WorksetWizardSourceResolver.Resolve(doc, currentSettings);
-
-            var wizardVm = new WorksetWizardViewModel(
+            WorksetWizardResult wizardResult = WorksetWizardOrchestrator.ShowWizardDialog(
+                doc,
+                uiapp.MainWindowHandle,
                 currentSettings,
-                sourceContext,
-                new WindowsFileDialogService(),
-                new ExcelWorksetWorkbookReader(),
                 isDashboardMode: false);
 
-            WorksetWizardResult? wizardResult = null;
-            wizardVm.CloseRequested += result => wizardResult = result;
-
-            var wizardWindow = new WorksetWizardWindow(uiapp.MainWindowHandle)
-            {
-                DataContext = wizardVm
-            };
-
-            bool? dialogResult = wizardWindow.ShowDialog();
-            if (dialogResult != true || wizardResult == null || !wizardResult.Confirmed || wizardResult.Settings == null)
+            if (!wizardResult.Confirmed || wizardResult.Settings == null)
             {
                 return Result.Cancelled;
+            }
+
+            if (wizardResult.Action == WorksetWizardAction.SaveAndImport)
+            {
+                WorksetImportOutcome outcome = WorksetWizardOrchestrator.ExecuteSaveAndImport(
+                    doc,
+                    wizardResult.Settings,
+                    wizardResult.SelectedWorksets);
+                WorksetsImport.ShowOutcomeDialog(outcome);
+                return Result.Succeeded;
             }
 
             return ExecuteSave(doc, wizardResult.Settings);

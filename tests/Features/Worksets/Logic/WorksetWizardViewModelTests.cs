@@ -300,5 +300,134 @@ namespace SyntheticTests.Features.Worksets
             Assert.IsFalse(captured!.Confirmed);
             Assert.IsNull(captured.Settings);
         }
+
+        [Test]
+        public async Task RibbonMode_DefaultsAllWorksetsChecked_AndSupportsSelectAllNoneAndTriState()
+        {
+            var reader = new StubWorkbookReader((path, sheet, ct) =>
+                Task.FromResult(WorksetWorkbookReadResult.Success(
+                    new[] { "Worksets" },
+                    new IReadOnlyList<object>[]
+                    {
+                        new object[] { "A-Walls", "True", "Wall", "Wall elements" },
+                        new object[] { "A-Doors", "False", "", "Door elements" }
+                    })));
+
+            var vm = new WorksetWizardViewModel(
+                new WorksetSettings("SyntheticWorksets.xlsx", null, "Worksets"),
+                CreateContext(),
+                new FakeFileDialogService(),
+                reader,
+                isDashboardMode: false,
+                isWorkshared: true);
+
+            await vm.WaitForPendingLoadAsync();
+
+            Assert.IsTrue(vm.ShowSelectionCheckboxes);
+            Assert.AreEqual(2, vm.SelectedCount);
+            Assert.AreEqual(true, vm.AllSelected);
+            Assert.AreEqual("Save & Import (2)", vm.SaveAndImportLabel);
+            Assert.IsTrue(vm.CanSaveAndImport);
+            Assert.IsTrue(vm.SaveAndImportCommand.CanExecute(null));
+
+            // Uncheck one row -> partial state
+            vm.Worksets[1].IsSelected = false;
+            Assert.IsNull(vm.AllSelected);
+            Assert.AreEqual(1, vm.SelectedCount);
+            Assert.AreEqual("Save & Import (1)", vm.SaveAndImportLabel);
+            Assert.IsTrue(vm.CanSaveAndImport);
+
+            // Select none -> disables Save & Import while keeping Save enabled
+            vm.SelectNoneCommand.Execute(null);
+            Assert.AreEqual(false, vm.AllSelected);
+            Assert.AreEqual(0, vm.SelectedCount);
+            Assert.AreEqual("Save & Import (0)", vm.SaveAndImportLabel);
+            Assert.IsFalse(vm.CanSaveAndImport);
+            Assert.IsFalse(vm.SaveAndImportCommand.CanExecute(null));
+            Assert.IsTrue(vm.CanSave);
+
+            // Select all restores checked state
+            vm.SelectAllCommand.Execute(null);
+            Assert.AreEqual(true, vm.AllSelected);
+            Assert.AreEqual(2, vm.SelectedCount);
+            Assert.IsTrue(vm.CanSaveAndImport);
+        }
+
+        [Test]
+        public async Task SaveAndImport_EnablementMatrix_RespectsDashboardModeAndNonWorksharedState()
+        {
+            var reader = new StubWorkbookReader((path, sheet, ct) =>
+                Task.FromResult(WorksetWorkbookReadResult.Success(
+                    new[] { "Worksets" },
+                    SampleCells("A-Walls"))));
+
+            var dashboardVm = new WorksetWizardViewModel(
+                new WorksetSettings("SyntheticWorksets.xlsx", null, "Worksets"),
+                CreateContext(),
+                new FakeFileDialogService(),
+                reader,
+                isDashboardMode: true,
+                isWorkshared: true);
+
+            await dashboardVm.WaitForPendingLoadAsync();
+
+            Assert.IsFalse(dashboardVm.ShowSelectionCheckboxes);
+            Assert.IsFalse(dashboardVm.CanSaveAndImport);
+            Assert.IsFalse(dashboardVm.SaveAndImportCommand.CanExecute(null));
+            Assert.IsTrue(dashboardVm.CanSave);
+
+            var nonWorksharedVm = new WorksetWizardViewModel(
+                new WorksetSettings("SyntheticWorksets.xlsx", null, "Worksets"),
+                CreateContext(),
+                new FakeFileDialogService(),
+                reader,
+                isDashboardMode: false,
+                isWorkshared: false);
+
+            await nonWorksharedVm.WaitForPendingLoadAsync();
+
+            Assert.IsTrue(nonWorksharedVm.ShowSelectionCheckboxes);
+            Assert.IsFalse(nonWorksharedVm.CanSaveAndImport);
+            Assert.IsFalse(nonWorksharedVm.SaveAndImportCommand.CanExecute(null));
+            Assert.IsTrue(nonWorksharedVm.CanSave);
+            StringAssert.Contains("not workshared", nonWorksharedVm.FooterHint);
+        }
+
+        [Test]
+        public async Task SaveAndImportCommand_RaisesCloseRequestedWithSettingsAndSelectedWorksets()
+        {
+            var reader = new StubWorkbookReader((path, sheet, ct) =>
+                Task.FromResult(WorksetWorkbookReadResult.Success(
+                    new[] { "Worksets" },
+                    new IReadOnlyList<object>[]
+                    {
+                        new object[] { "A-Walls", "True", "Wall", "Wall elements" },
+                        new object[] { "A-Doors", "False", "", "Door elements" }
+                    })));
+
+            var vm = new WorksetWizardViewModel(
+                new WorksetSettings("SyntheticWorksets.xlsx", null, "Worksets"),
+                CreateContext(),
+                new FakeFileDialogService(),
+                reader,
+                isDashboardMode: false,
+                isWorkshared: true);
+
+            await vm.WaitForPendingLoadAsync();
+            vm.Worksets[1].IsSelected = false;
+
+            WorksetWizardResult? captured = null;
+            vm.CloseRequested += r => captured = r;
+
+            vm.SaveAndImportCommand.Execute(null);
+
+            Assert.IsNotNull(captured);
+            Assert.IsTrue(captured!.Confirmed);
+            Assert.AreEqual(WorksetWizardAction.SaveAndImport, captured.Action);
+            Assert.IsNotNull(captured.Settings);
+            Assert.AreEqual("Worksets", captured.Settings!.WorksetGroup);
+            Assert.AreEqual(1, captured.SelectedWorksets.Count);
+            Assert.AreEqual("A-Walls", captured.SelectedWorksets[0].Name);
+        }
     }
 }
