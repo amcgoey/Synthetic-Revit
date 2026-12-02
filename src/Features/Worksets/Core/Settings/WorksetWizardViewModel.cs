@@ -233,7 +233,7 @@ namespace Synthetic.Features.Worksets.Settings
             {
                 if (IsLoading) return "Reading Workset Groups...";
                 if (HasError) return "Error";
-                return string.IsNullOrEmpty(SelectedGroup) ? "No Group" : "Ready";
+                return string.Empty;
             }
         }
 

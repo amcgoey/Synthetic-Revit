@@ -71,8 +71,8 @@
         <!-- Workset Selection Table -->
         <Border Grid.Row="2"
                 BorderThickness="1"
-                BorderBrush="{DynamicResource Synthetic.Brushes.Border}"
-                Background="{DynamicResource Synthetic.Brushes.Surface}"
+                BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
                 Margin="0,0,0,14">
             <Grid>
                 <Grid.RowDefinitions>
@@ -82,7 +82,7 @@
 
                 <!-- Table Header -->
                 <Grid Grid.Row="0"
-                      Background="{DynamicResource Synthetic.Brushes.Control}"
+                      Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"
                       Margin="0,0,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="36"/>

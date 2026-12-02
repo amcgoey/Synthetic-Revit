@@ -348,6 +348,19 @@
                                 BorderThickness="1"
                                 BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
                                 Background="{DynamicResource Synthetic.Brushes.BackgroundBase}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsLoading}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasError}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
                             <TextBlock Text="{Binding StatusPillText}" FontSize="11.5">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">

@@ -465,5 +465,44 @@ namespace SyntheticTests.Features.Worksets
             Assert.AreEqual("Worksets", vm.SelectedGroup);
             Assert.IsFalse(vm.IsLoading);
         }
+
+        [Test]
+        public async Task StatusPillText_ReflectsLoadingErrorAndIdleStates()
+        {
+            var loadStarted = new TaskCompletionSource<bool>();
+            var releaseLoad = new TaskCompletionSource<bool>();
+
+            var loadingReader = new StubWorkbookReader(async (path, sheet, ct) =>
+            {
+                loadStarted.TrySetResult(true);
+                await releaseLoad.Task.ConfigureAwait(false);
+                return WorksetWorkbookReadResult.Success(new[] { "Worksets" }, SampleCells("A-Wall"));
+            });
+
+            var vm = new WorksetWizardViewModel(
+                new WorksetSettings("SyntheticWorksets.xlsx", null, "Worksets"),
+                CreateContext(),
+                new FakeFileDialogService(),
+                loadingReader);
+
+            await loadStarted.Task;
+            Assert.AreEqual("Reading Workset Groups...", vm.StatusPillText);
+
+            releaseLoad.TrySetResult(true);
+            await vm.WaitForPendingLoadAsync();
+            Assert.AreEqual(string.Empty, vm.StatusPillText);
+
+            var errorReader = new StubWorkbookReader((path, sheet, ct) =>
+                Task.FromResult(WorksetWorkbookReadResult.FileNotFound(path)));
+
+            var errorVm = new WorksetWizardViewModel(
+                new WorksetSettings("Missing.xlsx", @"C:\Missing", "Worksets"),
+                CreateContext(),
+                new FakeFileDialogService(),
+                errorReader);
+
+            await errorVm.WaitForPendingLoadAsync();
+            Assert.AreEqual("Error", errorVm.StatusPillText);
+        }
     }
 }
