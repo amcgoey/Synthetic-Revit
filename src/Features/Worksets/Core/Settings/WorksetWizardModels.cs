@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using Synthetic.Features.Worksets.Models;
+using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.Worksets.Settings
 {
@@ -222,24 +224,48 @@ namespace Synthetic.Features.Worksets.Settings
     }
 
     /// <summary>
+    /// Action requested when <see cref="WorksetWizardViewModel"/> closes.
+    /// </summary>
+    public enum WorksetWizardAction
+    {
+        Cancel,
+        Save,
+        SaveAndImport
+    }
+
+    /// <summary>
     /// Result emitted via <see cref="WorksetWizardViewModel.CloseRequested"/> when the wizard closes.
     /// </summary>
     public sealed class WorksetWizardResult
     {
         /// <summary>
+        /// Gets the action requested by the user.
+        /// </summary>
+        public WorksetWizardAction Action { get; }
+
+        /// <summary>
         /// Gets a value indicating whether the user confirmed saving settings.
         /// </summary>
-        public bool Confirmed { get; }
+        public bool Confirmed => Action != WorksetWizardAction.Cancel;
 
         /// <summary>
         /// Gets the resulting <see cref="WorksetSettings"/> when <see cref="Confirmed"/> is <c>true</c>; otherwise <c>null</c>.
         /// </summary>
         public WorksetSettings? Settings { get; }
 
-        private WorksetWizardResult(bool confirmed, WorksetSettings? settings)
+        /// <summary>
+        /// Gets the selected workset models to import when <see cref="Action"/> is <see cref="WorksetWizardAction.SaveAndImport"/>.
+        /// </summary>
+        public IReadOnlyList<WorksetModel> SelectedWorksets { get; }
+
+        private WorksetWizardResult(
+            WorksetWizardAction action,
+            WorksetSettings? settings,
+            IReadOnlyList<WorksetModel>? selectedWorksets = null)
         {
-            Confirmed = confirmed;
+            Action = action;
             Settings = settings;
+            SelectedWorksets = selectedWorksets ?? Array.Empty<WorksetModel>();
         }
 
         /// <summary>
@@ -248,7 +274,17 @@ namespace Synthetic.Features.Worksets.Settings
         public static WorksetWizardResult Saved(WorksetSettings settings)
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
-            return new WorksetWizardResult(true, settings);
+            return new WorksetWizardResult(WorksetWizardAction.Save, settings);
+        }
+
+        /// <summary>
+        /// Creates a confirmed save-and-import result.
+        /// </summary>
+        public static WorksetWizardResult SavedAndImport(WorksetSettings settings, IReadOnlyList<WorksetModel> selectedWorksets)
+        {
+            if (settings == null) throw new ArgumentNullException(nameof(settings));
+            if (selectedWorksets == null) throw new ArgumentNullException(nameof(selectedWorksets));
+            return new WorksetWizardResult(WorksetWizardAction.SaveAndImport, settings, selectedWorksets);
         }
 
         /// <summary>
@@ -256,15 +292,17 @@ namespace Synthetic.Features.Worksets.Settings
         /// </summary>
         public static WorksetWizardResult Cancelled()
         {
-            return new WorksetWizardResult(false, null);
+            return new WorksetWizardResult(WorksetWizardAction.Cancel, null);
         }
     }
 
     /// <summary>
-    /// Display row for a parsed <see cref="WorksetModel"/> in the wizard preview table.
+    /// Display row for a parsed <see cref="WorksetModel"/> in the wizard preview/selection table.
     /// </summary>
-    public sealed class WorksetWizardRow
+    public sealed class WorksetWizardRow : ViewModelBase
     {
+        private bool _isSelected;
+
         /// <summary>
         /// Gets the underlying workset model.
         /// </summary>
@@ -296,11 +334,21 @@ namespace Synthetic.Features.Worksets.Settings
         public string Description => Model.Description ?? string.Empty;
 
         /// <summary>
+        /// Gets or sets a value indicating whether this workset is selected for import.
+        /// </summary>
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set => SetProperty(ref _isSelected, value);
+        }
+
+        /// <summary>
         /// Initializes a new instance of the <see cref="WorksetWizardRow"/> class.
         /// </summary>
-        public WorksetWizardRow(WorksetModel model)
+        public WorksetWizardRow(WorksetModel model, bool isSelected = true)
         {
             Model = model ?? throw new ArgumentNullException(nameof(model));
+            _isSelected = isSelected;
         }
     }
 }

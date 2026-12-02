@@ -162,6 +162,10 @@
                         IsCancel="True"
                         Style="{DynamicResource Synthetic.Styles.NeutralButton}"
                         Margin="0,0,10,0"/>
+                <Button Content="Configure"
+                        Command="{Binding ConfigureCommand}"
+                        Style="{DynamicResource Synthetic.Styles.SecondaryButton.Right}"
+                        Margin="0,0,10,0"/>
                 <Button Content="Import"
                         Command="{Binding ImportCommand}"
                         IsDefault="True"
