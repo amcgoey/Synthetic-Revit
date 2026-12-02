@@ -562,7 +562,10 @@ namespace Synthetic.Features.Worksets.Settings
             CloseRequested?.Invoke(WorksetWizardResult.Cancelled());
         }
 
-        private void CancelPendingLoad()
+        /// <summary>
+        /// Cancels and disposes any in-flight workbook load operation.
+        /// </summary>
+        public void CancelPendingLoad()
         {
             if (_loadCts != null)
             {

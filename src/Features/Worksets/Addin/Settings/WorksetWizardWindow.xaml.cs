@@ -50,6 +50,7 @@ namespace Synthetic.Features.Worksets.Settings
 
         private void OnWindowClosed(object? sender, EventArgs e)
         {
+            _boundViewModel?.CancelPendingLoad();
             DetachViewModel(_boundViewModel);
             _boundViewModel = null;
             DataContextChanged -= OnDataContextChanged;

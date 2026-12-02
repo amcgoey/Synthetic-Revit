@@ -65,6 +65,12 @@ namespace Synthetic.Features.Worksets.Commands
                     return Result.Failed;
                 }
 
+                if (string.IsNullOrWhiteSpace(settings.WorksetGroup))
+                {
+                    ShowGroupNotSetDialog();
+                    return Result.Cancelled;
+                }
+
                 WorksetWorkbookReadResult readResult = workbookReader.ReadWorksheet(fullPath!, settings.WorksetGroup);
                 if (!readResult.IsSuccess)
                 {
@@ -226,6 +232,18 @@ namespace Synthetic.Features.Worksets.Commands
             {
                 MainInstruction = "Workset File does not exist.",
                 MainContent = "Run the Set Workset File command to change the file.",
+                CommonButtons = TaskDialogCommonButtons.Close,
+                DefaultButton = TaskDialogResult.Close
+            };
+            dialog.Show();
+        }
+
+        private static void ShowGroupNotSetDialog()
+        {
+            var dialog = new TaskDialog("Synthetic Workset Settings")
+            {
+                MainInstruction = "Workset Group is not set.",
+                MainContent = "Run the Set Workset File command to select a workset group.",
                 CommonButtons = TaskDialogCommonButtons.Close,
                 DefaultButton = TaskDialogResult.Close
             };

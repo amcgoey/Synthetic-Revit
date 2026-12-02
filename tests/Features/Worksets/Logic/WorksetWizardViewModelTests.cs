@@ -429,5 +429,41 @@ namespace SyntheticTests.Features.Worksets
             Assert.AreEqual(1, captured.SelectedWorksets.Count);
             Assert.AreEqual("A-Walls", captured.SelectedWorksets[0].Name);
         }
+
+        [Test]
+        public async Task CancelPendingLoad_CancelsInFlightTokenAndDiscardsStaleResults()
+        {
+            var loadStarted = new TaskCompletionSource<bool>();
+            var releaseLoad = new TaskCompletionSource<bool>();
+            CancellationToken? capturedToken = null;
+
+            var reader = new StubWorkbookReader(async (path, sheet, ct) =>
+            {
+                capturedToken = ct;
+                loadStarted.TrySetResult(true);
+                await releaseLoad.Task.ConfigureAwait(false);
+                return WorksetWorkbookReadResult.Success(new[] { "StaleGroup" }, SampleCells("Stale-Workset"));
+            });
+
+            var vm = new WorksetWizardViewModel(
+                new WorksetSettings("SyntheticWorksets.xlsx", null, "Worksets"),
+                CreateContext(),
+                new FakeFileDialogService(),
+                reader);
+
+            await loadStarted.Task;
+
+            vm.CancelPendingLoad();
+
+            Assert.IsTrue(capturedToken.HasValue && capturedToken.Value.IsCancellationRequested);
+
+            releaseLoad.TrySetResult(true);
+            await vm.WaitForPendingLoadAsync();
+
+            Assert.IsEmpty(vm.AvailableGroups);
+            Assert.IsEmpty(vm.Worksets);
+            Assert.AreEqual("Worksets", vm.SelectedGroup);
+            Assert.IsFalse(vm.IsLoading);
+        }
     }
 }
