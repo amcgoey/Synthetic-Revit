@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
+using Autodesk.Revit.DB.ExtensibleStorage;
 using Synthetic.Features.FamilyManagement.Utilities;
 using Synthetic.Platform.Revit;
 
@@ -190,6 +191,8 @@ namespace Synthetic.Features.FamilyManagement
                     AppendFamilyWarnings(familyDoc, familyResult);
 
                     bool familySucceeded = true;
+                    bool storageModified = false;
+
                     if (options.PurgeUnused)
                     {
                         bool purged = ExecuteWithDocumentFailuresProcessing(
@@ -211,7 +214,39 @@ namespace Synthetic.Features.FamilyManagement
                         }
                     }
 
-                    if (!isAuditOnly && familySucceeded)
+                    if (options.PurgeExtensibleStorage && familySucceeded && StorageUtil.DoesAnyStorageExist(familyDoc))
+                    {
+                        List<Schema>? docSchemas = StorageUtil.GetDocumentSchemas(familyDoc);
+                        if (docSchemas != null && docSchemas.Count > 0)
+                        {
+                            List<Schema> filteredSchemas = FilterSchemas(docSchemas, options.SchemaExceptions);
+                            if (filteredSchemas.Count > 0)
+                            {
+                                StoragePurgeOutcome storageOutcome = StorageUtil.PurgeSchema(
+                                    filteredSchemas,
+                                    familyDoc,
+                                    eraseSchemaFromDocument: true);
+
+                                if (storageOutcome.Errors.Count > 0)
+                                {
+                                    foreach (string storageError in storageOutcome.Errors)
+                                    {
+                                        familyResult.Add("Error: " + storageError);
+                                    }
+                                    outcome.Errors.Add(familyResult);
+                                    familySucceeded = false;
+                                }
+                                else if (storageOutcome.PurgedSchemas.Count > 0 || storageOutcome.ErasedDocumentSchemas.Count > 0)
+                                {
+                                    storageModified = true;
+                                    familyResult.Add($"Storage Purged ({storageOutcome.ErasedDocumentSchemas.Count} erased, {storageOutcome.DeletedEntityCount} entities)");
+                                }
+                            }
+                        }
+                    }
+
+                    bool shouldReload = !isAuditOnly && familySucceeded && (options.PurgeUnused || storageModified);
+                    if (shouldReload)
                     {
                         Family? loadedFamily = ExecuteWithDocumentFailuresProcessing(
                             doc.Application,
@@ -257,6 +292,22 @@ namespace Synthetic.Features.FamilyManagement
 
                 onProgress?.Invoke(familyName);
             }
+        }
+
+        private static List<Schema> FilterSchemas(
+            IEnumerable<Schema> docSchemas,
+            IReadOnlyList<string>? schemaExceptions)
+        {
+            if (schemaExceptions == null || schemaExceptions.Count == 0)
+            {
+                return docSchemas.ToList();
+            }
+
+            return docSchemas
+                .Where(schema => !schemaExceptions.Any(exception =>
+                    !string.IsNullOrEmpty(exception) &&
+                    schema.SchemaName.Contains(exception)))
+                .ToList();
         }
 
         private static void AppendFamilyWarnings(Document familyDoc, List<string> familyResult)
