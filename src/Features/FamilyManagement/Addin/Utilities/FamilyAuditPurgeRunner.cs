@@ -99,6 +99,12 @@ namespace Synthetic.Features.FamilyManagement
             CompositeFailuresPreprocessor editFamilyPreprocessor = new CompositeFailuresPreprocessor(outcome.FailureReport)
                 .AddRule(new TargetIdFailureRule(UnstableConstraintInFamilyFailureId));
 
+            if (cancellationToken.IsCancellationRequested)
+            {
+                outcome.WasCancelled = true;
+                return outcome;
+            }
+
             bool isAuditOnly = !options.PurgeUnused && !options.PurgeExtensibleStorage;
             if (isAuditOnly)
             {
@@ -106,10 +112,33 @@ namespace Synthetic.Features.FamilyManagement
                 return outcome;
             }
 
+            if (doc.IsWorkshared && families.Count > 0)
+            {
+                List<WorksetId> worksetIds = families
+                    .Select(f => f.WorksetId)
+                    .Distinct()
+                    .Where(id => id != WorksetId.InvalidWorksetId)
+                    .ToList();
+
+                if (worksetIds.Count > 0)
+                {
+                    try
+                    {
+                        WorksharingUtils.CheckoutWorksets(doc, worksetIds);
+                    }
+                    catch (Exception ex)
+                    {
+                        outcome.WorksetCheckoutError = ex.Message;
+                        return outcome;
+                    }
+                }
+            }
+
             CompositeFailuresPreprocessor purgePreprocessor = FailurePipelines.Purge(outcome.FailureReport);
             doc.ExecuteCommittedBatchGroup("Audit & Purge Families", () =>
             {
                 ProcessFamilies(doc, families, options, isAuditOnly: false, outcome, onProgress, cancellationToken, editFamilyPreprocessor, purgePreprocessor);
+                return !outcome.WasCancelled;
             });
 
             return outcome;
@@ -238,6 +267,11 @@ namespace Synthetic.Features.FamilyManagement
                     {
                         outcome.Results.Add(familyResult);
                     }
+                }
+                catch (OperationCanceledException)
+                {
+                    outcome.WasCancelled = true;
+                    break;
                 }
                 catch (Exception ex)
                 {
