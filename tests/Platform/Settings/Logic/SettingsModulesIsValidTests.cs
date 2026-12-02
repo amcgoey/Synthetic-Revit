@@ -156,6 +156,23 @@ namespace SyntheticTests.Platform.Settings
         }
 
         [Test]
+        public void ViewAutoNumSettings_ConstructorAndDefaults_PopulateExpectedDefaultValues()
+        {
+            var initial = new ViewAutoNumSettings();
+            var reset = new ViewAutoNumSettings("CustomFam", "CustomType", "CustomX", "CustomY").Defaults();
+
+            Assert.AreEqual("Titleblock Grid Location Marker", initial.ViewAutoNumFamily);
+            Assert.AreEqual("Location Marker INC Titleblock - CD", initial.ViewAutoNumFamilyType);
+            Assert.AreEqual("Grid Size X Direction", initial.ViewAutoNumXGridName);
+            Assert.AreEqual("Grid Size Y Direction", initial.ViewAutoNumYGridName);
+
+            Assert.AreEqual(initial.ViewAutoNumFamily, reset.ViewAutoNumFamily);
+            Assert.AreEqual(initial.ViewAutoNumFamilyType, reset.ViewAutoNumFamilyType);
+            Assert.AreEqual(initial.ViewAutoNumXGridName, reset.ViewAutoNumXGridName);
+            Assert.AreEqual(initial.ViewAutoNumYGridName, reset.ViewAutoNumYGridName);
+        }
+
+        [Test]
         public void WorksetSettings_IsValid_TrueWhenExcelFileExistsAndGroupSet_FalseOtherwise()
         {
             string tempDir = CreateTempDir();
