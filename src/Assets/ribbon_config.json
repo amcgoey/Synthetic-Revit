@@ -164,7 +164,7 @@
           "name": "Synthetic.Features.FamilyManagement.Commands.AuditPurgeAllFamilies",
           "text": "Audit & Purge Families",
           "class": "Synthetic.Features.FamilyManagement.Commands.AuditPurgeAllFamilies",
-          "tooltip": "Command open each family in the project, checking it for warnings and errors as well as purging it and deleting all schema in memory.",
+          "tooltip": "Opens each family in the project, checks it for warnings and errors, optionally purges unused elements, and erases Extensible Storage schemas scoped to each family document.",
           "large_image": "family_32.png",
           "image": "family_16.png"
         },
