@@ -14,10 +14,10 @@ namespace Synthetic.Features.ViewManagement.Settings
         [JsonIgnore]
         public string ModuleKey => Name;
 
-        internal string defaultViewAutoNumFamily => "Titleblock Grid Location Marker";
-        internal string defaultViewAutoNumFamilyType => "Location Marker INC Titleblock - CD";
-        internal string defaultViewAutoNumXGridName => "Grid Size X Direction";
-        internal string defaultViewAutoNumYGridName => "Grid Size Y Direction";
+        internal const string DefaultFamily = "Titleblock Grid Location Marker";
+        internal const string DefaultFamilyType = "Location Marker INC Titleblock - CD";
+        internal const string DefaultXGridName = "Grid Size X Direction";
+        internal const string DefaultYGridName = "Grid Size Y Direction";
 
         /// <summary>
         /// The setting configuration name.
@@ -29,25 +29,25 @@ namespace Synthetic.Features.ViewManagement.Settings
         /// Gets or sets the family name used for view autonumbering.
         /// </summary>
         [JsonProperty("viewAutoNumFamily")]
-        public string ViewAutoNumFamily { get; set; } = "Titleblock Grid Location Marker";
+        public string ViewAutoNumFamily { get; set; } = DefaultFamily;
 
         /// <summary>
         /// Gets or sets the family type name used for view autonumbering.
         /// </summary>
         [JsonProperty("viewAutoNumFamilyType")]
-        public string ViewAutoNumFamilyType { get; set; } = "Location Marker INC Titleblock - CD";
+        public string ViewAutoNumFamilyType { get; set; } = DefaultFamilyType;
 
         /// <summary>
         /// Gets or sets the X grid spacing parameter name.
         /// </summary>
         [JsonProperty("viewAutoNumXGridName")]
-        public string ViewAutoNumXGridName { get; set; } = "Grid Size X Direction";
+        public string ViewAutoNumXGridName { get; set; } = DefaultXGridName;
 
         /// <summary>
         /// Gets or sets the Y grid spacing parameter name.
         /// </summary>
         [JsonProperty("viewAutoNumYGridName")]
-        public string ViewAutoNumYGridName { get; set; } = "Grid Size Y Direction";
+        public string ViewAutoNumYGridName { get; set; } = DefaultYGridName;
 
         /// <summary>
         /// Constructor
@@ -75,10 +75,10 @@ namespace Synthetic.Features.ViewManagement.Settings
         /// <returns>The ViewAutoNumSettings to allow for chaining</returns>
         public ViewAutoNumSettings Defaults()
         {
-            this.ViewAutoNumFamily = defaultViewAutoNumFamily;
-            this.ViewAutoNumFamilyType = defaultViewAutoNumFamilyType;
-            this.ViewAutoNumXGridName = defaultViewAutoNumXGridName;
-            this.ViewAutoNumYGridName = defaultViewAutoNumYGridName;
+            this.ViewAutoNumFamily = DefaultFamily;
+            this.ViewAutoNumFamilyType = DefaultFamilyType;
+            this.ViewAutoNumXGridName = DefaultXGridName;
+            this.ViewAutoNumYGridName = DefaultYGridName;
 
             return this;
         }
