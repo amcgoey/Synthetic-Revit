@@ -1,17 +1,10 @@
-using Autodesk.Revit.DB;
-using Autodesk.Revit.UI;
-using Application = Autodesk.Revit.ApplicationServices.Application;
-using Synthetic.Features.FamilyManagement.Commands;
-
-using System;
 using System.Collections.Generic;
-using System.Text;
 using System.Linq;
 using Autodesk.Revit.Attributes;
-using System.Diagnostics;
-using System.IO;
-using Newtonsoft.Json;
-using Synthetic.Features.FamilyManagement.Handlers;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using Synthetic.Platform.Revit;
+using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.FamilyManagement.Commands
 {
@@ -22,9 +15,6 @@ namespace Synthetic.Features.FamilyManagement.Commands
     [Transaction(TransactionMode.Manual)]
     public class AuditPurgeAllFamilies : IExternalCommand
     {
-        private static Handlers.AuditPurgeEventHandler? _eventHandler;
-        private static ExternalEvent? _externalEvent;
-
         /// <summary>
         /// Execute a Revit Command
         /// </summary>
@@ -37,10 +27,14 @@ namespace Synthetic.Features.FamilyManagement.Commands
           ref string message,
           ElementSet elements)
         {
-            UIApplication uiapp = commandData.Application;
-            UIDocument uidoc = uiapp.ActiveUIDocument;
-            Document doc = uidoc.Document;
+            UIDocument? uidoc = commandData?.Application?.ActiveUIDocument;
+            if (uidoc?.Document == null)
+            {
+                message = "No active Revit document.";
+                return Result.Failed;
+            }
 
+            Document doc = uidoc.Document;
             TaskDialogResult dialogResult = PurgeOptions();
 
             bool purge = false;
@@ -73,36 +67,42 @@ namespace Synthetic.Features.FamilyManagement.Commands
                     return Result.Failed;
             }
 
-            // Calculate total families to be processed
-            IList<Family> families = new FilteredElementCollector(doc)
+            int totalFamilies = new FilteredElementCollector(doc)
                 .OfClass(typeof(Family))
                 .Cast<Family>()
-                .Where(f => f.IsEditable && !f.IsInPlace)
-                .ToList();
+                .Count(f => f.IsEditable && !f.IsInPlace);
 
-            int totalFamilies = families.Count;
-
-            // Initialize Progress Coordinator (modeless progress window)
-            Synthetic.Platform.UI.ProgressCoordinator.Initialize("Audit & Purge Families", "Purging loaded families...", totalFamilies);
-
-            // Register and raise the external event
-            _eventHandler = new Handlers.AuditPurgeEventHandler
+            var options = new FamilyAuditPurgeOptions
             {
-                Purge = purge,
-                PurgeSchema = purgeSchema,
+                PurgeUnused = purge,
+                PurgeExtensibleStorage = purgeSchema,
                 SchemaExceptions = schemaExceptions
             };
 
-            _externalEvent = ExternalEvent.Create(_eventHandler);
-            if (_externalEvent == null)
+            ProgressCoordinator.Initialize("Audit & Purge Families", "Purging loaded families...", totalFamilies);
+            FamilyAuditPurgeOutcome outcome;
+            try
             {
-                Synthetic.Platform.UI.ProgressCoordinator.Close();
-                Autodesk.Revit.UI.TaskDialog.Show("Audit & Purge Families", "Failed to create the external event handler.");
-                return Result.Failed;
+                outcome = FamilyAuditPurgeRunner.Run(
+                    doc,
+                    options,
+                    familyName => ProgressCoordinator.UpdateProgress(familyName),
+                    ProgressCoordinator.Token);
+            }
+            finally
+            {
+                ProgressCoordinator.Close();
             }
 
-            // Raise the event to start processing on the main thread
-            _externalEvent.Raise();
+            if (outcome.Results.Count > 0 || outcome.Errors.Count > 0)
+            {
+                var finalResults = new Dictionary<string, object>
+                {
+                    { "Results", outcome.Results },
+                    { "Errors", outcome.Errors }
+                };
+                _ = CommandUtil.SaveResults(finalResults, doc, "Audit and Purge Family Results");
+            }
 
             return Result.Succeeded;
         }

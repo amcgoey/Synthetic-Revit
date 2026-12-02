@@ -258,6 +258,7 @@ namespace SyntheticTests.Architecture
         {
             "DetailItemFactory",
             "Diagnostics",
+            "FamilyManagement",
             "MaterialManagement",
             "MergeDuplicates",
             "MultiModelPdfExport",
@@ -278,8 +279,7 @@ namespace SyntheticTests.Architecture
 
         public static readonly IReadOnlyCollection<string> ExpectedDormantSlices = new[]
         {
-            "AutoTagger",
-            "FamilyManagement"
+            "AutoTagger"
         };
 
         /// <summary>
@@ -300,10 +300,7 @@ namespace SyntheticTests.Architecture
             Dormant("AutoTagger", FitnessRule.TransactionPlacement, "TemplateStorageRepository", "BoyScout"),
             Dormant("AutoTagger", FitnessRule.TransactionFailureGuard, "CmdBatchTag", "BoyScout"),
             Dormant("AutoTagger", FitnessRule.TransactionFailureGuard, "TemplateStorageRepository", "BoyScout"),
-            Dormant("AutoTagger", FitnessRule.SingleSchemaExtensibleStorage, "TemplateStorageRepository", "BoyScout"),
-
-            // FamilyManagement
-            Dormant("FamilyManagement", FitnessRule.ExternalEventAndDialogPurity, "AuditPurgeAllFamilies", "BoyScout")
+            Dormant("AutoTagger", FitnessRule.SingleSchemaExtensibleStorage, "TemplateStorageRepository", "BoyScout")
         };
 
         public static IReadOnlyList<AllowlistEntry> AllEntries { get; } =
