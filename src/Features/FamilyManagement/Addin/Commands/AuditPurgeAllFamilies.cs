@@ -111,7 +111,7 @@ namespace Synthetic.Features.FamilyManagement.Commands
         {
             Autodesk.Revit.UI.TaskDialog taskDialog = new Autodesk.Revit.UI.TaskDialog("Audit & Purge Families");
             taskDialog.MainInstruction = "Select Options to Audit and Purge All the Families in the Project";
-            taskDialog.MainContent = "Command will open each family in the project, audit it and based on the options below, purge any unused elements and delete all schema.  Note that purging unused elements could impact the options available for nested families.  In addition, deleting all scheme from each family, deletes it from all open documents including the current project.  This will delete Enscape, Kinship, CTC, and Synthetic settings.  To keep these schema, only delete Typical Schema ";
+            taskDialog.MainContent = "Command will open each family in the project, audit it, and based on the options below, purge any unused elements and erase Extensible Storage schemas from each family document. Note that purging unused elements could impact the options available for nested families. Schema erasure is scoped strictly to each family document and does not delete host project Extensible Storage or settings; choose 'Except Typical' to preserve Enscape, Kinship, CTC, and Synthetic schemas inside families.";
             taskDialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, "Audit All Families Only");
             taskDialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink2, "Audit and Purge Unused");
             taskDialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink3, "Audit, Purge and Delete Schema Except Typical");
