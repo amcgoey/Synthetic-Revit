@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
+using Synthetic.Platform.Revit;
 
 namespace Synthetic.Features.FamilyManagement.Utilities
 {
@@ -11,55 +14,195 @@ namespace Synthetic.Features.FamilyManagement.Utilities
     public static class AnnotationFamilyReinserter
     {
         /// <summary>
-        /// Forces all annotation families in the project to be reinserted/reloaded to ensure they are up to date.
+        /// Collects editable, non-in-place annotation families in <paramref name="doc"/>.
         /// </summary>
         /// <param name="doc">The Revit Document.</param>
-        public static void ForceReinsertAnnotation(Document doc)
+        /// <returns>The list of eligible annotation families.</returns>
+        public static IReadOnlyList<Family> GetEligibleAnnotationFamilies(Document doc)
         {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
 
-            IList<Element> families = new FilteredElementCollector(doc)
+            return new FilteredElementCollector(doc)
                 .OfClass(typeof(Family))
-                .ToElements();
+                .Cast<Family>()
+                .Where(f => f.FamilyCategory != null
+                    && f.FamilyCategory.CategoryType == CategoryType.Annotation
+                    && f.IsEditable
+                    && !f.IsInPlace)
+                .ToList();
+        }
 
-            IFamilyLoadOptions opt = new ForceReinsertFamilyLoadOptions();
-            var familiesToReinsert = new List<Tuple<Family, ElementId>>();
+        /// <summary>
+        /// Forces all eligible annotation families in the project to be reinserted/reloaded
+        /// inside a single assimilated transaction group with per-family fault isolation.
+        /// </summary>
+        /// <param name="doc">The Revit Document.</param>
+        /// <param name="onFamilyProcessed">Optional callback invoked with each processed family name.</param>
+        /// <param name="cancellationToken">Optional cooperative cancellation token.</param>
+        /// <returns>A typed <see cref="AnnotationReinsertOutcome"/> summarizing reloaded families, errors, and cancellation.</returns>
+        public static AnnotationReinsertOutcome ForceReinsertAnnotation(
+            Document doc,
+            Action<string>? onFamilyProcessed = null,
+            CancellationToken cancellationToken = default)
+        {
+            return ForceReinsertAnnotation(doc, onFamilyProcessed, cancellationToken, editFamilyOverride: null);
+        }
 
-            foreach (Family family in families)
+        /// <summary>
+        /// Forces all eligible annotation families in the project to be reinserted/reloaded
+        /// inside a single assimilated transaction group with per-family fault isolation.
+        /// </summary>
+        /// <param name="doc">The Revit Document.</param>
+        /// <param name="onFamilyProcessed">Optional callback invoked with each processed family name.</param>
+        /// <param name="cancellationToken">Cooperative cancellation token.</param>
+        /// <param name="editFamilyOverride">Optional delegate overriding <see cref="Document.EditFamily"/> for fault-isolation testing.</param>
+        /// <returns>A typed <see cref="AnnotationReinsertOutcome"/> summarizing reloaded families, errors, and cancellation.</returns>
+        public static AnnotationReinsertOutcome ForceReinsertAnnotation(
+            Document doc,
+            Action<string>? onFamilyProcessed,
+            CancellationToken cancellationToken,
+            Func<Document, Family, Document?>? editFamilyOverride)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+
+            if (cancellationToken.IsCancellationRequested)
             {
-                if (family.FamilyCategory != null && family.FamilyCategory.CategoryType == CategoryType.Annotation)
-                {
-                    if (doc.IsWorkshared)
-                    {
-                        IList<WorksetId> worksetIds = new List<WorksetId> { family.WorksetId };
-                        WorksharingUtils.CheckoutWorksets(doc, worksetIds);
-                    }
-                    familiesToReinsert.Add(new Tuple<Family, ElementId>(family, family.Id));
-                }
+                return new AnnotationReinsertOutcome(wasCancelled: true);
             }
 
-            foreach (Tuple<Family, ElementId> familyTuple in familiesToReinsert)
+            IReadOnlyList<Family> eligibleFamilies = GetEligibleAnnotationFamilies(doc);
+            if (eligibleFamilies.Count == 0)
             {
-                Family family = familyTuple.Item1;
-                ElementId familyId = familyTuple.Item2;
-                Element searchElem = doc.GetElement(familyId);
-                if (searchElem != null && family.IsEditable)
+                return new AnnotationReinsertOutcome();
+            }
+
+            if (doc.IsWorkshared)
+            {
+                List<WorksetId> worksetIds = eligibleFamilies
+                    .Select(f => f.WorksetId)
+                    .Where(id => id != null && id != WorksetId.InvalidWorksetId)
+                    .Distinct()
+                    .ToList();
+
+                if (worksetIds.Count > 0)
                 {
-                    Document familyDoc = doc.EditFamily(family);
-                    EventHandler<FailuresProcessingEventArgs> warningsHandler = ResolveWarnings;
-                    doc.Application.FailuresProcessing += warningsHandler;
                     try
                     {
-                        Synthetic.Platform.Revit.FamilyUtil.SetIsChanged(doc, familyDoc);
-                        familyDoc.LoadFamily(doc, opt);
+                        WorksharingUtils.CheckoutWorksets(doc, worksetIds);
                     }
-                    finally
+                    catch (Exception ex)
                     {
-                        doc.Application.FailuresProcessing -= warningsHandler;
-                        familyDoc.Close(false);
+                        return new AnnotationReinsertOutcome(worksetCheckoutError: ex.Message);
                     }
                 }
             }
+
+            var reloadedFamilies = new List<string>();
+            var errors = new List<AnnotationReinsertError>();
+            bool wasCancelled = false;
+            IFamilyLoadOptions loadOptions = new ForceReinsertFamilyLoadOptions();
+
+            try
+            {
+                doc.ExecuteCommittedBatchGroup("Force Reinsert Annotation Families", () =>
+                {
+                    foreach (Family family in eligibleFamilies)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            wasCancelled = true;
+                            return false;
+                        }
+
+                        string familyName = family.Name ?? string.Empty;
+                        Document? familyDoc = null;
+                        try
+                        {
+                            if (!family.IsValidObject || !family.IsEditable || family.IsInPlace)
+                            {
+                                continue;
+                            }
+
+                            familyDoc = editFamilyOverride != null
+                                ? editFamilyOverride(doc, family)
+                                : doc.EditFamily(family);
+                            if (familyDoc == null || !familyDoc.IsValidObject)
+                            {
+                                errors.Add(new AnnotationReinsertError(
+                                    familyName,
+                                    "EditFamily returned null or an invalid family document."));
+                                continue;
+                            }
+
+                            Synthetic.Platform.Revit.FamilyUtil.SetIsChanged(doc, familyDoc);
+
+                            Family? loadedFamily = null;
+                            EventHandler<FailuresProcessingEventArgs> warningsHandler = ResolveWarnings;
+                            doc.Application.FailuresProcessing += warningsHandler;
+                            try
+                            {
+                                loadedFamily = familyDoc.LoadFamily(doc, loadOptions);
+                            }
+                            finally
+                            {
+                                doc.Application.FailuresProcessing -= warningsHandler;
+                            }
+
+                            if (loadedFamily == null)
+                            {
+                                errors.Add(new AnnotationReinsertError(familyName, "LoadFamily returned null."));
+                            }
+                            else
+                            {
+                                reloadedFamilies.Add(familyName);
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            wasCancelled = true;
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            errors.Add(new AnnotationReinsertError(familyName, ex.Message));
+                        }
+                        finally
+                        {
+                            if (familyDoc != null)
+                            {
+                                if (familyDoc.IsValidObject)
+                                {
+                                    familyDoc.Close(false);
+                                }
+                                familyDoc.Dispose();
+                            }
+
+                            if (!wasCancelled)
+                            {
+                                onFamilyProcessed?.Invoke(familyName);
+                            }
+                        }
+                    }
+
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        wasCancelled = true;
+                    }
+
+                    return !wasCancelled;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                wasCancelled = true;
+            }
+
+            if (wasCancelled)
+            {
+                return new AnnotationReinsertOutcome(wasCancelled: true);
+            }
+
+            return new AnnotationReinsertOutcome(reloadedFamilies, errors);
         }
 
         private static void ResolveWarnings(object? sender, FailuresProcessingEventArgs e)
