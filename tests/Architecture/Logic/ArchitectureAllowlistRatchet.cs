@@ -267,15 +267,14 @@ namespace SyntheticTests.Architecture
             "SheetIndex",
             "StandardsManagement",
             "ViewManagement",
+            "Worksets",
             "Platform/Revit",
             "Platform/Settings",
             "RevitDOM"
         };
 
-        public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
-        {
-            "Worksets"
-        };
+        public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices =
+            System.Array.Empty<string>();
 
         public static readonly IReadOnlyCollection<string> ExpectedDormantSlices = new[]
         {
@@ -287,17 +286,7 @@ namespace SyntheticTests.Architecture
         /// Transitional Spec backlog entries targeting active Specs 5–9 migration burn-down
         /// (excluding <c>Diagnostics</c>/<c>StorageUtil</c>, tracked in prose for Spec 6).
         /// </summary>
-        public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
-        {
-            // Worksets (Specs 6 & 9)
-            Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionPlacement, "ScopeBoxUtil", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionPlacement, "WorksetUtil", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxesMoveToWorkset", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "ScopeBoxUtil", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetSetFile", "Spec 9"),
-            Transitional("Worksets", FitnessRule.TransactionFailureGuard, "WorksetUtil", "Spec 9")
-        };
+        public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = System.Array.Empty<AllowlistEntry>();
 
         /// <summary>
         /// Dormant low-churn feature slices governed by the 3-Tier Boy-Scout Rule.

@@ -89,7 +89,7 @@ Enforced in **Logic Tests** (`python .agents/plugins/revit-development/skills/re
 
 | # | `FitnessRule` | Scope | Enforced Invariant |
 | :--- | :--- | :--- | :--- |
-| 1 | `CoLocatedPartitionLayout` | Global `0%` | `Core/`/`Addin/` & `Logic/`/`Revit/` layout, dynamic `20\d{2}` heads, zero `.shproj`/`AssemblyInfo*`, `34` `SyntheticThemeDictionary` views, forbidden mock directories (`Synthetic.LegacyMockTests`, `RevitAPIMock`, `RevitAPIUIMock`). |
+| 1 | `CoLocatedPartitionLayout` | Global `0%` | `Core/`/`Addin/` & `Logic/`/`Revit/` layout, dynamic `20\d{2}` heads, zero `.shproj`/`AssemblyInfo*`, `35` `SyntheticThemeDictionary` views, forbidden mock directories (`Synthetic.LegacyMockTests`, `RevitAPIMock`, `RevitAPIUIMock`). |
 | 2 | `CorePurityAndZeroPreprocessor` | Global `0%` | Zero Revit API, XAML/BAML, `ProgressCoordinator`, Excel PIA DLL, or `#if REVIT*` in `Core/`/`Logic/`; zero `#if REVIT<CURRENT_LATEST_VERSION>` repo-wide. |
 | 3 | `FourBandDependencyGraph` | Global `0%` | Acyclic 4-band DAG across C# & XAML `xmlns:`, `Platform.Host` isolation, zero sibling feature imports, `App.AppControlled`/retired namespace bans. |
 | 4 | `DomainGraduationThreshold` | Global `0%` | Passes vacuously while `src/Domain/` is absent; otherwise requires `>= 2` sub-modules each used by `>= 2` slices, zero sibling `Domain` imports. |
@@ -102,12 +102,12 @@ Enforced in **Logic Tests** (`python .agents/plugins/revit-development/skills/re
 | 11 | `ExternalEventAndDialogPurity` | Ratcheted | Zero `static ExternalEvent`, zero raw `DeleteAllWarnings()`, zero `ExternalEvent.Create` in `ViewModels/`, zero modal dialogs in restricted scopes. |
 | 12 | `SingleSchemaExtensibleStorage` | Ratcheted | `new SchemaBuilder(...)` permitted only in `Platform/Settings/Addin`. |
 
-- **Global vs. Ratcheted Enforcement:** Rules `1–7` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `Diagnostics`, `MaterialManagement`, `MergeDuplicates`, `MultiModelPdfExport`, `SettingsDashboard`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, `StandardsManagement`, `ViewManagement`, `Platform/Revit`, `Platform/Settings`, and `RevitDOM`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
+- **Global vs. Ratcheted Enforcement:** Rules `1–7` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `Diagnostics`, `MaterialManagement`, `MergeDuplicates`, `MultiModelPdfExport`, `SettingsDashboard`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, `StandardsManagement`, `ViewManagement`, `Worksets`, `Platform/Revit`, `Platform/Settings`, and `RevitDOM`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
 - **Deterministic Gates Over Prose:** Encode mechanical review or `/retro` findings (banned APIs, file locations, syntactic patterns) as deterministic `FitnessRule` checks in `ArchitectureFitnessTests.cs` rather than prose rules.
 
 ## 4. 3-Tier Boy-Scout Trigger Rule
 
-Applies to allowlisted legacy types in `TransitionalSpecBacklog` (`Worksets`) and `DormantBoyScoutAllowlist` (`AutoTagger`, `FamilyManagement`):
+Applies to allowlisted legacy types in `DormantBoyScoutAllowlist` (`AutoTagger`, `FamilyManagement`; `TransitionalSpecBacklog` is now empty at `0` entries):
 
 - **Tier A — Mechanical Sweeps (Exempt):** Folder/namespace moves, unused `using` sweeps, Revit version/`#if` updates, or `Platform` helper renames require zero architectural rewrites.
 

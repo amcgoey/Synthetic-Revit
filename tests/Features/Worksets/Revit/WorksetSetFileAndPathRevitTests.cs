@@ -1,0 +1,180 @@
+using System;
+using System.IO;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using NUnit.Framework;
+using Synthetic.Features.Worksets.Commands;
+using Synthetic.Features.Worksets.Models;
+using Synthetic.Features.Worksets.Settings;
+using Synthetic.Features.Worksets.Utilities;
+using Synthetic.Platform.Revit;
+using Synthetic.Platform.Settings;
+using SyntheticTests.Fixtures;
+
+namespace SyntheticTests.Features.Worksets
+{
+    /// <summary>
+    /// Isolated Revit document tests for <see cref="DocumentUtil"/> path guards,
+    /// <see cref="WorksetWizardSourceResolver"/>, and <see cref="WorksetSetFile"/> Save/Cancel behavior.
+    /// </summary>
+    [TestFixture]
+    [RevitIsolatedDocTest]
+    public class WorksetSetFileAndPathRevitTests : RevitIsolatedDocumentFixture
+    {
+        private bool _previousSuppressFallback;
+
+        protected override void OnTestSetUp()
+        {
+            _previousSuppressFallback = SettingsRuntimeOptions.SuppressFirmwideDiskFallback;
+            SettingsRuntimeOptions.SuppressFirmwideDiskFallback = true;
+            SettingsManager.ClearCache();
+        }
+
+        protected override void OnTestTearDown()
+        {
+            SettingsManager.ClearCache();
+            SettingsRuntimeOptions.SuppressFirmwideDiskFallback = _previousSuppressFallback;
+        }
+
+        [Test]
+        public void DocumentUtil_UnsavedAndDetachedWorksharedDocs_HandleNullCentralPathWithoutThrowing()
+        {
+            Document unsavedDoc = NewTrackedProjectDocument();
+            Assert.IsTrue(string.IsNullOrEmpty(DocumentUtil.GetFilePath(unsavedDoc)));
+            Assert.IsNull(DocumentUtil.GetFolderPath(unsavedDoc));
+
+            unsavedDoc.EnableWorksharing("Shared Levels and Grids", "Workset1");
+            Assert.IsTrue(string.IsNullOrEmpty(DocumentUtil.GetFilePath(unsavedDoc)));
+            Assert.IsNull(DocumentUtil.GetFolderPath(unsavedDoc));
+
+            WorksetWizardSourceContext unsavedContext = WorksetWizardSourceResolver.Resolve(unsavedDoc, new WorksetSettings().Defaults());
+            Assert.IsFalse(unsavedContext.ProjectFolder.IsAvailable);
+            Assert.AreEqual("Unsaved", unsavedContext.ProjectFolder.StatusBadge);
+        }
+
+        [Test]
+        public void DocumentUtil_SavedNonCentralAndCentralDocs_ResolveContainingFolder()
+        {
+            Document nonCentralDoc = OpenIsolatedTestTemplateCopy(detachFromCentral: true, targetFileName: "NonCentralModel.rvt");
+            string expectedDir = Path.GetDirectoryName(nonCentralDoc.PathName)!;
+
+            Assert.AreEqual(nonCentralDoc.PathName, DocumentUtil.GetFilePath(nonCentralDoc));
+            Assert.AreEqual(expectedDir, DocumentUtil.GetFolderPath(nonCentralDoc));
+
+            WorksetWizardSourceContext nonCentralContext = WorksetWizardSourceResolver.Resolve(nonCentralDoc, new WorksetSettings().Defaults());
+            Assert.IsTrue(nonCentralContext.ProjectFolder.IsAvailable);
+            Assert.AreEqual("NonCentralModel Worksets.xlsx", nonCentralContext.ProjectFolder.WorksetFile);
+            Assert.AreEqual(expectedDir, nonCentralContext.ProjectFolder.WorksetPath);
+
+            // Save as a central model and verify central directory resolution
+            Document centralDoc = NewTrackedProjectDocument();
+            centralDoc.EnableWorksharing("Shared Levels and Grids", "Workset1");
+            string centralPath = GetTempFilePath("CentralModel.rvt");
+            var saveOptions = new SaveAsOptions { OverwriteExistingFile = true };
+            saveOptions.SetWorksharingOptions(new WorksharingSaveAsOptions { SaveAsCentral = true });
+            centralDoc.SaveAs(centralPath, saveOptions);
+
+            string? resolvedCentralFile = DocumentUtil.GetFilePath(centralDoc);
+            string? resolvedCentralDir = DocumentUtil.GetFolderPath(centralDoc);
+            Assert.IsFalse(string.IsNullOrEmpty(resolvedCentralFile));
+            Assert.AreEqual(Path.GetDirectoryName(centralPath), resolvedCentralDir);
+        }
+
+        [Test]
+        public void WorksetSetFile_ExecuteSave_PersistsSettingsAndCancelPreservesExisting()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy(detachFromCentral: true);
+            var initial = new WorksetSettings("Initial.xlsx", @"C:\Initial", "InitialGroup");
+            Result saveInitial = WorksetSetFile.ExecuteSave(doc, initial);
+            Assert.AreEqual(Result.Succeeded, saveInitial);
+
+            // Cancel preserves existing settings
+            Result cancelResult = WorksetSetFile.ExecuteSave(doc, null);
+            Assert.AreEqual(Result.Cancelled, cancelResult);
+
+            SettingsManager.ClearCache();
+            WorksetSettings afterCancel = SettingsManager.Get<WorksetSettings>(doc);
+            Assert.AreEqual("Initial.xlsx", afterCancel.WorksetFile);
+            Assert.AreEqual(@"C:\Initial", afterCancel.WorksetPath);
+            Assert.AreEqual("InitialGroup", afterCancel.WorksetGroup);
+
+            // Save updates persisted settings
+            var updated = new WorksetSettings("Updated.xlsx", @"C:\Updated", "MEP");
+            Result saveUpdated = WorksetSetFile.ExecuteSave(doc, updated);
+            Assert.AreEqual(Result.Succeeded, saveUpdated);
+
+            SettingsManager.ClearCache();
+            WorksetSettings afterSave = SettingsManager.Get<WorksetSettings>(doc);
+            Assert.AreEqual("Updated.xlsx", afterSave.WorksetFile);
+            Assert.AreEqual(@"C:\Updated", afterSave.WorksetPath);
+            Assert.AreEqual("MEP", afterSave.WorksetGroup);
+        }
+
+        [Test]
+        public void WorksetWizardOrchestrator_ExecuteSaveAndImport_CommitsSettingsAndWorksetsAtomically()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy(detachFromCentral: true);
+            doc.EnableWorksharing("Shared Levels and Grids", "Workset1");
+
+            var initial = new WorksetSettings("Initial.xlsx", @"C:\Initial", "InitialGroup");
+            Assert.AreEqual(Result.Succeeded, WorksetSetFile.ExecuteSave(doc, initial));
+            Assert.AreEqual("InitialGroup", SettingsManager.Get<WorksetSettings>(doc).WorksetGroup);
+
+            var updated = new WorksetSettings("Updated.xlsx", @"C:\Updated", "Architecture");
+            WorksetImportOutcome outcome = WorksetWizardOrchestrator.ExecuteSaveAndImport(
+                doc,
+                updated,
+                new[] { new WorksetModel("A-Shell", true) });
+
+            CollectionAssert.AreEqual(new[] { "A-Shell" }, outcome.CreatedWorksets);
+            Assert.IsNotNull(WorksetUtil.GetByName("A-Shell", doc));
+
+            // Cache reflects updated settings after assimilation
+            WorksetSettings cachedAfter = SettingsManager.Get<WorksetSettings>(doc);
+            Assert.AreEqual("Updated.xlsx", cachedAfter.WorksetFile);
+            Assert.AreEqual(@"C:\Updated", cachedAfter.WorksetPath);
+            Assert.AreEqual("Architecture", cachedAfter.WorksetGroup);
+
+            // Extensible storage also reflects updated settings
+            SettingsManager.ClearCache(doc);
+            WorksetSettings persistedAfter = SettingsManager.Get<WorksetSettings>(doc);
+            Assert.AreEqual("Updated.xlsx", persistedAfter.WorksetFile);
+            Assert.AreEqual(@"C:\Updated", persistedAfter.WorksetPath);
+            Assert.AreEqual("Architecture", persistedAfter.WorksetGroup);
+        }
+
+        [Test]
+        public void WorksetWizardOrchestrator_ExecuteSaveAndImport_WhenTransaction2Fails_RollsBackWithoutCachePoisoning()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy(detachFromCentral: true);
+            doc.EnableWorksharing("Shared Levels and Grids", "Workset1");
+
+            var initial = new WorksetSettings("Initial.xlsx", @"C:\Initial", "InitialGroup");
+            Assert.AreEqual(Result.Succeeded, WorksetSetFile.ExecuteSave(doc, initial));
+            // Prime settings cache
+            WorksetSettings primed = SettingsManager.Get<WorksetSettings>(doc);
+            Assert.AreEqual("InitialGroup", primed.WorksetGroup);
+
+            var attemptedUpdate = new WorksetSettings("Poisoned.xlsx", @"C:\Poisoned", "PoisonedGroup");
+
+            Assert.Throws<InvalidOperationException>(() =>
+                WorksetWizardOrchestrator.ExecuteSaveAndImport(
+                    doc,
+                    attemptedUpdate,
+                    _ => throw new InvalidOperationException("Simulated Transaction 2 failure")));
+
+            // Cache must still return prior settings (zero cache poisoning)
+            WorksetSettings cachedAfterFailure = SettingsManager.Get<WorksetSettings>(doc);
+            Assert.AreEqual("Initial.xlsx", cachedAfterFailure.WorksetFile);
+            Assert.AreEqual(@"C:\Initial", cachedAfterFailure.WorksetPath);
+            Assert.AreEqual("InitialGroup", cachedAfterFailure.WorksetGroup);
+
+            // Extensible storage must also retain prior settings (Transaction 1 rolled back)
+            SettingsManager.ClearCache(doc);
+            WorksetSettings persistedAfterFailure = SettingsManager.Get<WorksetSettings>(doc);
+            Assert.AreEqual("Initial.xlsx", persistedAfterFailure.WorksetFile);
+            Assert.AreEqual(@"C:\Initial", persistedAfterFailure.WorksetPath);
+            Assert.AreEqual("InitialGroup", persistedAfterFailure.WorksetGroup);
+        }
+    }
+}

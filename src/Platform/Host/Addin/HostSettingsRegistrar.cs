@@ -7,7 +7,9 @@ using Synthetic.Features.SettingsDashboard.Views;
 using Synthetic.Features.StandardsManagement.Settings;
 using Synthetic.Features.StandardsManagement.ViewModels;
 using Synthetic.Features.ViewManagement.Settings;
+using Synthetic.Features.Worksets.Services;
 using Synthetic.Features.Worksets.Settings;
+using Synthetic.Features.Worksets.Utilities;
 using Synthetic.Features.Worksets.ViewModels;
 using Synthetic.Features.DetailItemFactory.Adapters;
 using Synthetic.Features.DetailItemFactory.Settings;
@@ -55,7 +57,7 @@ namespace Synthetic.Platform.Host
                 // 9 ordered SettingsTabDescriptors
                 SettingsTabRegistry.Register((doc, hwnd) => new WorksetSettingsViewModel(
                     new RevitSettingModuleStore(doc),
-                    draft => LaunchWorksetWizard(draft, hwnd)));
+                    draft => LaunchWorksetWizard(doc, draft, hwnd)));
                 SettingsTabRegistry.Register((doc, hwnd) => CreateViewAutoNumSettingsViewModel(doc, hwnd));
                 SettingsTabRegistry.Register((doc, hwnd) => new MaterialLibraryViewModel(
                     new RevitSettingModuleStore(doc),
@@ -116,17 +118,30 @@ namespace Synthetic.Platform.Host
                 settings => settings.IsValid(doc));
         }
 
-        private static WorksetSettings? LaunchWorksetWizard(WorksetSettings draftSettings, IntPtr mainWindowHandle)
+        private static WorksetSettings? LaunchWorksetWizard(
+            Autodesk.Revit.DB.Document doc,
+            WorksetSettings draftSettings,
+            IntPtr mainWindowHandle)
         {
-            var wizardVM = new WorksetWizardViewModel(draftSettings);
+            WorksetWizardSourceContext sourceContext = WorksetWizardSourceResolver.Resolve(doc, draftSettings);
+            var wizardVM = new WorksetWizardViewModel(
+                draftSettings,
+                sourceContext,
+                new WindowsFileDialogService(),
+                new ExcelWorksetWorkbookReader(),
+                isDashboardMode: true);
+
+            WorksetWizardResult? wizardResult = null;
+            wizardVM.CloseRequested += result => wizardResult = result;
+
             var wizardWindow = new WorksetWizardWindow(mainWindowHandle)
             {
                 DataContext = wizardVM
             };
 
-            if (wizardWindow.ShowDialog() == true)
+            if (wizardWindow.ShowDialog() == true && wizardResult?.Confirmed == true && wizardResult.Settings != null)
             {
-                return new WorksetSettings(wizardVM.WorksetFile, wizardVM.WorksetPath, wizardVM.SelectedGroup);
+                return wizardResult.Settings;
             }
 
             return null;

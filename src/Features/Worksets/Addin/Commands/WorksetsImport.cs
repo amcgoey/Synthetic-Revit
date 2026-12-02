@@ -1,123 +1,277 @@
-using Autodesk.Revit.ApplicationServices;
-using Application = Autodesk.Revit.ApplicationServices.Application;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
-using Autodesk.Revit.UI.Selection;
-using Synthetic.Features.Worksets.Commands;
+using TaskDialog = Autodesk.Revit.UI.TaskDialog;
+using TaskDialogCommonButtons = Autodesk.Revit.UI.TaskDialogCommonButtons;
+using TaskDialogResult = Autodesk.Revit.UI.TaskDialogResult;
 using Synthetic.Features.Worksets.Models;
-using Synthetic.Features.Worksets.Utilities;
-
-using System;
-using System.IO;
-using System.Collections.Generic;
-
-using Synthetic.Platform.Settings;
+using Synthetic.Features.Worksets.Services;
 using Synthetic.Features.Worksets.Settings;
-
-using Synthetic.Platform.UI;
+using Synthetic.Features.Worksets.Utilities;
+using Synthetic.Features.Worksets.ViewModels;
+using Synthetic.Features.Worksets.Views;
+using Synthetic.Platform.Revit;
+using Synthetic.Platform.Settings;
 
 namespace Synthetic.Features.Worksets.Commands
 {
     /// <summary>
-    /// Revit Command to import Worksets based on an Excel file.
+    /// Revit command to import worksets from the configured Excel workbook.
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class WorksetsImport : IExternalCommand
     {
         /// <summary>
-        /// Execute a Revit Command
+        /// Executes the Import Worksets command.
         /// </summary>
-        /// <param name="commandData">commandData</param>
-        /// <param name="message">message</param>
-        /// <param name="elements">Currently selected elements</param>
-        /// <returns>A Autodesk.Revit.UI.Result</returns>
         public Result Execute(
-          ExternalCommandData commandData,
-          ref string message,
-          ElementSet elements)
+            ExternalCommandData commandData,
+            ref string message,
+            ElementSet elements)
         {
             UIApplication uiapp = commandData.Application;
-            UIDocument uidoc = uiapp.ActiveUIDocument;
-            Application app = uiapp.Application;
+            UIDocument? uidoc = uiapp.ActiveUIDocument;
+            if (uidoc == null)
+            {
+                return Result.Failed;
+            }
+
             Document doc = uidoc.Document;
-
-            WorksetSettings settings = SettingsManager.Get<WorksetSettings>(doc);
-
-            if (settings == null || settings.IsSettingsEmpty())
+            if (!doc.IsWorkshared)
             {
-                TaskDialogResult tResult = FileNotSet();
+                ShowNotWorksharedDialog();
+                return Result.Failed;
             }
-            else 
+
+            IWorksetWorkbookReader workbookReader = new ExcelWorksetWorkbookReader();
+
+            while (true)
             {
-                WorksetUtil? worksetUtil = settings.WorksetsByExcel();
-                if (worksetUtil != null)
+                WorksetSettings settings = SettingsManager.Get<WorksetSettings>(doc);
+                if (settings == null || settings.IsSettingsEmpty())
                 {
-                    List<string>? selectedWorksets = SelectWorksets(worksetUtil.Names(), uiapp.MainWindowHandle);
-                    if (selectedWorksets != null)
-                    {
-                        worksetUtil.Filter(selectedWorksets);
-                        WorksetUtil.Create(doc, worksetUtil);
-                    }
+                    ShowFileNotSetDialog();
+                    return Result.Cancelled;
                 }
-                else { TaskDialogResult tResult = MissingFile(); }
+
+                string? fullPath = settings.FullPath();
+                if (string.IsNullOrWhiteSpace(fullPath))
+                {
+                    ShowMissingFileDialog();
+                    return Result.Failed;
+                }
+
+                if (string.IsNullOrWhiteSpace(settings.WorksetGroup))
+                {
+                    ShowGroupNotSetDialog();
+                    return Result.Cancelled;
+                }
+
+                WorksetWorkbookReadResult readResult = workbookReader.ReadWorksheet(fullPath!, settings.WorksetGroup);
+                if (!readResult.IsSuccess)
+                {
+                    ShowReadErrorDialog(readResult.ErrorMessage ?? "Workset file could not be read.");
+                    return Result.Failed;
+                }
+
+                WorksetCatalogParseResult parsed = WorksetCatalogEngine.Parse(readResult.Cells);
+                if (parsed.Worksets.Count == 0)
+                {
+                    ShowReadErrorDialog($"No worksets were found in group '{settings.WorksetGroup}'.");
+                    return Result.Cancelled;
+                }
+
+                var viewModel = new WorksetsImportViewModel(
+                    parsed.Worksets,
+                    settings.WorksetGroup,
+                    settings.WorksetFile);
+
+                var dialog = new WorksetsImportWindow(uiapp.MainWindowHandle)
+                {
+                    DataContext = viewModel
+                };
+
+                bool? dialogResult = dialog.ShowDialog();
+                if (dialogResult != true ||
+                    dialog.Result == null ||
+                    dialog.Result.Action == WorksetsImportDialogAction.Cancel)
+                {
+                    return Result.Cancelled;
+                }
+
+                if (dialog.Result.Action == WorksetsImportDialogAction.Configure)
+                {
+                    WorksetWizardResult wizardResult = WorksetWizardOrchestrator.ShowWizardDialog(
+                        doc,
+                        uiapp.MainWindowHandle,
+                        settings,
+                        isDashboardMode: false);
+
+                    if (!wizardResult.Confirmed || wizardResult.Settings == null)
+                    {
+                        continue;
+                    }
+
+                    if (wizardResult.Action == WorksetWizardAction.SaveAndImport)
+                    {
+                        WorksetImportOutcome wizardOutcome = WorksetWizardOrchestrator.ExecuteSaveAndImport(
+                            doc,
+                            wizardResult.Settings,
+                            wizardResult.SelectedWorksets);
+                        ShowOutcomeDialog(wizardOutcome);
+                        return Result.Succeeded;
+                    }
+
+                    WorksetSetFile.ExecuteSave(doc, wizardResult.Settings);
+                    continue;
+                }
+
+                if (dialog.Result.SelectedWorksets.Count == 0)
+                {
+                    return Result.Cancelled;
+                }
+
+                WorksetImportOutcome outcome = ExecuteCore(doc, dialog.Result.SelectedWorksets);
+                ShowOutcomeDialog(outcome);
+                return Result.Succeeded;
             }
-            return Result.Succeeded;
         }
 
-        internal List<string>? SelectWorksets (List<string> worksetNames, IntPtr mainWindowHandle)
+        /// <summary>
+        /// Executes workset import inside a guarded batch transaction with zero Excel COM or UI dependencies.
+        /// </summary>
+        internal static WorksetImportOutcome ExecuteCore(Document doc, IEnumerable<WorksetModel> selectedWorksets)
         {
-            List<string>? selectedList = null;
-
-            ListByCheckboxViewModel viewModel = new ListByCheckboxViewModel();
-            viewModel.Title = "Select Worksets to Import";
-            viewModel.Instruction = "The selected Worksets will be imported.";
-            viewModel.IsSingleSelection = false;
-
-            viewModel.SetItems(worksetNames, true);
-
-            ListByCheckboxView dialog = new ListByCheckboxView(mainWindowHandle) { DataContext = viewModel };
-
-            bool? dResult = dialog.ShowDialog();
-
-            if (dResult == true)
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (selectedWorksets == null) throw new ArgumentNullException(nameof(selectedWorksets));
+            if (!doc.IsWorkshared)
             {
-                selectedList = viewModel.CheckedItems;
+                throw new InvalidOperationException("Document is not workshared.");
             }
 
-            return selectedList;
+            WorksetImportOutcome? outcome = null;
+            doc.ExecuteCommittedBatchGroup("Import Worksets", () =>
+            {
+                doc.ExecuteTransaction("Import Worksets", FailurePipelines.ObserveOnly(), () =>
+                {
+                    outcome = WorksetUtil.ApplyImport(doc, selectedWorksets);
+                });
+            });
+
+            return outcome ?? new WorksetImportOutcome(
+                Array.Empty<string>(),
+                Array.Empty<string>(),
+                Array.Empty<string>(),
+                Array.Empty<string>(),
+                Array.Empty<string>());
         }
 
-        internal TaskDialogResult FileNotSet()
+        internal static string BuildSummaryMessage(WorksetImportOutcome outcome)
         {
-            Autodesk.Revit.UI.TaskDialog taskDialog = new Autodesk.Revit.UI.TaskDialog("Synthetic Workset Settings");
-            taskDialog.MainInstruction = "Path to Workset File not set.";
-            taskDialog.MainContent = "Run the Set Workset File command";
-            taskDialog.CommonButtons = TaskDialogCommonButtons.Close;
-            taskDialog.DefaultButton = TaskDialogResult.Close;
-            return taskDialog.Show();
+            if (outcome == null) throw new ArgumentNullException(nameof(outcome));
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"Created ({outcome.CreatedWorksets.Count}): {(outcome.CreatedWorksets.Count > 0 ? string.Join(", ", outcome.CreatedWorksets) : "None")}");
+            sb.AppendLine($"Renamed via Alias ({outcome.RenamedWorksets.Count}): {(outcome.RenamedWorksets.Count > 0 ? string.Join(", ", outcome.RenamedWorksets) : "None")}");
+            sb.AppendLine($"Updated Existing ({outcome.UpdatedWorksets.Count}): {(outcome.UpdatedWorksets.Count > 0 ? string.Join(", ", outcome.UpdatedWorksets) : "None")}");
+
+            if (outcome.SkippedWorksets.Count > 0)
+            {
+                sb.AppendLine($"Skipped ({outcome.SkippedWorksets.Count}): {string.Join(", ", outcome.SkippedWorksets)}");
+            }
+
+            if (outcome.Warnings.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("Warnings:");
+                foreach (string warning in outcome.Warnings.Take(5))
+                {
+                    sb.AppendLine($"- {warning}");
+                }
+
+                if (outcome.Warnings.Count > 5)
+                {
+                    sb.AppendLine($"- (+{outcome.Warnings.Count - 5} more)");
+                }
+            }
+
+            return sb.ToString().TrimEnd();
         }
 
-        internal TaskDialogResult ShowWorksets (string instructions, string content)
+        private static void ShowNotWorksharedDialog()
         {
-            Autodesk.Revit.UI.TaskDialog resultDialog = new Autodesk.Revit.UI.TaskDialog("Worksets Created");
-            resultDialog.MainInstruction = instructions;
-            resultDialog.MainContent = content;
-            resultDialog.CommonButtons = TaskDialogCommonButtons.Close;
-            resultDialog.DefaultButton = TaskDialogResult.Close;
-            
-            return resultDialog.Show();
+            var dialog = new TaskDialog("Import Worksets")
+            {
+                MainInstruction = "Document is not workshared.",
+                MainContent = "Enable worksharing on this model before importing worksets.",
+                CommonButtons = TaskDialogCommonButtons.Close,
+                DefaultButton = TaskDialogResult.Close
+            };
+            dialog.Show();
         }
 
-        internal TaskDialogResult MissingFile ()
+        private static void ShowFileNotSetDialog()
         {
-            Autodesk.Revit.UI.TaskDialog taskDialog = new Autodesk.Revit.UI.TaskDialog("Synthetic Workset Settings");
-            taskDialog.MainInstruction = "Workset File does not exist";
-            taskDialog.MainContent = "Run the Set Workset File command to change the file.";
-            taskDialog.CommonButtons = TaskDialogCommonButtons.Close;
-            taskDialog.DefaultButton = TaskDialogResult.Close;
+            var dialog = new TaskDialog("Synthetic Workset Settings")
+            {
+                MainInstruction = "Path to Workset File not set.",
+                MainContent = "Run the Set Workset File command.",
+                CommonButtons = TaskDialogCommonButtons.Close,
+                DefaultButton = TaskDialogResult.Close
+            };
+            dialog.Show();
+        }
 
-            return taskDialog.Show();
+        private static void ShowMissingFileDialog()
+        {
+            var dialog = new TaskDialog("Synthetic Workset Settings")
+            {
+                MainInstruction = "Workset File does not exist.",
+                MainContent = "Run the Set Workset File command to change the file.",
+                CommonButtons = TaskDialogCommonButtons.Close,
+                DefaultButton = TaskDialogResult.Close
+            };
+            dialog.Show();
+        }
+
+        private static void ShowGroupNotSetDialog()
+        {
+            var dialog = new TaskDialog("Synthetic Workset Settings")
+            {
+                MainInstruction = "Workset Group is not set.",
+                MainContent = "Run the Set Workset File command to select a workset group.",
+                CommonButtons = TaskDialogCommonButtons.Close,
+                DefaultButton = TaskDialogResult.Close
+            };
+            dialog.Show();
+        }
+
+        private static void ShowReadErrorDialog(string details)
+        {
+            var dialog = new TaskDialog("Import Worksets")
+            {
+                MainInstruction = "Unable to read Workset File.",
+                MainContent = details,
+                CommonButtons = TaskDialogCommonButtons.Close,
+                DefaultButton = TaskDialogResult.Close
+            };
+            dialog.Show();
+        }
+
+        internal static void ShowOutcomeDialog(WorksetImportOutcome outcome)
+        {
+            var dialog = new TaskDialog("Import Worksets")
+            {
+                MainInstruction = $"Workset import complete ({outcome.AppliedCount} applied).",
+                MainContent = BuildSummaryMessage(outcome),
+                CommonButtons = TaskDialogCommonButtons.Close,
+                DefaultButton = TaskDialogResult.Close
+            };
+            dialog.Show();
         }
     }
 }

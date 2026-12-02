@@ -1,22 +1,10 @@
-#region Namespaces
-using Autodesk.Revit.ApplicationServices;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
-using Autodesk.Revit.UI.Selection;
-using Synthetic.Features.Worksets.Commands;
-using Synthetic.Features.Worksets.Models;
-using Synthetic.Features.Worksets.Utilities;
-
-using System;
-using System.IO;
-using System.Collections.Generic;
-using System.Diagnostics;
-
-using Synthetic.Platform.Settings;
+using Synthetic.Features.Worksets.Services;
 using Synthetic.Features.Worksets.Settings;
-
-#endregion
+using Synthetic.Features.Worksets.Utilities;
+using Synthetic.Platform.Settings;
 
 namespace Synthetic.Features.Worksets.Commands
 {
@@ -26,6 +14,8 @@ namespace Synthetic.Features.Worksets.Commands
     [Transaction(TransactionMode.Manual)]
     public class WorksetSettingsShow : IExternalCommand
     {
+        internal const string DialogTitle = "Workset Settings";
+
         /// <summary>
         /// Execute a Revit Command
         /// </summary>
@@ -40,68 +30,66 @@ namespace Synthetic.Features.Worksets.Commands
         {
             UIApplication uiapp = commandData.Application;
             UIDocument uidoc = uiapp.ActiveUIDocument;
-            Autodesk.Revit.ApplicationServices.Application app = uiapp.Application;
             Document doc = uidoc.Document;
 
             WorksetSettings settings = SettingsManager.Get<WorksetSettings>(doc);
 
-            if (settings == null || !settings.IsValid())
+            if (settings == null || settings.IsSettingsEmpty() || string.IsNullOrWhiteSpace(settings.FullPath()))
             {
-                TaskDialogResult tResult = FileNotSet();
+                ShowDialog("Path to Workset File not set.", "Run the Set Workset File command.");
+                return Result.Succeeded;
             }
-            else
-            {
-                WorksetUtil? worksetUtil = settings.WorksetsByExcel();
-                if (worksetUtil != null)
-                {
-                    string instructions = "WorksetPath: " + settings.FullPath();
-                    if (!string.IsNullOrEmpty(settings.WorksetGroup))
-                    {
-                        instructions = instructions + "\n\n" + "WorksetGroup: " + settings.WorksetGroup;
-                    }
 
-                    TaskDialogResult rResult = ShowWorksets(instructions, worksetUtil.WorksetNames());
-                }
-                else { TaskDialogResult tResult = MissingFile(); }
+            if (string.IsNullOrWhiteSpace(settings.WorksetGroup))
+            {
+                ShowDialog("Workset Group is not set.", "Run the Set Workset File command to select a workset group.");
+                return Result.Succeeded;
             }
+
+            IWorksetWorkbookReader reader = new ExcelWorksetWorkbookReader();
+            WorksetWorkbookReadResult readResult = reader.ReadWorksheet(settings.FullPath()!, settings.WorksetGroup);
+            if (!readResult.IsSuccess)
+            {
+                switch (readResult.Status)
+                {
+                    case WorksetWorkbookReadStatus.FileNotFound:
+                        ShowDialog("Workset File does not exist", "Run the Set Workset File command to change the file.");
+                        break;
+                    case WorksetWorkbookReadStatus.WorksheetNotFound:
+                        ShowDialog($"Workset Group '{settings.WorksetGroup}' not found", readResult.ErrorMessage ?? "Select a valid worksheet in Set Workset File.");
+                        break;
+                    default:
+                        ShowDialog("Failed to read Workset File", readResult.ErrorMessage ?? "An Excel COM error occurred.");
+                        break;
+                }
+
+                return Result.Succeeded;
+            }
+
+            WorksetCatalogParseResult parsed = WorksetCatalogEngine.Parse(readResult.Cells);
+            string instructions = $"WorksetPath: {settings.FullPath()}\n\nWorksetGroup: {settings.WorksetGroup}";
+            string content = WorksetCatalogEngine.FormatNames(parsed.Worksets);
+            if (parsed.Warnings.Count > 0)
+            {
+                content = string.IsNullOrEmpty(content)
+                    ? string.Join("\n", parsed.Warnings)
+                    : content + "\n\nWarnings:\n" + string.Join("\n", parsed.Warnings);
+            }
+
+            ShowDialog(instructions, content);
             return Result.Succeeded;
         }
 
-        internal TaskDialogResult ShowWorksets(string instructions, string content)
+        internal static Autodesk.Revit.UI.TaskDialogResult ShowDialog(string instructions, string content)
         {
-            Autodesk.Revit.UI.TaskDialog resultDialog = new Autodesk.Revit.UI.TaskDialog("Worksets Created");
-            resultDialog.MainInstruction = instructions;
-            resultDialog.MainContent = content;
-            resultDialog.CommonButtons = TaskDialogCommonButtons.Close;
-            resultDialog.DefaultButton = TaskDialogResult.Close;
-
-            TaskDialogResult result = resultDialog.Show();
-            resultDialog.Dispose();
-            return result;
-        }
-        internal TaskDialogResult FileNotSet()
-        {
-            Autodesk.Revit.UI.TaskDialog taskDialog = new Autodesk.Revit.UI.TaskDialog("Synthetic Workset Settings");
-            taskDialog.MainInstruction = "Path to Workset File not set.";
-            taskDialog.MainContent = "Run the Set Workset File command";
-            taskDialog.CommonButtons = TaskDialogCommonButtons.Close;
-            taskDialog.DefaultButton = TaskDialogResult.Close;
-            TaskDialogResult result = taskDialog.Show();
-            taskDialog.Dispose();
-            return result;
-        }
-
-        internal TaskDialogResult MissingFile()
-        {
-            Autodesk.Revit.UI.TaskDialog taskDialog = new Autodesk.Revit.UI.TaskDialog("Synthetic Workset Settings");
-            taskDialog.MainInstruction = "Workset File does not exist";
-            taskDialog.MainContent = "Run the Set Workset File command to change the file.";
-            taskDialog.CommonButtons = TaskDialogCommonButtons.Close;
-            taskDialog.DefaultButton = TaskDialogResult.Close;
-
-            TaskDialogResult result = taskDialog.Show();
-            taskDialog.Dispose();
-            return result;
+            using (var resultDialog = new Autodesk.Revit.UI.TaskDialog(DialogTitle))
+            {
+                resultDialog.MainInstruction = instructions;
+                resultDialog.MainContent = content;
+                resultDialog.CommonButtons = Autodesk.Revit.UI.TaskDialogCommonButtons.Close;
+                resultDialog.DefaultButton = Autodesk.Revit.UI.TaskDialogResult.Close;
+                return resultDialog.Show();
+            }
         }
     }
 }

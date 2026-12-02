@@ -210,3 +210,7 @@ _Avoid_: Print setting, Bluebeam profile, PDF preset
 **Detail Item Factory**:
 The workflow that projects selected 3D model elements from a 2D Revit view into 2D Detail Item families, saves them to an output folder, and loads them into the host project.
 _Avoid_: 2D converter, DWG tracer, detail generator
+
+**Workset Group**:
+A named worksheet in a worksets Excel workbook defining a set of Revit workset definitions (name, default visibility, alias, and description) available for import and project setup.
+_Avoid_: Excel tab, workset sheet, worksheet group
