@@ -267,15 +267,14 @@ namespace SyntheticTests.Architecture
             "SheetIndex",
             "StandardsManagement",
             "ViewManagement",
+            "Worksets",
             "Platform/Revit",
             "Platform/Settings",
             "RevitDOM"
         };
 
-        public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices = new[]
-        {
-            "Worksets"
-        };
+        public static readonly IReadOnlyCollection<string> ExpectedTransitionalSlices =
+            System.Array.Empty<string>();
 
         public static readonly IReadOnlyCollection<string> ExpectedDormantSlices = new[]
         {

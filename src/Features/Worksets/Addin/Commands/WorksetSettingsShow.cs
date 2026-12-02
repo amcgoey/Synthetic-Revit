@@ -80,14 +80,14 @@ namespace Synthetic.Features.Worksets.Commands
             return Result.Succeeded;
         }
 
-        internal static TaskDialogResult ShowDialog(string instructions, string content)
+        internal static Autodesk.Revit.UI.TaskDialogResult ShowDialog(string instructions, string content)
         {
-            using (var resultDialog = new TaskDialog(DialogTitle))
+            using (var resultDialog = new Autodesk.Revit.UI.TaskDialog(DialogTitle))
             {
                 resultDialog.MainInstruction = instructions;
                 resultDialog.MainContent = content;
-                resultDialog.CommonButtons = TaskDialogCommonButtons.Close;
-                resultDialog.DefaultButton = TaskDialogResult.Close;
+                resultDialog.CommonButtons = Autodesk.Revit.UI.TaskDialogCommonButtons.Close;
+                resultDialog.DefaultButton = Autodesk.Revit.UI.TaskDialogResult.Close;
                 return resultDialog.Show();
             }
         }
