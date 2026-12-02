@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.UI;
 using View = Autodesk.Revit.DB.View;
 
 namespace Synthetic.Features.ViewManagement.Utilities
@@ -104,6 +105,7 @@ namespace Synthetic.Features.ViewManagement.Utilities
             List<Group> draftingGroups = new FilteredElementCollector(doc, drafting.Id)
                 .OfClass(typeof(Group))
                 .Cast<Group>()
+                .Where(g => g.GroupId == ElementId.InvalidElementId)
                 .ToList();
 
             List<GroupType> distinctGroupTypes = draftingGroups
@@ -338,6 +340,43 @@ namespace Synthetic.Features.ViewManagement.Utilities
             }
 
             return copiedElementIds;
+        }
+
+        /// <summary>
+        /// Displays a checkbox selection dialog allowing the user to choose views for batch conversion.
+        /// </summary>
+        public static IList<View> SelectViews(
+            IList<View> views,
+            string title,
+            string instruction,
+            IntPtr mainWindowHandle)
+        {
+            if (views == null) throw new ArgumentNullException(nameof(views));
+
+            List<View> selectedViews = new List<View>();
+            ListByCheckboxViewModel viewModel = new ListByCheckboxViewModel
+            {
+                Title = title,
+                Instruction = instruction,
+                IsSingleSelection = false,
+            };
+
+            viewModel.SetItems(views.Select(view => view.Name).ToList(), false);
+
+            ListByCheckboxView viewWindow = new ListByCheckboxView(mainWindowHandle) { DataContext = viewModel };
+            if (viewWindow.ShowDialog() == true)
+            {
+                foreach (string selectedItem in viewModel.CheckedItems)
+                {
+                    View? view = views.FirstOrDefault(v => v.Name == selectedItem);
+                    if (view != null)
+                    {
+                        selectedViews.Add(view);
+                    }
+                }
+            }
+
+            return selectedViews;
         }
     }
 

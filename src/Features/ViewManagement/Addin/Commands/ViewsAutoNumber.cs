@@ -34,7 +34,12 @@ namespace Synthetic.Features.ViewManagement.Commands
             ref string message,
             ElementSet elements)
         {
-            Document doc = commandData.Application.ActiveUIDocument.Document;
+            Document? doc = commandData.Application.ActiveUIDocument?.Document;
+            if (doc == null)
+            {
+                return Result.Cancelled;
+            }
+
             ViewAutoNumSettings settings = SettingsManager.Get<ViewAutoNumSettings>(doc);
 
             ViewAutoNumberOutcome outcome;

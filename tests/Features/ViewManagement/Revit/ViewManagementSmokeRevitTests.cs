@@ -55,7 +55,8 @@ namespace SyntheticTests.Features.ViewManagement
                     var vm = new ViewAutoNumWizardViewModel(
                         new ViewAutoNumSettings().Defaults(),
                         () => ViewAutoNumSettingsExtensions.GetAnnotationFamilyNames(doc),
-                        familyName => ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, familyName));
+                        familyName => ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, familyName),
+                        (familyName, typeName) => ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(doc, familyName, typeName));
                     WpfBindingSmokeHarness.ExerciseWindow(
                         new ViewAutoNumWizardWindow(ownerHandle) { DataContext = vm },
                         clearDataContextOnClose: true);

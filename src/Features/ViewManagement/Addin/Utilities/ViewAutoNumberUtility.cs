@@ -105,17 +105,18 @@ namespace Synthetic.Features.ViewManagement.Utilities
     public static class ViewAutoNumberUtility
     {
         /// <summary>
-        /// Resolves a <see cref="FamilySymbol"/> by family and type name using case-insensitive comparison.
+        /// Resolves a Generic Annotation <see cref="FamilySymbol"/> by family and type name using case-insensitive comparison.
         /// </summary>
         public static FamilySymbol? ResolveFamilySymbol(Document doc, string familyName, string symbolName)
         {
-            if (doc == null || string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(symbolName))
+            if (doc == null || !doc.IsValidObject || string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(symbolName))
             {
                 return null;
             }
 
             return new FilteredElementCollector(doc)
                 .OfClass(typeof(FamilySymbol))
+                .OfCategory(BuiltInCategory.OST_GenericAnnotation)
                 .Cast<FamilySymbol>()
                 .FirstOrDefault(fs =>
                     fs.Family != null &&
@@ -124,19 +125,75 @@ namespace Synthetic.Features.ViewManagement.Utilities
         }
 
         /// <summary>
-        /// Reads a strictly positive, finite <see cref="StorageType.Double"/> parameter from <paramref name="symbol"/>.
+        /// Returns distinct, sorted parameter names on <paramref name="familySymbol"/> with <see cref="StorageType.Double"/>.
+        /// </summary>
+        public static IReadOnlyList<string> GetGridSpacingParameterNames(FamilySymbol? familySymbol)
+        {
+            if (familySymbol == null || !familySymbol.IsValidObject)
+            {
+                return Array.Empty<string>();
+            }
+
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Parameter parameter in familySymbol.Parameters)
+            {
+                if (parameter == null || parameter.StorageType != StorageType.Double)
+                {
+                    continue;
+                }
+
+                string? name = parameter.Definition?.Name;
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    names.Add(name!);
+                }
+            }
+
+            return names.OrderBy(name => name, StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>
+        /// Reads a strictly positive, finite <see cref="StorageType.Double"/> parameter from <paramref name="symbol"/>,
+        /// resolving case-insensitively and preferring an exact ordinal match when case variants exist.
         /// </summary>
         public static bool TryGetPositiveDoubleParameter(FamilySymbol symbol, string parameterName, out double value)
         {
             value = 0.0;
-            if (symbol == null || string.IsNullOrWhiteSpace(parameterName))
+            if (symbol == null || !symbol.IsValidObject || string.IsNullOrWhiteSpace(parameterName))
             {
                 return false;
             }
 
-            Parameter? param = symbol.GetParameters(parameterName)
-                .FirstOrDefault(p => p?.Definition != null && p.StorageType == StorageType.Double);
+            Parameter? exactMatch = null;
+            Parameter? caseInsensitiveMatch = null;
 
+            foreach (Parameter? p in symbol.Parameters)
+            {
+                if (p?.Definition == null || p.StorageType != StorageType.Double)
+                {
+                    continue;
+                }
+
+                string? name = p.Definition.Name;
+                if (string.IsNullOrEmpty(name))
+                {
+                    continue;
+                }
+
+                if (string.Equals(name, parameterName, StringComparison.Ordinal))
+                {
+                    exactMatch = p;
+                    break;
+                }
+
+                if (caseInsensitiveMatch == null &&
+                    string.Equals(name, parameterName, StringComparison.OrdinalIgnoreCase))
+                {
+                    caseInsensitiveMatch = p;
+                }
+            }
+
+            Parameter? param = exactMatch ?? caseInsensitiveMatch;
             if (param == null)
             {
                 return false;

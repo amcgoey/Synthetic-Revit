@@ -28,8 +28,12 @@ namespace Synthetic.Features.ViewManagement.Commands
             ElementSet elements)
         {
             UIApplication uiapp = commandData.Application;
-            UIDocument uidoc = uiapp.ActiveUIDocument;
-            Document doc = uidoc.Document;
+            UIDocument? uidoc = uiapp.ActiveUIDocument;
+            Document? doc = uidoc?.Document;
+            if (doc == null)
+            {
+                return Result.Cancelled;
+            }
 
             List<View> draftingViews = new FilteredElementCollector(doc)
                 .OfClass(typeof(View))
@@ -54,7 +58,11 @@ namespace Synthetic.Features.ViewManagement.Commands
                 return Result.Failed;
             }
 
-            IList<View> views = SelectViews(draftingViews, uiapp.MainWindowHandle);
+            IList<View> views = LegendsUtil.SelectViews(
+                draftingViews,
+                "Select Drafting Views",
+                "The selected Drafting Views will be converted to Legends",
+                uiapp.MainWindowHandle);
             if (views == null || views.Count == 0)
             {
                 return Result.Cancelled;
@@ -250,41 +258,6 @@ namespace Synthetic.Features.ViewManagement.Commands
                     v.ViewType == ViewType.Legend &&
                     !v.IsTemplate &&
                     v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate));
-        }
-
-        /// <summary>
-        /// Displays a checkbox selection dialog allowing the user to choose views for batch conversion.
-        /// </summary>
-        internal IList<View> SelectViews(IList<View> views, IntPtr mainWindowHandle)
-        {
-            List<string> itemList = new List<string>();
-            List<View> selectedViews = new List<View>();
-
-            ListByCheckboxViewModel viewModel = new ListByCheckboxViewModel();
-            viewModel.Title = "Select Drafting Views";
-            viewModel.Instruction = "The selected Drafting Views will be converted to Legends";
-            viewModel.IsSingleSelection = false;
-
-            foreach (View view in views)
-            {
-                itemList.Add(view.Name);
-            }
-            viewModel.SetItems(itemList, false);
-
-            ListByCheckboxView viewWindow = new ListByCheckboxView(mainWindowHandle) { DataContext = viewModel };
-
-            bool? dialogResult = viewWindow.ShowDialog();
-
-            if (dialogResult == true)
-            {
-                List<string> selectedList = viewModel.CheckedItems;
-                foreach (string selectedItem in selectedList)
-                {
-                    View v = views.First(s => s.Name == selectedItem);
-                    selectedViews.Add(v);
-                }
-            }
-            return selectedViews;
         }
     }
 }

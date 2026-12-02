@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
+using Synthetic.Features.ViewManagement.Utilities;
 
 namespace Synthetic.Features.ViewManagement.Settings
 {
@@ -11,30 +12,28 @@ namespace Synthetic.Features.ViewManagement.Settings
     public static class ViewAutoNumSettingsExtensions
     {
         /// <summary>
-        /// Checks if all setting values are populated and the configured family and type are loaded in <paramref name="doc"/>.
+        /// Checks if all setting values are populated, the configured Generic Annotation symbol is loaded in <paramref name="doc"/>,
+        /// and both configured X and Y grid spacing parameters exist as strictly positive <see cref="StorageType.Double"/> values.
         /// </summary>
         public static bool IsValid(this ViewAutoNumSettings settings, Document doc)
         {
-            if (settings == null || !settings.IsValid() || doc == null)
+            if (settings == null || !settings.IsValid() || doc == null || !doc.IsValidObject)
             {
                 return false;
             }
 
-            try
-            {
-                var symbol = new FilteredElementCollector(doc)
-                    .OfClass(typeof(FamilySymbol))
-                    .OfCategory(BuiltInCategory.OST_GenericAnnotation)
-                    .Cast<FamilySymbol>()
-                    .FirstOrDefault(fs => fs.Family != null &&
-                                          fs.Name.Equals(settings.ViewAutoNumFamilyType, StringComparison.OrdinalIgnoreCase) &&
-                                          fs.Family.Name.Equals(settings.ViewAutoNumFamily, StringComparison.OrdinalIgnoreCase));
-                return symbol != null;
-            }
-            catch (Exception)
+            FamilySymbol? symbol = ViewAutoNumberUtility.ResolveFamilySymbol(
+                doc,
+                settings.ViewAutoNumFamily,
+                settings.ViewAutoNumFamilyType);
+
+            if (symbol == null)
             {
                 return false;
             }
+
+            return ViewAutoNumberUtility.TryGetPositiveDoubleParameter(symbol, settings.ViewAutoNumXGridName, out _) &&
+                   ViewAutoNumberUtility.TryGetPositiveDoubleParameter(symbol, settings.ViewAutoNumYGridName, out _);
         }
 
         /// <summary>
@@ -42,28 +41,21 @@ namespace Synthetic.Features.ViewManagement.Settings
         /// </summary>
         public static IReadOnlyList<string> GetAnnotationFamilyNames(Document doc)
         {
-            if (doc == null)
+            if (doc == null || !doc.IsValidObject)
             {
                 return Array.Empty<string>();
             }
 
-            try
-            {
-                return new FilteredElementCollector(doc)
-                    .OfClass(typeof(FamilySymbol))
-                    .OfCategory(BuiltInCategory.OST_GenericAnnotation)
-                    .Cast<FamilySymbol>()
-                    .Select(fs => fs.Family?.Name)
-                    .Where(name => !string.IsNullOrEmpty(name))
-                    .Cast<string>()
-                    .Distinct(StringComparer.Ordinal)
-                    .OrderBy(name => name, StringComparer.Ordinal)
-                    .ToList();
-            }
-            catch (Exception)
-            {
-                return Array.Empty<string>();
-            }
+            return new FilteredElementCollector(doc)
+                .OfClass(typeof(FamilySymbol))
+                .OfCategory(BuiltInCategory.OST_GenericAnnotation)
+                .Cast<FamilySymbol>()
+                .Select(fs => fs.Family?.Name)
+                .Where(name => !string.IsNullOrEmpty(name))
+                .Cast<string>()
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToList();
         }
 
         /// <summary>
@@ -71,28 +63,36 @@ namespace Synthetic.Features.ViewManagement.Settings
         /// </summary>
         public static IReadOnlyList<string> GetAnnotationTypeNames(Document doc, string familyName)
         {
-            if (doc == null || string.IsNullOrEmpty(familyName))
+            if (doc == null || !doc.IsValidObject || string.IsNullOrWhiteSpace(familyName))
             {
                 return Array.Empty<string>();
             }
 
-            try
-            {
-                return new FilteredElementCollector(doc)
-                    .OfClass(typeof(FamilySymbol))
-                    .OfCategory(BuiltInCategory.OST_GenericAnnotation)
-                    .Cast<FamilySymbol>()
-                    .Where(fs => fs.Family != null && fs.Family.Name.Equals(familyName, StringComparison.OrdinalIgnoreCase))
-                    .Select(fs => fs.Name)
-                    .Where(name => !string.IsNullOrEmpty(name))
-                    .Distinct(StringComparer.Ordinal)
-                    .OrderBy(name => name, StringComparer.Ordinal)
-                    .ToList();
-            }
-            catch (Exception)
+            return new FilteredElementCollector(doc)
+                .OfClass(typeof(FamilySymbol))
+                .OfCategory(BuiltInCategory.OST_GenericAnnotation)
+                .Cast<FamilySymbol>()
+                .Where(fs => fs.Family != null && fs.Family.Name.Equals(familyName, StringComparison.OrdinalIgnoreCase))
+                .Select(fs => fs.Name)
+                .Where(name => !string.IsNullOrEmpty(name))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToList();
+        }
+
+        /// <summary>
+        /// Returns distinct, sorted <see cref="StorageType.Double"/> parameter names for the Generic Annotation symbol
+        /// matching <paramref name="familyName"/> and <paramref name="typeName"/> in <paramref name="doc"/>.
+        /// </summary>
+        public static IReadOnlyList<string> GetGridSpacingParameterNames(Document doc, string familyName, string typeName)
+        {
+            if (doc == null || !doc.IsValidObject || string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(typeName))
             {
                 return Array.Empty<string>();
             }
+
+            FamilySymbol? symbol = ViewAutoNumberUtility.ResolveFamilySymbol(doc, familyName, typeName);
+            return ViewAutoNumberUtility.GetGridSpacingParameterNames(symbol);
         }
     }
 }

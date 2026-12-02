@@ -614,5 +614,177 @@ namespace SyntheticTests.Features.ViewManagement
                 }
             });
         }
+
+        [Test]
+        public void ResolveFamilySymbol_IgnoresNonGenericAnnotationSymbolsWithMatchingNames()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                FamilySymbol? nonGeneric = new FilteredElementCollector(doc)
+                    .OfClass(typeof(FamilySymbol))
+                    .Cast<FamilySymbol>()
+                    .FirstOrDefault(fs =>
+                        fs.Category != null &&
+                        !fs.Category.Id.Equals(new ElementId(BuiltInCategory.OST_GenericAnnotation)) &&
+                        fs.Family != null &&
+                        !string.IsNullOrWhiteSpace(fs.Family.Name) &&
+                        !string.IsNullOrWhiteSpace(fs.Name));
+
+                Assert.IsNotNull(nonGeneric, "Expected TestTemplate to contain at least one non-Generic-Annotation FamilySymbol.");
+
+                // Ensure no Generic Annotation symbol happens to share the exact same family+type name.
+                bool genericCollision = new FilteredElementCollector(doc)
+                    .OfClass(typeof(FamilySymbol))
+                    .OfCategory(BuiltInCategory.OST_GenericAnnotation)
+                    .Cast<FamilySymbol>()
+                    .Any(fs =>
+                        fs.Family != null &&
+                        fs.Family.Name.Equals(nonGeneric!.Family.Name, StringComparison.OrdinalIgnoreCase) &&
+                        fs.Name.Equals(nonGeneric.Name, StringComparison.OrdinalIgnoreCase));
+                Assert.IsFalse(genericCollision, "Precondition: chosen non-generic symbol should not collide with an existing Generic Annotation.");
+
+                FamilySymbol? resolved = ViewAutoNumberUtility.ResolveFamilySymbol(
+                    doc,
+                    nonGeneric!.Family.Name,
+                    nonGeneric.Name);
+
+                Assert.IsNull(resolved, "ResolveFamilySymbol must be scoped exclusively to OST_GenericAnnotation.");
+            });
+        }
+
+        [Test]
+        public void TryGetPositiveDoubleParameter_ResolvesCaseInsensitivelyAndRejectsInvalidValues()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                (FamilySymbol symbol, string paramX, _, string nonDoubleParam) =
+                    ResolveTestOriginSymbol(doc, xSpacing: 2.5, ySpacing: 3.0);
+
+                string invertedCaseName = string.Equals(paramX, paramX.ToUpperInvariant(), StringComparison.Ordinal)
+                    ? paramX.ToLowerInvariant()
+                    : paramX.ToUpperInvariant();
+
+                Assert.IsTrue(
+                    ViewAutoNumberUtility.TryGetPositiveDoubleParameter(symbol, paramX, out double exactValue));
+                Assert.AreEqual(2.5, exactValue, 1e-6);
+
+                Assert.IsTrue(
+                    ViewAutoNumberUtility.TryGetPositiveDoubleParameter(symbol, invertedCaseName, out double caseInsensitiveValue),
+                    "TryGetPositiveDoubleParameter should resolve parameter names case-insensitively.");
+                Assert.AreEqual(2.5, caseInsensitiveValue, 1e-6);
+
+                Assert.IsFalse(ViewAutoNumberUtility.TryGetPositiveDoubleParameter(symbol, nonDoubleParam, out _));
+                Assert.IsFalse(ViewAutoNumberUtility.TryGetPositiveDoubleParameter(symbol, "NonExistentGridParam", out _));
+
+                doc.ExecuteTransaction("Set zero spacing", FailurePipelines.ObserveOnly(), () =>
+                {
+                    symbol.LookupParameter(paramX)!.Set(0.0);
+                });
+
+                Assert.IsFalse(ViewAutoNumberUtility.TryGetPositiveDoubleParameter(symbol, paramX, out _));
+            });
+        }
+
+        [Test]
+        public void ViewAutoNumSettingsExtensions_IsValid_ValidatesGridParametersAndCaseInsensitiveLookup()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                (FamilySymbol symbol, string paramX, string paramY, string nonDoubleParam) =
+                    ResolveTestOriginSymbol(doc, xSpacing: 1.5, ySpacing: 2.0);
+
+                string mixedX = paramX.ToUpperInvariant();
+                string mixedY = paramY.ToLowerInvariant();
+
+                var validMixedCase = new ViewAutoNumSettings(
+                    symbol.Family.Name.ToLowerInvariant(),
+                    symbol.Name.ToUpperInvariant(),
+                    mixedX,
+                    mixedY);
+                Assert.IsTrue(validMixedCase.IsValid(doc));
+
+                var missingParam = new ViewAutoNumSettings(symbol.Family.Name, symbol.Name, "Missing_X", paramY);
+                Assert.IsFalse(missingParam.IsValid(doc));
+
+                var nonDouble = new ViewAutoNumSettings(symbol.Family.Name, symbol.Name, nonDoubleParam, paramY);
+                Assert.IsFalse(nonDouble.IsValid(doc));
+
+                doc.ExecuteTransaction("Set non-positive Y spacing", FailurePipelines.ObserveOnly(), () =>
+                {
+                    symbol.LookupParameter(paramY)!.Set(0.0);
+                });
+
+                var zeroSpacing = new ViewAutoNumSettings(symbol.Family.Name, symbol.Name, paramX, paramY);
+                Assert.IsFalse(zeroSpacing.IsValid(doc));
+            });
+        }
+
+        [Test]
+        public void ViewAutoNumSettingsExtensions_And_ResolveFamilySymbol_GuardNullAndClosedDocuments()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                (FamilySymbol symbol, string paramX, string paramY, _) =
+                    ResolveTestOriginSymbol(doc, xSpacing: 1.0, ySpacing: 1.0);
+                var settings = new ViewAutoNumSettings(symbol.Family.Name, symbol.Name, paramX, paramY);
+
+                Document closedDoc = doc.Application.NewProjectDocument(UnitSystem.Imperial);
+                Assert.IsTrue(closedDoc.Close(false));
+                Assert.IsFalse(closedDoc.IsValidObject);
+
+                Assert.IsNull(ViewAutoNumberUtility.ResolveFamilySymbol(null!, symbol.Family.Name, symbol.Name));
+                Assert.IsNull(ViewAutoNumberUtility.ResolveFamilySymbol(closedDoc, symbol.Family.Name, symbol.Name));
+
+                Assert.IsFalse(settings.IsValid(null!));
+                Assert.IsFalse(settings.IsValid(closedDoc));
+
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetAnnotationFamilyNames(null!));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetAnnotationFamilyNames(closedDoc));
+
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(null!, symbol.Family.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(closedDoc, symbol.Family.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, "   "));
+
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(null!, symbol.Family.Name, symbol.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(closedDoc, symbol.Family.Name, symbol.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(doc, "   ", symbol.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(doc, symbol.Family.Name, "   "));
+            });
+        }
+
+        [Test]
+        public void ViewAutoNumSettingsExtensions_GetGridSpacingParameterNames_ResolvesCaseInsensitivelyAndMatchesUtility()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                (FamilySymbol symbol, string paramX, string paramY, string nonDoubleParam) =
+                    ResolveTestOriginSymbol(doc, xSpacing: 1.0, ySpacing: 1.0);
+
+                IReadOnlyList<string> expected = ViewAutoNumberUtility.GetGridSpacingParameterNames(symbol);
+                IReadOnlyList<string> exact = ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(
+                    doc,
+                    symbol.Family.Name,
+                    symbol.Name);
+                IReadOnlyList<string> caseInsensitive = ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(
+                    doc,
+                    symbol.Family.Name.ToLowerInvariant(),
+                    symbol.Name.ToUpperInvariant());
+
+                CollectionAssert.AreEqual(expected, exact);
+                CollectionAssert.AreEqual(expected, caseInsensitive);
+                CollectionAssert.Contains(exact, paramX);
+                CollectionAssert.Contains(exact, paramY);
+                CollectionAssert.DoesNotContain(exact, nonDoubleParam);
+
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(
+                    doc,
+                    "MissingAnnotationFamily",
+                    symbol.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(
+                    doc,
+                    symbol.Family.Name,
+                    "MissingAnnotationType"));
+            });
+        }
     }
 }
