@@ -48,32 +48,47 @@ namespace SyntheticTests.Features.ViewManagement
             var byKey = plan.Assignments.ToDictionary(a => a.ViewportKey);
 
             Assert.AreEqual("AA1", byKey["vp-aa"].TargetDetailNumber);
+            Assert.IsFalse(byKey["vp-aa"].IsNegativeCoordinate);
             Assert.AreEqual("!1", byKey["vp-zero"].TargetDetailNumber);
+            Assert.IsTrue(byKey["vp-zero"].IsNegativeCoordinate);
             Assert.AreEqual("-A-1", byKey["vp-neg"].TargetDetailNumber);
-            Assert.AreEqual(1, plan.NegativeCoordinateViewports.Count);
-            Assert.AreEqual("vp-neg", plan.NegativeCoordinateViewports[0].ViewportKey);
+            Assert.IsTrue(byKey["vp-neg"].IsNegativeCoordinate);
+            CollectionAssert.AreEquivalent(
+                new[] { "vp-zero", "vp-neg" },
+                plan.NegativeCoordinateViewports.Select(v => v.ViewportKey).ToArray());
         }
 
         [Test]
-        public void BuildPlan_ZeroBandVsNegativeGridCoordinates_OnlyFlagsNegativeGridCells()
+        public void BuildPlan_ZeroBandAndNegativeGridCoordinates_PreservesLabelsAndFlagsAllNonPositiveCells()
         {
             var spec = new SheetGridSpec(originX: 0.0, originY: 0.0, gridX: 1.0, gridY: 1.0);
             var inputs = new[]
             {
+                new ViewportGridInput("vp-pos", "Positive", "0", x: 0.5, y: 0.5),
                 new ViewportGridInput("vp-zero-col", "Zero Col", "1", x: -0.5, y: 0.5),
                 new ViewportGridInput("vp-zero-row", "Zero Row", "2", x: 0.5, y: -0.5),
-                new ViewportGridInput("vp-neg-col", "Neg Col", "3", x: -1.5, y: 0.5),
-                new ViewportGridInput("vp-neg-row", "Neg Row", "4", x: 0.5, y: -1.5)
+                new ViewportGridInput("vp-zero-both", "Zero Both", "3", x: -0.5, y: -0.5),
+                new ViewportGridInput("vp-neg-col", "Neg Col", "4", x: -1.5, y: 0.5),
+                new ViewportGridInput("vp-neg-row", "Neg Row", "5", x: 0.5, y: -1.5)
             };
 
             SheetGridNumberingPlan plan = SheetGridNumberingEngine.BuildPlan(spec, inputs);
             var byKey = plan.Assignments.ToDictionary(a => a.ViewportKey);
 
-            Assert.AreEqual("A0", byKey["vp-zero-col"].TargetDetailNumber);
-            Assert.IsFalse(byKey["vp-zero-col"].IsNegativeCoordinate);
+            Assert.AreEqual("A1", byKey["vp-pos"].TargetDetailNumber);
+            Assert.IsFalse(byKey["vp-pos"].IsNegativeCoordinate);
 
+            Assert.AreEqual("A0", byKey["vp-zero-col"].BaseCellNumber);
+            Assert.AreEqual("A0", byKey["vp-zero-col"].TargetDetailNumber);
+            Assert.IsTrue(byKey["vp-zero-col"].IsNegativeCoordinate);
+
+            Assert.AreEqual("!1", byKey["vp-zero-row"].BaseCellNumber);
             Assert.AreEqual("!1", byKey["vp-zero-row"].TargetDetailNumber);
-            Assert.IsFalse(byKey["vp-zero-row"].IsNegativeCoordinate);
+            Assert.IsTrue(byKey["vp-zero-row"].IsNegativeCoordinate);
+
+            Assert.AreEqual("!0", byKey["vp-zero-both"].BaseCellNumber);
+            Assert.AreEqual("!0", byKey["vp-zero-both"].TargetDetailNumber);
+            Assert.IsTrue(byKey["vp-zero-both"].IsNegativeCoordinate);
 
             Assert.AreEqual("A-1", byKey["vp-neg-col"].TargetDetailNumber);
             Assert.IsTrue(byKey["vp-neg-col"].IsNegativeCoordinate);
@@ -82,7 +97,7 @@ namespace SyntheticTests.Features.ViewManagement
             Assert.IsTrue(byKey["vp-neg-row"].IsNegativeCoordinate);
 
             CollectionAssert.AreEquivalent(
-                new[] { "vp-neg-col", "vp-neg-row" },
+                new[] { "vp-zero-col", "vp-zero-row", "vp-zero-both", "vp-neg-col", "vp-neg-row" },
                 plan.NegativeCoordinateViewports.Select(v => v.ViewportKey).ToArray());
         }
 
@@ -201,6 +216,99 @@ namespace SyntheticTests.Features.ViewManagement
                     var expectedByKey = plan.Assignments.ToDictionary(a => a.ViewportKey, a => a.TargetDetailNumber);
                     var actualByKey = shuffledPlan.Assignments.ToDictionary(a => a.ViewportKey, a => a.TargetDetailNumber);
                     CollectionAssert.AreEquivalent(expectedByKey, actualByKey);
+
+                    var flaggedAssignmentKeys = plan.Assignments
+                        .Where(a => a.IsNegativeCoordinate)
+                        .Select(a => a.ViewportKey)
+                        .ToArray();
+                    var negativeViewportKeys = plan.NegativeCoordinateViewports
+                        .Select(v => v.ViewportKey)
+                        .ToArray();
+                    CollectionAssert.AreEquivalent(flaggedAssignmentKeys, negativeViewportKeys);
+
+                    foreach (NegativeCoordinateViewport neg in plan.NegativeCoordinateViewports)
+                    {
+                        Assert.IsTrue(neg.GridColumn <= 0 || neg.GridRow <= 0);
+                    }
+
+                    var assignmentByKey = plan.Assignments.ToDictionary(a => a.ViewportKey);
+                    foreach (ViewportGridInput input in inputs)
+                    {
+                        ViewportNumberAssignment assignment = assignmentByKey[input.ViewportKey];
+                        if (input.X >= ox && input.Y >= oy)
+                        {
+                            Assert.IsFalse(assignment.IsNegativeCoordinate);
+                        }
+                        else if (ox - input.X > 1e-6 * gx || oy - input.Y > 1e-6 * gy)
+                        {
+                            Assert.IsTrue(assignment.IsNegativeCoordinate);
+                        }
+                    }
+                }, iter: 200);
+        }
+
+        [Test]
+        public void BuildPlan_CsCheckProperties_ZeroCellNegativeOffsets_PreserveLabelsAndFlagNegative()
+        {
+            Gen<double> genOrigin = Gen.Double[-50.0, 50.0];
+            Gen<double> genSpacing = Gen.Double[0.5, 20.0];
+            Gen<double> genZeroCellFrac = Gen.Double[0.01, 0.99];
+            Gen<double> genPositiveFrac = Gen.Double[0.05, 0.95];
+            Gen<int> genPositiveIndex = Gen.Int[1, 26];
+
+            Gen.Select(
+                    Gen.Select(genOrigin, genOrigin),
+                    Gen.Select(genSpacing, genSpacing),
+                    Gen.Select(genZeroCellFrac, genPositiveFrac),
+                    Gen.Select(genPositiveIndex, genPositiveIndex))
+                .Sample((origin, spacing, fractions, indices) =>
+                {
+                    (double ox, double oy) = origin;
+                    (double gx, double gy) = spacing;
+                    (double negFrac, double posFrac) = fractions;
+                    (int posCol, int posRow) = indices;
+
+                    var spec = new SheetGridSpec(ox, oy, gx, gy);
+                    double zeroOffsetX = ox - negFrac * gx;
+                    double zeroOffsetY = oy - negFrac * gy;
+                    double positiveX = ox + (posCol - 1 + posFrac) * gx;
+                    double positiveY = oy + (posRow - 1 + posFrac) * gy;
+
+                    var inputs = new[]
+                    {
+                        new ViewportGridInput("vp-pos", "Pos", "1", positiveX, positiveY),
+                        new ViewportGridInput("vp-zero-col", "ZeroCol", "2", zeroOffsetX, positiveY),
+                        new ViewportGridInput("vp-zero-row", "ZeroRow", "3", positiveX, zeroOffsetY),
+                        new ViewportGridInput("vp-zero-both", "ZeroBoth", "4", zeroOffsetX, zeroOffsetY)
+                    };
+
+                    SheetGridNumberingPlan plan = SheetGridNumberingEngine.BuildPlan(spec, inputs);
+                    var byKey = plan.Assignments.ToDictionary(a => a.ViewportKey);
+                    var negByKey = plan.NegativeCoordinateViewports.ToDictionary(v => v.ViewportKey);
+
+                    string expectedRowLetter = ((char)('A' + posRow - 1)).ToString();
+
+                    Assert.AreEqual(expectedRowLetter + posCol.ToString(), byKey["vp-pos"].BaseCellNumber);
+                    Assert.IsFalse(byKey["vp-pos"].IsNegativeCoordinate);
+
+                    Assert.AreEqual(expectedRowLetter + "0", byKey["vp-zero-col"].BaseCellNumber);
+                    Assert.IsTrue(byKey["vp-zero-col"].IsNegativeCoordinate);
+                    Assert.AreEqual(0, negByKey["vp-zero-col"].GridColumn);
+                    Assert.AreEqual(posRow, negByKey["vp-zero-col"].GridRow);
+
+                    Assert.AreEqual("!" + posCol.ToString(), byKey["vp-zero-row"].BaseCellNumber);
+                    Assert.IsTrue(byKey["vp-zero-row"].IsNegativeCoordinate);
+                    Assert.AreEqual(posCol, negByKey["vp-zero-row"].GridColumn);
+                    Assert.AreEqual(0, negByKey["vp-zero-row"].GridRow);
+
+                    Assert.AreEqual("!0", byKey["vp-zero-both"].BaseCellNumber);
+                    Assert.IsTrue(byKey["vp-zero-both"].IsNegativeCoordinate);
+                    Assert.AreEqual(0, negByKey["vp-zero-both"].GridColumn);
+                    Assert.AreEqual(0, negByKey["vp-zero-both"].GridRow);
+
+                    CollectionAssert.AreEquivalent(
+                        new[] { "vp-zero-col", "vp-zero-row", "vp-zero-both" },
+                        negByKey.Keys.ToArray());
                 }, iter: 200);
         }
     }

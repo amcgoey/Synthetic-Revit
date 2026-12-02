@@ -261,7 +261,7 @@ namespace Synthetic.Features.ViewManagement.Services
                 stringY = "!" + stringY;
             }
 
-            bool isNegative = col < 0 || row < 0;
+            bool isNegative = col <= 0 || row <= 0;
             return (col, row, stringY + stringX, isNegative);
         }
     }
