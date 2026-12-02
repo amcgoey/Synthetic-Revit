@@ -79,5 +79,20 @@ namespace Synthetic.Features.ViewManagement.Settings
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToList();
         }
+
+        /// <summary>
+        /// Returns distinct, sorted <see cref="StorageType.Double"/> parameter names for the Generic Annotation symbol
+        /// matching <paramref name="familyName"/> and <paramref name="typeName"/> in <paramref name="doc"/>.
+        /// </summary>
+        public static IReadOnlyList<string> GetGridSpacingParameterNames(Document doc, string familyName, string typeName)
+        {
+            if (doc == null || !doc.IsValidObject || string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(typeName))
+            {
+                return Array.Empty<string>();
+            }
+
+            FamilySymbol? symbol = ViewAutoNumberUtility.ResolveFamilySymbol(doc, familyName, typeName);
+            return ViewAutoNumberUtility.GetGridSpacingParameterNames(symbol);
+        }
     }
 }

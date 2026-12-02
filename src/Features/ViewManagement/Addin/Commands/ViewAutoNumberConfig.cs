@@ -3,6 +3,7 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Synthetic.Platform.Settings;
 using Synthetic.Features.ViewManagement.Settings;
+using Synthetic.Features.ViewManagement.Utilities;
 using Synthetic.Platform.UI;
 using Synthetic.Platform.Revit;
 
@@ -155,30 +156,8 @@ namespace Synthetic.Features.ViewManagement.Commands
         /// <summary>
         /// Returns distinct, sorted parameter names on <paramref name="familySymbol"/> with <see cref="StorageType.Double"/>.
         /// </summary>
-        internal static IReadOnlyList<string> GetGridSpacingParameterNames(FamilySymbol? familySymbol)
-        {
-            if (familySymbol == null)
-            {
-                return Array.Empty<string>();
-            }
-
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            foreach (Parameter parameter in familySymbol.Parameters)
-            {
-                if (parameter == null || parameter.StorageType != StorageType.Double)
-                {
-                    continue;
-                }
-
-                string? name = parameter.Definition?.Name;
-                if (!string.IsNullOrWhiteSpace(name))
-                {
-                    names.Add(name!);
-                }
-            }
-
-            return names.OrderBy(name => name, StringComparer.Ordinal).ToList();
-        }
+        internal static IReadOnlyList<string> GetGridSpacingParameterNames(FamilySymbol? familySymbol) =>
+            ViewAutoNumberUtility.GetGridSpacingParameterNames(familySymbol);
 
         /// <summary>
         /// Opens dialog to select the family to use for the origin and parameters for the view renumbering

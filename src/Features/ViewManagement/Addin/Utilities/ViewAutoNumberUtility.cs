@@ -125,6 +125,34 @@ namespace Synthetic.Features.ViewManagement.Utilities
         }
 
         /// <summary>
+        /// Returns distinct, sorted parameter names on <paramref name="familySymbol"/> with <see cref="StorageType.Double"/>.
+        /// </summary>
+        public static IReadOnlyList<string> GetGridSpacingParameterNames(FamilySymbol? familySymbol)
+        {
+            if (familySymbol == null || !familySymbol.IsValidObject)
+            {
+                return Array.Empty<string>();
+            }
+
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Parameter parameter in familySymbol.Parameters)
+            {
+                if (parameter == null || parameter.StorageType != StorageType.Double)
+                {
+                    continue;
+                }
+
+                string? name = parameter.Definition?.Name;
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    names.Add(name!);
+                }
+            }
+
+            return names.OrderBy(name => name, StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>
         /// Reads a strictly positive, finite <see cref="StorageType.Double"/> parameter from <paramref name="symbol"/>,
         /// resolving case-insensitively and preferring an exact ordinal match when case variants exist.
         /// </summary>

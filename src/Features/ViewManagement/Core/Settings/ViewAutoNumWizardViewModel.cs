@@ -14,10 +14,12 @@ namespace Synthetic.Features.ViewManagement.Settings
     {
         private readonly Func<IReadOnlyList<string>> _getAnnotationFamilies;
         private readonly Func<string, IReadOnlyList<string>> _getAnnotationTypesForFamily;
+        private readonly Func<string, string, IReadOnlyList<string>> _getGridParametersForSymbol;
         private string _selectedFamily = string.Empty;
         private string _selectedType = string.Empty;
-        private string _xGridName;
-        private string _yGridName;
+        private string _xGridName = string.Empty;
+        private string _yGridName = string.Empty;
+        private bool _isReconcilingSelection;
 
         /// <summary>
         /// Occurs when the wizard requests its host window to close with a dialog result.
@@ -35,6 +37,11 @@ namespace Synthetic.Features.ViewManagement.Settings
         public ObservableCollection<string> AvailableTypes { get; } = new ObservableCollection<string>();
 
         /// <summary>
+        /// Gets the collection of available grid spacing parameters for the selected symbol.
+        /// </summary>
+        public ObservableCollection<string> AvailableGridParameters { get; } = new ObservableCollection<string>();
+
+        /// <summary>
         /// Gets or sets the selected annotation family name.
         /// </summary>
         public string SelectedFamily
@@ -43,10 +50,9 @@ namespace Synthetic.Features.ViewManagement.Settings
             set
             {
                 string normalized = value ?? string.Empty;
-                if (SetProperty(ref _selectedFamily, normalized))
+                if (SetProperty(ref _selectedFamily, normalized) && !_isReconcilingSelection)
                 {
-                    LoadAvailableTypes();
-                    CommandManager.InvalidateRequerySuggested();
+                    ReconcileSelection(reloadFamilies: false, reloadTypes: true, SelectedType, XGridName, YGridName);
                 }
             }
         }
@@ -59,9 +65,10 @@ namespace Synthetic.Features.ViewManagement.Settings
             get => _selectedType;
             set
             {
-                if (SetProperty(ref _selectedType, value ?? string.Empty))
+                string normalized = value ?? string.Empty;
+                if (SetProperty(ref _selectedType, normalized) && !_isReconcilingSelection)
                 {
-                    CommandManager.InvalidateRequerySuggested();
+                    ReconcileSelection(reloadFamilies: false, reloadTypes: false, normalized, XGridName, YGridName);
                 }
             }
         }
@@ -74,7 +81,7 @@ namespace Synthetic.Features.ViewManagement.Settings
             get => _xGridName;
             set
             {
-                if (SetProperty(ref _xGridName, value ?? string.Empty))
+                if (SetProperty(ref _xGridName, value ?? string.Empty) && !_isReconcilingSelection)
                 {
                     CommandManager.InvalidateRequerySuggested();
                 }
@@ -89,7 +96,7 @@ namespace Synthetic.Features.ViewManagement.Settings
             get => _yGridName;
             set
             {
-                if (SetProperty(ref _yGridName, value ?? string.Empty))
+                if (SetProperty(ref _yGridName, value ?? string.Empty) && !_isReconcilingSelection)
                 {
                     CommandManager.InvalidateRequerySuggested();
                 }
@@ -112,94 +119,126 @@ namespace Synthetic.Features.ViewManagement.Settings
         /// <param name="settings">The ViewAutoNum settings to edit.</param>
         /// <param name="getAnnotationFamilies">Lookup delegate returning available annotation family names.</param>
         /// <param name="getAnnotationTypesForFamily">Lookup delegate returning available type names for a family.</param>
+        /// <param name="getGridParametersForSymbol">Lookup delegate returning available double parameter names for a family and type.</param>
         public ViewAutoNumWizardViewModel(
             ViewAutoNumSettings settings,
             Func<IReadOnlyList<string>> getAnnotationFamilies,
-            Func<string, IReadOnlyList<string>> getAnnotationTypesForFamily)
+            Func<string, IReadOnlyList<string>> getAnnotationTypesForFamily,
+            Func<string, string, IReadOnlyList<string>> getGridParametersForSymbol)
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             _getAnnotationFamilies = getAnnotationFamilies ?? throw new ArgumentNullException(nameof(getAnnotationFamilies));
             _getAnnotationTypesForFamily = getAnnotationTypesForFamily ?? throw new ArgumentNullException(nameof(getAnnotationTypesForFamily));
-
-            _xGridName = settings.ViewAutoNumXGridName ?? string.Empty;
-            _yGridName = settings.ViewAutoNumYGridName ?? string.Empty;
+            _getGridParametersForSymbol = getGridParametersForSymbol ?? throw new ArgumentNullException(nameof(getGridParametersForSymbol));
 
             OkCommand = new RelayCommand(_ => RequestClose?.Invoke(true), _ => CanOk());
             CancelCommand = new RelayCommand(_ => RequestClose?.Invoke(false));
 
-            LoadAvailableFamilies(settings.ViewAutoNumFamily, settings.ViewAutoNumFamilyType);
+            ReconcileSelection(
+                reloadFamilies: true,
+                reloadTypes: true,
+                targetType: settings.ViewAutoNumFamilyType,
+                targetX: settings.ViewAutoNumXGridName,
+                targetY: settings.ViewAutoNumYGridName,
+                targetFamily: settings.ViewAutoNumFamily);
         }
 
-        private void LoadAvailableFamilies(string? targetFamily, string? targetType)
+        private void ReconcileSelection(
+            bool reloadFamilies,
+            bool reloadTypes,
+            string? targetType,
+            string? targetX,
+            string? targetY,
+            string? targetFamily = null)
         {
-            IReadOnlyList<string> rawFamilies = _getAnnotationFamilies() ?? Array.Empty<string>();
-            var families = rawFamilies
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Distinct(StringComparer.Ordinal)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToList();
-
-            AvailableFamilies.Clear();
-            foreach (string family in families)
+            _isReconcilingSelection = true;
+            try
             {
-                AvailableFamilies.Add(family);
-            }
-
-            if (targetFamily != null && AvailableFamilies.Contains(targetFamily))
-            {
-                SelectedFamily = targetFamily;
-
-                if (targetType != null && AvailableTypes.Contains(targetType))
+                if (reloadFamilies)
                 {
-                    SelectedType = targetType;
+                    ReloadSortedCollection(AvailableFamilies, _getAnnotationFamilies());
+                    SelectedFamily = FindMatch(AvailableFamilies, targetFamily)
+                        ?? (AvailableFamilies.Count > 0 ? AvailableFamilies[0] : string.Empty);
                 }
+
+                if (reloadTypes)
+                {
+                    IReadOnlyList<string>? rawTypes = string.IsNullOrWhiteSpace(SelectedFamily)
+                        ? Array.Empty<string>()
+                        : _getAnnotationTypesForFamily(SelectedFamily);
+                    ReloadSortedCollection(AvailableTypes, rawTypes);
+                    SelectedType = FindMatch(AvailableTypes, targetType)
+                        ?? (AvailableTypes.Count > 0 ? AvailableTypes[0] : string.Empty);
+                }
+
+                IReadOnlyList<string>? rawParameters =
+                    string.IsNullOrWhiteSpace(SelectedFamily) || string.IsNullOrWhiteSpace(SelectedType)
+                        ? Array.Empty<string>()
+                        : _getGridParametersForSymbol(SelectedFamily, SelectedType);
+                ReloadSortedCollection(AvailableGridParameters, rawParameters);
+
+                XGridName = FindMatch(AvailableGridParameters, targetX) ?? string.Empty;
+                YGridName = FindMatch(AvailableGridParameters, targetY) ?? string.Empty;
             }
-            else if (AvailableFamilies.Count > 0)
+            finally
             {
-                SelectedFamily = AvailableFamilies[0];
+                _isReconcilingSelection = false;
+                CommandManager.InvalidateRequerySuggested();
             }
         }
 
-        private void LoadAvailableTypes()
+        private static void ReloadSortedCollection(ObservableCollection<string> target, IReadOnlyList<string>? rawItems)
         {
-            AvailableTypes.Clear();
-            if (string.IsNullOrEmpty(SelectedFamily))
+            target.Clear();
+            if (rawItems == null || rawItems.Count == 0)
             {
-                SelectedType = string.Empty;
                 return;
             }
 
-            IReadOnlyList<string> rawTypes = _getAnnotationTypesForFamily(SelectedFamily) ?? Array.Empty<string>();
-            var types = rawTypes
+            List<string> sorted = rawItems
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToList();
 
-            foreach (string type in types)
+            foreach (string item in sorted)
             {
-                AvailableTypes.Add(type);
+                target.Add(item);
+            }
+        }
+
+        private static string? FindMatch(IReadOnlyList<string> items, string? target)
+        {
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                return null;
             }
 
-            if (AvailableTypes.Count > 0)
+            for (int i = 0; i < items.Count; i++)
             {
-                if (!AvailableTypes.Contains(SelectedType))
+                if (string.Equals(items[i], target, StringComparison.Ordinal))
                 {
-                    SelectedType = AvailableTypes[0];
+                    return items[i];
                 }
             }
-            else
+
+            for (int i = 0; i < items.Count; i++)
             {
-                SelectedType = string.Empty;
+                if (string.Equals(items[i], target, StringComparison.OrdinalIgnoreCase))
+                {
+                    return items[i];
+                }
             }
+
+            return null;
         }
 
         private bool CanOk()
         {
-            return !string.IsNullOrEmpty(SelectedFamily) &&
-                   !string.IsNullOrEmpty(SelectedType) &&
-                   !string.IsNullOrEmpty(XGridName) &&
-                   !string.IsNullOrEmpty(YGridName);
+            return !string.IsNullOrWhiteSpace(SelectedFamily) &&
+                   !string.IsNullOrWhiteSpace(SelectedType) &&
+                   !string.IsNullOrWhiteSpace(XGridName) &&
+                   !string.IsNullOrWhiteSpace(YGridName);
         }
     }
 }

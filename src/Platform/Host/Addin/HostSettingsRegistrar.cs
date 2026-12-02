@@ -98,7 +98,8 @@ namespace Synthetic.Platform.Host
                     var wizardVm = new ViewAutoNumWizardViewModel(
                         draftSettings,
                         () => ViewAutoNumSettingsExtensions.GetAnnotationFamilyNames(doc),
-                        familyName => ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, familyName));
+                        familyName => ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, familyName),
+                        (familyName, typeName) => ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(doc, familyName, typeName));
                     var wizardWindow = new ViewAutoNumWizardWindow(mainWindowHandle)
                     {
                         DataContext = wizardVm
