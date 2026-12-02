@@ -116,6 +116,70 @@ namespace SyntheticTests.Features.ViewManagement
         }
 
         [Test]
+        public void ExecuteConversion_NestedDetailGroupInDraftingView_SucceedsAndKeepsRefPlanesGrouped()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                ViewDrafting drafting = null!;
+                string uniqueName = "NestedGroupDrafting_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+
+                doc.ExecuteTransaction("Seed Drafting View with Nested Detail Group and RefPlane", FailurePipelines.ObserveOnly(), () =>
+                {
+                    ViewFamilyType draftingType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .OfType<ViewFamilyType>()
+                        .First(vft => vft.ViewFamily == ViewFamily.Drafting);
+
+                    drafting = ViewDrafting.Create(doc, draftingType.Id);
+                    drafting.Name = uniqueName;
+
+                    doc.Create.NewReferencePlane(new XYZ(0, 0, 0), new XYZ(1, 0, 0), XYZ.BasisZ, drafting);
+
+                    DetailCurve innerLine = doc.Create.NewDetailCurve(drafting, Line.CreateBound(new XYZ(0, 1, 0), new XYZ(2, 1, 0)));
+                    Group innerGroup = doc.Create.NewGroup(new List<ElementId> { innerLine.Id });
+
+                    DetailCurve outerLine = doc.Create.NewDetailCurve(drafting, Line.CreateBound(new XYZ(0, 2, 0), new XYZ(2, 2, 0)));
+                    doc.Create.NewGroup(new List<ElementId> { innerGroup.Id, outerLine.Id });
+                });
+
+                var command = new ConvertDraftingToLegend();
+                LegendConversionOutcome outcome = command.ExecuteConversion(doc, new[] { drafting });
+
+                Assert.AreEqual(LegendConversionStatus.Succeeded, outcome.Status);
+                Assert.AreEqual(1, outcome.CreatedViewIds.Count);
+
+                View? newLegend = doc.GetElement(outcome.CreatedViewIds[0]) as View;
+                Assert.IsNotNull(newLegend);
+
+                // Verify no TEMP_SWAP_* group types remain
+                List<GroupType> tempGroupTypes = new FilteredElementCollector(doc)
+                    .OfClass(typeof(GroupType))
+                    .OfType<GroupType>()
+                    .Where(gt => gt.Name.StartsWith("TEMP_SWAP_", StringComparison.Ordinal))
+                    .ToList();
+                Assert.IsEmpty(tempGroupTypes);
+
+                // Verify both nested and outer curves were copied into the Legend
+                List<CurveElement> legendCurves = new FilteredElementCollector(doc, newLegend!.Id)
+                    .OfClass(typeof(CurveElement))
+                    .OfType<CurveElement>()
+                    .ToList();
+                Assert.AreEqual(2, legendCurves.Count);
+
+                // Verify RefPlanes_* remains grouped in the source Drafting View
+                ReferencePlane? refPlane = new FilteredElementCollector(doc, drafting.Id)
+                    .OfClass(typeof(ReferencePlane))
+                    .Cast<ReferencePlane>()
+                    .FirstOrDefault();
+                Assert.IsNotNull(refPlane);
+                Assert.AreNotEqual(ElementId.InvalidElementId, refPlane!.GroupId);
+                Group? refPlanesGroup = doc.GetElement(refPlane.GroupId) as Group;
+                Assert.IsNotNull(refPlanesGroup);
+                StringAssert.StartsWith("RefPlanes_", refPlanesGroup!.GroupType.Name);
+            });
+        }
+
+        [Test]
         public void ReplaceDraftingViewportOnSheet_WhenLegendCannotBeAdded_ThrowsAndRollsBackTransactionAtomically()
         {
             WithRolledBackDocument(doc =>
