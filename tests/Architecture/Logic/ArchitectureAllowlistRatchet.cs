@@ -287,11 +287,7 @@ namespace SyntheticTests.Architecture
         /// Transitional Spec backlog entries targeting active Specs 5–9 migration burn-down
         /// (excluding <c>Diagnostics</c>/<c>StorageUtil</c>, tracked in prose for Spec 6).
         /// </summary>
-        public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = new[]
-        {
-            // Worksets (Specs 6 & 9)
-            Transitional("Worksets", FitnessRule.InteractiveSliceSeamPurity, "ElementsOnWorkset", "Spec 9")
-        };
+        public static readonly IReadOnlyList<AllowlistEntry> TransitionalSpecBacklog = System.Array.Empty<AllowlistEntry>();
 
         /// <summary>
         /// Dormant low-churn feature slices governed by the 3-Tier Boy-Scout Rule.
