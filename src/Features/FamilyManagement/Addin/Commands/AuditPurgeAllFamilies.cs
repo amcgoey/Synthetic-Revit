@@ -94,6 +94,11 @@ namespace Synthetic.Features.FamilyManagement.Commands
                 ProgressCoordinator.Close();
             }
 
+            if (outcome.WasCancelled)
+            {
+                return Result.Cancelled;
+            }
+
             if (outcome.Results.Count > 0 || outcome.Errors.Count > 0)
             {
                 var finalResults = new Dictionary<string, object>
