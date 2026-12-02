@@ -57,7 +57,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
         /// <param name="cancellationToken">Cooperative cancellation token.</param>
         /// <param name="editFamilyOverride">Optional delegate overriding <see cref="Document.EditFamily"/> for fault-isolation testing.</param>
         /// <returns>A typed <see cref="AnnotationReinsertOutcome"/> summarizing reloaded families, errors, and cancellation.</returns>
-        public static AnnotationReinsertOutcome ForceReinsertAnnotation(
+        internal static AnnotationReinsertOutcome ForceReinsertAnnotation(
             Document doc,
             Action<string>? onFamilyProcessed,
             CancellationToken cancellationToken,
@@ -76,25 +76,9 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                 return new AnnotationReinsertOutcome();
             }
 
-            if (doc.IsWorkshared)
+            if (!FamilyBatchHelper.TryCheckoutFamilyWorksets(doc, eligibleFamilies, out string? checkoutError))
             {
-                List<WorksetId> worksetIds = eligibleFamilies
-                    .Select(f => f.WorksetId)
-                    .Where(id => id != null && id != WorksetId.InvalidWorksetId)
-                    .Distinct()
-                    .ToList();
-
-                if (worksetIds.Count > 0)
-                {
-                    try
-                    {
-                        WorksharingUtils.CheckoutWorksets(doc, worksetIds);
-                    }
-                    catch (Exception ex)
-                    {
-                        return new AnnotationReinsertOutcome(worksetCheckoutError: ex.Message);
-                    }
-                }
+                return new AnnotationReinsertOutcome(worksetCheckoutError: checkoutError);
             }
 
             var reloadedFamilies = new List<string>();
@@ -114,18 +98,28 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                             return false;
                         }
 
+                        ElementId familyId = family.Id;
                         string familyName = family.Name ?? string.Empty;
                         Document? familyDoc = null;
                         try
                         {
-                            if (!family.IsValidObject || !family.IsEditable || family.IsInPlace)
+                            Family? currentFamily = doc.GetElement(familyId) as Family;
+                            if (currentFamily == null
+                                || !currentFamily.IsValidObject
+                                || !currentFamily.IsEditable
+                                || currentFamily.IsInPlace)
                             {
+                                errors.Add(new AnnotationReinsertError(
+                                    familyName,
+                                    "Family is no longer valid or editable."));
                                 continue;
                             }
 
+                            familyName = currentFamily.Name ?? familyName;
+
                             familyDoc = editFamilyOverride != null
-                                ? editFamilyOverride(doc, family)
-                                : doc.EditFamily(family);
+                                ? editFamilyOverride(doc, currentFamily)
+                                : doc.EditFamily(currentFamily);
                             if (familyDoc == null || !familyDoc.IsValidObject)
                             {
                                 errors.Add(new AnnotationReinsertError(
@@ -168,14 +162,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                         }
                         finally
                         {
-                            if (familyDoc != null)
-                            {
-                                if (familyDoc.IsValidObject)
-                                {
-                                    familyDoc.Close(false);
-                                }
-                                familyDoc.Dispose();
-                            }
+                            FamilyBatchHelper.CloseAndDisposeFamilyDocument(familyDoc);
 
                             if (!wasCancelled)
                             {

@@ -135,7 +135,7 @@ namespace SyntheticTests.Features.FamilyManagement
         }
 
         [Test]
-        public void ForceReinsertAnnotation_LeavesUnrelatedWarningsIntact_AndDetachesFailuresProcessing()
+        public void ForceReinsertAnnotation_SuppressesRoomNotEnclosed_LeavesUnrelatedWarningsIntact_AndDetachesFailuresProcessing()
         {
             Document doc = OpenIsolatedTestTemplateCopy();
 
@@ -144,6 +144,10 @@ namespace SyntheticTests.Features.FamilyManagement
                 .Cast<Level>()
                 .FirstOrDefault();
             Assert.IsNotNull(level, "Test template must contain at least one Level.");
+
+            // Seed an unenclosed room before ForceReinsertAnnotation so any RoomNotEnclosed warning
+            // raised during family reload is actively suppressed without errors.
+            CreateUnenclosedRoom(doc, level!, onRoomNotEnclosedObserved: null);
 
             int warningsBefore = doc.GetWarnings().Count;
 
@@ -157,6 +161,14 @@ namespace SyntheticTests.Features.FamilyManagement
             // Verify FailuresProcessing is detached after ForceReinsertAnnotation by posting RoomNotEnclosed
             // and asserting a downstream FailuresProcessing handler still observes it (while deleting it to avoid modal UI).
             bool sawRoomNotEnclosed = false;
+            CreateUnenclosedRoom(doc, level!, () => sawRoomNotEnclosed = true);
+
+            Assert.IsTrue(sawRoomNotEnclosed,
+                "FailuresProcessing must be detached after ForceReinsertAnnotation so subsequent RoomNotEnclosed warnings are not suppressed.");
+        }
+
+        private void CreateUnenclosedRoom(Document doc, Level level, Action? onRoomNotEnclosedObserved)
+        {
             EventHandler<FailuresProcessingEventArgs> testFailuresHandler = (_, args) =>
             {
                 FailuresAccessor fa = args.GetFailuresAccessor();
@@ -165,7 +177,7 @@ namespace SyntheticTests.Features.FamilyManagement
                 {
                     if (failure.GetFailureDefinitionId() == BuiltInFailures.RoomFailures.RoomNotEnclosed)
                     {
-                        sawRoomNotEnclosed = true;
+                        onRoomNotEnclosedObserved?.Invoke();
                         fa.DeleteWarning(failure);
                         deleted = true;
                     }
@@ -181,16 +193,13 @@ namespace SyntheticTests.Features.FamilyManagement
             {
                 doc.ExecuteTransaction("Create Unenclosed Room", FailurePipelines.ObserveOnly(), () =>
                 {
-                    doc.Create.NewRoom(level!, new UV(5, 5));
+                    doc.Create.NewRoom(level, new UV(5, 5));
                 });
             }
             finally
             {
                 App.FailuresProcessing -= testFailuresHandler;
             }
-
-            Assert.IsTrue(sawRoomNotEnclosed,
-                "FailuresProcessing must be detached after ForceReinsertAnnotation so subsequent RoomNotEnclosed warnings are not suppressed.");
         }
 
         [Test]

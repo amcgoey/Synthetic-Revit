@@ -112,26 +112,11 @@ namespace Synthetic.Features.FamilyManagement
                 return outcome;
             }
 
-            if (doc.IsWorkshared && families.Count > 0)
+            if (families.Count > 0
+                && !FamilyBatchHelper.TryCheckoutFamilyWorksets(doc, families, out string? checkoutError))
             {
-                List<WorksetId> worksetIds = families
-                    .Select(f => f.WorksetId)
-                    .Distinct()
-                    .Where(id => id != WorksetId.InvalidWorksetId)
-                    .ToList();
-
-                if (worksetIds.Count > 0)
-                {
-                    try
-                    {
-                        WorksharingUtils.CheckoutWorksets(doc, worksetIds);
-                    }
-                    catch (Exception ex)
-                    {
-                        outcome.WorksetCheckoutError = ex.Message;
-                        return outcome;
-                    }
-                }
+                outcome.WorksetCheckoutError = checkoutError;
+                return outcome;
             }
 
             CompositeFailuresPreprocessor purgePreprocessor = FailurePipelines.Purge(outcome.FailureReport);
@@ -163,23 +148,38 @@ namespace Synthetic.Features.FamilyManagement
                     break;
                 }
 
-                string familyName = family.Name;
+                ElementId familyId = family.Id;
+                string familyName = family.Name ?? string.Empty;
                 var familyResult = new List<string>
                 {
                     familyName,
-                    family.Id.ToString(),
+                    familyId.ToString(),
                     family.UniqueId
                 };
 
                 Document? familyDoc = null;
                 try
                 {
+                    Family? currentFamily = doc.GetElement(familyId) as Family;
+                    if (currentFamily == null
+                        || !currentFamily.IsValidObject
+                        || !currentFamily.IsEditable
+                        || currentFamily.IsInPlace)
+                    {
+                        familyResult.Add("Error: Family is no longer valid or editable.");
+                        outcome.Errors.Add(familyResult);
+                        continue;
+                    }
+
+                    familyName = currentFamily.Name ?? familyName;
+                    familyResult[0] = familyName;
+
                     familyDoc = ExecuteWithFailuresProcessing(
                         doc.Application,
                         accessor => !Equals(accessor.GetDocument(), doc),
                         editFamilyPreprocessor,
                         $"EditFamily:{familyName}",
-                        () => doc.EditFamily(family));
+                        () => doc.EditFamily(currentFamily));
                     if (familyDoc == null || !familyDoc.IsValidObject)
                     {
                         familyResult.Add("Error: Failed to open valid family document.");
@@ -280,14 +280,7 @@ namespace Synthetic.Features.FamilyManagement
                 }
                 finally
                 {
-                    if (familyDoc != null)
-                    {
-                        if (familyDoc.IsValidObject)
-                        {
-                            familyDoc.Close(false);
-                        }
-                        familyDoc.Dispose();
-                    }
+                    FamilyBatchHelper.CloseAndDisposeFamilyDocument(familyDoc);
                 }
 
                 onProgress?.Invoke(familyName);

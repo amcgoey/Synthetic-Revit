@@ -96,7 +96,7 @@ namespace Synthetic.Features.FamilyManagement.Commands
                 content += $"\nError report saved to:\n{savedResultsPath}";
             }
 
-            var dialog = new TaskDialog("Force Reinsert Families")
+            var dialog = new Autodesk.Revit.UI.TaskDialog("Force Reinsert Families")
             {
                 MainInstruction = mainInstruction,
                 MainContent = content

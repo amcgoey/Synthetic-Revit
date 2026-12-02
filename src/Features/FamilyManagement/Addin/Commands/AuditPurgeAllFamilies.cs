@@ -99,14 +99,26 @@ namespace Synthetic.Features.FamilyManagement.Commands
                 return Result.Cancelled;
             }
 
-            if (outcome.Results.Count > 0 || outcome.Errors.Count > 0)
+            bool hasWorksetCheckoutError = !string.IsNullOrEmpty(outcome.WorksetCheckoutError);
+            if (outcome.Results.Count > 0 || outcome.Errors.Count > 0 || hasWorksetCheckoutError)
             {
                 var finalResults = new Dictionary<string, object>
                 {
                     { "Results", outcome.Results },
                     { "Errors", outcome.Errors }
                 };
+                if (hasWorksetCheckoutError)
+                {
+                    finalResults["WorksetCheckoutError"] = outcome.WorksetCheckoutError!;
+                }
+
                 _ = CommandUtil.SaveResults(finalResults, doc, "Audit and Purge Family Results");
+            }
+
+            if (hasWorksetCheckoutError)
+            {
+                message = outcome.WorksetCheckoutError!;
+                return Result.Failed;
             }
 
             return Result.Succeeded;
