@@ -87,8 +87,9 @@
                        Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
                        FontSize="12"/>
 
-            <TextBox Grid.Column="1"
-                     Text="{Binding XGridName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+            <ComboBox Grid.Column="1"
+                      ItemsSource="{Binding AvailableGridParameters}"
+                      SelectedItem="{Binding XGridName, Mode=TwoWay}"/>
         </Grid>
 
         <!-- Y Grid Spacing Parameter -->
@@ -104,8 +105,9 @@
                        Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
                        FontSize="12"/>
 
-            <TextBox Grid.Column="1"
-                     Text="{Binding YGridName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+            <ComboBox Grid.Column="1"
+                      ItemsSource="{Binding AvailableGridParameters}"
+                      SelectedItem="{Binding YGridName, Mode=TwoWay}"/>
         </Grid>
 
         <!-- Footer -->

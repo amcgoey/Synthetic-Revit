@@ -744,6 +744,46 @@ namespace SyntheticTests.Features.ViewManagement
                 Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(null!, symbol.Family.Name));
                 Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(closedDoc, symbol.Family.Name));
                 Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetAnnotationTypeNames(doc, "   "));
+
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(null!, symbol.Family.Name, symbol.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(closedDoc, symbol.Family.Name, symbol.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(doc, "   ", symbol.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(doc, symbol.Family.Name, "   "));
+            });
+        }
+
+        [Test]
+        public void ViewAutoNumSettingsExtensions_GetGridSpacingParameterNames_ResolvesCaseInsensitivelyAndMatchesUtility()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                (FamilySymbol symbol, string paramX, string paramY, string nonDoubleParam) =
+                    ResolveTestOriginSymbol(doc, xSpacing: 1.0, ySpacing: 1.0);
+
+                IReadOnlyList<string> expected = ViewAutoNumberUtility.GetGridSpacingParameterNames(symbol);
+                IReadOnlyList<string> exact = ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(
+                    doc,
+                    symbol.Family.Name,
+                    symbol.Name);
+                IReadOnlyList<string> caseInsensitive = ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(
+                    doc,
+                    symbol.Family.Name.ToLowerInvariant(),
+                    symbol.Name.ToUpperInvariant());
+
+                CollectionAssert.AreEqual(expected, exact);
+                CollectionAssert.AreEqual(expected, caseInsensitive);
+                CollectionAssert.Contains(exact, paramX);
+                CollectionAssert.Contains(exact, paramY);
+                CollectionAssert.DoesNotContain(exact, nonDoubleParam);
+
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(
+                    doc,
+                    "MissingAnnotationFamily",
+                    symbol.Name));
+                Assert.IsEmpty(ViewAutoNumSettingsExtensions.GetGridSpacingParameterNames(
+                    doc,
+                    symbol.Family.Name,
+                    "MissingAnnotationType"));
             });
         }
     }
