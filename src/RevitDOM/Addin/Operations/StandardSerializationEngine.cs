@@ -366,19 +366,34 @@ namespace Synthetic.RevitDOM.Operations
         }
         private class IgnoreIdContractResolver : Newtonsoft.Json.Serialization.DefaultContractResolver
         {
-            protected override IList<Newtonsoft.Json.Serialization.JsonProperty> CreateProperties(Type type, Newtonsoft.Json.MemberSerialization memberSerialization)
+            protected override Newtonsoft.Json.Serialization.JsonProperty CreateProperty(System.Reflection.MemberInfo member, Newtonsoft.Json.MemberSerialization memberSerialization)
             {
-                IList<Newtonsoft.Json.Serialization.JsonProperty> properties = base.CreateProperties(type, memberSerialization);
-                
-                properties = properties.Where(p =>
-                {
-                    bool isIdOrUniqueId = p.PropertyName == "Id" || p.PropertyName == "UniqueId";
-                    bool isTargetType = typeof(ElementIdModel).IsAssignableFrom(type) || 
-                                       typeof(ElementModel).IsAssignableFrom(type);
-                    return !(isIdOrUniqueId && isTargetType);
-                }).ToList();
+                Newtonsoft.Json.Serialization.JsonProperty property = base.CreateProperty(member, memberSerialization);
+                Type? declaringType = property.DeclaringType;
+                if (declaringType == null) return property;
 
-                return properties;
+                bool isIdTarget = typeof(ElementIdModel).IsAssignableFrom(declaringType) ||
+                                  typeof(ElementModel).IsAssignableFrom(declaringType) ||
+                                  typeof(CategoryIdModel).IsAssignableFrom(declaringType);
+
+                if (!isIdTarget) return property;
+
+                if (property.PropertyName == "UniqueId")
+                {
+                    property.ShouldSerialize = _ => false;
+                }
+                else if (property.PropertyName == "Id")
+                {
+                    property.ShouldSerialize = instance =>
+                    {
+                        if (instance is ElementIdModel eid) return eid.Id < 0;
+                        if (instance is ElementModel em) return em.Id < 0;
+                        if (instance is CategoryIdModel cid) return cid.Id < 0;
+                        return false;
+                    };
+                }
+
+                return property;
             }
         }
 

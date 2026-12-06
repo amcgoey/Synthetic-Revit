@@ -119,9 +119,9 @@ namespace Synthetic.RevitDOM.Translation
                 }
 
                 model.PartsVisibility = new EnumModel(typeof(PartsVisibility), view.PartsVisibility);
-                model.CategoryGraphicOverrides = CategoryGraphicOverrideTranslator.GetCategoryGraphicOverrides(view, _identityService);
+                model.CategoryGraphicOverrides = CategoryGraphicOverrideTranslator.GetCategoryGraphicOverrides(view, _identityService, isStandardsTemplate);
 
-                var filters = view.GetFilters();
+                var filters = view.GetOrderedFilters();
                 if (filters != null && filters.Count > 0)
                 {
                     model.ViewFilterOverrides = new List<ViewFilterOverrideModel>();
@@ -131,8 +131,9 @@ namespace Synthetic.RevitDOM.Translation
                         if (filter != null)
                         {
                             OverrideGraphicSettings ogs = view.GetFilterOverrides(filterId);
-                            var filterOverride = filter.ToModel(ogs, doc, _identityService);
+                            var filterOverride = filter.ToModel(ogs, doc, _identityService, isStandardsTemplate);
                             filterOverride.IsVisible = view.GetFilterVisibility(filterId);
+                            filterOverride.IsEnabled = view.GetIsFilterEnabled(filterId);
                             model.ViewFilterOverrides.Add(filterOverride);
                         }
                     }
@@ -210,7 +211,7 @@ namespace Synthetic.RevitDOM.Translation
                     RevitView? templateSource = new FilteredElementCollector(doc)
                         .OfClass(typeof(RevitView))
                         .Cast<RevitView>()
-                        .FirstOrDefault(v => v.IsTemplate && v.ViewType == matchingViewType);
+                        .FirstOrDefault(v => v.IsTemplate && v.ViewType == matchingViewType && v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate));
 
                     if (templateSource != null)
                     {
@@ -479,14 +480,23 @@ namespace Synthetic.RevitDOM.Translation
 
                 if (revitElement.AreGraphicsOverridesAllowed())
                 {
+                    var appliedCategoryIds = new HashSet<ElementId>();
                     if (model.CategoryGraphicOverrides != null)
                     {
                         foreach (CategoryGraphicOverridesModel catOverride in model.CategoryGraphicOverrides)
                         {
+                            Category? resolvedCat = catOverride.Category?.GetCategory(doc, catOverride.ParentCategory);
+                            if (resolvedCat != null)
+                            {
+                                appliedCategoryIds.Add(resolvedCat.Id);
+                            }
                             GraphicOverrideUtility.ModifyOverrideGraphicSettings(catOverride, revitElement, _identityService);
                         }
                     }
 
+                    ResetAbsentCategoryOverrides(revitElement, doc, appliedCategoryIds);
+
+                    var appliedFilterIds = new HashSet<ElementId>();
                     if (model.ViewFilterOverrides != null)
                     {
                         foreach (ViewFilterOverrideModel filterOverride in model.ViewFilterOverrides)
@@ -496,6 +506,7 @@ namespace Synthetic.RevitDOM.Translation
                                 ElementId filterId = _identityService.ResolveElementId(filterOverride.FilterId, doc);
                                 if (filterId != ElementId.InvalidElementId)
                                 {
+                                    appliedFilterIds.Add(filterId);
                                     if (!revitElement.GetFilters().Contains(filterId))
                                     {
                                         try
@@ -513,6 +524,7 @@ namespace Synthetic.RevitDOM.Translation
                                         try
                                         {
                                             revitElement.SetFilterVisibility(filterId, filterOverride.IsVisible);
+                                            revitElement.SetIsFilterEnabled(filterId, filterOverride.IsEnabled);
                                             revitElement.SetFilterOverrides(filterId, GraphicOverrideUtility.ToOverrideGraphicSettings(filterOverride, doc, _identityService));
                                         }
                                         catch (Exception ex)
@@ -521,6 +533,21 @@ namespace Synthetic.RevitDOM.Translation
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    foreach (ElementId existingFilterId in revitElement.GetFilters().ToList())
+                    {
+                        if (!appliedFilterIds.Contains(existingFilterId))
+                        {
+                            try
+                            {
+                                revitElement.RemoveFilter(existingFilterId);
+                            }
+                            catch (Exception ex)
+                            {
+                                SerializationResultModel.LogWarning($"Failed to remove absent filter '{existingFilterId}' from view '{model.Name}': {ex.Message}");
                             }
                         }
                     }
@@ -949,6 +976,50 @@ namespace Synthetic.RevitDOM.Translation
             model.ViewDepthOffset = viewRange.GetOffset(PlanViewPlane.ViewDepthPlane);
 
             return model;
+        }
+
+        private static void ResetAbsentCategoryOverrides(RevitView view, Document doc, HashSet<ElementId> appliedCategoryIds)
+        {
+            foreach (Category category in doc.Settings.Categories)
+            {
+                if (!category.IsVisibleInUI) continue;
+
+                ResetCategoryIfAbsent(view, category, appliedCategoryIds);
+                foreach (Category subCategory in category.SubCategories)
+                {
+                    ResetCategoryIfAbsent(view, subCategory, appliedCategoryIds);
+                }
+            }
+        }
+
+        private static void ResetCategoryIfAbsent(RevitView view, Category category, HashSet<ElementId> appliedCategoryIds)
+        {
+            if (appliedCategoryIds.Contains(category.Id)) return;
+
+            if (view.CanCategoryBeHidden(category.Id) && view.GetCategoryHidden(category.Id))
+            {
+                try
+                {
+                    view.SetCategoryHidden(category.Id, false);
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to reset hidden state for category '{category.Name}' on view '{view.Name}': {ex.Message}");
+                }
+            }
+
+            try
+            {
+                OverrideGraphicSettings existing = view.GetCategoryOverrides(category.Id);
+                if (CategoryGraphicOverrideTranslator.IsModified(existing))
+                {
+                    view.SetCategoryOverrides(category.Id, new OverrideGraphicSettings());
+                }
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to reset graphic overrides for category '{category.Name}' on view '{view.Name}': {ex.Message}");
+            }
         }
 
         #region Explicit IModelTranslator implementations
