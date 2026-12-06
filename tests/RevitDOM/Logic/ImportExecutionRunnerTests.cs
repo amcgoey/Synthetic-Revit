@@ -18,28 +18,30 @@ namespace SyntheticTests.RevitDOM
         [Test]
         public void ImportExecutionRunner_Sort_OrdersRandomModelsChronologicallyByDAGTiers()
         {
-            // Arrange - Create models belonging to each of the 6 defined tiers
+            // Arrange - Create models belonging to each of the 7 defined tiers
             var linePattern = new LinePatternElementModel { Name = "LinePatternA" }; // Tier 1
             var material = new MaterialModel { Name = "MaterialA" }; // Tier 2
             var dimensionType = new DimensionTypeModel { Name = "DimensionTypeA" }; // Tier 3
             var category = new CategoryModel { Name = "CategoryA" }; // Tier 4
-            var hostObj = new HostObjTypeModel { Name = "HostObjA" }; // Tier 5
-            var view = new ViewModel { Name = "ViewA" }; // Tier 6
+            var viewFamilyType = new ElementTypeModel { Name = "Floor Plan", Class = "Autodesk.Revit.DB.ViewFamilyType" }; // Tier 5
+            var viewTemplate = new ViewModel { Name = "ZTemplateA", IsViewTemplate = true }; // Tier 6
+            var view = new ViewModel { Name = "AViewA", IsViewTemplate = false }; // Tier 7
 
             // Shuffle the models
-            var shuffledList = new List<ObjectModel> { view, hostObj, category, dimensionType, material, linePattern };
+            var shuffledList = new List<ObjectModel> { view, viewTemplate, viewFamilyType, category, dimensionType, material, linePattern };
 
             // Act
             var sortedList = ImportExecutionRunner.Sort(shuffledList).ToList();
 
             // Assert
-            Assert.AreEqual(6, sortedList.Count);
+            Assert.AreEqual(7, sortedList.Count);
             Assert.AreSame(linePattern, sortedList[0], "LinePattern (Tier 1) should be sorted first.");
             Assert.AreSame(material, sortedList[1], "Material (Tier 2) should be sorted second.");
             Assert.AreSame(dimensionType, sortedList[2], "DimensionType (Tier 3) should be sorted third.");
             Assert.AreSame(category, sortedList[3], "Category (Tier 4) should be sorted fourth.");
-            Assert.AreSame(hostObj, sortedList[4], "HostObj (Tier 5) should be sorted fifth.");
-            Assert.AreSame(view, sortedList[5], "View (Tier 6) should be sorted sixth.");
+            Assert.AreSame(viewFamilyType, sortedList[4], "ViewFamilyType (Tier 5) should be sorted fifth.");
+            Assert.AreSame(viewTemplate, sortedList[5], "ViewTemplate (Tier 6) should be sorted sixth.");
+            Assert.AreSame(view, sortedList[6], "View (Tier 7) should be sorted seventh.");
         }
 
         [Test]
@@ -65,21 +67,28 @@ namespace SyntheticTests.RevitDOM
         [Test]
         public void ImportExecutionRunner_Sort_PreservesUnrecognizedModels()
         {
-            // Arrange - Create recognized models and an unrecognized custom model
+            // Arrange - Create recognized models, generic ElementModel (Tier 8), and unrecognized custom model (Tier 9)
             var material = new MaterialModel { Name = "MaterialA" };
+            var genericElement = new ElementModel { Name = "GenericA", Class = "Autodesk.Revit.DB.UnknownElement" };
             var customModel = new CustomTestObjectModel();
+            var view = new ViewModel { Name = "ViewA", IsViewTemplate = false };
             var linePattern = new LinePatternElementModel { Name = "LinePatternA" };
 
-            var list = new List<ObjectModel> { customModel, material, linePattern };
+            var list = new List<ObjectModel> { customModel, genericElement, view, material, linePattern };
 
             // Act
             var sortedList = ImportExecutionRunner.Sort(list).ToList();
 
             // Assert
-            Assert.AreEqual(3, sortedList.Count);
+            Assert.AreEqual(5, sortedList.Count);
             Assert.AreSame(linePattern, sortedList[0], "LinePattern (Tier 1) should still be first.");
             Assert.AreSame(material, sortedList[1], "Material (Tier 2) should still be second.");
-            Assert.AreSame(customModel, sortedList[2], "Unrecognized CustomModel (Tier 8 fallback) should be sorted last.");
+            Assert.AreSame(view, sortedList[2], "View (Tier 7) should precede fallback tiers.");
+            Assert.AreSame(genericElement, sortedList[3], "Generic ElementModel (Tier 8 fallback) should follow Tier 7.");
+            Assert.AreSame(customModel, sortedList[4], "Unrecognized CustomModel (Tier 9 fallback) should be sorted last.");
+            Assert.AreEqual(8, StandardTypeMetadataRegistry.GetTier(genericElement), "Generic ElementModel fallback tier must be 8.");
+            Assert.AreEqual(9, StandardTypeMetadataRegistry.GetTier(customModel), "Unrecognized ObjectModel fallback tier must be 9.");
+            Assert.AreEqual(9, StandardTypeMetadataRegistry.GetTier(null), "Null model fallback tier must be 9.");
         }
 
         [Test]
@@ -102,7 +111,7 @@ namespace SyntheticTests.RevitDOM
             // Tier 3: filledRegion, gridType, spotDim, textNote
             // Tier 4: filter
             // Tier 5: curtainSystem, toposolid
-            // Tier 6: view
+            // Tier 7: view
             Assert.AreSame(linePattern, sorted[0]);
             var tier3Items = sorted.Skip(1).Take(4).ToList();
             Assert.IsTrue(tier3Items.Contains(textNote), "TextNoteType must be Tier 3.");
@@ -116,7 +125,7 @@ namespace SyntheticTests.RevitDOM
             Assert.IsTrue(tier5Items.Contains(curtainSystem), "CurtainSystemType must be Tier 5.");
             Assert.IsTrue(tier5Items.Contains(toposolid), "ToposolidType must be Tier 5.");
 
-            Assert.AreSame(view, sorted[8], "View must be Tier 6.");
+            Assert.AreSame(view, sorted[8], "View must be Tier 7.");
         }
 
         [Test]

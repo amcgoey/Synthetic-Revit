@@ -322,7 +322,7 @@ namespace Synthetic.RevitDOM.Operations
                     bucketName: "Views",
                     defaultClass: "Autodesk.Revit.DB.View",
                     modelType: typeof(ViewModel),
-                    tier: 6,
+                    tier: 7,
                     scope: DocumentScope.ProjectOnly,
                     groupName: "Views",
                     className: "Views",
@@ -600,7 +600,7 @@ namespace Synthetic.RevitDOM.Operations
 
         public static int GetTier(ObjectModel? model)
         {
-            if (model == null) return 8;
+            if (model == null) return 9;
 
             var desc = GetDescriptorByModel(model);
             if (desc != null)
@@ -609,8 +609,8 @@ namespace Synthetic.RevitDOM.Operations
             }
 
             if (model is ElementTypeModel) return 5;
-            if (model is ElementModel) return 7;
-            return 8;
+            if (model is ElementModel) return 8;
+            return 9;
         }
 
         /// <summary>

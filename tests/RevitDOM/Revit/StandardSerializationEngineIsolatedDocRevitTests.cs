@@ -569,5 +569,159 @@ namespace SyntheticTests.RevitDOM
             var placedTbB = new FilteredElementCollector(docB, createdB!.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().FirstOrDefault();
             Assert.IsNull(placedTbB, "Sheet created with missing titleblock must fall back to InvalidElementId (no titleblock).");
         }
+
+        [Test]
+        public void ToRevit_ViewFamilyType_SingleRunTwoDoc_BindsDefaultViewTemplateAndAttributesWarnings()
+        {
+            Document docA = OpenIsolatedTestTemplateCopy();
+            Document docB = NewTrackedProjectDocument(UnitSystem.Metric);
+
+            string templateName = "Synthetic_DefaultTpl_330_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+
+            ViewFamilyType? vftA = new FilteredElementCollector(docA)
+                .OfClass(typeof(ViewFamilyType))
+                .Cast<ViewFamilyType>()
+                .FirstOrDefault(v => v.ViewFamily == ViewFamily.FloorPlan);
+            Assert.IsNotNull(vftA, "Need a FloorPlan ViewFamilyType in docA.");
+
+            ViewFamilyType? vftBSeed = new FilteredElementCollector(docB)
+                .OfClass(typeof(ViewFamilyType))
+                .Cast<ViewFamilyType>()
+                .FirstOrDefault(v => v.ViewFamily == ViewFamily.FloorPlan);
+            Assert.IsNotNull(vftBSeed, "Need a FloorPlan ViewFamilyType seed in docB.");
+
+            // Ensure docB has an existing ViewFamilyType with the same name as vftA and no DefaultTemplateId
+            ViewFamilyType? vftB = new FilteredElementCollector(docB)
+                .OfClass(typeof(ViewFamilyType))
+                .Cast<ViewFamilyType>()
+                .FirstOrDefault(v => v.ViewFamily == ViewFamily.FloorPlan && string.Equals(v.Name, vftA!.Name, StringComparison.OrdinalIgnoreCase));
+            if (vftB == null)
+            {
+                using (var tB = new Transaction(docB, "Create Matching ViewFamilyType in docB"))
+                {
+                    tB.Start();
+                    vftB = vftBSeed!.Duplicate(vftA!.Name) as ViewFamilyType;
+                    vftB!.DefaultTemplateId = ElementId.InvalidElementId;
+                    tB.Commit();
+                }
+            }
+            Assert.IsNotNull(vftB, $"Need matching FloorPlan ViewFamilyType '{vftA!.Name}' in docB.");
+
+            // Create a new FloorPlan ViewTemplate in docA and assign it as vftA's DefaultTemplateId
+            View? seedPlanA = new FilteredElementCollector(docA)
+                .OfClass(typeof(ViewPlan))
+                .Cast<ViewPlan>()
+                .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan);
+            Assert.IsNotNull(seedPlanA, "Need a FloorPlan view in docA to create a ViewTemplate.");
+
+            View? createdTemplateA = null;
+            using (var tA = new Transaction(docA, "Create Default ViewTemplate in docA"))
+            {
+                tA.Start();
+                createdTemplateA = seedPlanA!.CreateViewTemplate();
+                createdTemplateA.Name = templateName;
+                vftA!.DefaultTemplateId = createdTemplateA.Id;
+                tA.Commit();
+            }
+
+            var engine = new StandardSerializationEngine();
+            var extracted = engine.ByRevit(new Element[] { vftA!, createdTemplateA! }, docA, isTemplate: true).ToList();
+            var rehydrated = StandardSerializationEngine.FromJson(StandardSerializationEngine.ToJson(extracted)).ToList();
+
+            // Single-run ToRevit into docB: Tier 5 ViewFamilyType runs before Tier 6 ViewTemplate,
+            // so the post-Tier-6 pass must bind vftB.DefaultTemplateId to the newly created template.
+            var results = engine.ToRevit(rehydrated, docB).ToList();
+
+            var tplResult = results.FirstOrDefault(r => r.Model is ViewModel vm && vm.IsViewTemplate && vm.Name == templateName);
+            Assert.IsNotNull(tplResult, "ViewTemplate result must be present.");
+            Assert.IsTrue(tplResult!.Success, $"ViewTemplate ToRevit failed: {tplResult.Message}");
+            Assert.AreEqual("Created", tplResult.Action);
+
+            var vftResult = results.FirstOrDefault(r => r.Model is ElementTypeModel em && em.Class == "Autodesk.Revit.DB.ViewFamilyType" && em.Name == vftA!.Name);
+            Assert.IsNotNull(vftResult, "ViewFamilyType result must be present.");
+            Assert.IsTrue(vftResult!.Success, $"ViewFamilyType ToRevit failed: {vftResult.Message}");
+            Assert.AreEqual("Updated", vftResult.Action, "ViewFamilyType must be Updated when DefaultTemplateId is bound.");
+
+            View? createdTemplateB = new FilteredElementCollector(docB)
+                .OfClass(typeof(View))
+                .Cast<View>()
+                .FirstOrDefault(v => v.IsTemplate && v.Name == templateName);
+            Assert.IsNotNull(createdTemplateB, "Newly created ViewTemplate must exist in docB.");
+
+            ViewFamilyType? updatedVftB = docB.GetElement(vftB!.Id) as ViewFamilyType;
+            Assert.IsNotNull(updatedVftB);
+            Assert.AreEqual(createdTemplateB!.Id, updatedVftB!.DefaultTemplateId,
+                "Single-run ToRevit must bind ViewFamilyType.DefaultTemplateId to the newly created ViewTemplate.");
+
+            // Verify post-pass warning attribution when target template is missing
+            var missingTplVftModel = new ElementTypeModel
+            {
+                Name = vftA!.Name,
+                Class = "Autodesk.Revit.DB.ViewFamilyType",
+                ViewFamily = vftA.ViewFamily.ToString(),
+                IsTemplate = true,
+                Parameters = new List<ParameterModel>
+                {
+                    new ParameterModel
+                    {
+                        Id = (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE,
+                        Name = "Default View Template",
+                        StorageType = "ElementId",
+                        IsReadOnly = false,
+                        IsTemplate = true,
+                        ValueElemId = new ElementIdModel
+                        {
+                            Name = "Missing_Default_Template_330_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                            Class = "Autodesk.Revit.DB.View",
+                            IsTemplate = true
+                        }
+                    }
+                }
+            };
+
+            var warningResults = engine.ToRevit(new ObjectModel[] { missingTplVftModel }, docB).ToList();
+            Assert.AreEqual(1, warningResults.Count);
+            Assert.IsTrue(warningResults[0].Warnings.Any(w => w.Contains("Missing_Default_Template_330_")),
+                $"Post-pass warning for missing default template must be attributed to ViewFamilyType result. Actual warnings: {string.Join("; ", warningResults[0].Warnings)}");
+        }
+
+        [Test]
+        public void ToRevit_IsElementSameAsModel_IsolatesLiveExtractionWarnings()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            var engine = new StandardSerializationEngine();
+
+            // Use a registered ElementType (WallType) so ResolveTargetElement + IsElementSameAsModel run.
+            WallType? wallType = new FilteredElementCollector(doc)
+                .OfClass(typeof(WallType))
+                .Cast<WallType>()
+                .FirstOrDefault();
+            Assert.IsNotNull(wallType, "Need a WallType in TestTemplate.");
+
+            var extracted = engine.ByRevit(new Element[] { wallType! }, doc, isTemplate: true).ToList();
+            Assert.AreEqual(1, extracted.Count);
+            SerializationResultModel.ClearWarnings();
+
+            var healthyMat = new MaterialModel
+            {
+                Name = "IsolatedWarningMat_330_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                Class = "Autodesk.Revit.DB.Material"
+            };
+
+            var results = engine.ToRevit(new ObjectModel[] { extracted[0], healthyMat }, doc).ToList();
+            Assert.AreEqual(2, results.Count);
+
+            var wtRes = results.First(r => r.Model == extracted[0]);
+            Assert.AreEqual("Unchanged", wtRes.Action,
+                "Precondition: IsElementSameAsModel must run and match the existing WallType.");
+            Assert.IsEmpty(wtRes.Warnings,
+                $"IsElementSameAsModel must not leak warnings into Unchanged result. Actual: {string.Join("; ", wtRes.Warnings)}");
+
+            var matRes = results.First(r => r.Model == healthyMat);
+            Assert.IsEmpty(matRes.Warnings,
+                $"Subsequent result must not receive leaked warnings. Actual: {string.Join("; ", matRes.Warnings)}");
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings,
+                "CurrentThreadWarnings must be empty after ToRevit.");
+        }
     }
 }
