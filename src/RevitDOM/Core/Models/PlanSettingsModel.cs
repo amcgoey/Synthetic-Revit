@@ -20,6 +20,12 @@ namespace Synthetic.RevitDOM.Models
         public ElementIdModel? UnderlayId { get; set; }
 
         /// <summary>
+        /// Gets or sets the underlay top level ID.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public ElementIdModel? UnderlayTopLevelId { get; set; }
+
+        /// <summary>
         /// Gets or sets the underlay orientation enum value.
         /// </summary>
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]

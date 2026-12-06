@@ -310,27 +310,6 @@ namespace Synthetic.RevitDOM.Operations.Diffing
             return paramModel.Value ?? string.Empty;
         }
 
-        private static readonly HashSet<string> ViewOwnedParameterNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "View Scale",
-            "Detail Level",
-            "Display Style",
-            "Discipline",
-            "Parts Visibility",
-            "View Template",
-            "Phase",
-            "Phase Filter",
-            "Far Clipping",
-            "Far Clip Offset",
-            "Crop View",
-            "Crop Region Visible",
-            "Annotation Crop",
-            "View Name",
-            "Sheet Name",
-            "Sheet Number",
-            "Scope Box"
-        };
-
         private static readonly JsonSerializerSettings CanonicalJsonSettings = new JsonSerializerSettings
         {
             ContractResolver = new StandardSerializationEngine.IgnoreIdContractResolver(),
@@ -342,7 +321,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
         private static bool IsViewOwnedParameter(ParameterModel paramModel)
         {
             return ViewTranslator.IsViewOwnedBuiltInParameter(paramModel.Id) ||
-                   (paramModel.Id == 0 && ViewOwnedParameterNames.Contains(paramModel.Name));
+                   (paramModel.Id == 0 && ViewTranslator.IsViewOwnedParameterName(paramModel.Name));
         }
 
         private void CompareViewSpecificProperties(

@@ -4,8 +4,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
-using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using Synthetic.Features.StandardsManagement.Adapters;
 using Synthetic.Features.StandardsManagement.Models;
@@ -519,7 +517,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 idModel.UniqueId = null;
             }
 
-            var handledIdModels = new HashSet<ElementIdModel>(ReferenceEqualityComparer.Instance);
+            var handledIdModels = new List<ElementIdModel>();
             string? hostViewType = (el as ViewModel)?.ViewType?.Value;
 
             if (el is ElementModel elModel && elModel.Parameters != null)
@@ -582,71 +580,17 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
 
             // Traverse all remaining ElementIdModel fields across ViewModel, capability bags, HostObjTypeModel, MaterialModel, etc.
-            var allIdModels = new List<ElementIdModel>();
-            CollectIdModels(el, new HashSet<object>(ReferenceEqualityComparer.Instance), allIdModels);
-            foreach (var idModel in allIdModels)
+            if (el is ObjectModel rootModel)
             {
-                if (handledIdModels.Contains(idModel)) continue;
-                if (ShouldRewriteIdModel(idModel, isTemplateSlot: false, expectedTargetViewType: null))
+                foreach (var idModel in RevitDomDependencyScanner.Scan(rootModel))
                 {
-                    RewriteIdModel(idModel, newName);
-                }
-            }
-        }
-
-        private static void CollectIdModels(object? obj, HashSet<object> visited, List<ElementIdModel> results)
-        {
-            if (obj == null) return;
-            if (obj is string || obj.GetType().IsValueType) return;
-            if (!visited.Add(obj)) return;
-
-            if (obj is ElementIdModel idModel)
-            {
-                results.Add(idModel);
-                return;
-            }
-
-            if (obj is System.Collections.IEnumerable enumerable)
-            {
-                foreach (var item in enumerable)
-                {
-                    CollectIdModels(item, visited, results);
-                }
-                return;
-            }
-
-            string? ns = obj.GetType().Namespace;
-            if (ns != null && ns.StartsWith("Synthetic", StringComparison.OrdinalIgnoreCase))
-            {
-                var properties = obj.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance);
-                foreach (var prop in properties)
-                {
-                    if (prop.GetIndexParameters().Length > 0) continue;
-                    if (prop.PropertyType == typeof(string) || prop.PropertyType.IsValueType) continue;
-
-                    try
+                    if (handledIdModels.Any(h => ReferenceEquals(h, idModel))) continue;
+                    if (ShouldRewriteIdModel(idModel, isTemplateSlot: false, expectedTargetViewType: null))
                     {
-                        var val = prop.GetValue(obj);
-                        if (val != null)
-                        {
-                            CollectIdModels(val, visited, results);
-                        }
-                    }
-                    catch
-                    {
-                        // Ignore properties that throw
+                        RewriteIdModel(idModel, newName);
                     }
                 }
             }
-        }
-
-        private sealed class ReferenceEqualityComparer : IEqualityComparer<object>
-        {
-            public static readonly ReferenceEqualityComparer Instance = new ReferenceEqualityComparer();
-
-            public new bool Equals(object? x, object? y) => ReferenceEquals(x, y);
-
-            public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
         }
 
         private void RegisterPropertyChangedHandlers()

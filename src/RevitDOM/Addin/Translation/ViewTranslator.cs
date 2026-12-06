@@ -39,6 +39,32 @@ namespace Synthetic.RevitDOM.Translation
 
         internal static bool IsViewOwnedBuiltInParameter(long paramId) => ViewOwnedBuiltInParameterIds.Contains(paramId);
 
+        private static readonly Lazy<HashSet<string>> ViewOwnedBuiltInParameterNames = new Lazy<HashSet<string>>(BuildViewOwnedBuiltInParameterNames);
+
+        private static HashSet<string> BuildViewOwnedBuiltInParameterNames()
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (long id in ViewOwnedBuiltInParameterIds)
+            {
+                try
+                {
+                    string label = LabelUtils.GetLabelFor((BuiltInParameter)id);
+                    if (!string.IsNullOrEmpty(label))
+                    {
+                        names.Add(label);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to resolve localized label for BuiltInParameter {id}: {ex.Message}");
+                }
+            }
+            return names;
+        }
+
+        internal static bool IsViewOwnedParameterName(string? name) =>
+            !string.IsNullOrEmpty(name) && ViewOwnedBuiltInParameterNames.Value.Contains(name!);
+
         public ViewTranslator(IIdentityService identityService)
         {
             _identityService = identityService ?? throw new ArgumentNullException(nameof(identityService));
@@ -224,6 +250,11 @@ namespace Synthetic.RevitDOM.Translation
                         model.NonControlledParameterIds.Add(idModel);
                     }
                 }
+
+                model.NonControlledParameterIds = model.NonControlledParameterIds
+                    .OrderBy(id => id.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(id => id.Id)
+                    .ToList();
             }
 
             // Extract Scope Box
@@ -1219,8 +1250,9 @@ namespace Synthetic.RevitDOM.Translation
             {
                 return view3D.IsPerspective;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                SerializationResultModel.LogWarning($"Failed to read IsPerspective for 3D view '{view3D.Name}': {ex.Message}");
                 Parameter perspParam = view3D.get_Parameter(BuiltInParameter.VIEWER_PERSPECTIVE);
                 return perspParam != null && perspParam.HasValue && perspParam.AsInteger() == 1;
             }
@@ -1344,6 +1376,15 @@ namespace Synthetic.RevitDOM.Translation
             {
                 UnderlayId = _identityService.ToModel(viewPlan.GetUnderlayBaseLevel(), doc, isStandardsTemplate)
             };
+
+            try
+            {
+                settings.UnderlayTopLevelId = _identityService.ToModel(viewPlan.GetUnderlayTopLevel(), doc, isStandardsTemplate);
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to extract UnderlayTopLevel for plan '{viewPlan.Name}': {ex.Message}");
+            }
 
             try
             {
@@ -1517,6 +1558,43 @@ namespace Synthetic.RevitDOM.Translation
                 catch (Exception ex)
                 {
                     SerializationResultModel.LogWarning($"Failed to apply Underlay settings on plan '{viewName}': {ex.Message}");
+                }
+            }
+
+            if (settings.UnderlayTopLevelId != null)
+            {
+                try
+                {
+                    bool isExplicitNone = IsExplicitUnlimitedOrNone(settings.UnderlayTopLevelId);
+                    ElementId currentBaseLevelId = viewPlan.GetUnderlayBaseLevel();
+                    if (currentBaseLevelId == ElementId.InvalidElementId)
+                    {
+                        if (!isExplicitNone)
+                        {
+                            SerializationResultModel.LogWarning(
+                                $"Cannot set Underlay top level '{settings.UnderlayTopLevelId.Name}' for plan '{viewName}' because Underlay base level is not set.");
+                        }
+                    }
+                    else
+                    {
+                        ElementId resolvedTopLevelId = isExplicitNone
+                            ? ElementId.InvalidElementId
+                            : _identityService.ResolveElementId(settings.UnderlayTopLevelId, doc);
+
+                        if (!isExplicitNone && resolvedTopLevelId == ElementId.InvalidElementId)
+                        {
+                            SerializationResultModel.LogWarning(
+                                $"Could not resolve Underlay top level '{settings.UnderlayTopLevelId.Name}' for plan '{viewName}'. Skipping UnderlayTopLevel update.");
+                        }
+                        else
+                        {
+                            viewPlan.SetUnderlayRange(currentBaseLevelId, resolvedTopLevelId);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to apply UnderlayTopLevel on plan '{viewName}': {ex.Message}");
                 }
             }
 

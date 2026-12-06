@@ -183,8 +183,9 @@ namespace Synthetic.RevitDOM.Translation
             {
                 return getter();
             }
-            catch
+            catch (Exception ex)
             {
+                SerializationResultModel.LogWarning($"Failed to extract schedule property ({typeof(T).Name}): {ex.Message}");
                 return default;
             }
         }
@@ -195,8 +196,9 @@ namespace Synthetic.RevitDOM.Translation
             {
                 return getter();
             }
-            catch
+            catch (Exception ex)
             {
+                SerializationResultModel.LogWarning($"Failed to extract nullable schedule property ({typeof(T).Name}): {ex.Message}");
                 return null;
             }
         }
@@ -215,8 +217,9 @@ namespace Synthetic.RevitDOM.Translation
                     ? identityService.ToModel(id, doc, isStandardsTemplate)
                     : null;
             }
-            catch
+            catch (Exception ex)
             {
+                SerializationResultModel.LogWarning($"Failed to extract text type for schedule '{viewSchedule.Name}': {ex.Message}");
                 return null;
             }
         }

@@ -779,13 +779,13 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     viewModel.PartsVisibility = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.PartsVisibility");
                     break;
                 case DiffPropertyKind.ViewTemplateId:
-                    viewModel.ViewTemplateId = CloneOrNull<ElementIdModel>(typed);
+                    viewModel.ViewTemplateId = (typed as ElementIdModel)?.DeepClone();
                     break;
                 case DiffPropertyKind.ViewPhase:
-                    viewModel.Phase = CloneOrNull<ElementIdModel>(typed);
+                    viewModel.Phase = (typed as ElementIdModel)?.DeepClone();
                     break;
                 case DiffPropertyKind.ViewPhaseFilter:
-                    viewModel.PhaseFilter = CloneOrNull<ElementIdModel>(typed);
+                    viewModel.PhaseFilter = (typed as ElementIdModel)?.DeepClone();
                     break;
                 case DiffPropertyKind.ViewFarClipSettings:
                     if (typed is int farClipInt) viewModel.FarClipSettings = farClipInt;
@@ -816,25 +816,25 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     else if (bool.TryParse(text, out bool parsedAnnoActive)) viewModel.AnnotationCropActive = parsedAnnoActive;
                     break;
                 case DiffPropertyKind.ViewCategoryGraphicOverrides:
-                    viewModel.CategoryGraphicOverrides = CloneList<CategoryGraphicOverridesModel>(typed);
+                    viewModel.CategoryGraphicOverrides = (typed as IEnumerable<CategoryGraphicOverridesModel>)?.Select(m => m.DeepClone()).ToList();
                     break;
                 case DiffPropertyKind.ViewFilterOverrides:
-                    viewModel.ViewFilterOverrides = CloneList<ViewFilterOverrideModel>(typed);
+                    viewModel.ViewFilterOverrides = (typed as IEnumerable<ViewFilterOverrideModel>)?.Select(m => m.DeepClone()).ToList();
                     break;
                 case DiffPropertyKind.ViewNonControlledParameterIds:
-                    viewModel.NonControlledParameterIds = CloneList<ElementIdModel>(typed) ?? new List<ElementIdModel>();
+                    viewModel.NonControlledParameterIds = (typed as IEnumerable<ElementIdModel>)?.Select(m => m.DeepClone()).ToList() ?? new List<ElementIdModel>();
                     break;
                 case DiffPropertyKind.ViewPlanSettings:
-                    viewModel.PlanSettings = CloneOrNull<PlanSettingsModel>(typed);
+                    viewModel.PlanSettings = (typed as PlanSettingsModel)?.DeepClone();
                     break;
                 case DiffPropertyKind.ViewThreeDSettings:
-                    viewModel.ThreeDSettings = CloneOrNull<ThreeDSettingsModel>(typed);
+                    viewModel.ThreeDSettings = (typed as ThreeDSettingsModel)?.DeepClone();
                     break;
                 case DiffPropertyKind.ViewScheduleSettings:
-                    viewModel.ScheduleSettings = CloneOrNull<ScheduleSettingsModel>(typed);
+                    viewModel.ScheduleSettings = (typed as ScheduleSettingsModel)?.DeepClone();
                     break;
                 case DiffPropertyKind.ViewSheetSettings:
-                    viewModel.SheetSettings = CloneOrNull<SheetSettingsModel>(typed);
+                    viewModel.SheetSettings = (typed as SheetSettingsModel)?.DeepClone();
                     break;
             }
         }
@@ -846,26 +846,6 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 return new EnumModel(enumModel.Type, enumModel.Value);
             }
             return string.IsNullOrWhiteSpace(displayText) ? null : new EnumModel(defaultTypeName, displayText);
-        }
-
-        private static T? CloneOrNull<T>(object? typed) where T : ObjectModel
-        {
-            if (typed is T model)
-            {
-                string json = Newtonsoft.Json.JsonConvert.SerializeObject(model);
-                return Newtonsoft.Json.JsonConvert.DeserializeObject<T>(json);
-            }
-            return null;
-        }
-
-        private static List<T>? CloneList<T>(object? typed) where T : ObjectModel
-        {
-            if (typed is IEnumerable<T> items)
-            {
-                string json = Newtonsoft.Json.JsonConvert.SerializeObject(items);
-                return Newtonsoft.Json.JsonConvert.DeserializeObject<List<T>>(json);
-            }
-            return null;
         }
 
         private void ExecuteBatchFindReplace(object? parameter)

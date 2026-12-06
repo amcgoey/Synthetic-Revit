@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.RevitDOM.Operations
@@ -19,10 +20,19 @@ namespace Synthetic.RevitDOM.Operations
         /// <returns>A collection of all ElementIdModel references found.</returns>
         public static IEnumerable<ElementIdModel> Scan(ObjectModel rootModel)
         {
-            var visited = new HashSet<object>();
+            var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
             var results = new List<ElementIdModel>();
             ScanInternal(rootModel, visited, results);
             return results;
+        }
+
+        private sealed class ReferenceEqualityComparer : IEqualityComparer<object>
+        {
+            public static readonly ReferenceEqualityComparer Instance = new ReferenceEqualityComparer();
+
+            public new bool Equals(object? x, object? y) => ReferenceEquals(x, y);
+
+            public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
         }
 
         private static void ScanInternal(object? obj, HashSet<object> visited, List<ElementIdModel> results)

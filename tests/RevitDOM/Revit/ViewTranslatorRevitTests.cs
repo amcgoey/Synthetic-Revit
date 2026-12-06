@@ -856,5 +856,111 @@ namespace SyntheticTests.RevitDOM
                     "ViewTemplateId must be rebound after property/parameter injection.");
             });
         }
+
+        [Test]
+        public void ViewPlan_UnderlayTopLevelId_RoundTripsAndGuardsInvalidBaseLevel()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                Level baseLevel;
+                Level topLevel;
+                ViewPlan planTemplate;
+
+                using (var t = new Transaction(doc, "Setup FloorPlan Template with Underlay"))
+                {
+                    t.Start();
+                    baseLevel = Level.Create(doc, 100.0);
+                    baseLevel.Name = "Underlay_Test_Base";
+                    topLevel = Level.Create(doc, 110.0);
+                    topLevel.Name = "Underlay_Test_Top";
+
+                    var floorPlanType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(vt => vt.ViewFamily == ViewFamily.FloorPlan);
+
+                    var plan = ViewPlan.Create(doc, floorPlanType.Id, baseLevel.Id);
+                    planTemplate = (ViewPlan)plan.CreateViewTemplate();
+                    planTemplate.Name = "Underlay_Test_PlanTemplate";
+                    planTemplate.SetUnderlayRange(baseLevel.Id, topLevel.Id);
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                var model = engine.ByRevit(new Element[] { planTemplate }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .First();
+
+                Assert.IsNotNull(model.PlanSettings);
+                Assert.AreEqual(baseLevel.Name, model.PlanSettings!.UnderlayId?.Name);
+                Assert.AreEqual(topLevel.Name, model.PlanSettings.UnderlayTopLevelId?.Name);
+
+                // Guard: when UnderlayId resolves to InvalidElementId, UnderlayTopLevelId must not throw
+                using (var t = new Transaction(doc, "Clear Underlay Base Level"))
+                {
+                    t.Start();
+                    planTemplate.SetUnderlayBaseLevel(ElementId.InvalidElementId);
+                    t.Commit();
+                }
+
+                var savedBaseId = model.PlanSettings.UnderlayId;
+                model.PlanSettings.UnderlayId = new ElementIdModel { Id = -1 };
+                var guardResults = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+                Assert.IsTrue(guardResults.All(r => r.Success), string.Join("; ", guardResults.Select(r => r.Message)));
+                Assert.IsTrue(guardResults[0].Warnings.Any(w => w.Contains("Underlay top level")),
+                    "Expected warning when setting UnderlayTopLevelId while UnderlayBaseLevel is InvalidElementId.");
+
+                // Round-trip: restore UnderlayId and inject both base and top levels
+                model.PlanSettings.UnderlayId = savedBaseId;
+                var roundTripResults = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+                Assert.IsTrue(roundTripResults.All(r => r.Success), string.Join("; ", roundTripResults.Select(r => r.Message)));
+                Assert.AreEqual(baseLevel.Id, planTemplate.GetUnderlayBaseLevel());
+                Assert.AreEqual(topLevel.Id, planTemplate.GetUnderlayTopLevel());
+            });
+        }
+
+        [Test]
+        public void ViewTemplate_NonControlledParameterIds_IsCanonicallySorted()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                View template;
+                using (var t = new Transaction(doc, "Setup Drafting Template with NonControlled Parameters"))
+                {
+                    t.Start();
+                    var draftingType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(vt => vt.ViewFamily == ViewFamily.Drafting);
+                    var view = ViewDrafting.Create(doc, draftingType.Id);
+                    template = view.CreateViewTemplate();
+                    template.Name = "NonControlled_Sort_Template";
+                    template.SetNonControlledTemplateParameterIds(new List<ElementId>
+                    {
+                        new ElementId(BuiltInParameter.VIEW_SCALE),
+                        new ElementId(BuiltInParameter.VIEW_DETAIL_LEVEL),
+                        new ElementId(BuiltInParameter.VIEW_DISCIPLINE)
+                    });
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                var model = engine.ByRevit(new Element[] { template }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .First();
+
+                Assert.AreEqual(3, model.NonControlledParameterIds.Count);
+                var expected = model.NonControlledParameterIds
+                    .OrderBy(id => id.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(id => id.Id)
+                    .Select(id => (id.Name, id.Id))
+                    .ToList();
+                var actual = model.NonControlledParameterIds
+                    .Select(id => (id.Name, id.Id))
+                    .ToList();
+                CollectionAssert.AreEqual(expected, actual,
+                    "NonControlledParameterIds must be canonically sorted by Name (OrdinalIgnoreCase) then Id.");
+            });
+        }
     }
 }
