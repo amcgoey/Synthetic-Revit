@@ -439,27 +439,25 @@ namespace Synthetic.RevitDOM.Operations
             IReadOnlyCollection<string>? selectedGroupings,
             CancellationToken cancellationToken)
         {
-            var viewTypes = new[]
-            {
-                typeof(ViewDrafting),
-                typeof(ViewSection),
-                typeof(ViewPlan),
-                typeof(ViewSheet),
-                typeof(ViewSchedule)
-            };
+            return CollectOfClass(
+                doc,
+                typeof(Autodesk.Revit.DB.View),
+                requiredClassName,
+                selectedGroupings,
+                cancellationToken,
+                e => e is Autodesk.Revit.DB.View v && (isTemplate ? v.IsTemplate : IsPortableNonTemplateView(v)));
+        }
 
-            var results = new List<Element>();
-            foreach (var vt in viewTypes)
+        internal static bool IsPortableNonTemplateView(Autodesk.Revit.DB.View v)
+        {
+            if (v == null || v.IsTemplate) return false;
+            if (v is ViewDrafting || v is ViewSheet) return true;
+            if (v.ViewType == ViewType.Legend) return true;
+            if (v is ViewSchedule vs)
             {
-                results.AddRange(CollectOfClass(
-                    doc,
-                    vt,
-                    requiredClassName,
-                    selectedGroupings,
-                    cancellationToken,
-                    e => e is Autodesk.Revit.DB.View v && v.IsTemplate == isTemplate));
+                return !vs.IsTitleblockRevisionSchedule && vs.ViewType == ViewType.Schedule;
             }
-            return results;
+            return false;
         }
 
         private static IEnumerable<Element> CollectFamilySymbols(

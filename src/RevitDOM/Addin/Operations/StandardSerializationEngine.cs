@@ -189,6 +189,17 @@ namespace Synthetic.RevitDOM.Operations
                         continue;
                     }
 
+                    if (model is ViewModel incomingViewModel && ShouldSkipNonPortableView(incomingViewModel, out string skipReason))
+                    {
+                        SerializationResultModel.LogWarning(skipReason);
+                        results.Add(new SerializationResultModel(model, incomingViewModel.ElementId)
+                        {
+                            Action = "Skipped",
+                            Message = skipReason
+                        });
+                        continue;
+                    }
+
                     var translator = _dispatcher.GetTranslator(model);
                     if (translator == null)
                     {
@@ -237,12 +248,22 @@ namespace Synthetic.RevitDOM.Operations
                         {
                             try
                             {
+                                bool skippedDueToMissingSeed = false;
+                                string? seedSkipReason = null;
+
                                 doc.ExecuteTransaction($"Import {modelName}", effectivePreprocessor, () =>
                                 {
                                     // Inject specific properties and handle creation
                                     var resultingElement = translator.InjectSpecifics(elementModel, element, doc);
                                     if (resultingElement == null)
                                     {
+                                        if (elementModel is ViewModel && SerializationResultModel.CurrentThreadWarnings.Count > 0)
+                                        {
+                                            skippedDueToMissingSeed = true;
+                                            seedSkipReason = SerializationResultModel.CurrentThreadWarnings[SerializationResultModel.CurrentThreadWarnings.Count - 1];
+                                            return;
+                                        }
+
                                         throw new InvalidOperationException($"Element '{modelName}' could not be resolved or created.");
                                     }
 
@@ -260,8 +281,19 @@ namespace Synthetic.RevitDOM.Operations
                                     BindResultingElementToModel(resultingElement, elementModel, doc, aliases, modelsWithAliases);
                                 });
 
-                                string actionStr = (element == null) ? "Created" : "Updated";
-                                results.Add(new SerializationResultModel(model, identityModel) { Action = actionStr });
+                                if (skippedDueToMissingSeed)
+                                {
+                                    results.Add(new SerializationResultModel(model, identityModel)
+                                    {
+                                        Action = "Skipped",
+                                        Message = seedSkipReason ?? $"Skipped '{modelName}': required target-document seed is missing."
+                                    });
+                                }
+                                else
+                                {
+                                    string actionStr = (element == null) ? "Created" : "Updated";
+                                    results.Add(new SerializationResultModel(model, identityModel) { Action = actionStr });
+                                }
                             }
                             catch (Exception ex)
                             {
@@ -538,6 +570,44 @@ namespace Synthetic.RevitDOM.Operations
             }
 
             return primaryId;
+        }
+
+        private static bool ShouldSkipNonPortableView(ViewModel viewModel, out string skipReason)
+        {
+            skipReason = string.Empty;
+            if (viewModel.IsViewTemplate)
+            {
+                return false;
+            }
+
+            string? viewType = viewModel.ViewType?.Value;
+            if (!string.IsNullOrWhiteSpace(viewType))
+            {
+                if (string.Equals(viewType, "DraftingView", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(viewType, "DrawingSheet", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(viewType, "Schedule", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(viewType, "Legend", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                skipReason = $"Skipped '{viewModel.Name}' ({viewType}): non-template physical Canvas Views and non-portable system views are excluded per ADR-0009.";
+                return true;
+            }
+
+            string className = viewModel.Class ?? string.Empty;
+            if (string.Equals(className, "Autodesk.Revit.DB.ViewDrafting", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "ViewDrafting", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "ViewSheet", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "ViewSchedule", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            skipReason = $"Skipped '{viewModel.Name}' ({(string.IsNullOrWhiteSpace(className) ? "View" : className)}): non-template physical Canvas Views and non-portable system views are excluded per ADR-0009.";
+            return true;
         }
 
         public ObjectModel? ExtractCategory(Autodesk.Revit.DB.Category category, Document doc, bool isTemplate)

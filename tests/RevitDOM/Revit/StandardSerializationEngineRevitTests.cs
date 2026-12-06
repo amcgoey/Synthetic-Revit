@@ -775,7 +775,9 @@ namespace SyntheticTests.RevitDOM
                         .FirstOrDefault();
                     Assert.IsNotNull(levelA, "A Level must exist in docA.");
 
-                    viewA = ViewPlan.Create(docA, floorPlanVft!.Id, levelA!.Id);
+                    ViewPlan tempPlan = ViewPlan.Create(docA, floorPlanVft!.Id, levelA!.Id);
+                    viewA = (ViewPlan)tempPlan.CreateViewTemplate();
+                    docA.Delete(tempPlan.Id);
                     viewA.Name = viewName;
                     viewA.DetailLevel = ViewDetailLevel.Fine;
                     viewA.DisplayStyle = DisplayStyle.ShadingWithEdges;
@@ -1017,6 +1019,87 @@ namespace SyntheticTests.RevitDOM
                 using var cts = new System.Threading.CancellationTokenSource();
                 cts.Cancel();
                 Assert.Throws<OperationCanceledException>(() => engine.GatherRootElements(doc, null, cts.Token).ToList());
+            });
+        }
+
+        [Test]
+        public void GatherRootElements_CollectViews_EnforcesAdr0009Boundary()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                ViewPlan canvasPlan;
+                View planTemplate;
+                View3D canvas3D;
+                View threeDTemplate;
+                ViewDrafting draftingView;
+                ViewSheet sheet;
+                ViewSchedule schedule;
+
+                using (var t = new Transaction(doc, "Setup Views for ADR-0009 CollectViews"))
+                {
+                    t.Start();
+                    Level level = Level.Create(doc, 0.0);
+                    var floorPlanType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(vt => vt.ViewFamily == ViewFamily.FloorPlan);
+                    canvasPlan = ViewPlan.Create(doc, floorPlanType.Id, level.Id);
+                    canvasPlan.Name = "ADR0009_Canvas_Plan";
+                    planTemplate = canvasPlan.CreateViewTemplate();
+                    planTemplate.Name = "ADR0009_Plan_Template";
+
+                    var threeDType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(vt => vt.ViewFamily == ViewFamily.ThreeDimensional);
+                    canvas3D = View3D.CreateIsometric(doc, threeDType.Id);
+                    canvas3D.Name = "ADR0009_Canvas_3D";
+                    threeDTemplate = canvas3D.CreateViewTemplate();
+                    threeDTemplate.Name = "ADR0009_3D_Template";
+
+                    var draftingType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(vt => vt.ViewFamily == ViewFamily.Drafting);
+                    draftingView = ViewDrafting.Create(doc, draftingType.Id);
+                    draftingView.Name = "ADR0009_Portable_Drafting";
+
+                    sheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                    sheet.Name = "ADR0009_Portable_Sheet";
+                    sheet.SheetNumber = "ADR-901";
+
+#if REVIT2023
+                    var roomCatId = new ElementId((int)BuiltInCategory.OST_Rooms);
+#else
+                    var roomCatId = new ElementId((long)BuiltInCategory.OST_Rooms);
+#endif
+                    schedule = ViewSchedule.CreateSchedule(doc, roomCatId);
+                    schedule.Name = "ADR0009_Portable_Schedule";
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+
+                var collectedViews = engine.GatherRootElements(doc, new[] { "Views" }).OfType<View>().ToList();
+                Assert.IsFalse(collectedViews.Any(v => v.Id == canvasPlan.Id), "Physical ViewPlan Canvas View must be excluded.");
+                Assert.IsFalse(collectedViews.Any(v => v.Id == canvas3D.Id), "Physical View3D Canvas View must be excluded.");
+                Assert.IsFalse(collectedViews.Any(v => v.IsTemplate), "View Templates must not appear in Views grouping.");
+                Assert.IsFalse(collectedViews.Any(v => v is ViewSchedule vs && (vs.IsTitleblockRevisionSchedule || vs.ViewType != ViewType.Schedule)),
+                    "Revision schedules and non-schedule system views must be excluded.");
+                Assert.IsFalse(collectedViews.Any(v => v.ViewType == ViewType.FloorPlan || v.ViewType == ViewType.CeilingPlan ||
+                    v.ViewType == ViewType.EngineeringPlan || v.ViewType == ViewType.AreaPlan || v.ViewType == ViewType.Section ||
+                    v.ViewType == ViewType.Elevation || v.ViewType == ViewType.Detail || v.ViewType == ViewType.ThreeD ||
+                    v.ViewType == ViewType.ProjectBrowser || v.ViewType == ViewType.SystemBrowser),
+                    "No physical Canvas Views or browser views may be collected in Views grouping.");
+
+                Assert.IsTrue(collectedViews.Any(v => v.Id == draftingView.Id), "ViewDrafting must be collected.");
+                Assert.IsTrue(collectedViews.Any(v => v.Id == sheet.Id), "ViewSheet must be collected.");
+                Assert.IsTrue(collectedViews.Any(v => v.Id == schedule.Id), "Portable ViewSchedule must be collected.");
+
+                var collectedTemplates = engine.GatherRootElements(doc, new[] { "View Templates" }).OfType<View>().ToList();
+                Assert.IsTrue(collectedTemplates.All(v => v.IsTemplate), "All elements in View Templates grouping must have IsTemplate == true.");
+                Assert.IsTrue(collectedTemplates.Any(v => v.Id == planTemplate.Id), "ViewPlan template must be collected.");
+                Assert.IsTrue(collectedTemplates.Any(v => v.Id == threeDTemplate.Id), "View3D template must be collected.");
             });
         }
     }

@@ -310,5 +310,117 @@ namespace SyntheticTests.RevitDOM
 
             Assert.IsTrue(new FilteredElementCollector(docB).OfClass(typeof(Material)).Any(m => m.Name == healthyMat.Name));
         }
+
+        [Test]
+        public void ViewDrafting_CrossDocumentRoundTrip_PreservesPropertiesWithoutWarnings()
+        {
+            Document docA = NewTrackedProjectDocument(UnitSystem.Metric);
+            Document docB = NewTrackedProjectDocument(UnitSystem.Metric);
+
+            ViewDrafting sourceDrafting;
+            using (var t = new Transaction(docA, "Create Source ViewDrafting"))
+            {
+                t.Start();
+                var draftingType = new FilteredElementCollector(docA)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .First(vt => vt.ViewFamily == ViewFamily.Drafting);
+                sourceDrafting = ViewDrafting.Create(docA, draftingType.Id);
+                sourceDrafting.Name = "CrossDoc_Drafting_01";
+                sourceDrafting.Scale = 50;
+                sourceDrafting.DetailLevel = ViewDetailLevel.Fine;
+                t.Commit();
+            }
+
+            var engine = new StandardSerializationEngine();
+            var extracted = engine.ByRevit(new Element[] { sourceDrafting }, docA, isTemplate: true).ToList();
+            Assert.AreEqual(1, extracted.Count);
+            string json = PocoJsonSerializer.ToJson(extracted);
+            var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+            Assert.AreEqual(1, hydrated.Count);
+
+            var results = engine.ToRevit(hydrated, docB).ToList();
+            Assert.AreEqual(1, results.Count);
+            Assert.IsTrue(results[0].Success, results[0].Message);
+            Assert.AreEqual("Created", results[0].Action);
+            Assert.IsEmpty(results[0].Warnings, $"ViewDrafting round-trip should produce zero warnings, got: {string.Join("; ", results[0].Warnings)}");
+
+            var created = new FilteredElementCollector(docB)
+                .OfClass(typeof(ViewDrafting))
+                .Cast<ViewDrafting>()
+                .FirstOrDefault(v => !v.IsTemplate && v.Name == "CrossDoc_Drafting_01");
+            Assert.IsNotNull(created);
+            Assert.AreEqual(50, created!.Scale);
+            Assert.AreEqual(ViewDetailLevel.Fine, created.DetailLevel);
+        }
+
+        [Test]
+        public void Legend_CrossDocumentRoundTrip_DuplicatesWhenSeedExists_AndSkipsGracefullyWhenZeroTargetLegends()
+        {
+            Document emptyDoc = NewTrackedProjectDocument(UnitSystem.Metric);
+            Document templateDoc = OpenIsolatedTestTemplateCopy();
+
+            // 1. Zero target Legends in emptyDoc -> Action = "Skipped", Success = true + warning, while committing sibling ViewDrafting
+            var legendModelForEmpty = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard_Legend_MissingSeed",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "Legend"),
+                Scale = 50
+            };
+            var siblingDrafting = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.ViewDrafting",
+                Name = "Sibling_Drafting_WithSkippedLegend",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DraftingView")
+            };
+
+            var engine = new StandardSerializationEngine();
+            var emptyResults = engine.ToRevit(new ObjectModel[] { legendModelForEmpty, siblingDrafting }, emptyDoc).ToList();
+            Assert.AreEqual(2, emptyResults.Count);
+
+            var skippedLegendRes = emptyResults.First(r => ReferenceEquals(r.Model, legendModelForEmpty));
+            Assert.IsTrue(skippedLegendRes.Success, "Missing-seed Legend must skip with Success == true.");
+            Assert.AreEqual("Skipped", skippedLegendRes.Action, "Missing-seed Legend must return Action == Skipped.");
+            Assert.IsTrue(skippedLegendRes.Warnings.Any(w => w.Contains("Legend")), "Skipped Legend must emit a warning.");
+
+            var siblingRes = emptyResults.First(r => ReferenceEquals(r.Model, siblingDrafting));
+            Assert.IsTrue(siblingRes.Success, siblingRes.Message);
+            Assert.AreEqual("Created", siblingRes.Action);
+
+            // 2. When target document has an existing Legend seed, Legend duplicates and transfers Scale/Name
+            View? seedLegend = new FilteredElementCollector(templateDoc)
+                .OfClass(typeof(View))
+                .Cast<View>()
+                .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.Legend);
+
+            if (seedLegend != null)
+            {
+                var extracted = engine.ByRevit(new Element[] { seedLegend }, templateDoc, isTemplate: true).OfType<ViewModel>().First();
+                extracted.Name = "Duplicated_CrossDoc_Legend";
+                extracted.UniqueId = null;
+                extracted.Id = 0;
+
+                string json = PocoJsonSerializer.ToJson(new ObjectModel[] { extracted });
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+
+                var dupResults = engine.ToRevit(hydrated, templateDoc).ToList();
+                Assert.AreEqual(1, dupResults.Count);
+                Assert.IsTrue(dupResults[0].Success, dupResults[0].Message);
+                Assert.AreEqual("Created", dupResults[0].Action);
+                Assert.IsEmpty(dupResults[0].Warnings, $"Legend round-trip should produce zero warnings, got: {string.Join("; ", dupResults[0].Warnings)}");
+
+                var createdLegend = new FilteredElementCollector(templateDoc)
+                    .OfClass(typeof(View))
+                    .Cast<View>()
+                    .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.Legend && v.Name == "Duplicated_CrossDoc_Legend");
+                Assert.IsNotNull(createdLegend);
+                Assert.AreEqual(seedLegend.Scale, createdLegend!.Scale);
+            }
+        }
     }
 }

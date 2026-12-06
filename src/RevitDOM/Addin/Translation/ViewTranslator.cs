@@ -58,6 +58,13 @@ namespace Synthetic.RevitDOM.Translation
 #endif
         }
 
+        private static bool HasModelDisplayAndLightingProperties(ViewType type)
+        {
+            return IsGraphicalView(type) &&
+                   type != ViewType.DraftingView &&
+                   type != ViewType.Legend;
+        }
+
         public void ExtractSpecifics(RevitView view, ViewModel model, Document doc)
         {
             if (view == null) throw new ArgumentNullException(nameof(view));
@@ -79,14 +86,20 @@ namespace Synthetic.RevitDOM.Translation
 
             if (IsGraphicalView(view.ViewType))
             {
-                model.DisplayStyle = new EnumModel(typeof(DisplayStyle), view.DisplayStyle);
-                model.SunlightIntensity = view.SunlightIntensity;
-                model.ShadowIntensity = view.ShadowIntensity;
+                bool hasModelDisplay = HasModelDisplayAndLightingProperties(view.ViewType);
+                if (hasModelDisplay)
+                {
+                    model.DisplayStyle = new EnumModel(typeof(DisplayStyle), view.DisplayStyle);
+                    model.SunlightIntensity = view.SunlightIntensity;
+                    model.ShadowIntensity = view.ShadowIntensity;
+                    model.Discipline = new EnumModel(typeof(ViewDiscipline), view.Discipline);
+                    model.PartsVisibility = new EnumModel(typeof(PartsVisibility), view.PartsVisibility);
+                }
+
                 model.Scale = view.Scale;
                 model.DetailLevel = new EnumModel(typeof(ViewDetailLevel), view.DetailLevel);
-                model.Discipline = new EnumModel(typeof(ViewDiscipline), view.Discipline);
 
-                if (!view.IsTemplate)
+                if (!view.IsTemplate && view.ViewType != ViewType.Legend)
                 {
                     try
                     {
@@ -118,7 +131,6 @@ namespace Synthetic.RevitDOM.Translation
                     }
                 }
 
-                model.PartsVisibility = new EnumModel(typeof(PartsVisibility), view.PartsVisibility);
                 model.CategoryGraphicOverrides = CategoryGraphicOverrideTranslator.GetCategoryGraphicOverrides(view, _identityService);
 
                 var filters = view.GetFilters();
@@ -294,8 +306,24 @@ namespace Synthetic.RevitDOM.Translation
                 else
                 {
                     string className = model.Class ?? string.Empty;
-                    if (string.Equals(className, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(model.ViewType?.Value, "DrawingSheet", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(model.ViewType?.Value, "Legend", StringComparison.OrdinalIgnoreCase))
+                    {
+                        RevitView? legendSeed = new FilteredElementCollector(doc)
+                            .OfClass(typeof(RevitView))
+                            .Cast<RevitView>()
+                            .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.Legend);
+
+                        if (legendSeed == null)
+                        {
+                            SerializationResultModel.LogWarning($"Skipped Legend '{model.Name}': target document has no existing Legend to duplicate.");
+                            return null;
+                        }
+
+                        ElementId duplicatedLegendId = legendSeed.Duplicate(ViewDuplicateOption.Duplicate);
+                        revitElement = doc.GetElement(duplicatedLegendId) as RevitView;
+                    }
+                    else if (string.Equals(className, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(model.ViewType?.Value, "DrawingSheet", StringComparison.OrdinalIgnoreCase))
                     {
                         revitElement = ViewSheet.Create(doc, ElementId.InvalidElementId);
                     }
@@ -312,14 +340,23 @@ namespace Synthetic.RevitDOM.Translation
                     else
                     {
                         // Physical View Creation
+                        bool expectsDrafting = string.Equals(model.ViewType?.Value, "DraftingView", StringComparison.OrdinalIgnoreCase) ||
+                                             string.Equals(className, "Autodesk.Revit.DB.ViewDrafting", StringComparison.OrdinalIgnoreCase);
+
                         ElementId viewFamilyTypeId = _identityService.ResolveElementId(model.ViewFamilyTypeId, doc);
-                        if (viewFamilyTypeId == ElementId.InvalidElementId)
+                        ViewFamilyType? vft = doc.GetElement(viewFamilyTypeId) as ViewFamilyType;
+                        if (expectsDrafting && (vft == null || vft.ViewFamily != ViewFamily.Drafting))
+                        {
+                            vft = ResolveViewFamilyTypeForFamily(doc, ViewFamily.Drafting, model.ViewFamilyTypeId?.Name, model.Name);
+                            viewFamilyTypeId = vft?.Id ?? ElementId.InvalidElementId;
+                        }
+                        else if (viewFamilyTypeId == ElementId.InvalidElementId)
                         {
                             viewFamilyTypeId = GetDefaultViewFamilyTypeId(doc, model);
+                            vft = doc.GetElement(viewFamilyTypeId) as ViewFamilyType;
                         }
 
                         // Determine view type from the ViewFamilyType
-                        ViewFamilyType? vft = doc.GetElement(viewFamilyTypeId) as ViewFamilyType;
                         bool isPlan = false;
                         bool isDrafting = false;
                         bool isSection = false;
@@ -353,6 +390,11 @@ namespace Synthetic.RevitDOM.Translation
                         }
                         else if (isDrafting)
                         {
+                            if (viewFamilyTypeId == ElementId.InvalidElementId)
+                            {
+                                SerializationResultModel.LogWarning($"Skipped Drafting View '{model.Name}': target document has no Drafting ViewFamilyType.");
+                                return null;
+                            }
                             revitElement = ViewDrafting.Create(doc, viewFamilyTypeId);
                         }
                         else if (isSection || isDetail)
@@ -436,18 +478,23 @@ namespace Synthetic.RevitDOM.Translation
             // Apply view modifications
             if (IsGraphicalView(revitElement.ViewType))
             {
-                if (model.DisplayStyle != null && !string.IsNullOrEmpty(model.DisplayStyle.Type))
-                {
-                    revitElement.DisplayStyle = (DisplayStyle)model.DisplayStyle.ToEnum();
-                }
+                bool hasModelDisplay = HasModelDisplayAndLightingProperties(revitElement.ViewType);
 
-                if (model.SunlightIntensity.HasValue)
+                if (hasModelDisplay)
                 {
-                    revitElement.SunlightIntensity = model.SunlightIntensity.Value;
-                }
-                if (model.ShadowIntensity.HasValue)
-                {
-                    revitElement.ShadowIntensity = model.ShadowIntensity.Value;
+                    if (model.DisplayStyle != null && !string.IsNullOrEmpty(model.DisplayStyle.Type))
+                    {
+                        revitElement.DisplayStyle = (DisplayStyle)model.DisplayStyle.ToEnum();
+                    }
+
+                    if (model.SunlightIntensity.HasValue)
+                    {
+                        revitElement.SunlightIntensity = model.SunlightIntensity.Value;
+                    }
+                    if (model.ShadowIntensity.HasValue)
+                    {
+                        revitElement.ShadowIntensity = model.ShadowIntensity.Value;
+                    }
                 }
 
                 // Scale
@@ -470,11 +517,14 @@ namespace Synthetic.RevitDOM.Translation
                     revitElement.DetailLevel = (ViewDetailLevel)model.DetailLevel.ToEnum();
                 }
 
-                // Discipline
-                Parameter disciplineParam = revitElement.get_Parameter(BuiltInParameter.VIEW_DISCIPLINE);
-                if (disciplineParam != null && !disciplineParam.IsReadOnly && model.Discipline != null && !string.IsNullOrEmpty(model.Discipline.Type))
+                if (hasModelDisplay)
                 {
-                    revitElement.Discipline = (ViewDiscipline)model.Discipline.ToEnum();
+                    // Discipline
+                    Parameter disciplineParam = revitElement.get_Parameter(BuiltInParameter.VIEW_DISCIPLINE);
+                    if (disciplineParam != null && !disciplineParam.IsReadOnly && model.Discipline != null && !string.IsNullOrEmpty(model.Discipline.Type))
+                    {
+                        revitElement.Discipline = (ViewDiscipline)model.Discipline.ToEnum();
+                    }
                 }
 
                 if (revitElement.AreGraphicsOverridesAllowed())
@@ -527,13 +577,13 @@ namespace Synthetic.RevitDOM.Translation
                 }
 
                 // Parts Visibility
-                if (model.PartsVisibility != null && !string.IsNullOrEmpty(model.PartsVisibility.Type))
+                if (hasModelDisplay && model.PartsVisibility != null && !string.IsNullOrEmpty(model.PartsVisibility.Type))
                 {
                     revitElement.PartsVisibility = (PartsVisibility)model.PartsVisibility.ToEnum();
                 }
 
                 // Crop Box
-                if (!revitElement.IsTemplate)
+                if (!revitElement.IsTemplate && revitElement.ViewType != ViewType.Legend)
                 {
                     try
                     {
@@ -831,6 +881,33 @@ namespace Synthetic.RevitDOM.Translation
             }
 
             return ElementId.InvalidElementId;
+        }
+
+        private static ViewFamilyType? ResolveViewFamilyTypeForFamily(Document doc, ViewFamily targetFamily, string? preferredName, string viewName)
+        {
+            var candidates = new FilteredElementCollector(doc)
+                .OfClass(typeof(ViewFamilyType))
+                .Cast<ViewFamilyType>()
+                .Where(t => t.ViewFamily == targetFamily)
+                .ToList();
+
+            if (candidates.Count == 0)
+            {
+                return null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(preferredName))
+            {
+                var exact = candidates.FirstOrDefault(t => string.Equals(t.Name, preferredName, StringComparison.OrdinalIgnoreCase));
+                if (exact != null)
+                {
+                    return exact;
+                }
+            }
+
+            var fallback = candidates[0];
+            SerializationResultModel.LogWarning($"ViewFamilyType for view '{viewName}' was missing or unresolved. Degraded to default system type '{fallback.Name}' of family '{targetFamily}'.");
+            return fallback;
         }
 
         private PlanSettingsModel ExtractPlanSettings(ViewPlan viewPlan, Document doc, bool isStandardsTemplate)
