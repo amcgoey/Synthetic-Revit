@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Synthetic.Platform.Revit;
+using View = Autodesk.Revit.DB.View;
 
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;

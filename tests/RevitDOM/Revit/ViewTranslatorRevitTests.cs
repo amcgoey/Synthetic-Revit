@@ -297,7 +297,7 @@ namespace SyntheticTests.RevitDOM
                     sheet.Name = "Unified_Test_Sheet";
                     sheet.SheetNumber = "U-101";
 
-                    var roomCategoryId = new ElementId((long)BuiltInCategory.OST_Rooms);
+                    var roomCategoryId = new ElementId(BuiltInCategory.OST_Rooms);
                     schedule = ViewSchedule.CreateSchedule(doc, roomCategoryId);
                     schedule.Name = "Unified_Test_Schedule";
                     t.Commit();
