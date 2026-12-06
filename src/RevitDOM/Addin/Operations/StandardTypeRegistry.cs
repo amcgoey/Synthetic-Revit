@@ -439,6 +439,17 @@ namespace Synthetic.RevitDOM.Operations
             IReadOnlyCollection<string>? selectedGroupings,
             CancellationToken cancellationToken)
         {
+            if (isTemplate)
+            {
+                return CollectOfClass(
+                    doc,
+                    typeof(Autodesk.Revit.DB.View),
+                    requiredClassName,
+                    selectedGroupings,
+                    cancellationToken,
+                    e => e is Autodesk.Revit.DB.View v && v.IsTemplate);
+            }
+
             var viewTypes = new[]
             {
                 typeof(ViewDrafting),
@@ -457,7 +468,7 @@ namespace Synthetic.RevitDOM.Operations
                     requiredClassName,
                     selectedGroupings,
                     cancellationToken,
-                    e => e is Autodesk.Revit.DB.View v && v.IsTemplate == isTemplate));
+                    e => e is Autodesk.Revit.DB.View v && !v.IsTemplate));
             }
             return results;
         }
