@@ -29,6 +29,7 @@ namespace Synthetic.RevitDOM.Translation
             (long)BuiltInParameter.VIEW_DISCIPLINE,
             (long)BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE,
             (long)BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR,
+            (long)BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING,
             (long)BuiltInParameter.VIEWER_BOUND_OFFSET_FAR,
             (long)BuiltInParameter.VIEW_PARTS_VISIBILITY,
             (long)BuiltInParameter.VIEW_NAME,
@@ -95,6 +96,19 @@ namespace Synthetic.RevitDOM.Translation
                     model.ShadowIntensity = TryExtractViewInt(view, v => v.ShadowIntensity, nameof(view.ShadowIntensity));
                     model.Discipline = TryExtractViewEnum<ViewDiscipline>(view, v => v.Discipline, nameof(view.Discipline));
                     model.PartsVisibility = TryExtractViewEnum<PartsVisibility>(view, v => v.PartsVisibility, nameof(view.PartsVisibility));
+
+                    Parameter? farClipActiveParam = view.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR)
+                                                    ?? view.get_Parameter(BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING);
+                    if (farClipActiveParam != null && farClipActiveParam.HasValue)
+                    {
+                        model.FarClipSettings = farClipActiveParam.AsInteger();
+                    }
+
+                    Parameter? farClipOffsetParam = view.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR);
+                    if (farClipOffsetParam != null && farClipOffsetParam.HasValue)
+                    {
+                        model.FarClipOffset = farClipOffsetParam.AsDouble();
+                    }
                 }
 
                 model.Scale = TryExtractViewInt(view, v => v.Scale, nameof(view.Scale));
@@ -117,18 +131,6 @@ namespace Synthetic.RevitDOM.Translation
                     if (annotationCropParam != null && annotationCropParam.HasValue)
                     {
                         model.AnnotationCropActive = annotationCropParam.AsInteger() == 1;
-                    }
-
-                    Parameter farClipActiveParam = view.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR);
-                    if (farClipActiveParam != null && farClipActiveParam.HasValue)
-                    {
-                        model.FarClipSettings = farClipActiveParam.AsInteger();
-                    }
-
-                    Parameter farClipOffsetParam = view.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR);
-                    if (farClipOffsetParam != null && farClipOffsetParam.HasValue)
-                    {
-                        model.FarClipOffset = farClipOffsetParam.AsDouble();
                     }
                 }
 
@@ -191,7 +193,7 @@ namespace Synthetic.RevitDOM.Translation
                 ICollection<ElementId> nonControlledIds = view.GetNonControlledTemplateParameterIds();
                 foreach (ElementId id in nonControlledIds)
                 {
-                    var idModel = _identityService.ToModel(id, doc, isStandardsTemplate);
+                    ElementIdModel? idModel = ExtractNonControlledParameterId(id, doc, isStandardsTemplate);
                     if (idModel != null)
                     {
                         model.NonControlledParameterIds.Add(idModel);
@@ -470,7 +472,34 @@ namespace Synthetic.RevitDOM.Translation
                     Parameter disciplineParam = revitElement.get_Parameter(BuiltInParameter.VIEW_DISCIPLINE);
                     if (disciplineParam != null && !disciplineParam.IsReadOnly && model.Discipline != null && !string.IsNullOrEmpty(model.Discipline.Type))
                     {
-                        revitElement.Discipline = (ViewDiscipline)model.Discipline.ToEnum();
+                        try
+                        {
+                            revitElement.Discipline = (ViewDiscipline)model.Discipline.ToEnum();
+                        }
+                        catch (Exception ex)
+                        {
+                            SerializationResultModel.LogWarning($"Failed to set Discipline on view '{model.Name}': {ex.Message}");
+                        }
+                    }
+
+                    // Depth / Far Clipping (applies to both live views and View Templates)
+                    try
+                    {
+                        Parameter? farClipActiveParam = revitElement.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR)
+                                                        ?? revitElement.get_Parameter(BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING);
+                        if (farClipActiveParam != null && !farClipActiveParam.IsReadOnly && model.FarClipSettings.HasValue)
+                        {
+                            farClipActiveParam.Set(model.FarClipSettings.Value);
+                        }
+                        Parameter? farClipOffsetParam = revitElement.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR);
+                        if (farClipOffsetParam != null && !farClipOffsetParam.IsReadOnly && model.FarClipOffset.HasValue)
+                        {
+                            farClipOffsetParam.Set(model.FarClipOffset.Value);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to apply FarClip settings on view '{model.Name}': {ex.Message}");
                     }
                 }
 
@@ -605,25 +634,6 @@ namespace Synthetic.RevitDOM.Translation
                     {
                         SerializationResultModel.LogWarning($"Failed to apply AnnotationCropActive on view '{model.Name}': {ex.Message}");
                     }
-
-                    try
-                    {
-                        // Depth Clipping
-                        var farClipActiveParam = revitElement.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR);
-                        if (farClipActiveParam != null && !farClipActiveParam.IsReadOnly && model.FarClipSettings.HasValue)
-                        {
-                            farClipActiveParam.Set(model.FarClipSettings.Value);
-                        }
-                        var farClipOffsetParam = revitElement.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR);
-                        if (farClipOffsetParam != null && !farClipOffsetParam.IsReadOnly && model.FarClipOffset.HasValue)
-                        {
-                            farClipOffsetParam.Set(model.FarClipOffset.Value);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        SerializationResultModel.LogWarning($"Failed to apply FarClip settings on view '{model.Name}': {ex.Message}");
-                    }
                 }
             }
 
@@ -702,40 +712,7 @@ namespace Synthetic.RevitDOM.Translation
             // ViewTemplate specific properties
             if (model.IsViewTemplate && revitElement.IsTemplate)
             {
-                List<ElementId> nonControlledIds = new List<ElementId>();
-                if (model.NonControlledParameterIds != null)
-                {
-                    foreach (ElementIdModel idModel in model.NonControlledParameterIds)
-                    {
-                        if (idModel == null) continue;
-                        ElementId resolvedId;
-                        if (idModel.Id < 0)
-                        {
-#if REVIT2023
-                            resolvedId = new ElementId((int)idModel.Id);
-#else
-                            resolvedId = new ElementId(idModel.Id);
-#endif
-                        }
-                        else
-                        {
-                            resolvedId = _identityService.ResolveElementId(idModel, doc);
-                        }
-                        if (resolvedId != ElementId.InvalidElementId)
-                        {
-                            nonControlledIds.Add(resolvedId);
-                        }
-                    }
-                }
-
-                try
-                {
-                    revitElement.SetNonControlledTemplateParameterIds(nonControlledIds);
-                }
-                catch (Exception ex)
-                {
-                    SerializationResultModel.LogWarning($"Failed to set NonControlledTemplateParameterIds on template '{model.Name}': {ex.Message}");
-                }
+                InjectNonControlledParameterIds(model, revitElement, doc);
             }
 
             return revitElement;
@@ -1357,7 +1334,8 @@ namespace Synthetic.RevitDOM.Translation
                 PlanViewRange viewRange = viewPlan.GetViewRange();
                 if (viewRange != null)
                 {
-                    settings.ViewRange = ExtractViewRange(viewRange, doc, isStandardsTemplate);
+                    bool includeBottomClipPlane = viewPlan.ViewType != ViewType.CeilingPlan;
+                    settings.ViewRange = ExtractViewRange(viewRange, doc, isStandardsTemplate, includeBottomClipPlane);
                 }
             }
             catch (Exception ex)
@@ -1490,11 +1468,25 @@ namespace Synthetic.RevitDOM.Translation
             {
                 try
                 {
-                    ElementId resolvedUnderlayId = _identityService.ResolveElementId(settings.UnderlayId, doc);
-                    viewPlan.SetUnderlayBaseLevel(resolvedUnderlayId);
-                    if (settings.UnderlayOrientation != null && !string.IsNullOrEmpty(settings.UnderlayOrientation.Type))
+                    bool isExplicitNone = IsExplicitUnlimitedOrNone(settings.UnderlayId);
+                    ElementId resolvedUnderlayId = isExplicitNone
+                        ? ElementId.InvalidElementId
+                        : _identityService.ResolveElementId(settings.UnderlayId, doc);
+
+                    if (!isExplicitNone && resolvedUnderlayId == ElementId.InvalidElementId)
                     {
-                        viewPlan.SetUnderlayOrientation((UnderlayOrientation)settings.UnderlayOrientation.ToEnum());
+                        SerializationResultModel.LogWarning(
+                            $"Could not resolve Underlay base level '{settings.UnderlayId.Name}' for plan '{viewName}'. Skipping Underlay update.");
+                    }
+                    else
+                    {
+                        viewPlan.SetUnderlayBaseLevel(resolvedUnderlayId);
+                        if (resolvedUnderlayId != ElementId.InvalidElementId &&
+                            settings.UnderlayOrientation != null &&
+                            !string.IsNullOrEmpty(settings.UnderlayOrientation.Type))
+                        {
+                            viewPlan.SetUnderlayOrientation((UnderlayOrientation)settings.UnderlayOrientation.ToEnum());
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -1510,33 +1502,15 @@ namespace Synthetic.RevitDOM.Translation
                     PlanViewRange vr = viewPlan.GetViewRange();
                     if (vr != null)
                     {
-                        if (settings.ViewRange.TopLevelId != null)
+                        ApplyViewRangePlane(vr, PlanViewPlane.TopClipPlane, settings.ViewRange.TopLevelId, settings.ViewRange.TopOffset, doc, viewName);
+                        ApplyViewRangePlane(vr, PlanViewPlane.CutPlane, settings.ViewRange.CutPlaneLevelId, settings.ViewRange.CutPlaneOffset, doc, viewName);
+
+                        if (viewPlan.ViewType != ViewType.CeilingPlan)
                         {
-                            ElementId lvlId = _identityService.ResolveElementId(settings.ViewRange.TopLevelId, doc);
-                            vr.SetLevelId(PlanViewPlane.TopClipPlane, lvlId);
-                            vr.SetOffset(PlanViewPlane.TopClipPlane, settings.ViewRange.TopOffset);
+                            ApplyViewRangePlane(vr, PlanViewPlane.BottomClipPlane, settings.ViewRange.BottomLevelId, settings.ViewRange.BottomOffset, doc, viewName);
                         }
 
-                        if (settings.ViewRange.CutPlaneLevelId != null)
-                        {
-                            ElementId lvlId = _identityService.ResolveElementId(settings.ViewRange.CutPlaneLevelId, doc);
-                            vr.SetLevelId(PlanViewPlane.CutPlane, lvlId);
-                            vr.SetOffset(PlanViewPlane.CutPlane, settings.ViewRange.CutPlaneOffset);
-                        }
-
-                        if (settings.ViewRange.BottomLevelId != null)
-                        {
-                            ElementId lvlId = _identityService.ResolveElementId(settings.ViewRange.BottomLevelId, doc);
-                            vr.SetLevelId(PlanViewPlane.BottomClipPlane, lvlId);
-                            vr.SetOffset(PlanViewPlane.BottomClipPlane, settings.ViewRange.BottomOffset);
-                        }
-
-                        if (settings.ViewRange.ViewDepthLevelId != null)
-                        {
-                            ElementId lvlId = _identityService.ResolveElementId(settings.ViewRange.ViewDepthLevelId, doc);
-                            vr.SetLevelId(PlanViewPlane.ViewDepthPlane, lvlId);
-                            vr.SetOffset(PlanViewPlane.ViewDepthPlane, settings.ViewRange.ViewDepthOffset);
-                        }
+                        ApplyViewRangePlane(vr, PlanViewPlane.ViewDepthPlane, settings.ViewRange.ViewDepthLevelId, settings.ViewRange.ViewDepthOffset, doc, viewName);
 
                         viewPlan.SetViewRange(vr);
                     }
@@ -1548,7 +1522,70 @@ namespace Synthetic.RevitDOM.Translation
             }
         }
 
+        private static bool IsExplicitUnlimitedOrNone(ElementIdModel model)
+        {
+            return model.Id == -1 &&
+                   string.IsNullOrEmpty(model.Name) &&
+                   string.IsNullOrEmpty(model.Class);
+        }
+
+        private void ApplyViewRangePlane(
+            PlanViewRange vr,
+            PlanViewPlane plane,
+            ElementIdModel? levelModel,
+            double offset,
+            Document doc,
+            string viewName)
+        {
+            if (levelModel == null) return;
+
+            if (IsExplicitUnlimitedOrNone(levelModel))
+            {
+                try
+                {
+                    vr.SetLevelId(plane, PlanViewRange.Unlimited);
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to set {plane} to Unlimited on plan '{viewName}': {ex.Message}");
+                }
+                return;
+            }
+
+            ElementId lvlId = _identityService.ResolveElementId(levelModel, doc);
+            if (lvlId == ElementId.InvalidElementId)
+            {
+                SerializationResultModel.LogWarning(
+                    $"Could not resolve level '{levelModel.Name}' for {plane} on plan '{viewName}'. Applying offset independently.");
+            }
+            else
+            {
+                try
+                {
+                    vr.SetLevelId(plane, lvlId);
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to set {plane} level on plan '{viewName}': {ex.Message}");
+                }
+            }
+
+            try
+            {
+                vr.SetOffset(plane, offset);
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to set {plane} offset ({offset}) on plan '{viewName}': {ex.Message}");
+            }
+        }
+
         protected PlanViewRangeModel ExtractViewRange(PlanViewRange viewRange, Document doc, bool isStandardsTemplate)
+        {
+            return ExtractViewRange(viewRange, doc, isStandardsTemplate, includeBottomClipPlane: true);
+        }
+
+        protected PlanViewRangeModel ExtractViewRange(PlanViewRange viewRange, Document doc, bool isStandardsTemplate, bool includeBottomClipPlane)
         {
             if (viewRange == null) throw new ArgumentNullException(nameof(viewRange));
             if (doc == null) throw new ArgumentNullException(nameof(doc));
@@ -1560,8 +1597,11 @@ namespace Synthetic.RevitDOM.Translation
             model.CutPlaneLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.CutPlane), doc, isStandardsTemplate);
             model.CutPlaneOffset = viewRange.GetOffset(PlanViewPlane.CutPlane);
 
-            model.BottomLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.BottomClipPlane), doc, isStandardsTemplate);
-            model.BottomOffset = viewRange.GetOffset(PlanViewPlane.BottomClipPlane);
+            if (includeBottomClipPlane)
+            {
+                model.BottomLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.BottomClipPlane), doc, isStandardsTemplate);
+                model.BottomOffset = viewRange.GetOffset(PlanViewPlane.BottomClipPlane);
+            }
 
             model.ViewDepthLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.ViewDepthPlane), doc, isStandardsTemplate);
             model.ViewDepthOffset = viewRange.GetOffset(PlanViewPlane.ViewDepthPlane);
@@ -1610,6 +1650,107 @@ namespace Synthetic.RevitDOM.Translation
             catch (Exception ex)
             {
                 SerializationResultModel.LogWarning($"Failed to reset graphic overrides for category '{category.Name}' on view '{view.Name}': {ex.Message}");
+            }
+        }
+
+        private ElementIdModel? ExtractNonControlledParameterId(ElementId id, Document doc, bool isStandardsTemplate)
+        {
+            if (id == null || id == ElementId.InvalidElementId) return null;
+
+            long idVal;
+#if REVIT2023
+            idVal = id.IntegerValue;
+#else
+            idVal = id.Value;
+#endif
+
+            if (idVal < 0)
+            {
+                string name = string.Empty;
+#if REVIT2023
+                if (idVal >= int.MinValue && idVal <= int.MaxValue && Enum.IsDefined(typeof(BuiltInParameter), (int)idVal))
+                {
+                    name = "BuiltInParameter." + ((BuiltInParameter)(int)idVal).ToString();
+                }
+#else
+                if (Enum.IsDefined(typeof(BuiltInParameter), idVal))
+                {
+                    name = "BuiltInParameter." + ((BuiltInParameter)idVal).ToString();
+                }
+#endif
+
+                return new ElementIdModel
+                {
+                    Id = idVal,
+                    Name = name,
+                    Class = "Autodesk.Revit.DB.ParameterElement",
+                    IsTemplate = isStandardsTemplate
+                };
+            }
+
+            Element? paramElem = doc.GetElement(id);
+            if (paramElem is SharedParameterElement spe)
+            {
+                return new ElementIdModel
+                {
+                    Id = idVal,
+                    Name = spe.Name,
+                    Class = "Autodesk.Revit.DB.SharedParameterElement",
+                    UniqueId = spe.GuidValue.ToString(),
+                    IsTemplate = isStandardsTemplate
+                };
+            }
+
+            return _identityService.ToModel(id, doc, isStandardsTemplate);
+        }
+
+        private void InjectNonControlledParameterIds(ViewModel model, RevitView revitElement, Document doc)
+        {
+            List<ElementId> nonControlledIds = new List<ElementId>();
+            ICollection<ElementId> validTemplateParamIds = revitElement.GetTemplateParameterIds();
+            var validParamSet = new HashSet<ElementId>(validTemplateParamIds);
+
+            if (model.NonControlledParameterIds != null)
+            {
+                foreach (ElementIdModel idModel in model.NonControlledParameterIds)
+                {
+                    if (idModel == null) continue;
+
+                    ElementId resolvedId = _identityService.ResolveElementId(idModel, doc);
+                    if (resolvedId == ElementId.InvalidElementId && idModel.Id < -1)
+                    {
+#if REVIT2023
+                        resolvedId = new ElementId((int)idModel.Id);
+#else
+                        resolvedId = new ElementId(idModel.Id);
+#endif
+                    }
+
+                    if (resolvedId == ElementId.InvalidElementId)
+                    {
+                        SerializationResultModel.LogWarning(
+                            $"Could not resolve NonControlledParameterId '{idModel.Name}' (Id={idModel.Id}) on view template '{model.Name}'. Skipping.");
+                        continue;
+                    }
+
+                    if (!validParamSet.Contains(resolvedId))
+                    {
+                        SerializationResultModel.LogWarning(
+                            $"Parameter '{idModel.Name}' (Id={idModel.Id}) is not a valid template parameter for view template '{model.Name}'. Skipping.");
+                        continue;
+                    }
+
+                    nonControlledIds.Add(resolvedId);
+                }
+            }
+
+            try
+            {
+                revitElement.SetNonControlledTemplateParameterIds(nonControlledIds);
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to set NonControlledTemplateParameterIds on template '{model.Name}': {ex.Message}");
             }
         }
 

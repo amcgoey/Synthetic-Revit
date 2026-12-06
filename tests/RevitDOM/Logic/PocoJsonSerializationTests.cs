@@ -1128,5 +1128,77 @@ namespace SyntheticTests.RevitDOM
             Assert.IsTrue(customLiveObj.ContainsKey("Id"), "Positive CategoryIdModel.Id must be serialized in live-doc mode.");
             Assert.AreEqual(12345L, (long)customLiveObj["Id"]!);
         }
+
+        [Test]
+        public void ViewModel_NonControlledParameterIds_SerializesOnlyForViewTemplatesWhenNonEmpty()
+        {
+            var liveView = new ViewModel
+            {
+                Name = "Live Schedule",
+                Class = "Autodesk.Revit.DB.ViewSchedule",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                NonControlledParameterIds = new List<ElementIdModel>
+                {
+                    new ElementIdModel { Id = -1006905L, Name = "BuiltInParameter.VIEW_SCALE", Class = "Autodesk.Revit.DB.ParameterElement", IsTemplate = true }
+                }
+            };
+            var emptyTemplate = new ViewModel
+            {
+                Name = "Empty Template",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                IsTemplate = true
+            };
+            var populatedTemplate = new ViewModel
+            {
+                Name = "Populated Template",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                IsTemplate = true,
+                NonControlledParameterIds = new List<ElementIdModel>
+                {
+                    new ElementIdModel { Id = -1006905L, Name = "BuiltInParameter.VIEW_SCALE", Class = "Autodesk.Revit.DB.ParameterElement", IsTemplate = true }
+                }
+            };
+
+            string liveJson = PocoJsonSerializer.ToJson(new ObjectModel[] { liveView });
+            string emptyJson = PocoJsonSerializer.ToJson(new ObjectModel[] { emptyTemplate });
+            string populatedJson = PocoJsonSerializer.ToJson(new ObjectModel[] { populatedTemplate });
+
+            Assert.IsFalse(liveJson.Contains("\"NonControlledParameterIds\""), "Non-template ViewModels must not serialize NonControlledParameterIds.");
+            Assert.IsFalse(emptyJson.Contains("\"NonControlledParameterIds\""), "Empty View Templates must not serialize NonControlledParameterIds.");
+            Assert.IsTrue(populatedJson.Contains("\"NonControlledParameterIds\""), "Non-empty View Templates must serialize NonControlledParameterIds.");
+        }
+
+        [Test]
+        public void ElementIdModel_ShouldSerializeUniqueId_PreservesSharedParameterGuidInTemplateMode()
+        {
+            string sharedGuid = "a1b2c3d4-e5f6-4789-9012-abcdef123456";
+            var sharedParamId = new ElementIdModel
+            {
+                Id = 54321L,
+                Name = "Studio_View_Discipline_Note",
+                Class = "Autodesk.Revit.DB.SharedParameterElement",
+                UniqueId = sharedGuid,
+                IsTemplate = true
+            };
+            var regularElementId = new ElementIdModel
+            {
+                Id = 12345L,
+                Name = "Level 1",
+                Class = "Autodesk.Revit.DB.Level",
+                UniqueId = "doc-local-unique-id",
+                IsTemplate = true
+            };
+
+            var sharedObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(sharedParamId));
+            var regularObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(regularElementId));
+
+            Assert.IsTrue(sharedObj.ContainsKey("UniqueId"), "SharedParameterElement GuidValue in UniqueId must be preserved in template mode.");
+            Assert.AreEqual(sharedGuid, (string)sharedObj["UniqueId"]!);
+            Assert.IsFalse(sharedObj.ContainsKey("Id"), "Positive SharedParameterElement Id must still be omitted in template mode.");
+            Assert.IsFalse(regularObj.ContainsKey("UniqueId"), "Non-shared ElementIdModel.UniqueId must be omitted in template mode.");
+        }
     }
 }

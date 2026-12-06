@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.DB;
@@ -722,6 +723,364 @@ namespace SyntheticTests.RevitDOM
                 $"Subsequent result must not receive leaked warnings. Actual: {string.Join("; ", matRes.Warnings)}");
             Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings,
                 "CurrentThreadWarnings must be empty after ToRevit.");
+        }
+
+        [Test]
+        public void ToRevit_ViewTemplate_NonControlledParameterIds_RoundTripsBuiltInAndSharedGuidAcrossDocs_AndWarnsOnInvalidIds()
+        {
+            Document docA = NewTrackedProjectDocument(UnitSystem.Metric);
+            Document docB = NewTrackedProjectDocument(UnitSystem.Metric);
+
+            string originalSharedParamsFile = App.SharedParametersFilename;
+            string tempFilePath = Path.Combine(Path.GetTempPath(), "temp_331_shared_params_" + Guid.NewGuid().ToString("N") + ".txt");
+
+            try
+            {
+                File.WriteAllText(tempFilePath, @"# This is a Revit shared parameter file.
+*META	VERSION	MINVERSION
+META	2	1
+*GROUP	ID	NAME
+*PARAM	GUID	NAME	DATATYPE	DATAGROUP	VISIBLE	DESCRIPTION	USERMODIFIABLE	COLUMNHEADER
+");
+                App.SharedParametersFilename = tempFilePath;
+                DefinitionFile defFile = App.OpenSharedParameterFile();
+                Assert.IsNotNull(defFile, "Failed to open temporary shared parameter file.");
+
+                DefinitionGroup group = defFile.Groups.Create("Ticket331Group");
+                Guid sharedGuid = Guid.NewGuid();
+                var extOptions = new ExternalDefinitionCreationOptions("Ticket331_ViewNote", SpecTypeId.String.Text)
+                {
+                    GUID = sharedGuid
+                };
+                Definition definition = group.Definitions.Create(extOptions);
+                Assert.IsNotNull(definition);
+
+                SharedParameterElement? BindViewSharedParam(Document targetDoc)
+                {
+                    CategorySet catSet = App.Create.NewCategorySet();
+                    Category viewsCat = targetDoc.Settings.Categories.get_Item(BuiltInCategory.OST_Views);
+                    catSet.Insert(viewsCat);
+                    Binding binding = App.Create.NewInstanceBinding(catSet);
+                    using (var t = new Transaction(targetDoc, "Bind View Shared Parameter"))
+                    {
+                        t.Start();
+#if REVIT2023
+                        targetDoc.ParameterBindings.Insert(definition, binding, BuiltInParameterGroup.PG_TEXT);
+#else
+                        targetDoc.ParameterBindings.Insert(definition, binding, GroupTypeId.Text);
+#endif
+                        t.Commit();
+                    }
+                    return SharedParameterElement.Lookup(targetDoc, sharedGuid);
+                }
+
+                SharedParameterElement? speA = BindViewSharedParam(docA);
+                SharedParameterElement? speB = BindViewSharedParam(docB);
+                Assert.IsNotNull(speA);
+                Assert.IsNotNull(speB);
+
+                View? sourceTemplate = null;
+                ElementId scaleParamId = new ElementId(BuiltInParameter.VIEW_SCALE);
+
+                using (var t = new Transaction(docA, "Create Source View Template"))
+                {
+                    t.Start();
+                    var vft = new FilteredElementCollector(docA)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(v => v.ViewFamily == ViewFamily.FloorPlan);
+                    var level = new FilteredElementCollector(docA)
+                        .OfClass(typeof(Level))
+                        .Cast<Level>()
+                        .First();
+                    var plan = ViewPlan.Create(docA, vft.Id, level.Id);
+                    sourceTemplate = plan.CreateViewTemplate();
+                    sourceTemplate.Name = "Ticket331_NonControlled_Template";
+                    sourceTemplate.SetNonControlledTemplateParameterIds(new List<ElementId> { scaleParamId, speA!.Id });
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                SerializationResultModel.ClearWarnings();
+                var extracted = engine.ByRevit(new Element[] { sourceTemplate! }, docA, isTemplate: true).ToList();
+                Assert.AreEqual(1, extracted.Count,
+                    $"Extraction failed with warnings: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+                var extractedVm = (ViewModel)extracted[0];
+
+                Assert.IsTrue(extractedVm.NonControlledParameterIds.Any(p => p.Name == "BuiltInParameter.VIEW_SCALE"),
+                    "Built-in non-controlled parameter must preserve its BuiltInParameter name.");
+                Assert.IsTrue(extractedVm.NonControlledParameterIds.Any(p =>
+                    p.Class == "Autodesk.Revit.DB.SharedParameterElement" &&
+                    string.Equals(p.UniqueId, sharedGuid.ToString(), StringComparison.OrdinalIgnoreCase)),
+                    "Shared parameter non-controlled ID must preserve its GuidValue in UniqueId.");
+
+                string json = PocoJsonSerializer.ToJson(extracted);
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+                Assert.AreEqual(1, hydrated.Count);
+
+                // Round-trip valid IDs across docA -> JSON -> docB
+                var results = engine.ToRevit(hydrated, docB).ToList();
+                Assert.AreEqual(1, results.Count);
+                Assert.IsTrue(results[0].Success, results[0].Message);
+
+                View? targetTemplate = new FilteredElementCollector(docB)
+                    .OfClass(typeof(View))
+                    .Cast<View>()
+                    .FirstOrDefault(v => v.IsTemplate && v.Name == "Ticket331_NonControlled_Template");
+                Assert.IsNotNull(targetTemplate);
+
+                var targetNonControlled = new HashSet<ElementId>(targetTemplate!.GetNonControlledTemplateParameterIds());
+                Assert.IsTrue(targetNonControlled.Contains(scaleParamId), "Built-in VIEW_SCALE must be non-controlled in docB.");
+                Assert.IsTrue(targetNonControlled.Contains(speB!.Id), "Shared parameter must be non-controlled in docB via GuidValue.");
+
+                // Now test invalid / inapplicable parameter IDs log warnings and do not abort valid ones
+                hydrated[0].NonControlledParameterIds.Add(new ElementIdModel
+                {
+                    Id = (long)BuiltInParameter.WALL_BASE_OFFSET,
+                    Name = "BuiltInParameter.WALL_BASE_OFFSET",
+                    Class = "Autodesk.Revit.DB.ParameterElement",
+                    IsTemplate = true
+                });
+                hydrated[0].NonControlledParameterIds.Add(new ElementIdModel
+                {
+                    Id = 99999999L,
+                    Name = "Missing_Shared_Param",
+                    Class = "Autodesk.Revit.DB.SharedParameterElement",
+                    UniqueId = Guid.NewGuid().ToString(),
+                    IsTemplate = true
+                });
+
+                var invalidResults = engine.ToRevit(hydrated, docB).ToList();
+                Assert.AreEqual(1, invalidResults.Count);
+                Assert.IsTrue(invalidResults[0].Success, invalidResults[0].Message);
+                Assert.IsTrue(invalidResults[0].Warnings.Any(w => w.Contains("WALL_BASE_OFFSET") || w.Contains("not a valid template parameter")),
+                    $"Expected warning for inapplicable template parameter. Actual: {string.Join("; ", invalidResults[0].Warnings)}");
+                Assert.IsTrue(invalidResults[0].Warnings.Any(w => w.Contains("Missing_Shared_Param")),
+                    $"Expected warning for unresolved shared parameter. Actual: {string.Join("; ", invalidResults[0].Warnings)}");
+            }
+            finally
+            {
+                App.SharedParametersFilename = originalSharedParamsFile;
+                if (File.Exists(tempFilePath))
+                {
+                    File.Delete(tempFilePath);
+                }
+            }
+        }
+
+        [Test]
+        public void ToRevit_ViewTemplate_PlanViewRange_And_Underlay_RoundTripsAcrossDocs_WithUnlimitedCeilingAndUnresolvedLevelGuards()
+        {
+            Document docA = NewTrackedProjectDocument(UnitSystem.Metric);
+            Document docB = NewTrackedProjectDocument(UnitSystem.Metric);
+
+            ViewPlan? floorTemplateA = null;
+            ViewPlan? ceilingTemplateA = null;
+
+            using (var t = new Transaction(docA, "Setup Floor and Ceiling View Templates"))
+            {
+                t.Start();
+                var levelA = new FilteredElementCollector(docA)
+                    .OfClass(typeof(Level))
+                    .Cast<Level>()
+                    .First();
+
+                var floorVft = new FilteredElementCollector(docA)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .First(v => v.ViewFamily == ViewFamily.FloorPlan);
+                var floorPlan = ViewPlan.Create(docA, floorVft.Id, levelA.Id);
+                floorTemplateA = (ViewPlan)floorPlan.CreateViewTemplate();
+                floorTemplateA.Name = "Ticket331_FloorPlan_Template";
+
+                PlanViewRange floorVr = floorTemplateA.GetViewRange();
+                floorVr.SetLevelId(PlanViewPlane.TopClipPlane, PlanViewRange.Unlimited);
+                floorVr.SetLevelId(PlanViewPlane.ViewDepthPlane, PlanViewRange.Unlimited);
+                floorVr.SetOffset(PlanViewPlane.CutPlane, 5.0);
+                floorVr.SetOffset(PlanViewPlane.BottomClipPlane, 1.0);
+                floorTemplateA.SetViewRange(floorVr);
+                floorTemplateA.SetUnderlayBaseLevel(ElementId.InvalidElementId);
+
+                var ceilingVft = new FilteredElementCollector(docA)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .First(v => v.ViewFamily == ViewFamily.CeilingPlan);
+                var ceilingPlan = ViewPlan.Create(docA, ceilingVft.Id, levelA.Id);
+                ceilingTemplateA = (ViewPlan)ceilingPlan.CreateViewTemplate();
+                ceilingTemplateA.Name = "Ticket331_CeilingPlan_Template";
+
+                PlanViewRange ceilingVr = ceilingTemplateA.GetViewRange();
+                ceilingVr.SetLevelId(PlanViewPlane.TopClipPlane, PlanViewRange.Unlimited);
+                ceilingVr.SetLevelId(PlanViewPlane.ViewDepthPlane, PlanViewRange.Unlimited);
+                ceilingVr.SetOffset(PlanViewPlane.CutPlane, 8.0);
+                ceilingTemplateA.SetViewRange(ceilingVr);
+
+                t.Commit();
+            }
+
+            var engine = new StandardSerializationEngine();
+            SerializationResultModel.ClearWarnings();
+            var extracted = engine.ByRevit(new Element[] { floorTemplateA!, ceilingTemplateA! }, docA, isTemplate: true).ToList();
+            Assert.AreEqual(2, extracted.Count);
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings,
+                $"Extraction must produce zero warnings (no CeilingPlan BottomClipPlane error). Actual: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+
+            string json = PocoJsonSerializer.ToJson(extracted);
+            var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+            Assert.AreEqual(2, hydrated.Count);
+
+            var results = engine.ToRevit(hydrated, docB).ToList();
+            Assert.AreEqual(2, results.Count);
+            foreach (var r in results)
+            {
+                Assert.IsTrue(r.Success, r.Message);
+                Assert.IsFalse(r.Warnings.Any(w =>
+                    w.Contains("Failed to set DisplayStyle") ||
+                    w.Contains("Failed to set SunlightIntensity") ||
+                    w.Contains("Failed to set ShadowIntensity") ||
+                    w.Contains("Failed to set Discipline") ||
+                    w.Contains("Failed to set PartsVisibility") ||
+                    w.Contains("Failed to apply FarClip")),
+                    $"Unexpected model-only/FarClip warning for '{(r.Model as ElementModel)?.Name}': {string.Join("; ", r.Warnings)}");
+            }
+
+            ViewPlan? floorTemplateB = new FilteredElementCollector(docB)
+                .OfClass(typeof(ViewPlan))
+                .Cast<ViewPlan>()
+                .FirstOrDefault(v => v.IsTemplate && v.Name == "Ticket331_FloorPlan_Template");
+            Assert.IsNotNull(floorTemplateB);
+            PlanViewRange floorVrB = floorTemplateB!.GetViewRange();
+            Assert.AreEqual(PlanViewRange.Unlimited, floorVrB.GetLevelId(PlanViewPlane.TopClipPlane));
+            Assert.AreEqual(PlanViewRange.Unlimited, floorVrB.GetLevelId(PlanViewPlane.ViewDepthPlane));
+            Assert.AreEqual(5.0, floorVrB.GetOffset(PlanViewPlane.CutPlane), 1e-6);
+            Assert.AreEqual(1.0, floorVrB.GetOffset(PlanViewPlane.BottomClipPlane), 1e-6);
+            Assert.AreEqual(ElementId.InvalidElementId, floorTemplateB.GetUnderlayBaseLevel());
+
+            ViewPlan? ceilingTemplateB = new FilteredElementCollector(docB)
+                .OfClass(typeof(ViewPlan))
+                .Cast<ViewPlan>()
+                .FirstOrDefault(v => v.IsTemplate && v.Name == "Ticket331_CeilingPlan_Template");
+            Assert.IsNotNull(ceilingTemplateB);
+            PlanViewRange ceilingVrB = ceilingTemplateB!.GetViewRange();
+            Assert.AreEqual(PlanViewRange.Unlimited, ceilingVrB.GetLevelId(PlanViewPlane.TopClipPlane));
+            Assert.AreEqual(8.0, ceilingVrB.GetOffset(PlanViewPlane.CutPlane), 1e-6);
+
+            // Unresolved named level on CutPlane: log per-plane warning and still apply offset independently
+            var floorVm = hydrated.First(v => v.Name == "Ticket331_FloorPlan_Template");
+            floorVm.PlanSettings!.ViewRange!.CutPlaneLevelId = new ElementIdModel
+            {
+                Name = "Missing_Level_331",
+                Class = "Autodesk.Revit.DB.Level",
+                IsTemplate = true
+            };
+            floorVm.PlanSettings.ViewRange.CutPlaneOffset = 6.5;
+
+            var unresolvedResults = engine.ToRevit(new ObjectModel[] { floorVm }, docB).ToList();
+            Assert.AreEqual(1, unresolvedResults.Count);
+            Assert.IsTrue(unresolvedResults[0].Success, unresolvedResults[0].Message);
+            Assert.IsTrue(unresolvedResults[0].Warnings.Any(w => w.Contains("Missing_Level_331") && w.Contains("CutPlane")),
+                $"Expected per-plane warning for unresolved CutPlane level. Actual: {string.Join("; ", unresolvedResults[0].Warnings)}");
+            Assert.AreEqual(6.5, floorTemplateB.GetViewRange().GetOffset(PlanViewPlane.CutPlane), 1e-6,
+                "CutPlaneOffset must still be applied independently when its named level is unresolved.");
+        }
+
+        [Test]
+        public void ToRevit_ViewTemplate_FarClip_RoundTripsAcrossDocs_And_DraftingLegendSkipModelOnlySettersCleanly()
+        {
+            Document docA = NewTrackedProjectDocument(UnitSystem.Metric);
+            Document docB = NewTrackedProjectDocument(UnitSystem.Metric);
+
+            View? sectionTemplateA = null;
+            View? draftingTemplateA = null;
+
+            using (var t = new Transaction(docA, "Setup Section and Drafting View Templates"))
+            {
+                t.Start();
+                try
+                {
+                    var sectionVft = new FilteredElementCollector(docA)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(v => v.ViewFamily == ViewFamily.Section);
+                    var sectionBox = new BoundingBoxXYZ
+                    {
+                        Min = new XYZ(-10, -10, 0),
+                        Max = new XYZ(10, 10, 10),
+                        Transform = Transform.Identity
+                    };
+                    var sectionView = ViewSection.CreateSection(docA, sectionVft.Id, sectionBox);
+                    sectionTemplateA = sectionView.CreateViewTemplate();
+                    sectionTemplateA.Name = "Ticket331_FarClip_Section_Template";
+                    Parameter? farClipActive = sectionTemplateA.get_Parameter(BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING)
+                                               ?? sectionTemplateA.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR);
+                    Assert.IsNotNull(farClipActive, "Section View Template must expose FarClip parameter.");
+                    farClipActive!.Set(1);
+
+                    var draftingVft = new FilteredElementCollector(docA)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(v => v.ViewFamily == ViewFamily.Drafting);
+                    var draftingView = ViewDrafting.Create(docA, draftingVft.Id);
+                    draftingTemplateA = draftingView.CreateViewTemplate();
+                    draftingTemplateA.Name = "Ticket331_Drafting_Template";
+                    t.Commit();
+                }
+                catch
+                {
+                    if (t.HasStarted()) t.RollBack();
+                    throw;
+                }
+            }
+
+            var engine = new StandardSerializationEngine();
+            var extracted = engine.ByRevit(new Element[] { sectionTemplateA!, draftingTemplateA! }, docA, isTemplate: true).ToList();
+            Assert.AreEqual(2, extracted.Count);
+
+            string json = PocoJsonSerializer.ToJson(extracted);
+            var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+            Assert.AreEqual(2, hydrated.Count);
+
+            var sectionVm = hydrated.First(v => v.Name == "Ticket331_FarClip_Section_Template");
+            Assert.AreEqual(1, sectionVm.FarClipSettings, "FarClipSettings must extract for View Templates.");
+
+            var draftingVm = hydrated.First(v => v.Name == "Ticket331_Drafting_Template");
+            Assert.IsNull(draftingVm.DisplayStyle);
+            Assert.IsNull(draftingVm.SunlightIntensity);
+            Assert.IsNull(draftingVm.ShadowIntensity);
+            Assert.IsNull(draftingVm.Discipline);
+            Assert.IsNull(draftingVm.PartsVisibility);
+
+            // Populate model-only setters on DraftingView template to verify capability predicates skip them cleanly
+            draftingVm.DisplayStyle = new EnumModel("Autodesk.Revit.DB.DisplayStyle", "ShadingWithEdges");
+            draftingVm.SunlightIntensity = 50;
+            draftingVm.ShadowIntensity = 40;
+            draftingVm.Discipline = new EnumModel("Autodesk.Revit.DB.ViewDiscipline", "Architectural");
+            draftingVm.PartsVisibility = new EnumModel("Autodesk.Revit.DB.PartsVisibility", "ShowPartsOnly");
+
+            var results = engine.ToRevit(hydrated, docB).ToList();
+            Assert.AreEqual(2, results.Count);
+            foreach (var r in results)
+            {
+                Assert.IsTrue(r.Success, r.Message);
+                Assert.IsFalse(r.Warnings.Any(w =>
+                    w.Contains("Failed to set DisplayStyle") ||
+                    w.Contains("Failed to set SunlightIntensity") ||
+                    w.Contains("Failed to set ShadowIntensity") ||
+                    w.Contains("Failed to set Discipline") ||
+                    w.Contains("Failed to set PartsVisibility") ||
+                    w.Contains("Failed to apply FarClip")),
+                    $"Unexpected model-only/FarClip warning for '{(r.Model as ElementModel)?.Name}': {string.Join("; ", r.Warnings)}");
+            }
+
+            View? sectionTemplateB = new FilteredElementCollector(docB)
+                .OfClass(typeof(View))
+                .Cast<View>()
+                .FirstOrDefault(v => v.IsTemplate && v.Name == "Ticket331_FarClip_Section_Template");
+            Assert.IsNotNull(sectionTemplateB);
+            Parameter? targetFarClip = sectionTemplateB!.get_Parameter(BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING)
+                                       ?? sectionTemplateB.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR);
+            Assert.IsNotNull(targetFarClip);
+            Assert.AreEqual(1, targetFarClip!.AsInteger());
         }
     }
 }

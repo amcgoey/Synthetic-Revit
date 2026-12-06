@@ -74,6 +74,14 @@ namespace Synthetic.RevitDOM.Models
         public List<ElementIdModel> NonControlledParameterIds { get; set; } = new List<ElementIdModel>();
 
         /// <summary>
+        /// Serializes <see cref="NonControlledParameterIds"/> only for View Templates when non-empty.
+        /// </summary>
+        public bool ShouldSerializeNonControlledParameterIds()
+        {
+            return IsViewTemplate && NonControlledParameterIds != null && NonControlledParameterIds.Count > 0;
+        }
+
+        /// <summary>
         /// Gets or sets the associated Revit View Template object. Ignored in JSON.
         /// </summary>
         [JsonIgnoreAttribute]

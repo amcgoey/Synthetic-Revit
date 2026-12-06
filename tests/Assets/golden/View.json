@@ -161,7 +161,6 @@
           "Value": "LookDown"
         }
       },
-      "NonControlledParameterIds": [],
       "DisplayStyle": {
         "Type": "Autodesk.Revit.DB.DisplayStyle",
         "Value": "ShadingWithEdges"

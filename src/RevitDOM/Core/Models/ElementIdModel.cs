@@ -64,12 +64,12 @@ namespace Synthetic.RevitDOM.Models
         }
 
         /// <summary>
-        /// If IsTemplate, don't serialize the Unqiue Id
+        /// If IsTemplate, omit doc-local UniqueId except for portable SharedParameterElement GUIDs.
         /// </summary>
-        /// <returns>True if not a template</returns>
+        /// <returns>True if UniqueId should be serialized; otherwise, false.</returns>
         public bool ShouldSerializeUniqueId()
         {
-            return !IsTemplate;
+            return !IsTemplate || string.Equals(Class, "Autodesk.Revit.DB.SharedParameterElement", StringComparison.Ordinal);
         }
 
         #endregion

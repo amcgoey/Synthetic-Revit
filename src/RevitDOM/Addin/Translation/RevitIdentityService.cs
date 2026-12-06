@@ -318,12 +318,12 @@ namespace Synthetic.RevitDOM.Translation
 
         private ElementId? InterceptBuiltIn(ElementIdModel model)
         {
-            if (TryParseBuiltIn(model.Name, out int nameVal))
+            if (TryParseBuiltIn(model.Name, out long nameVal))
             {
                 return CreateElementId(nameVal);
             }
 
-            if (TryParseBuiltIn(model.Class, out int classVal))
+            if (TryParseBuiltIn(model.Class, out long classVal))
             {
                 return CreateElementId(classVal);
             }
@@ -331,7 +331,7 @@ namespace Synthetic.RevitDOM.Translation
             return null;
         }
 
-        private bool TryParseBuiltIn(string? str, out int value)
+        private bool TryParseBuiltIn(string? str, out long value)
         {
             value = 0;
             if (string.IsNullOrEmpty(str)) return false;
@@ -350,14 +350,14 @@ namespace Synthetic.RevitDOM.Translation
             // Try parsing as BuiltInCategory
             if (Enum.TryParse(cleanStr, true, out BuiltInCategory bic))
             {
-                value = (int)bic;
+                value = (long)bic;
                 return true;
             }
 
             // Try parsing as BuiltInParameter
             if (Enum.TryParse(cleanStr, true, out BuiltInParameter bip))
             {
-                value = (int)bip;
+                value = (long)bip;
                 return true;
             }
 
