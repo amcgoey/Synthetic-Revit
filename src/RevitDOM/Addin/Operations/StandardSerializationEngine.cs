@@ -303,13 +303,35 @@ namespace Synthetic.RevitDOM.Operations
                         try
                         {
                             SerializationResultModel.ClearWarnings();
-                            // Resolve the redundant alias element
-                            var aliasIdModel = new ElementIdModel
+                            // Resolve the redundant alias element via disambiguated target resolution (allowPositiveId: false)
+                            ElementModel aliasLookupModel = model.DeepClone();
+                            aliasLookupModel.Name = aliasString;
+                            aliasLookupModel.ElementId = new ElementIdModel
                             {
                                 Name = aliasString,
-                                Class = model.Class
+                                Class = model.Class,
+                                Category = model.Category,
+                                IsTemplate = model.IsTemplate
                             };
-                            ElementId aliasId = _identityService.ResolveElementId(aliasIdModel, doc);
+                            aliasLookupModel.Aliases = new List<string>();
+
+                            Element? aliasElement = StandardTypeRegistry.ResolveTargetElement(
+                                aliasLookupModel,
+                                doc,
+                                _identityService,
+                                allowPositiveId: false);
+                            ElementId aliasId = aliasElement != null
+                                ? _identityService.ResolveElementId(
+                                    new ElementIdModel
+                                    {
+                                        UniqueId = aliasElement.UniqueId,
+                                        Name = aliasString,
+                                        Class = model.Class,
+                                        Category = model.Category,
+                                        IsTemplate = model.IsTemplate
+                                    },
+                                    doc)
+                                : ElementId.InvalidElementId;
 
                             if (aliasId == null || aliasId == ElementId.InvalidElementId)
                             {

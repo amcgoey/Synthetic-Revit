@@ -26,6 +26,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private readonly Dictionary<string, List<string>> _errors = new Dictionary<string, List<string>>();
         private string _originalName = string.Empty;
         private List<ParameterWrapperVM>? _harvestedProperties;
+        private readonly HashSet<ParameterWrapperVM> _syntheticParameters = new HashSet<ParameterWrapperVM>();
 
         /// <summary>
         /// Event raised when validation errors change for a property.
@@ -113,7 +114,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             // Add pseudo-parameters for complex structures
             if (_model is HostObjTypeModel)
             {
-                Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                     "CompoundStructure",
                     "Complex structure data",
                     null,
@@ -126,7 +127,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
             else if (_model is ViewModel)
             {
-                Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                     "VisibilityGraphics",
                     "Complex graphics override data",
                     null,
@@ -143,17 +144,17 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 if (_model is FillPatternElementModel fpModel)
                 {
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "Target",
                         fpModel.Pattern?.Target.ToString() ?? "",
                         null, "String", 0, "", false, true
                     ), _model, null));
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "HostOrientation",
                         fpModel.Pattern?.HostOrientation.ToString() ?? "",
                         null, "String", 0, "", false, true
                     ), _model, null));
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "GridCount",
                         fpModel.Pattern?.FillGrids?.Count.ToString() ?? "0",
                         null, "Integer", 0, "", false, true
@@ -164,7 +165,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 if (_model is LinePatternElementModel lpModel)
                 {
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "SegmentCount",
                         lpModel.Segments?.Count.ToString() ?? "0",
                         null, "Integer", 0, "", false, true
@@ -172,7 +173,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     if (lpModel.Segments != null)
                     {
                         string desc = string.Join(", ", lpModel.Segments.Select(s => $"{s.Type}: {s.Length}"));
-                        Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                        AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                             "Segments",
                             desc,
                             null, "String", 0, "", false, true
@@ -184,7 +185,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 if (_model is ParameterFilterElementModel pfm && pfm.Categories != null)
                 {
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "FilterCategories",
                         string.Join(", ", pfm.Categories.Select(c => c.Name)),
                         null, "String", 0, "", false, true
@@ -192,7 +193,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 }
                 else
                 {
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "FilterCategories",
                         "Offline / Not loaded",
                         null, "String", 0, "", false, true
@@ -203,22 +204,22 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 if (_model is ParameterElementModel pem && !string.IsNullOrEmpty(pem.SharedParameterGuid))
                 {
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "GUID",
                         pem.SharedParameterGuid!,
                         null, "String", 0, "", false, true
                     ), _model, null));
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "ParameterName",
                         pem.Name,
                         null, "String", 0, "", false, true
                     ), _model, null));
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "ParameterGroup",
                         pem.ParameterGroup ?? string.Empty,
                         null, "String", 0, "", false, true
                     ), _model, null));
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "ParameterType",
                         pem.ParameterType ?? string.Empty,
                         null, "String", 0, "", false, true
@@ -226,7 +227,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 }
                 else
                 {
-                    Parameters.Add(CreateParameterWrapper(new ParameterModel(
+                    AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
                         "GUID",
                         "Offline / Not loaded",
                         null, "String", 0, "", false, true
@@ -241,6 +242,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 var item = harvested[i];
                 if (!Parameters.Any(p => string.Equals(p.Name, item.Name, StringComparison.OrdinalIgnoreCase)))
                 {
+                    _syntheticParameters.Add(item);
                     Parameters.Insert(0, item);
                 }
             }
@@ -256,6 +258,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     }
                 };
             }
+        }
+
+        private void AddSyntheticParameter(ParameterWrapperVM wrapper)
+        {
+            _syntheticParameters.Add(wrapper);
+            Parameters.Add(wrapper);
         }
 
         private ParameterWrapperVM CreateParameterWrapper(ParameterModel model, ElementModel? parentModel, ParameterModel? baselineParamModel)
@@ -384,8 +392,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// <returns>The updated ElementModel POCO.</returns>
         public ElementModel GetUpdatedModel()
         {
-            // Sync parameters list from ObservableCollection back to the model list
-            _model.Parameters = Parameters.Select(p => p.GetModel()).ToList();
+            // Sync real parameters back to the model list while excluding synthetic UI wrappers
+            _model.Parameters = Parameters
+                .Where(p => !_syntheticParameters.Contains(p))
+                .Select(p => p.GetModel())
+                .ToList();
             return _model;
         }
 
@@ -496,7 +507,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     prop.Name == "ElementId" ||
                     prop.Name == "Element" ||
                     prop.Name == "Document" ||
-                    prop.Name == "IsTemplate")
+                    prop.Name == "IsTemplate" ||
+                    prop.Name == nameof(ViewModel.IsViewTemplate) ||
+                    prop.Name == nameof(ViewModel.ViewType))
                 {
                     continue;
                 }

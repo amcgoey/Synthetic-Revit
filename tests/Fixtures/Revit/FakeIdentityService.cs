@@ -95,6 +95,16 @@ namespace SyntheticTests.Modules.RevitDOM
 #endif
         }
 
+        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null)
+        {
+            return ResolveViewId(model, doc, isTemplate: true, expectedViewType: expectedViewType);
+        }
+
+        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null)
+        {
+            return model == null ? ElementId.InvalidElementId : ResolveElementId(model, doc);
+        }
+
         public Element ResolveElement(ElementIdModel model, Document doc)
         {
             if (model == null) return null;

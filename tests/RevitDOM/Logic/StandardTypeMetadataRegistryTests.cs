@@ -1,3 +1,4 @@
+using System.Linq;
 using NUnit.Framework;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
@@ -114,6 +115,50 @@ namespace SyntheticTests.RevitDOM
             Assert.AreEqual("Views", StandardTypeMetadataRegistry.GetDescriptorByModel(standardsExportedLiveView)?.BucketName);
             Assert.AreEqual("ViewTemplates", StandardTypeMetadataRegistry.GetDescriptorByModel(liveDocViewTemplate)?.BucketName);
             Assert.IsTrue(filterOverride.IsEnabled, "ViewFilterOverrideModel.IsEnabled must default to true.");
+        }
+
+        [Test]
+        public void GetCanonicalKey_ViewAndViewTemplateAndViewTypes_ProduceDistinctKeys()
+        {
+            var floorPlanView = new ViewModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan")
+            };
+            var floorPlanTemplate = new ViewModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan")
+            };
+            var ceilingPlanTemplate = new ViewModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "CeilingPlan")
+            };
+            var legacyTemplate = new ViewModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                ViewType = null
+            };
+
+            Assert.AreEqual("Views::[FloorPlan]_Standard", StandardTypeMetadataRegistry.GetCanonicalKey(floorPlanView));
+            Assert.AreEqual("ViewTemplates::[FloorPlan]_Standard", StandardTypeMetadataRegistry.GetCanonicalKey(floorPlanTemplate));
+            Assert.AreEqual("ViewTemplates::[CeilingPlan]_Standard", StandardTypeMetadataRegistry.GetCanonicalKey(ceilingPlanTemplate));
+            Assert.AreEqual("ViewTemplates::Standard", StandardTypeMetadataRegistry.GetCanonicalKey(legacyTemplate));
+
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { floorPlanView, floorPlanTemplate, ceilingPlanTemplate });
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings, "Distinct ViewType/IsViewTemplate keys must not trigger duplicate key warnings.");
+
+            var hydrated = PocoJsonSerializer.FromJson(json);
+            Assert.AreEqual(3, hydrated.Count(), "All three Views/ViewTemplates must survive JSON round-trip without overwriting each other.");
         }
     }
 }

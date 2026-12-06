@@ -23,6 +23,16 @@ namespace Synthetic.RevitDOM.Translation
         ElementId ResolveElementId(ElementIdModel model, Document doc);
 
         /// <summary>
+        /// Resolves a View Template ElementIdModel to a native Revit View ElementId with IsTemplate == true.
+        /// </summary>
+        ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null);
+
+        /// <summary>
+        /// Resolves a View ElementIdModel to a native Revit View ElementId matching the required IsTemplate flag.
+        /// </summary>
+        ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null);
+
+        /// <summary>
         /// Resolves an ElementIdModel to a native Revit Element.
         /// </summary>
         Element ResolveElement(ElementIdModel model, Document doc);

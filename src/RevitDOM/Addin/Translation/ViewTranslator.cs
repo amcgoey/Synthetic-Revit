@@ -730,7 +730,7 @@ namespace Synthetic.RevitDOM.Translation
             if (model == null || revitView == null || doc == null || identityService == null) return;
             if (revitView.IsTemplate || model.ViewTemplateId == null) return;
 
-            ElementId templateId = identityService.ResolveElementId(model.ViewTemplateId, doc);
+            ElementId templateId = identityService.ResolveViewTemplate(model.ViewTemplateId, doc, revitView.ViewType);
             if (templateId == ElementId.InvalidElementId)
             {
                 SerializationResultModel.LogWarning($"ViewTemplate '{model.ViewTemplateId.Name}' for view '{model.Name}' was missing or unresolved. Skipping template assignment.");

@@ -91,7 +91,7 @@ _Avoid_: Execution VM, queue runner
 The process of combining existing standard elements with newly extracted standard elements prior to export or update operations.
 
 **Duplicate Detection (Standards)**:
-The strict mechanism for identifying matching standard elements during a Standards Merge or template serialization, disambiguating elements by their element class, category or parent family, and element name.
+The strict mechanism for identifying matching standard elements during a Standards Merge or template serialization, disambiguating elements by their element class, category or parent family, and element name (and for Views and View Templates, by `(IsViewTemplate, ViewType, Name, SheetNumber?)`).
 
 **Document Scope**:
 The classification of a standard element as Project-Only, Family-Only, or Universal, governing which Revit document kinds may analyze or enforce it.
