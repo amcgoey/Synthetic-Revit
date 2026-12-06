@@ -442,6 +442,66 @@ namespace SyntheticTests.RevitDOM
             });
         }
 
+        [Test]
+        public void ResolveViewTemplateAndResolveViewId_FilterByIsTemplateAndViewType_AndBareLookupEmitsWarning()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault();
+                var vfts = new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().ToList();
+                var vftFloor = vfts.FirstOrDefault(v => v.ViewFamily == ViewFamily.FloorPlan);
+                var vftCeiling = vfts.FirstOrDefault(v => v.ViewFamily == ViewFamily.CeilingPlan);
+                Assert.IsNotNull(level);
+                Assert.IsNotNull(vftFloor);
+                Assert.IsNotNull(vftCeiling);
+
+                string sharedName = "TplLookup_323_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                ViewPlan liveFloor = null!;
+                ViewPlan liveCeiling = null!;
+                Autodesk.Revit.DB.View templateFloor = null!;
+
+                using (var trans = new Transaction(doc, "Create Colliding Views and Template"))
+                {
+                    trans.Start();
+                    liveFloor = ViewPlan.Create(doc, vftFloor!.Id, level!.Id);
+                    liveFloor.Name = sharedName;
+
+                    liveCeiling = ViewPlan.Create(doc, vftCeiling!.Id, level.Id);
+                    liveCeiling.Name = sharedName;
+
+                    var seedFloor = ViewPlan.Create(doc, vftFloor.Id, level.Id);
+                    templateFloor = seedFloor.CreateViewTemplate();
+                    templateFloor.Name = sharedName;
+                    doc.Delete(seedFloor.Id);
+
+                    trans.Commit();
+                }
+
+                var service = new RevitIdentityService();
+                var queryModel = new ElementIdModel
+                {
+                    Name = sharedName,
+                    Class = "Autodesk.Revit.DB.View",
+                    IsTemplate = true
+                };
+
+                // 1. Template-filtered lookup resolves the View Template
+                ElementId resolvedTemplateId = service.ResolveViewTemplate(queryModel, doc, ViewType.FloorPlan);
+                Assert.AreEqual(templateFloor.Id, resolvedTemplateId);
+
+                // 2. View-filtered lookup distinguishes live FloorPlan vs live CeilingPlan
+                Assert.AreEqual(liveFloor.Id, service.ResolveViewId(queryModel, doc, isTemplate: false, ViewType.FloorPlan));
+                Assert.AreEqual(liveCeiling.Id, service.ResolveViewId(queryModel, doc, isTemplate: false, ViewType.CeilingPlan));
+
+                // 3. Bare View-class lookup spanning differing IsTemplate values emits structured warning
+                SerializationResultModel.ClearWarnings();
+                _ = service.ResolveElement(queryModel, doc);
+                Assert.IsTrue(
+                    SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("Ambiguous") && w.Contains("IsTemplate")),
+                    "Bare View-class lookup spanning differing IsTemplate values must emit a structured warning.");
+            });
+        }
+
         private static long GetElementIdValue(ElementId id)
         {
             var valueProp = id.GetType().GetProperty("Value");

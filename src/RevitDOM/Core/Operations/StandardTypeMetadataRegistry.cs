@@ -111,6 +111,13 @@ namespace Synthetic.RevitDOM.Operations
                 : FormatCompositeKey(null, (m as ElementModel)?.Name);
         }
 
+        public static string ViewKeySelector(ObjectModel m)
+        {
+            return (m is ViewModel vm)
+                ? FormatCompositeKey(vm.ViewType?.Value, vm.Name)
+                : FormatCompositeKey(null, (m as ElementModel)?.Name);
+        }
+
         public static string FormatFamilySymbolKey(ObjectModel m)
         {
             if (m is not ElementModel em) return string.Empty;
@@ -301,7 +308,8 @@ namespace Synthetic.RevitDOM.Operations
                     tier: 6,
                     scope: DocumentScope.ProjectOnly,
                     groupName: "Views",
-                    className: "View Templates"),
+                    className: "View Templates",
+                    customKeySelector: ViewKeySelector),
 
                 // 12. Views
                 new StandardTypeDescriptor(
@@ -320,7 +328,8 @@ namespace Synthetic.RevitDOM.Operations
                         "Autodesk.Revit.DB.ViewSheet",
                         "Autodesk.Revit.DB.ViewSchedule",
                         "Autodesk.Revit.DB.View3D"
-                    }),
+                    },
+                    customKeySelector: ViewKeySelector),
 
                 // 13. GridTypes
                 new StandardTypeDescriptor(
@@ -596,6 +605,28 @@ namespace Synthetic.RevitDOM.Operations
             if (model is ElementTypeModel) return 5;
             if (model is ElementModel) return 7;
             return 8;
+        }
+
+        /// <summary>
+        /// Returns a bucket-scoped canonical identity key for the given model (e.g., <c>ViewTemplates::[FloorPlan]_Standard</c>).
+        /// </summary>
+        public static string GetCanonicalKey(ObjectModel? model)
+        {
+            if (model == null) return string.Empty;
+
+            var desc = GetDescriptorByModel(model);
+            if (desc != null)
+            {
+                return $"{desc.BucketName}::{desc.GetKey(model)}";
+            }
+
+            if (model is ElementModel em)
+            {
+                string cls = !string.IsNullOrWhiteSpace(em.Class) ? em.Class : "Unknown";
+                return $"{cls}::{em.Name ?? string.Empty}";
+            }
+
+            return string.Empty;
         }
 
         /// <summary>

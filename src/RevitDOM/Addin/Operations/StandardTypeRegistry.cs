@@ -605,6 +605,23 @@ namespace Synthetic.RevitDOM.Operations
                 }
             }
 
+            // 5. ViewModel (IsViewTemplate, ViewType): disambiguate Views vs View Templates and ViewTypes (empty ViewType acts as legacy wildcard).
+            if (incomingModel is ViewModel viewModel && liveElement is Autodesk.Revit.DB.View liveView)
+            {
+                if (liveView.IsTemplate != viewModel.IsViewTemplate)
+                {
+                    return false;
+                }
+
+                if (viewModel.ViewType != null && !string.IsNullOrWhiteSpace(viewModel.ViewType.Value))
+                {
+                    if (!string.Equals(liveView.ViewType.ToString(), viewModel.ViewType.Value, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+            }
+
             return true;
         }
 
