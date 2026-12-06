@@ -12,21 +12,26 @@ namespace Synthetic.RevitDOM.Translation
 {
     public static class CategoryGraphicOverrideTranslator
     {
-        public static CategoryGraphicOverridesModel ToModel(this Category category, View view)
+        public static CategoryGraphicOverridesModel? ToModel(this Category category, View view)
+        {
+            return ToModel(category, view, new RevitIdentityService(), false);
+        }
+
+        public static CategoryGraphicOverridesModel? ToModel(this Category category, View view, IIdentityService identityService, bool isTemplate = false)
         {
             if (category == null || view == null) return null;
             Document document = view.Document;
             var model = new CategoryGraphicOverridesModel();
-            model.Category = category.ToCategoryIdModel(document, false);
+            model.Category = category.ToCategoryIdModel(document, isTemplate);
             model.IsHidden = view.GetCategoryHidden(category.Id);
 
             if (category.Parent != null)
             {
-                model.ParentCategory = category.Parent.ToCategoryIdModel(document, false);
+                model.ParentCategory = category.Parent.ToCategoryIdModel(document, isTemplate);
             }
 
             OverrideGraphicSettings overrideSettings = view.GetCategoryOverrides(category.Id);
-            OverrideGraphicSettingsModel serialOverride = ToModel(overrideSettings, category, document);
+            OverrideGraphicSettingsModel? serialOverride = ToModel(overrideSettings, category, document, identityService, isTemplate);
 
             if (serialOverride != null && serialOverride.IsModified)
             {
@@ -36,79 +41,61 @@ namespace Synthetic.RevitDOM.Translation
             return model;
         }
 
-        public static OverrideGraphicSettingsModel ToModel(this OverrideGraphicSettings ogs, Category category, Document document)
+        public static OverrideGraphicSettingsModel? ToModel(this OverrideGraphicSettings ogs, Category category, Document document)
+        {
+            return ToModel(ogs, category, document, new RevitIdentityService(), false);
+        }
+
+        public static OverrideGraphicSettingsModel? ToModel(this OverrideGraphicSettings ogs, Category category, Document document, IIdentityService identityService, bool isTemplate = false)
         {
             if (ogs == null) return null;
             var model = new OverrideGraphicSettingsModel();
             model.IsModified = IsModified(ogs);
             if (model.IsModified)
             {
-                PopulateProperties(model, ogs, document);
+                PopulateProperties(model, ogs, document, identityService, isTemplate);
             }
             return model;
         }
 
-        public static OverrideGraphicSettingsModel ToModel(this OverrideGraphicSettings ogs, Document document)
+        public static OverrideGraphicSettingsModel? ToModel(this OverrideGraphicSettings ogs, Document document)
+        {
+            return ToModel(ogs, document, new RevitIdentityService(), false);
+        }
+
+        public static OverrideGraphicSettingsModel? ToModel(this OverrideGraphicSettings ogs, Document document, IIdentityService identityService, bool isTemplate = false)
         {
             if (ogs == null) return null;
             var model = new OverrideGraphicSettingsModel();
-            PopulateProperties(model, ogs, document);
+            PopulateProperties(model, ogs, document, identityService, isTemplate);
             model.IsModified = IsModified(ogs);
             return model;
         }
 
-        private static void PopulateProperties(OverrideGraphicSettingsModel model, OverrideGraphicSettings ogs, Document document)
+        private static void PopulateProperties(OverrideGraphicSettingsModel model, OverrideGraphicSettings ogs, Document document, IIdentityService identityService, bool isTemplate)
         {
             model.IsSurfaceBackgroundPatternVisible = ogs.IsSurfaceBackgroundPatternVisible;
             model.SurfaceBackgroundPatternColor = ogs.SurfaceBackgroundPatternColor.ToModel();
-            model.SurfaceBackgroundPatternId = ogs.SurfaceBackgroundPatternId.ToModel(document, false);
+            model.SurfaceBackgroundPatternId = identityService.ToModel(ogs.SurfaceBackgroundPatternId, document, isTemplate);
 
             model.IsSurfaceForegroundPatternVisible = ogs.IsSurfaceForegroundPatternVisible;
             model.SurfaceForegroundPatternColor = ogs.SurfaceForegroundPatternColor.ToModel();
-            model.SurfaceForegroundPatternId = ogs.SurfaceForegroundPatternId.ToModel(document, false);
+            model.SurfaceForegroundPatternId = identityService.ToModel(ogs.SurfaceForegroundPatternId, document, isTemplate);
 
             model.ProjectionLineColor = ogs.ProjectionLineColor.ToModel();
-            ElementId projectionLinePatternId = ogs.ProjectionLinePatternId;
-            if (projectionLinePatternId == ElementId.InvalidElementId || projectionLinePatternId == LinePatternElement.GetSolidPatternId())
-            {
-                long solidIdVal;
-#if REVIT2023
-                solidIdVal = LinePatternElement.GetSolidPatternId().IntegerValue;
-#else
-                solidIdVal = LinePatternElement.GetSolidPatternId().Value;
-#endif
-                model.ProjectionLinePatternId = new ElementIdModel { Id = solidIdVal, Name = "Solid", Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" };
-            }
-            else
-            {
-                model.ProjectionLinePatternId = projectionLinePatternId.ToModel(document, false);
-            }
+            model.ProjectionLinePatternId = identityService.ToModel(ogs.ProjectionLinePatternId, document, isTemplate);
             model.ProjectionLineWeight = ogs.ProjectionLineWeight;
 
             model.IsCutBackgroundPatternVisible = ogs.IsCutBackgroundPatternVisible;
             model.CutBackgroundPatternColor = ogs.CutBackgroundPatternColor.ToModel();
-            model.CutBackgroundPatternId = ogs.CutBackgroundPatternId.ToModel(document, false);
+            model.CutBackgroundPatternId = identityService.ToModel(ogs.CutBackgroundPatternId, document, isTemplate);
 
             model.IsCutForegroundPatternVisible = ogs.IsCutForegroundPatternVisible;
             model.CutForegroundPatternColor = ogs.CutForegroundPatternColor.ToModel();
-            model.CutForegroundPatternId = ogs.CutForegroundPatternId.ToModel(document, false);
+            model.CutForegroundPatternId = identityService.ToModel(ogs.CutForegroundPatternId, document, isTemplate);
 
             model.CutLineColor = ogs.CutLineColor.ToModel();
-            ElementId cutLinePatternId = ogs.CutLinePatternId;
-            if (cutLinePatternId == ElementId.InvalidElementId || cutLinePatternId == LinePatternElement.GetSolidPatternId())
-            {
-                long solidIdVal;
-#if REVIT2023
-                solidIdVal = LinePatternElement.GetSolidPatternId().IntegerValue;
-#else
-                solidIdVal = LinePatternElement.GetSolidPatternId().Value;
-#endif
-                model.CutLinePatternId = new ElementIdModel { Id = solidIdVal, Name = "Solid", Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" };
-            }
-            else
-            {
-                model.CutLinePatternId = cutLinePatternId.ToModel(document, false);
-            }
+            model.CutLinePatternId = identityService.ToModel(ogs.CutLinePatternId, document, isTemplate);
             model.CutLineWeight = ogs.CutLineWeight;
 
             model.Transparency = ogs.Transparency;
@@ -116,111 +103,7 @@ namespace Synthetic.RevitDOM.Translation
             model.DetailLevel = new EnumModel(typeof(ViewDetailLevel), ogs.DetailLevel);
         }
 
-        public static CategoryGraphicOverridesModel ToModel(this Category category, View view, IIdentityService identityService)
-        {
-            if (category == null || view == null) return null;
-            Document document = view.Document;
-            var model = new CategoryGraphicOverridesModel();
-            model.Category = category.ToCategoryIdModel(document, false);
-            model.IsHidden = view.GetCategoryHidden(category.Id);
-
-            if (category.Parent != null)
-            {
-                model.ParentCategory = category.Parent.ToCategoryIdModel(document, false);
-            }
-
-            OverrideGraphicSettings overrideSettings = view.GetCategoryOverrides(category.Id);
-            OverrideGraphicSettingsModel serialOverride = ToModel(overrideSettings, category, document, identityService);
-
-            if (serialOverride != null && serialOverride.IsModified)
-            {
-                model.GraphicOverride = serialOverride;
-            }
-
-            return model;
-        }
-
-        public static OverrideGraphicSettingsModel ToModel(this OverrideGraphicSettings ogs, Category category, Document document, IIdentityService identityService)
-        {
-            if (ogs == null) return null;
-            var model = new OverrideGraphicSettingsModel();
-            model.IsModified = IsModified(ogs);
-            if (model.IsModified)
-            {
-                PopulateProperties(model, ogs, document, identityService);
-            }
-            return model;
-        }
-
-        public static OverrideGraphicSettingsModel ToModel(this OverrideGraphicSettings ogs, Document document, IIdentityService identityService)
-        {
-            if (ogs == null) return null;
-            var model = new OverrideGraphicSettingsModel();
-            PopulateProperties(model, ogs, document, identityService);
-            model.IsModified = IsModified(ogs);
-            return model;
-        }
-
-        private static void PopulateProperties(OverrideGraphicSettingsModel model, OverrideGraphicSettings ogs, Document document, IIdentityService identityService)
-        {
-            model.IsSurfaceBackgroundPatternVisible = ogs.IsSurfaceBackgroundPatternVisible;
-            model.SurfaceBackgroundPatternColor = ogs.SurfaceBackgroundPatternColor.ToModel();
-            model.SurfaceBackgroundPatternId = identityService.ToModel(ogs.SurfaceBackgroundPatternId, document, false);
-
-            model.IsSurfaceForegroundPatternVisible = ogs.IsSurfaceForegroundPatternVisible;
-            model.SurfaceForegroundPatternColor = ogs.SurfaceForegroundPatternColor.ToModel();
-            model.SurfaceForegroundPatternId = identityService.ToModel(ogs.SurfaceForegroundPatternId, document, false);
-
-            model.ProjectionLineColor = ogs.ProjectionLineColor.ToModel();
-            ElementId projectionLinePatternId = ogs.ProjectionLinePatternId;
-            if (projectionLinePatternId == ElementId.InvalidElementId || projectionLinePatternId == LinePatternElement.GetSolidPatternId())
-            {
-                long solidIdVal;
-#if REVIT2023
-                solidIdVal = LinePatternElement.GetSolidPatternId().IntegerValue;
-#else
-                solidIdVal = LinePatternElement.GetSolidPatternId().Value;
-#endif
-                model.ProjectionLinePatternId = new ElementIdModel { Id = solidIdVal, Name = "Solid", Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" };
-            }
-            else
-            {
-                model.ProjectionLinePatternId = identityService.ToModel(projectionLinePatternId, document, false);
-            }
-            model.ProjectionLineWeight = ogs.ProjectionLineWeight;
-
-            model.IsCutBackgroundPatternVisible = ogs.IsCutBackgroundPatternVisible;
-            model.CutBackgroundPatternColor = ogs.CutBackgroundPatternColor.ToModel();
-            model.CutBackgroundPatternId = identityService.ToModel(ogs.CutBackgroundPatternId, document, false);
-
-            model.IsCutForegroundPatternVisible = ogs.IsCutForegroundPatternVisible;
-            model.CutForegroundPatternColor = ogs.CutForegroundPatternColor.ToModel();
-            model.CutForegroundPatternId = identityService.ToModel(ogs.CutForegroundPatternId, document, false);
-
-            model.CutLineColor = ogs.CutLineColor.ToModel();
-            ElementId cutLinePatternId = ogs.CutLinePatternId;
-            if (cutLinePatternId == ElementId.InvalidElementId || cutLinePatternId == LinePatternElement.GetSolidPatternId())
-            {
-                long solidIdVal;
-#if REVIT2023
-                solidIdVal = LinePatternElement.GetSolidPatternId().IntegerValue;
-#else
-                solidIdVal = LinePatternElement.GetSolidPatternId().Value;
-#endif
-                model.CutLinePatternId = new ElementIdModel { Id = solidIdVal, Name = "Solid", Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" };
-            }
-            else
-            {
-                model.CutLinePatternId = identityService.ToModel(cutLinePatternId, document, false);
-            }
-            model.CutLineWeight = ogs.CutLineWeight;
-
-            model.Transparency = ogs.Transparency;
-            model.Halftone = ogs.Halftone;
-            model.DetailLevel = new EnumModel(typeof(ViewDetailLevel), ogs.DetailLevel);
-        }
-
-        private static bool IsModified(OverrideGraphicSettings ogs)
+        internal static bool IsModified(OverrideGraphicSettings ogs)
         {
             bool isMod = false;
             if (!ogs.IsSurfaceBackgroundPatternVisible) isMod = true;
@@ -280,34 +163,10 @@ namespace Synthetic.RevitDOM.Translation
 
         public static List<CategoryGraphicOverridesModel> GetCategoryGraphicOverrides(View view)
         {
-            List<CategoryGraphicOverridesModel> overrides = new List<CategoryGraphicOverridesModel>();
-            Document document = view.Document;
-            Categories categories = document.Settings.Categories;
-
-            foreach (Category category in categories)
-            {
-                if (!category.IsVisibleInUI) continue;
-
-                CategoryGraphicOverridesModel catOverride = category.ToModel(view);
-                if (catOverride != null)
-                {
-                    overrides.Add(catOverride);
-                }
-
-                CategoryNameMap subcategories = category.SubCategories;
-                foreach (Category subCategory in subcategories)
-                {
-                    CategoryGraphicOverridesModel subCatOverride = subCategory.ToModel(view);
-                    if (subCatOverride != null)
-                    {
-                        overrides.Add(subCatOverride);
-                    }
-                }
-            }
-            return overrides;
+            return GetCategoryGraphicOverrides(view, new RevitIdentityService(), false);
         }
 
-        public static List<CategoryGraphicOverridesModel> GetCategoryGraphicOverrides(View view, IIdentityService identityService)
+        public static List<CategoryGraphicOverridesModel> GetCategoryGraphicOverrides(View view, IIdentityService identityService, bool isTemplate = false)
         {
             List<CategoryGraphicOverridesModel> overrides = new List<CategoryGraphicOverridesModel>();
             Document document = view.Document;
@@ -317,8 +176,8 @@ namespace Synthetic.RevitDOM.Translation
             {
                 if (!category.IsVisibleInUI) continue;
 
-                CategoryGraphicOverridesModel catOverride = category.ToModel(view, identityService);
-                if (catOverride != null)
+                CategoryGraphicOverridesModel? catOverride = category.ToModel(view, identityService, isTemplate);
+                if (catOverride != null && catOverride.IsModified())
                 {
                     overrides.Add(catOverride);
                 }
@@ -326,14 +185,19 @@ namespace Synthetic.RevitDOM.Translation
                 CategoryNameMap subcategories = category.SubCategories;
                 foreach (Category subCategory in subcategories)
                 {
-                    CategoryGraphicOverridesModel subCatOverride = subCategory.ToModel(view, identityService);
-                    if (subCatOverride != null)
+                    CategoryGraphicOverridesModel? subCatOverride = subCategory.ToModel(view, identityService, isTemplate);
+                    if (subCatOverride != null && subCatOverride.IsModified())
                     {
                         overrides.Add(subCatOverride);
                     }
                 }
             }
-            return overrides;
+
+            return overrides
+                .OrderBy(o => o.ParentCategory?.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(o => o.Category?.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(o => o.Category?.Id ?? 0)
+                .ToList();
         }
     
         public static void ApplyOverridesToView(this CategoryGraphicOverridesModel serialOverride, View view, IIdentityService identityService)

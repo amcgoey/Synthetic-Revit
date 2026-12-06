@@ -969,5 +969,23 @@ namespace SyntheticTests.RevitDOM
             Assert.AreEqual(1, vm.NonControlledParameterIds.Count);
             Assert.AreEqual(-1006905L, vm.NonControlledParameterIds[0].Id);
         }
+
+        [Test]
+        public void CategoryIdModel_ShouldSerializeId_PreservesNegativeBuiltInIdsAndOmitsPositiveIdsInTemplateMode()
+        {
+            var builtInTemplate = new CategoryIdModel { Name = "Walls", Id = -2000011, IsTemplate = true };
+            var customSubcatTemplate = new CategoryIdModel { Name = "CustomSubcat", Id = 12345, IsTemplate = true };
+            var customSubcatLive = new CategoryIdModel { Name = "CustomSubcat", Id = 12345, IsTemplate = false };
+
+            var builtInObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(builtInTemplate));
+            var customTemplateObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(customSubcatTemplate));
+            var customLiveObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(customSubcatLive));
+
+            Assert.IsTrue(builtInObj.ContainsKey("Id"), "Negative built-in CategoryIdModel.Id must be preserved in template mode.");
+            Assert.AreEqual(-2000011L, (long)builtInObj["Id"]!);
+            Assert.IsFalse(customTemplateObj.ContainsKey("Id"), "Positive custom CategoryIdModel.Id must be omitted in template mode.");
+            Assert.IsTrue(customLiveObj.ContainsKey("Id"), "Positive CategoryIdModel.Id must be serialized in live-doc mode.");
+            Assert.AreEqual(12345L, (long)customLiveObj["Id"]!);
+        }
     }
 }

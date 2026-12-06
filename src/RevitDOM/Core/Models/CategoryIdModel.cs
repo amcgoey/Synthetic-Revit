@@ -38,12 +38,12 @@ namespace Synthetic.RevitDOM.Models
         public bool IsTemplate { get; set; }
 
         /// <summary>
-        /// If IsTemplate, don't serialize the Element Id
+        /// If IsTemplate, omit positive document-specific IDs while preserving negative built-in category IDs.
         /// </summary>
-        /// <returns>True if not a template</returns>
+        /// <returns>True if not a template or if the ID is a negative built-in category ID.</returns>
         public bool ShouldSerializeId()
         {
-            return !IsTemplate;
+            return !IsTemplate || Id < 0;
         }
 
         /// <summary>
