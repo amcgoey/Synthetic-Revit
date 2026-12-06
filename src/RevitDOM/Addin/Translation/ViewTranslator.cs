@@ -32,7 +32,8 @@ namespace Synthetic.RevitDOM.Translation
             (long)BuiltInParameter.VIEWER_BOUND_OFFSET_FAR,
             (long)BuiltInParameter.VIEW_PARTS_VISIBILITY,
             (long)BuiltInParameter.VIEW_NAME,
-            (long)BuiltInParameter.SHEET_NAME
+            (long)BuiltInParameter.SHEET_NAME,
+            (long)BuiltInParameter.SHEET_NUMBER
         };
 
         internal static bool IsViewOwnedBuiltInParameter(long paramId) => ViewOwnedBuiltInParameterIds.Contains(paramId);
@@ -131,9 +132,9 @@ namespace Synthetic.RevitDOM.Translation
                     }
                 }
 
-                model.CategoryGraphicOverrides = CategoryGraphicOverrideTranslator.GetCategoryGraphicOverrides(view, _identityService);
+                model.CategoryGraphicOverrides = CategoryGraphicOverrideTranslator.GetCategoryGraphicOverrides(view, _identityService, isStandardsTemplate);
 
-                var filters = view.GetFilters();
+                var filters = view.GetOrderedFilters();
                 if (filters != null && filters.Count > 0)
                 {
                     model.ViewFilterOverrides = new List<ViewFilterOverrideModel>();
@@ -143,8 +144,9 @@ namespace Synthetic.RevitDOM.Translation
                         if (filter != null)
                         {
                             OverrideGraphicSettings ogs = view.GetFilterOverrides(filterId);
-                            var filterOverride = filter.ToModel(ogs, doc, _identityService);
+                            var filterOverride = filter.ToModel(ogs, doc, _identityService, isStandardsTemplate);
                             filterOverride.IsVisible = view.GetFilterVisibility(filterId);
+                            filterOverride.IsEnabled = view.GetIsFilterEnabled(filterId);
                             model.ViewFilterOverrides.Add(filterOverride);
                         }
                     }
@@ -169,6 +171,10 @@ namespace Synthetic.RevitDOM.Translation
             {
                 model.LevelId = _identityService.ToModel(viewPlan.GenLevel?.Id, doc, isStandardsTemplate);
                 model.PlanSettings = ExtractPlanSettings(viewPlan, doc, isStandardsTemplate);
+            }
+            else if (view is ViewSheet viewSheet)
+            {
+                model.SheetSettings = ExtractSheetSettings(viewSheet, doc, isStandardsTemplate);
             }
 
             if (view.IsTemplate)
@@ -211,6 +217,7 @@ namespace Synthetic.RevitDOM.Translation
             if (model == null) throw new ArgumentNullException(nameof(model));
             if (doc == null) throw new ArgumentNullException(nameof(doc));
 
+            bool wasCreated = revitElement == null;
             if (revitElement == null)
             {
                 if (model.IsViewTemplate)
@@ -222,7 +229,7 @@ namespace Synthetic.RevitDOM.Translation
                     RevitView? templateSource = new FilteredElementCollector(doc)
                         .OfClass(typeof(RevitView))
                         .Cast<RevitView>()
-                        .FirstOrDefault(v => v.IsTemplate && v.ViewType == matchingViewType);
+                        .FirstOrDefault(v => v.IsTemplate && v.ViewType == matchingViewType && v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate));
 
                     if (templateSource != null)
                     {
@@ -325,7 +332,7 @@ namespace Synthetic.RevitDOM.Translation
                     else if (string.Equals(className, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(model.ViewType?.Value, "DrawingSheet", StringComparison.OrdinalIgnoreCase))
                     {
-                        revitElement = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                        revitElement = CreateViewSheet(model, doc);
                     }
                     else if (string.Equals(className, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(model.ViewType?.Value, "Schedule", StringComparison.OrdinalIgnoreCase))
@@ -463,7 +470,7 @@ namespace Synthetic.RevitDOM.Translation
                 }
             }
 
-            if (revitElement != null && !string.IsNullOrEmpty(model.Name) && revitElement.Name != model.Name)
+            if (revitElement != null && !string.IsNullOrWhiteSpace(model.Name) && revitElement.Name != model.Name)
             {
                 try
                 {
@@ -529,14 +536,23 @@ namespace Synthetic.RevitDOM.Translation
 
                 if (revitElement.AreGraphicsOverridesAllowed())
                 {
+                    var appliedCategoryIds = new HashSet<ElementId>();
                     if (model.CategoryGraphicOverrides != null)
                     {
                         foreach (CategoryGraphicOverridesModel catOverride in model.CategoryGraphicOverrides)
                         {
+                            Category? resolvedCat = catOverride.Category?.GetCategory(doc, catOverride.ParentCategory);
+                            if (resolvedCat != null)
+                            {
+                                appliedCategoryIds.Add(resolvedCat.Id);
+                            }
                             GraphicOverrideUtility.ModifyOverrideGraphicSettings(catOverride, revitElement, _identityService);
                         }
                     }
 
+                    ResetAbsentCategoryOverrides(revitElement, doc, appliedCategoryIds);
+
+                    var appliedFilterIds = new HashSet<ElementId>();
                     if (model.ViewFilterOverrides != null)
                     {
                         foreach (ViewFilterOverrideModel filterOverride in model.ViewFilterOverrides)
@@ -546,6 +562,7 @@ namespace Synthetic.RevitDOM.Translation
                                 ElementId filterId = _identityService.ResolveElementId(filterOverride.FilterId, doc);
                                 if (filterId != ElementId.InvalidElementId)
                                 {
+                                    appliedFilterIds.Add(filterId);
                                     if (!revitElement.GetFilters().Contains(filterId))
                                     {
                                         try
@@ -563,6 +580,7 @@ namespace Synthetic.RevitDOM.Translation
                                         try
                                         {
                                             revitElement.SetFilterVisibility(filterId, filterOverride.IsVisible);
+                                            revitElement.SetIsFilterEnabled(filterId, filterOverride.IsEnabled);
                                             revitElement.SetFilterOverrides(filterId, GraphicOverrideUtility.ToOverrideGraphicSettings(filterOverride, doc, _identityService));
                                         }
                                         catch (Exception ex)
@@ -571,6 +589,21 @@ namespace Synthetic.RevitDOM.Translation
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    foreach (ElementId existingFilterId in revitElement.GetFilters().ToList())
+                    {
+                        if (!appliedFilterIds.Contains(existingFilterId))
+                        {
+                            try
+                            {
+                                revitElement.RemoveFilter(existingFilterId);
+                            }
+                            catch (Exception ex)
+                            {
+                                SerializationResultModel.LogWarning($"Failed to remove absent filter '{existingFilterId}' from view '{model.Name}': {ex.Message}");
                             }
                         }
                     }
@@ -704,6 +737,10 @@ namespace Synthetic.RevitDOM.Translation
             if (revitElement is ViewPlan targetPlan && model.PlanSettings != null)
             {
                 InjectPlanSettings(targetPlan, model.PlanSettings, doc, model.Name);
+            }
+            else if (revitElement is ViewSheet targetSheet && model.SheetSettings != null)
+            {
+                InjectSheetSettings(targetSheet, model.SheetSettings, doc, wasCreated);
             }
 
             // ViewTemplate specific properties
@@ -943,6 +980,121 @@ namespace Synthetic.RevitDOM.Translation
             return settings;
         }
 
+        private SheetSettingsModel ExtractSheetSettings(ViewSheet viewSheet, Document doc, bool isStandardsTemplate)
+        {
+            ElementIdModel? titleBlockTypeId = null;
+            Element? placedTitleBlock = new FilteredElementCollector(doc, viewSheet.Id)
+                .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                .WhereElementIsNotElementType()
+                .FirstOrDefault();
+
+            if (placedTitleBlock != null && placedTitleBlock.GetTypeId() != ElementId.InvalidElementId)
+            {
+                titleBlockTypeId = _identityService.ToModel(placedTitleBlock.GetTypeId(), doc, isStandardsTemplate);
+            }
+
+            return new SheetSettingsModel
+            {
+                SheetNumber = viewSheet.SheetNumber,
+                TitleBlockTypeId = titleBlockTypeId
+            };
+        }
+
+        private ViewSheet CreateViewSheet(ViewModel model, Document doc)
+        {
+            string? targetSheetNumber = model.SheetSettings?.SheetNumber;
+            if (!string.IsNullOrWhiteSpace(targetSheetNumber) && HasDuplicateSheetNumber(doc, targetSheetNumber!, excludeSheetId: null))
+            {
+                throw new InvalidOperationException($"Cannot create ViewSheet with duplicate SheetNumber '{targetSheetNumber}'.");
+            }
+
+            ElementId titleBlockTypeId = ResolveTitleBlockTypeId(model.SheetSettings, doc, isCreate: true);
+            return ViewSheet.Create(doc, titleBlockTypeId);
+        }
+
+        private void InjectSheetSettings(ViewSheet targetSheet, SheetSettingsModel settings, Document doc, bool wasCreated)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.SheetNumber) &&
+                !string.Equals(targetSheet.SheetNumber, settings.SheetNumber, StringComparison.Ordinal))
+            {
+                if (HasDuplicateSheetNumber(doc, settings.SheetNumber!, excludeSheetId: targetSheet.Id))
+                {
+                    throw new InvalidOperationException($"Cannot assign duplicate SheetNumber '{settings.SheetNumber}' to sheet '{targetSheet.Name}'.");
+                }
+
+                targetSheet.SheetNumber = settings.SheetNumber;
+            }
+
+            if (!wasCreated && settings.TitleBlockTypeId != null)
+            {
+                ElementId desiredTbId = ResolveTitleBlockTypeId(settings, doc, isCreate: false);
+                if (desiredTbId != ElementId.InvalidElementId)
+                {
+                    Element? existingTb = new FilteredElementCollector(doc, targetSheet.Id)
+                        .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                        .WhereElementIsNotElementType()
+                        .FirstOrDefault();
+
+                    if (existingTb != null)
+                    {
+                        if (existingTb.GetTypeId() != desiredTbId)
+                        {
+                            existingTb.ChangeTypeId(desiredTbId);
+                        }
+                    }
+                    else if (doc.GetElement(desiredTbId) is FamilySymbol tbSymbol)
+                    {
+                        if (!tbSymbol.IsActive)
+                        {
+                            tbSymbol.Activate();
+                        }
+                        doc.Create.NewFamilyInstance(XYZ.Zero, tbSymbol, targetSheet);
+                    }
+                }
+            }
+        }
+
+        private ElementId ResolveTitleBlockTypeId(SheetSettingsModel? settings, Document doc, bool isCreate)
+        {
+            if (settings?.TitleBlockTypeId == null)
+            {
+                return ElementId.InvalidElementId;
+            }
+
+            ElementId resolvedId = _identityService.ResolveElementId(settings.TitleBlockTypeId, doc);
+            if (resolvedId != ElementId.InvalidElementId &&
+                doc.GetElement(resolvedId) is FamilySymbol tbSymbol &&
+                IsTitleBlockCategory(tbSymbol))
+            {
+                return resolvedId;
+            }
+
+            SerializationResultModel.LogWarning(
+                $"TitleBlock type '{settings.TitleBlockTypeId.Name}' for sheet '{settings.SheetNumber ?? string.Empty}' was missing or unresolved. " +
+                (isCreate ? "Falling back to InvalidElementId." : "Keeping existing titleblock."));
+            return ElementId.InvalidElementId;
+        }
+
+        private static bool HasDuplicateSheetNumber(Document doc, string sheetNumber, ElementId? excludeSheetId)
+        {
+            return new FilteredElementCollector(doc)
+                .OfClass(typeof(ViewSheet))
+                .Cast<ViewSheet>()
+                .Any(s => (excludeSheetId == null || s.Id != excludeSheetId) &&
+                          string.Equals(s.SheetNumber, sheetNumber, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsTitleBlockCategory(FamilySymbol symbol)
+        {
+            Category? cat = symbol.Category ?? symbol.Family?.FamilyCategory;
+            if (cat == null) return false;
+#if REVIT2023
+            return cat.Id.IntegerValue == (int)BuiltInCategory.OST_TitleBlocks;
+#else
+            return cat.Id.Value == (long)BuiltInCategory.OST_TitleBlocks;
+#endif
+        }
+
         private void InjectPlanSettings(ViewPlan viewPlan, PlanSettingsModel settings, Document doc, string viewName)
         {
             if (settings.UnderlayId != null)
@@ -1026,6 +1178,50 @@ namespace Synthetic.RevitDOM.Translation
             model.ViewDepthOffset = viewRange.GetOffset(PlanViewPlane.ViewDepthPlane);
 
             return model;
+        }
+
+        private static void ResetAbsentCategoryOverrides(RevitView view, Document doc, HashSet<ElementId> appliedCategoryIds)
+        {
+            foreach (Category category in doc.Settings.Categories)
+            {
+                if (!category.IsVisibleInUI) continue;
+
+                ResetCategoryIfAbsent(view, category, appliedCategoryIds);
+                foreach (Category subCategory in category.SubCategories)
+                {
+                    ResetCategoryIfAbsent(view, subCategory, appliedCategoryIds);
+                }
+            }
+        }
+
+        private static void ResetCategoryIfAbsent(RevitView view, Category category, HashSet<ElementId> appliedCategoryIds)
+        {
+            if (appliedCategoryIds.Contains(category.Id)) return;
+
+            if (view.CanCategoryBeHidden(category.Id) && view.GetCategoryHidden(category.Id))
+            {
+                try
+                {
+                    view.SetCategoryHidden(category.Id, false);
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to reset hidden state for category '{category.Name}' on view '{view.Name}': {ex.Message}");
+                }
+            }
+
+            try
+            {
+                OverrideGraphicSettings existing = view.GetCategoryOverrides(category.Id);
+                if (CategoryGraphicOverrideTranslator.IsModified(existing))
+                {
+                    view.SetCategoryOverrides(category.Id, new OverrideGraphicSettings());
+                }
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to reset graphic overrides for category '{category.Name}' on view '{view.Name}': {ex.Message}");
+            }
         }
 
         #region Explicit IModelTranslator implementations

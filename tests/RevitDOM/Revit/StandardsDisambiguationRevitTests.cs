@@ -542,5 +542,64 @@ namespace SyntheticTests.RevitDOM
                 Assert.AreEqual(templateCeiling.Id, StandardTypeRegistry.ResolveTargetElement(modelTemplateCeiling, doc)?.Id);
             });
         }
+
+        [Test]
+        public void ViewSheet_ResolveTargetElement_MatchesBySheetNumberFirst_EvenWhenUnnamedOrRenamed()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                string suffix = Guid.NewGuid().ToString("N").Substring(0, 6);
+                string numA = "T329A_" + suffix;
+                string numB = "T329B_" + suffix;
+
+                ViewSheet sheetA = null!;
+                ViewSheet sheetB = null!;
+                using (var trans = new Transaction(doc, "Create ViewSheets for Disambiguation"))
+                {
+                    trans.Start();
+                    sheetA = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                    sheetA.SheetNumber = numA;
+                    sheetA.Name = "Original Sheet Name " + suffix;
+
+                    sheetB = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                    sheetB.SheetNumber = numB;
+                    trans.Commit();
+                }
+
+                var modelRenamed = new ViewModel
+                {
+                    Name = "Completely Different Name",
+                    Class = "Autodesk.Revit.DB.ViewSheet",
+                    IsViewTemplate = false,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                    SheetSettings = new SheetSettingsModel { SheetNumber = numA }
+                };
+
+                var modelUnnamed = new ViewModel
+                {
+                    Name = "",
+                    Class = "Autodesk.Revit.DB.ViewSheet",
+                    IsViewTemplate = false,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                    SheetSettings = new SheetSettingsModel { SheetNumber = numB }
+                };
+
+                var modelNonExistentNumberSameName = new ViewModel
+                {
+                    Name = sheetA.Name,
+                    Class = "Autodesk.Revit.DB.ViewSheet",
+                    IsViewTemplate = false,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                    SheetSettings = new SheetSettingsModel { SheetNumber = "NONEXISTENT_" + suffix }
+                };
+
+                Assert.IsTrue(StandardTypeRegistry.MatchesDisambiguators(modelRenamed, sheetA));
+                Assert.IsFalse(StandardTypeRegistry.MatchesDisambiguators(modelRenamed, sheetB));
+
+                Assert.AreEqual(sheetA.Id, StandardTypeRegistry.ResolveTargetElement(modelRenamed, doc)?.Id, "Renamed sheet must resolve by SheetNumber first.");
+                Assert.AreEqual(sheetB.Id, StandardTypeRegistry.ResolveTargetElement(modelUnnamed, doc)?.Id, "Unnamed sheet must resolve by SheetNumber even when Name is empty.");
+                Assert.IsNull(StandardTypeRegistry.ResolveTargetElement(modelNonExistentNumberSameName, doc), "Non-existent SheetNumber must not fall back to matching a different sheet by Name.");
+            });
+        }
     }
 }

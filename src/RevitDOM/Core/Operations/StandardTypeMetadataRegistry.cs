@@ -113,9 +113,15 @@ namespace Synthetic.RevitDOM.Operations
 
         public static string ViewKeySelector(ObjectModel m)
         {
-            return (m is ViewModel vm)
-                ? FormatCompositeKey(vm.ViewType?.Value, vm.Name)
-                : FormatCompositeKey(null, (m as ElementModel)?.Name);
+            if (m is ViewModel vm)
+            {
+                string keyPart = (vm.SheetSettings != null && !string.IsNullOrWhiteSpace(vm.SheetSettings.SheetNumber))
+                    ? vm.SheetSettings.SheetNumber!
+                    : vm.Name;
+                return FormatCompositeKey(vm.ViewType?.Value, keyPart);
+            }
+
+            return FormatCompositeKey(null, (m as ElementModel)?.Name);
         }
 
         public static string FormatFamilySymbolKey(ObjectModel m)
