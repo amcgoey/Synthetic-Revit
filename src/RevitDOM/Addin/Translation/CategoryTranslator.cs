@@ -259,13 +259,20 @@ namespace Synthetic.RevitDOM.Translation
             return model;
         }
 
-        public static RevitCategory GetCategory(this CategoryIdModel model, Document document)
+        public static RevitCategory? GetCategory(this CategoryIdModel model, Document document)
         {
+            return GetCategory(model, document, null);
+        }
+
+        public static RevitCategory? GetCategory(this CategoryIdModel model, Document document, CategoryIdModel? parentCategory)
+        {
+            if (model == null) return null;
             if (document == null) return model.Category as RevitCategory;
             var cachedCat = model.Category as RevitCategory;
             if (cachedCat == null)
             {
-                if (model.Id != 0)
+                // In template mode, ignore positive document-specific IDs; only negative built-in IDs are portable.
+                if (model.Id < 0 || (!model.IsTemplate && model.Id != 0))
                 {
 #if REVIT2023
                     cachedCat = RevitCategory.GetCategory(document, new ElementId((int)model.Id));
@@ -274,7 +281,18 @@ namespace Synthetic.RevitDOM.Translation
 #endif
                 }
 
-                if (cachedCat == null && !string.IsNullOrEmpty(model.Name))
+                if (cachedCat == null && parentCategory != null && !string.IsNullOrEmpty(model.Name))
+                {
+                    RevitCategory? parent = parentCategory.GetCategory(document);
+                    if (parent != null)
+                    {
+                        cachedCat = parent.SubCategories
+                            .Cast<RevitCategory>()
+                            .FirstOrDefault(c => c.Name.Equals(model.Name, StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+
+                if (cachedCat == null && parentCategory == null && !string.IsNullOrEmpty(model.Name))
                 {
                     cachedCat = document.Settings.Categories
                         .Cast<RevitCategory>()

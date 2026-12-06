@@ -620,6 +620,16 @@ namespace Synthetic.RevitDOM.Operations
                         return false;
                     }
                 }
+
+                if (liveElement is ViewSheet liveSheet &&
+                    viewModel.SheetSettings != null &&
+                    !string.IsNullOrWhiteSpace(viewModel.SheetSettings.SheetNumber))
+                {
+                    if (!string.Equals(liveSheet.SheetNumber, viewModel.SheetSettings.SheetNumber, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
             }
 
             return true;
@@ -667,7 +677,29 @@ namespace Synthetic.RevitDOM.Operations
                 }
             }
 
-            // 2. Query all elements of the expected Revit class in doc matching e.Name == incomingModel.Name
+            // 2. ViewSheet SheetNumber-first resolution (handles unnamed or renamed sheets)
+            if (incomingModel is ViewModel sheetViewModel &&
+                !sheetViewModel.IsViewTemplate &&
+                sheetViewModel.SheetSettings != null &&
+                !string.IsNullOrWhiteSpace(sheetViewModel.SheetSettings.SheetNumber))
+            {
+                string targetSheetNumber = sheetViewModel.SheetSettings.SheetNumber!;
+                var sheetCandidate = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewSheet))
+                    .Cast<ViewSheet>()
+                    .FirstOrDefault(s =>
+                        string.Equals(s.SheetNumber, targetSheetNumber, StringComparison.OrdinalIgnoreCase) &&
+                        MatchesDisambiguators(incomingModel, s));
+                if (sheetCandidate != null)
+                {
+                    return sheetCandidate;
+                }
+
+                // When SheetNumber is explicitly specified, do not fall back to Name-only matching.
+                return null;
+            }
+
+            // 3. Query all elements of the expected Revit class in doc matching e.Name == incomingModel.Name
             if (!string.IsNullOrEmpty(incomingModel.Name) && !string.IsNullOrEmpty(incomingModel.Class))
             {
                 Type? elemClass = Select.RevitClassByString(incomingModel.Class);
