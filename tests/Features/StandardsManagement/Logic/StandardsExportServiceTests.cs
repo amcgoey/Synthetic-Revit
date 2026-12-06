@@ -164,5 +164,43 @@ namespace SyntheticTests.Features.StandardsManagement
             Assert.AreEqual(1, results.Count);
             Assert.IsFalse(results[0].Success);
         }
+
+        [Test]
+        public void Export_UnnamedViewSheetsWithDistinctSheetNumbers_ArePreservedInExportedJson()
+        {
+            var guardrail = new FakeGuardrailPromptService(GuardrailResult.Overwrite);
+            var exportService = new StandardsExportService(guardrail, _fileDialog);
+
+            var sheetA101 = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = string.Empty,
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "DrawingSheet"),
+                SheetSettings = new SheetSettingsModel { SheetNumber = "A101" }
+            };
+            var sheetA102 = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = string.Empty,
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "DrawingSheet"),
+                SheetSettings = new SheetSettingsModel { SheetNumber = "A102" }
+            };
+
+            var fileItems = new List<QueueItemModel>
+            {
+                new QueueItemModel(sheetA101, false, true),
+                new QueueItemModel(sheetA102, false, true)
+            };
+
+            var results = exportService.Export(fileItems, _tempSavePath, new List<SerializationResultModel>(), new HashSet<string>(), out _);
+
+            Assert.AreEqual(2, results.Count);
+            Assert.IsTrue(results.TrueForAll(r => r.Success));
+            string json = File.ReadAllText(_tempSavePath);
+            Assert.IsTrue(json.Contains("A101"), "Unnamed ViewSheet A101 must be exported.");
+            Assert.IsTrue(json.Contains("A102"), "Unnamed ViewSheet A102 must be exported.");
+        }
     }
 }

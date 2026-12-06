@@ -439,5 +439,175 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             Assert.AreEqual(WorkspaceMode.Edit, parent.ActiveWorkspace);
             Assert.IsNotNull(vm.SelectedElement);
         }
+
+        [Test]
+        public void PushToQueue_SameNamedViewAndTemplateAndUnnamedSheets_CoexistAndGroupSeparately()
+        {
+            var view = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            };
+            var template = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            };
+            var sheetA101 = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = string.Empty,
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "DrawingSheet"),
+                SheetSettings = new SheetSettingsModel { SheetNumber = "A101" }
+            };
+            var sheetA102 = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = string.Empty,
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "DrawingSheet"),
+                SheetSettings = new SheetSettingsModel { SheetNumber = "A102" }
+            };
+
+            var source = new ProjectStandardsSourceViewModel { DisplayName = "Source" };
+            var viewsGroup = new StandardGroupModel { Name = "Views" };
+            var viewsClass = new StandardClassModel { Name = "Views" };
+            viewsClass.Children.Add(new StandardElementModel(view) { IsChecked = true });
+            viewsClass.Children.Add(new StandardElementModel(template) { IsChecked = true });
+            viewsClass.Children.Add(new StandardElementModel(sheetA101) { IsChecked = true });
+            viewsClass.Children.Add(new StandardElementModel(sheetA102) { IsChecked = true });
+            viewsGroup.Children.Add(viewsClass);
+            source.SourceHierarchy.Add(viewsGroup);
+
+            var parent = new FakeDashboardParent { SelectedSource = source };
+            var vm = new StagingQueueViewModel(parent, new PocoIdentityService());
+
+            vm.PushToQueueCommand.Execute("Enforce");
+
+            Assert.AreEqual(4, vm.StagingQueue.Count, "All four items should be staged without canonical key collisions.");
+            var groupNames = vm.StagingQueueView.Groups.Cast<System.Windows.Data.CollectionViewGroup>().Select(g => g.Name?.ToString()).ToList();
+            CollectionAssert.Contains(groupNames, "Views");
+            CollectionAssert.Contains(groupNames, "View Templates");
+        }
+
+        [Test]
+        public void CanExecuteMergeQueue_RejectsMismatchedIsViewTemplateOrViewType()
+        {
+            var parent = new FakeDashboardParent();
+            var vm = new StagingQueueViewModel(parent, new PocoIdentityService());
+
+            var floorView = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "V1",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            }, true, false);
+            var floorTemplate1 = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "T1",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            }, true, false);
+            var floorTemplate2 = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "T2",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            }, true, false);
+            var ceilingTemplate = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "T3",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "CeilingPlan")
+            }, true, false);
+
+            vm.StagingQueue.Add(floorView);
+            vm.StagingQueue.Add(floorTemplate1);
+            vm.StagingQueue.Add(floorTemplate2);
+            vm.StagingQueue.Add(ceilingTemplate);
+
+            Assert.IsFalse(vm.MergeQueueCommand.CanExecute(new List<QueueItemModel> { floorView, floorTemplate1 }),
+                "Must reject merging a live View with a View Template.");
+            Assert.IsFalse(vm.MergeQueueCommand.CanExecute(new List<QueueItemModel> { floorTemplate1, ceilingTemplate }),
+                "Must reject merging View Templates of different ViewTypes.");
+            Assert.IsTrue(vm.MergeQueueCommand.CanExecute(new List<QueueItemModel> { floorTemplate1, floorTemplate2 }),
+                "Should allow merging View Templates with matching IsViewTemplate and ViewType.");
+        }
+
+        [Test]
+        public void ExecuteResolveConflict_MatchesByCanonicalKey_WhenViewAndTemplateShareName()
+        {
+            var parent = new FakeDashboardParent();
+            var vm = new StagingQueueViewModel(parent, new PocoIdentityService());
+
+            var liveView = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "FloorPlan"),
+                Parameters = new List<ParameterModel>
+                {
+                    new ParameterModel("View Scale", "48", null, "Integer", -1006901, null, false, false)
+                }
+            }, true, false);
+
+            var viewTemplate = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan"),
+                Parameters = new List<ParameterModel>
+                {
+                    new ParameterModel("View Scale", "48", null, "Integer", -1006901, null, false, false)
+                }
+            }, true, false);
+
+            vm.StagingQueue.Add(liveView);
+            vm.StagingQueue.Add(viewTemplate);
+            vm.SelectedQueueItems.Add(liveView);
+            vm.SelectedQueueItems.Add(viewTemplate);
+
+            var diffRow = new ParameterDiffRowModel
+            {
+                ParameterName = "View Scale",
+                WinningValueElementId = new ElementIdModel { Id = 100 }
+            };
+            diffRow.Options.Add(new ParameterValueOption { DisplayText = "96", ElementId = new ElementIdModel { Id = 100 } });
+            diffRow.Options.Add(new ParameterValueOption { DisplayText = "48", ElementId = new ElementIdModel { Id = 200 } });
+
+            vm.ActiveDiffClusters.Add(new DuplicateClusterModel
+            {
+                TypeMappings = new ObservableCollection<TypeMappingModel>
+                {
+                    new TypeMappingModel
+                    {
+                        TargetType = new DuplicateTypeModel
+                        {
+                            Name = "Standard",
+                            CanonicalKey = "ViewTemplates::[FloorPlan]_Standard"
+                        },
+                        ParameterResolutions = new ObservableCollection<ParameterDiffRowModel> { diffRow }
+                    }
+                }
+            });
+
+            vm.ResolveConflictCommand.Execute(null);
+
+            Assert.IsTrue(viewTemplate.IsDiffed, "Matching View Template must be marked diffed.");
+            Assert.AreEqual("96", ((ViewModel)viewTemplate.TargetModel).Parameters![0].Value);
+            Assert.IsFalse(liveView.IsDiffed, "Same-named live View must not be mutated.");
+            Assert.AreEqual("48", ((ViewModel)liveView.TargetModel).Parameters![0].Value);
+        }
     }
 }
