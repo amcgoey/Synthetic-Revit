@@ -44,6 +44,31 @@ namespace Synthetic.RevitDOM.Translation
             _identityService = identityService ?? throw new ArgumentNullException(nameof(identityService));
         }
 
+        /// <summary>
+        /// Extracts a live Revit <see cref="RevitView"/> into a <see cref="ViewModel"/> for comparison
+        /// without mutating the document or re-extracting generic parameters.
+        /// </summary>
+        internal static ViewModel ExtractLiveViewModel(
+            RevitView view,
+            Document doc,
+            IIdentityService identityService,
+            bool isStandardsTemplate)
+        {
+            if (view == null) throw new ArgumentNullException(nameof(view));
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (identityService == null) throw new ArgumentNullException(nameof(identityService));
+
+            var model = new ViewModel
+            {
+                IsTemplate = isStandardsTemplate,
+                Name = view.Name ?? string.Empty,
+                Class = view.GetType().FullName ?? typeof(RevitView).FullName ?? "Autodesk.Revit.DB.View",
+                Category = view.Category?.Name ?? string.Empty
+            };
+            new ViewTranslator(identityService).ExtractSpecifics(view, model, doc);
+            return model;
+        }
+
         public static bool IsGraphicalView(ViewType type)
         {
             return type != ViewType.Schedule &&

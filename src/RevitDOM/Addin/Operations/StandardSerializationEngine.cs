@@ -436,7 +436,7 @@ namespace Synthetic.RevitDOM.Operations
 
             return results;
         }
-        private class IgnoreIdContractResolver : Newtonsoft.Json.Serialization.DefaultContractResolver
+        internal class IgnoreIdContractResolver : Newtonsoft.Json.Serialization.DefaultContractResolver
         {
             protected override Newtonsoft.Json.Serialization.JsonProperty CreateProperty(System.Reflection.MemberInfo member, Newtonsoft.Json.MemberSerialization memberSerialization)
             {
@@ -476,7 +476,9 @@ namespace Synthetic.RevitDOM.Operations
             try
             {
                 SerializationResultModel.ClearWarnings();
-                var liveModel = _dispatcher.Extract(liveElement, isTemplate: true) as ElementModel;
+                var liveModel = liveElement is Autodesk.Revit.DB.View liveView
+                    ? (ElementModel)ViewTranslator.ExtractLiveViewModel(liveView, doc, _identityService, incomingModel.IsTemplate)
+                    : _dispatcher.Extract(liveElement, isTemplate: true) as ElementModel;
                 if (liveModel == null) return false;
 
                 // Clone both models to avoid modifying the original structures

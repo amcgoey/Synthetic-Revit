@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Data;
@@ -730,7 +731,13 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     {
                         foreach (var row in mapping.ParameterResolutions)
                         {
-                            if (row.IsSourceWinning && row.Options != null && row.Options.Count > 0)
+                            if (!row.IsSourceWinning || row.Options == null || row.Options.Count == 0) continue;
+
+                            if (row.PropertyKind != DiffPropertyKind.Parameter && element is ViewModel viewModel)
+                            {
+                                ApplyTypedViewDiffRow(viewModel, row.PropertyKind, row.Options[0]);
+                            }
+                            else
                             {
                                 var param = element.Parameters?.FirstOrDefault(p => p.Name == row.ParameterName);
                                 if (param != null)
@@ -746,6 +753,119 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             _parent.ActiveWorkspace = WorkspaceMode.Idle;
             ActiveDiffClusters.Clear();
+        }
+
+        private static void ApplyTypedViewDiffRow(ViewModel viewModel, DiffPropertyKind kind, ParameterValueOption winningOption)
+        {
+            object? typed = winningOption.TypedValue;
+            string text = winningOption.DisplayText ?? string.Empty;
+
+            switch (kind)
+            {
+                case DiffPropertyKind.ViewScale:
+                    if (typed is int scaleInt) viewModel.Scale = scaleInt;
+                    else if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedScale)) viewModel.Scale = parsedScale;
+                    break;
+                case DiffPropertyKind.ViewDetailLevel:
+                    viewModel.DetailLevel = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.ViewDetailLevel");
+                    break;
+                case DiffPropertyKind.ViewDisplayStyle:
+                    viewModel.DisplayStyle = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.DisplayStyle");
+                    break;
+                case DiffPropertyKind.ViewDiscipline:
+                    viewModel.Discipline = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.ViewDiscipline");
+                    break;
+                case DiffPropertyKind.ViewPartsVisibility:
+                    viewModel.PartsVisibility = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.PartsVisibility");
+                    break;
+                case DiffPropertyKind.ViewTemplateId:
+                    viewModel.ViewTemplateId = CloneOrNull<ElementIdModel>(typed);
+                    break;
+                case DiffPropertyKind.ViewPhase:
+                    viewModel.Phase = CloneOrNull<ElementIdModel>(typed);
+                    break;
+                case DiffPropertyKind.ViewPhaseFilter:
+                    viewModel.PhaseFilter = CloneOrNull<ElementIdModel>(typed);
+                    break;
+                case DiffPropertyKind.ViewFarClipSettings:
+                    if (typed is int farClipInt) viewModel.FarClipSettings = farClipInt;
+                    else if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedFarClip)) viewModel.FarClipSettings = parsedFarClip;
+                    break;
+                case DiffPropertyKind.ViewFarClipOffset:
+                    if (typed is double farOffset) viewModel.FarClipOffset = farOffset;
+                    else if (double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out double parsedOffset)) viewModel.FarClipOffset = parsedOffset;
+                    break;
+                case DiffPropertyKind.ViewShadowIntensity:
+                    if (typed is int shadowInt) viewModel.ShadowIntensity = shadowInt;
+                    else if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedShadow)) viewModel.ShadowIntensity = parsedShadow;
+                    break;
+                case DiffPropertyKind.ViewSunlightIntensity:
+                    if (typed is int sunInt) viewModel.SunlightIntensity = sunInt;
+                    else if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSun)) viewModel.SunlightIntensity = parsedSun;
+                    break;
+                case DiffPropertyKind.ViewCropBoxActive:
+                    if (typed is bool cropActive) viewModel.CropBoxActive = cropActive;
+                    else if (bool.TryParse(text, out bool parsedCropActive)) viewModel.CropBoxActive = parsedCropActive;
+                    break;
+                case DiffPropertyKind.ViewCropBoxVisible:
+                    if (typed is bool cropVisible) viewModel.CropBoxVisible = cropVisible;
+                    else if (bool.TryParse(text, out bool parsedCropVisible)) viewModel.CropBoxVisible = parsedCropVisible;
+                    break;
+                case DiffPropertyKind.ViewAnnotationCropActive:
+                    if (typed is bool annoActive) viewModel.AnnotationCropActive = annoActive;
+                    else if (bool.TryParse(text, out bool parsedAnnoActive)) viewModel.AnnotationCropActive = parsedAnnoActive;
+                    break;
+                case DiffPropertyKind.ViewCategoryGraphicOverrides:
+                    viewModel.CategoryGraphicOverrides = CloneList<CategoryGraphicOverridesModel>(typed);
+                    break;
+                case DiffPropertyKind.ViewFilterOverrides:
+                    viewModel.ViewFilterOverrides = CloneList<ViewFilterOverrideModel>(typed);
+                    break;
+                case DiffPropertyKind.ViewNonControlledParameterIds:
+                    viewModel.NonControlledParameterIds = CloneList<ElementIdModel>(typed) ?? new List<ElementIdModel>();
+                    break;
+                case DiffPropertyKind.ViewPlanSettings:
+                    viewModel.PlanSettings = CloneOrNull<PlanSettingsModel>(typed);
+                    break;
+                case DiffPropertyKind.ViewThreeDSettings:
+                    viewModel.ThreeDSettings = CloneOrNull<ThreeDSettingsModel>(typed);
+                    break;
+                case DiffPropertyKind.ViewScheduleSettings:
+                    viewModel.ScheduleSettings = CloneOrNull<ScheduleSettingsModel>(typed);
+                    break;
+                case DiffPropertyKind.ViewSheetSettings:
+                    viewModel.SheetSettings = CloneOrNull<SheetSettingsModel>(typed);
+                    break;
+            }
+        }
+
+        private static EnumModel? CloneOrWrapEnum(object? typed, string displayText, string defaultTypeName)
+        {
+            if (typed is EnumModel enumModel)
+            {
+                return new EnumModel(enumModel.Type, enumModel.Value);
+            }
+            return string.IsNullOrWhiteSpace(displayText) ? null : new EnumModel(defaultTypeName, displayText);
+        }
+
+        private static T? CloneOrNull<T>(object? typed) where T : ObjectModel
+        {
+            if (typed is T model)
+            {
+                string json = Newtonsoft.Json.JsonConvert.SerializeObject(model);
+                return Newtonsoft.Json.JsonConvert.DeserializeObject<T>(json);
+            }
+            return null;
+        }
+
+        private static List<T>? CloneList<T>(object? typed) where T : ObjectModel
+        {
+            if (typed is IEnumerable<T> items)
+            {
+                string json = Newtonsoft.Json.JsonConvert.SerializeObject(items);
+                return Newtonsoft.Json.JsonConvert.DeserializeObject<List<T>>(json);
+            }
+            return null;
         }
 
         private void ExecuteBatchFindReplace(object? parameter)

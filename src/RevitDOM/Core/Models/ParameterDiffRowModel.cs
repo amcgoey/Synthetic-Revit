@@ -7,6 +7,36 @@ using Newtonsoft.Json;
 namespace Synthetic.RevitDOM.Models
 {
     /// <summary>
+    /// Identifies the target property category represented by a <see cref="ParameterDiffRowModel"/>.
+    /// </summary>
+    public enum DiffPropertyKind
+    {
+        Parameter = 0,
+        ViewScale,
+        ViewDetailLevel,
+        ViewDisplayStyle,
+        ViewDiscipline,
+        ViewPartsVisibility,
+        ViewTemplateId,
+        ViewPhase,
+        ViewPhaseFilter,
+        ViewFarClipSettings,
+        ViewFarClipOffset,
+        ViewShadowIntensity,
+        ViewSunlightIntensity,
+        ViewCropBoxActive,
+        ViewCropBoxVisible,
+        ViewAnnotationCropActive,
+        ViewCategoryGraphicOverrides,
+        ViewFilterOverrides,
+        ViewNonControlledParameterIds,
+        ViewPlanSettings,
+        ViewThreeDSettings,
+        ViewScheduleSettings,
+        ViewSheetSettings
+    }
+
+    /// <summary>
     /// Represents a specific value option for a parameter.
     /// </summary>
     public class ParameterValueOption
@@ -20,6 +50,12 @@ namespace Synthetic.RevitDOM.Models
         /// Gets or sets the display text for the option.
         /// </summary>
         public string DisplayText { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Gets or sets the optional structured POCO payload for typed property write-back.
+        /// </summary>
+        [JsonIgnore]
+        public object? TypedValue { get; set; }
     }
 
     /// <summary>
@@ -32,6 +68,7 @@ namespace Synthetic.RevitDOM.Models
         private bool _isSchemaMismatch;
         private ElementIdModel _winningValueElementId;
         private bool _isApproved = true;
+        private DiffPropertyKind _propertyKind = DiffPropertyKind.Parameter;
 
         /// <summary>
         /// Gets or sets a value indicating whether this parameter override is approved by the user.
@@ -65,6 +102,15 @@ namespace Synthetic.RevitDOM.Models
         {
             get => _parameterName;
             set => SetProperty(ref _parameterName, value);
+        }
+
+        /// <summary>
+        /// Gets or sets the structured property kind for typed diff write-back.
+        /// </summary>
+        public DiffPropertyKind PropertyKind
+        {
+            get => _propertyKind;
+            set => SetProperty(ref _propertyKind, value);
         }
 
         /// <summary>

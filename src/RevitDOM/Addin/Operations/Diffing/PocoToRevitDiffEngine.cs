@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using Autodesk.Revit.DB;
+using Newtonsoft.Json;
+using RevitView = Autodesk.Revit.DB.View;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -116,12 +119,15 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                         RecommendedAction = RecommendedAction.Merge
                     };
 
+                    bool isViewComparison = incomingModel is ViewModel && liveElement is RevitView;
+
                     // Compare parameters
                     if (incomingModel.Parameters != null)
                     {
                         foreach (var paramModel in incomingModel.Parameters)
                         {
                             if (string.IsNullOrEmpty(paramModel.Name)) continue;
+                            if (isViewComparison && IsViewOwnedParameter(paramModel)) continue;
 
                             Parameter? p = GetLiveParameter(liveElement, paramModel);
                             string srcStorage = p != null ? p.StorageType.ToString() : (paramModel.StorageType ?? "String");
@@ -161,6 +167,19 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                                 mapping.ParameterResolutions.Add(row);
                             }
                         }
+                    }
+
+                    if (incomingModel is ViewModel incomingView && liveElement is RevitView liveView)
+                    {
+                        CompareViewSpecificProperties(
+                            incomingView,
+                            liveView,
+                            target,
+                            liveElement.Id.ToModel(target, false),
+                            fakeTargetId.ToModel(target, false),
+                            sourceType,
+                            targetType,
+                            mapping);
                     }
 
                     if (mapping.ParameterResolutions.Count > 0)
@@ -251,7 +270,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
             switch (p.StorageType)
             {
                 case StorageType.Double:
-                    return p.AsDouble().ToString();
+                    return p.AsDouble().ToString(CultureInfo.InvariantCulture);
                 case StorageType.Integer:
                     return p.AsInteger().ToString();
                 case StorageType.String:
@@ -289,6 +308,280 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                 return string.Empty;
             }
             return paramModel.Value ?? string.Empty;
+        }
+
+        private static readonly HashSet<string> ViewOwnedParameterNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "View Scale",
+            "Detail Level",
+            "Display Style",
+            "Discipline",
+            "Parts Visibility",
+            "View Template",
+            "Phase",
+            "Phase Filter",
+            "Far Clipping",
+            "Far Clip Offset",
+            "Crop View",
+            "Crop Region Visible",
+            "Annotation Crop",
+            "View Name",
+            "Sheet Name",
+            "Sheet Number",
+            "Scope Box"
+        };
+
+        private static readonly JsonSerializerSettings CanonicalJsonSettings = new JsonSerializerSettings
+        {
+            ContractResolver = new StandardSerializationEngine.IgnoreIdContractResolver(),
+            Formatting = Formatting.None,
+            NullValueHandling = NullValueHandling.Ignore,
+            Culture = CultureInfo.InvariantCulture
+        };
+
+        private static bool IsViewOwnedParameter(ParameterModel paramModel)
+        {
+            return ViewTranslator.IsViewOwnedBuiltInParameter(paramModel.Id) ||
+                   (paramModel.Id == 0 && ViewOwnedParameterNames.Contains(paramModel.Name));
+        }
+
+        private void CompareViewSpecificProperties(
+            ViewModel incomingView,
+            RevitView liveView,
+            Document doc,
+            ElementIdModel liveIdModel,
+            ElementIdModel fakeTargetIdModel,
+            DuplicateTypeModel sourceType,
+            DuplicateTypeModel targetType,
+            TypeMappingModel mapping)
+        {
+            ViewModel liveViewModel;
+            var savedWarnings = new List<string>(SerializationResultModel.CurrentThreadWarnings);
+            try
+            {
+                SerializationResultModel.ClearWarnings();
+                liveViewModel = ViewTranslator.ExtractLiveViewModel(liveView, doc, _identityService, incomingView.IsTemplate);
+            }
+            finally
+            {
+                SerializationResultModel.ClearWarnings();
+                if (savedWarnings.Count > 0)
+                {
+                    SerializationResultModel.CurrentThreadWarnings.AddRange(savedWarnings);
+                }
+            }
+
+            void AddViewDiff(
+                DiffPropertyKind kind,
+                string label,
+                string liveText,
+                string incomingText,
+                object? liveTyped,
+                object? incomingTyped)
+            {
+                sourceType.Parameters[label] = liveText;
+                targetType.Parameters[label] = incomingText;
+
+                var row = new ParameterDiffRowModel
+                {
+                    ParameterName = label,
+                    PropertyKind = kind,
+                    HasConflict = true,
+                    IsSchemaMismatch = false,
+                    WinningValueElementId = fakeTargetIdModel,
+                    IsInjectEnabled = false
+                };
+
+                row.Values[liveIdModel] = liveText;
+                row.Values[fakeTargetIdModel] = incomingText;
+                row.ValueList = new List<string> { liveText, incomingText };
+                row.Options = new List<ParameterValueOption>
+                {
+                    new ParameterValueOption { ElementId = liveIdModel, DisplayText = liveText, TypedValue = liveTyped },
+                    new ParameterValueOption { ElementId = fakeTargetIdModel, DisplayText = incomingText, TypedValue = incomingTyped }
+                };
+
+                mapping.ParameterResolutions.Add(row);
+            }
+
+            void CompareInt(DiffPropertyKind kind, string label, int? liveVal, int? incomingVal)
+            {
+                if (liveVal == incomingVal) return;
+                AddViewDiff(
+                    kind,
+                    label,
+                    liveVal?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    incomingVal?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    liveVal,
+                    incomingVal);
+            }
+
+            void CompareDouble(DiffPropertyKind kind, string label, double? liveVal, double? incomingVal)
+            {
+                bool equal = (!liveVal.HasValue && !incomingVal.HasValue) ||
+                             (liveVal.HasValue && incomingVal.HasValue && Math.Abs(liveVal.Value - incomingVal.Value) <= 1e-9);
+                if (equal) return;
+                AddViewDiff(
+                    kind,
+                    label,
+                    liveVal?.ToString("G", CultureInfo.InvariantCulture) ?? string.Empty,
+                    incomingVal?.ToString("G", CultureInfo.InvariantCulture) ?? string.Empty,
+                    liveVal,
+                    incomingVal);
+            }
+
+            void CompareBool(DiffPropertyKind kind, string label, bool? liveVal, bool? incomingVal)
+            {
+                if (liveVal == incomingVal) return;
+                AddViewDiff(
+                    kind,
+                    label,
+                    liveVal?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    incomingVal?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    liveVal,
+                    incomingVal);
+            }
+
+            void CompareEnum(DiffPropertyKind kind, string label, EnumModel? liveEnum, EnumModel? incomingEnum)
+            {
+                string liveStr = liveEnum?.Value ?? string.Empty;
+                string incomingStr = incomingEnum?.Value ?? string.Empty;
+                if (string.Equals(liveStr, incomingStr, StringComparison.Ordinal)) return;
+                AddViewDiff(kind, label, liveStr, incomingStr, liveEnum, incomingEnum);
+            }
+
+            void CompareIdRef(DiffPropertyKind kind, string label, ElementIdModel? liveRef, ElementIdModel? incomingRef, bool isViewTemplateRef)
+            {
+                ElementId liveResolved = liveRef != null
+                    ? (isViewTemplateRef ? _identityService.ResolveViewTemplate(liveRef, doc, liveView.ViewType) : _identityService.ResolveElementId(liveRef, doc))
+                    : ElementId.InvalidElementId;
+                ElementId incomingResolved = incomingRef != null
+                    ? (isViewTemplateRef ? _identityService.ResolveViewTemplate(incomingRef, doc, liveView.ViewType) : _identityService.ResolveElementId(incomingRef, doc))
+                    : ElementId.InvalidElementId;
+
+                bool bothNull = liveRef == null && incomingRef == null;
+                bool bothResolvedSame = liveResolved != ElementId.InvalidElementId && liveResolved == incomingResolved;
+                if (bothNull || bothResolvedSame) return;
+
+                string liveStr = liveRef?.Name ?? string.Empty;
+                string incomingStr = incomingRef?.Name ?? string.Empty;
+                if (liveResolved == ElementId.InvalidElementId && incomingResolved == ElementId.InvalidElementId &&
+                    string.Equals(liveStr, incomingStr, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                AddViewDiff(kind, label, liveStr, incomingStr, liveRef, incomingRef);
+            }
+
+            void CompareCanonicalJson<T>(DiffPropertyKind kind, string label, T? liveVal, T? incomingVal, string liveDisplay, string incomingDisplay) where T : class
+            {
+                string liveJson = liveVal != null ? JsonConvert.SerializeObject(liveVal, CanonicalJsonSettings) : string.Empty;
+                string incomingJson = incomingVal != null ? JsonConvert.SerializeObject(incomingVal, CanonicalJsonSettings) : string.Empty;
+                if (string.Equals(liveJson, incomingJson, StringComparison.Ordinal)) return;
+                AddViewDiff(kind, label, liveDisplay, incomingDisplay, liveVal, incomingVal);
+            }
+
+            CompareInt(DiffPropertyKind.ViewScale, "View Scale", liveViewModel.Scale, incomingView.Scale);
+            CompareEnum(DiffPropertyKind.ViewDetailLevel, "Detail Level", liveViewModel.DetailLevel, incomingView.DetailLevel);
+            CompareEnum(DiffPropertyKind.ViewDisplayStyle, "Display Style", liveViewModel.DisplayStyle, incomingView.DisplayStyle);
+            CompareEnum(DiffPropertyKind.ViewDiscipline, "Discipline", liveViewModel.Discipline, incomingView.Discipline);
+            CompareEnum(DiffPropertyKind.ViewPartsVisibility, "Parts Visibility", liveViewModel.PartsVisibility, incomingView.PartsVisibility);
+            CompareIdRef(DiffPropertyKind.ViewTemplateId, "View Template", liveViewModel.ViewTemplateId, incomingView.ViewTemplateId, isViewTemplateRef: true);
+            CompareIdRef(DiffPropertyKind.ViewPhase, "Phase", liveViewModel.Phase, incomingView.Phase, isViewTemplateRef: false);
+            CompareIdRef(DiffPropertyKind.ViewPhaseFilter, "Phase Filter", liveViewModel.PhaseFilter, incomingView.PhaseFilter, isViewTemplateRef: false);
+            CompareInt(DiffPropertyKind.ViewFarClipSettings, "Far Clipping", liveViewModel.FarClipSettings, incomingView.FarClipSettings);
+            CompareDouble(DiffPropertyKind.ViewFarClipOffset, "Far Clip Offset", liveViewModel.FarClipOffset, incomingView.FarClipOffset);
+            CompareInt(DiffPropertyKind.ViewShadowIntensity, "Shadow Intensity", liveViewModel.ShadowIntensity, incomingView.ShadowIntensity);
+            CompareInt(DiffPropertyKind.ViewSunlightIntensity, "Sunlight Intensity", liveViewModel.SunlightIntensity, incomingView.SunlightIntensity);
+            CompareBool(DiffPropertyKind.ViewCropBoxActive, "Crop View", liveViewModel.CropBoxActive, incomingView.CropBoxActive);
+            CompareBool(DiffPropertyKind.ViewCropBoxVisible, "Crop Region Visible", liveViewModel.CropBoxVisible, incomingView.CropBoxVisible);
+            CompareBool(DiffPropertyKind.ViewAnnotationCropActive, "Annotation Crop", liveViewModel.AnnotationCropActive, incomingView.AnnotationCropActive);
+
+            var liveCatOverrides = (liveViewModel.CategoryGraphicOverrides ?? new List<CategoryGraphicOverridesModel>())
+                .OrderBy(o => o.ParentCategory?.Name ?? string.Empty, StringComparer.Ordinal)
+                .ThenBy(o => o.Category?.Name ?? string.Empty, StringComparer.Ordinal)
+                .ThenBy(o => o.Category?.Id ?? 0)
+                .ToList();
+            var incomingCatOverrides = (incomingView.CategoryGraphicOverrides ?? new List<CategoryGraphicOverridesModel>())
+                .OrderBy(o => o.ParentCategory?.Name ?? string.Empty, StringComparer.Ordinal)
+                .ThenBy(o => o.Category?.Name ?? string.Empty, StringComparer.Ordinal)
+                .ThenBy(o => o.Category?.Id ?? 0)
+                .ToList();
+            CompareCanonicalJson(
+                DiffPropertyKind.ViewCategoryGraphicOverrides,
+                "Category Graphic Overrides",
+                liveCatOverrides.Count > 0 ? liveCatOverrides : null,
+                incomingCatOverrides.Count > 0 ? incomingCatOverrides : null,
+                string.Format(CultureInfo.InvariantCulture, "{0} override(s)", liveCatOverrides.Count),
+                string.Format(CultureInfo.InvariantCulture, "{0} override(s)", incomingCatOverrides.Count));
+
+            var liveFilterOverrides = (liveViewModel.ViewFilterOverrides ?? new List<ViewFilterOverrideModel>())
+                .OrderBy(o => o.FilterId?.Name ?? string.Empty, StringComparer.Ordinal)
+                .ToList();
+            var incomingFilterOverrides = (incomingView.ViewFilterOverrides ?? new List<ViewFilterOverrideModel>())
+                .OrderBy(o => o.FilterId?.Name ?? string.Empty, StringComparer.Ordinal)
+                .ToList();
+            CompareCanonicalJson(
+                DiffPropertyKind.ViewFilterOverrides,
+                "View Filter Overrides",
+                liveFilterOverrides.Count > 0 ? liveFilterOverrides : null,
+                incomingFilterOverrides.Count > 0 ? incomingFilterOverrides : null,
+                string.Format(CultureInfo.InvariantCulture, "{0} filter(s)", liveFilterOverrides.Count),
+                string.Format(CultureInfo.InvariantCulture, "{0} filter(s)", incomingFilterOverrides.Count));
+
+            if (incomingView.IsViewTemplate || liveViewModel.IsViewTemplate)
+            {
+                var liveNonControlled = (liveViewModel.NonControlledParameterIds ?? new List<ElementIdModel>())
+                    .OrderBy(id => id.Id < 0 ? id.Id : 0)
+                    .ThenBy(id => id.UniqueId ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.Name ?? string.Empty, StringComparer.Ordinal)
+                    .ToList();
+                var incomingNonControlled = (incomingView.NonControlledParameterIds ?? new List<ElementIdModel>())
+                    .OrderBy(id => id.Id < 0 ? id.Id : 0)
+                    .ThenBy(id => id.UniqueId ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.Name ?? string.Empty, StringComparer.Ordinal)
+                    .ToList();
+                CompareCanonicalJson(
+                    DiffPropertyKind.ViewNonControlledParameterIds,
+                    "Non-Controlled Template Parameters",
+                    liveNonControlled.Count > 0 ? liveNonControlled : null,
+                    incomingNonControlled.Count > 0 ? incomingNonControlled : null,
+                    string.Format(CultureInfo.InvariantCulture, "{0} parameter(s)", liveNonControlled.Count),
+                    string.Format(CultureInfo.InvariantCulture, "{0} parameter(s)", incomingNonControlled.Count));
+            }
+
+            CompareCanonicalJson(
+                DiffPropertyKind.ViewPlanSettings,
+                "Plan Settings",
+                liveViewModel.PlanSettings,
+                incomingView.PlanSettings,
+                liveViewModel.PlanSettings != null ? "Configured" : "(None)",
+                incomingView.PlanSettings != null ? "Configured" : "(None)");
+
+            CompareCanonicalJson(
+                DiffPropertyKind.ViewThreeDSettings,
+                "3D Settings",
+                liveViewModel.ThreeDSettings,
+                incomingView.ThreeDSettings,
+                liveViewModel.ThreeDSettings != null ? "Configured" : "(None)",
+                incomingView.ThreeDSettings != null ? "Configured" : "(None)");
+
+            CompareCanonicalJson(
+                DiffPropertyKind.ViewScheduleSettings,
+                "Schedule Settings",
+                liveViewModel.ScheduleSettings,
+                incomingView.ScheduleSettings,
+                liveViewModel.ScheduleSettings != null ? "Configured" : "(None)",
+                incomingView.ScheduleSettings != null ? "Configured" : "(None)");
+
+            CompareCanonicalJson(
+                DiffPropertyKind.ViewSheetSettings,
+                "Sheet Settings",
+                liveViewModel.SheetSettings,
+                incomingView.SheetSettings,
+                liveViewModel.SheetSettings != null ? (liveViewModel.SheetSettings.SheetNumber ?? "Configured") : "(None)",
+                incomingView.SheetSettings != null ? (incomingView.SheetSettings.SheetNumber ?? "Configured") : "(None)");
         }
     }
 }

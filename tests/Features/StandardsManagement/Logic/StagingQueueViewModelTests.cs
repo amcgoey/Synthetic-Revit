@@ -609,5 +609,120 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             Assert.IsFalse(liveView.IsDiffed, "Same-named live View must not be mutated.");
             Assert.AreEqual("48", ((ViewModel)liveView.TargetModel).Parameters![0].Value);
         }
+
+        [Test]
+        public void ExecuteResolveConflict_WritesBackTypedViewProperties_AndCapabilityBags()
+        {
+            var parent = new FakeDashboardParent();
+            var vm = new StagingQueueViewModel(parent, new PocoIdentityService());
+
+            var targetViewModel = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Floor Plan Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan"),
+                Scale = 48,
+                DetailLevel = new EnumModel("ViewDetailLevel", "Coarse"),
+                DisplayStyle = new EnumModel("DisplayStyle", "Wireframe"),
+                PlanSettings = new PlanSettingsModel
+                {
+                    ViewRange = new PlanViewRangeModel { CutPlaneOffset = 3.0 }
+                }
+            };
+
+            var queueItem = new QueueItemModel(targetViewModel, true, false);
+            vm.StagingQueue.Add(queueItem);
+            vm.SelectedQueueItems.Add(queueItem);
+
+            var sourceId = new ElementIdModel { Id = 100 };
+            var targetId = new ElementIdModel { Id = 200 };
+
+            ParameterDiffRowModel MakeRow(string name, DiffPropertyKind kind, string displayText, object? typedValue)
+            {
+                var row = new ParameterDiffRowModel
+                {
+                    ParameterName = name,
+                    PropertyKind = kind,
+                    WinningValueElementId = sourceId
+                };
+                row.Options.Add(new ParameterValueOption { ElementId = sourceId, DisplayText = displayText, TypedValue = typedValue });
+                row.Options.Add(new ParameterValueOption { ElementId = targetId, DisplayText = "Old" });
+                return row;
+            }
+
+            var newTemplateId = new ElementIdModel { Name = "Arch Template", Class = "Autodesk.Revit.DB.View", IsTemplate = true };
+            var newOverrides = new List<CategoryGraphicOverridesModel>
+            {
+                new CategoryGraphicOverridesModel { Category = new CategoryIdModel { Name = "Walls", Id = -2000011 }, IsHidden = true }
+            };
+            var newFilters = new List<ViewFilterOverrideModel>
+            {
+                new ViewFilterOverrideModel { FilterId = new ElementIdModel { Name = "Fire Rating" }, IsVisible = false, IsEnabled = true }
+            };
+            var newNonControlled = new List<ElementIdModel>
+            {
+                new ElementIdModel { Id = -1006905, Name = "Detail Level" }
+            };
+            var newPlanSettings = new PlanSettingsModel
+            {
+                ViewRange = new PlanViewRangeModel { CutPlaneOffset = 4.5 },
+                UnderlayOrientation = new EnumModel("UnderlayOrientation", "LookDown")
+            };
+            var newThreeDSettings = new ThreeDSettingsModel { IsPerspective = true, IsLocked = true };
+            var newScheduleSettings = new ScheduleSettingsModel { Kind = ScheduleKind.SingleCategory, IsItemized = false };
+            var newSheetSettings = new SheetSettingsModel { SheetNumber = "A102" };
+
+            vm.ActiveDiffClusters.Add(new DuplicateClusterModel
+            {
+                TypeMappings = new ObservableCollection<TypeMappingModel>
+                {
+                    new TypeMappingModel
+                    {
+                        TargetType = new DuplicateTypeModel
+                        {
+                            Name = "Floor Plan Standard",
+                            CanonicalKey = queueItem.CanonicalKey
+                        },
+                        ParameterResolutions = new ObservableCollection<ParameterDiffRowModel>
+                        {
+                            MakeRow("View Scale", DiffPropertyKind.ViewScale, "96", null), // fallback string parse
+                            MakeRow("Detail Level", DiffPropertyKind.ViewDetailLevel, "Fine", new EnumModel("ViewDetailLevel", "Fine")),
+                            MakeRow("Display Style", DiffPropertyKind.ViewDisplayStyle, "ShadingWithEdges", new EnumModel("DisplayStyle", "ShadingWithEdges")),
+                            MakeRow("View Template", DiffPropertyKind.ViewTemplateId, "Arch Template", newTemplateId),
+                            MakeRow("Far Clip Offset", DiffPropertyKind.ViewFarClipOffset, "12.5", null),
+                            MakeRow("Category Graphic Overrides", DiffPropertyKind.ViewCategoryGraphicOverrides, "1 override", newOverrides),
+                            MakeRow("View Filter Overrides", DiffPropertyKind.ViewFilterOverrides, "1 filter", newFilters),
+                            MakeRow("Non-Controlled Template Parameters", DiffPropertyKind.ViewNonControlledParameterIds, "1 param", newNonControlled),
+                            MakeRow("Plan Settings", DiffPropertyKind.ViewPlanSettings, "Cut=4.5", newPlanSettings),
+                            MakeRow("3D Settings", DiffPropertyKind.ViewThreeDSettings, "Perspective", newThreeDSettings),
+                            MakeRow("Schedule Settings", DiffPropertyKind.ViewScheduleSettings, "SingleCategory", newScheduleSettings),
+                            MakeRow("Sheet Settings", DiffPropertyKind.ViewSheetSettings, "A102", newSheetSettings)
+                        }
+                    }
+                }
+            });
+
+            vm.ResolveConflictCommand.Execute(null);
+
+            var updated = (ViewModel)queueItem.TargetModel;
+            Assert.IsTrue(queueItem.IsDiffed);
+            Assert.AreEqual(96, updated.Scale);
+            Assert.AreEqual("Fine", updated.DetailLevel?.Value);
+            Assert.AreEqual("ShadingWithEdges", updated.DisplayStyle?.Value);
+            Assert.AreEqual("Arch Template", updated.ViewTemplateId?.Name);
+            Assert.AreEqual(12.5, updated.FarClipOffset);
+            Assert.AreEqual(1, updated.CategoryGraphicOverrides?.Count);
+            Assert.IsTrue(updated.CategoryGraphicOverrides![0].IsHidden);
+            Assert.AreEqual(1, updated.ViewFilterOverrides?.Count);
+            Assert.IsFalse(updated.ViewFilterOverrides![0].IsVisible);
+            Assert.AreEqual(1, updated.NonControlledParameterIds.Count);
+            Assert.AreEqual(-1006905, updated.NonControlledParameterIds[0].Id);
+            Assert.AreEqual(4.5, updated.PlanSettings?.ViewRange?.CutPlaneOffset);
+            Assert.AreEqual("LookDown", updated.PlanSettings?.UnderlayOrientation?.Value);
+            Assert.IsTrue(updated.ThreeDSettings?.IsPerspective);
+            Assert.AreEqual(ScheduleKind.SingleCategory, updated.ScheduleSettings?.Kind);
+            Assert.AreEqual("A102", updated.SheetSettings?.SheetNumber);
+        }
     }
 }
