@@ -32,7 +32,8 @@ namespace Synthetic.RevitDOM.Translation
             (long)BuiltInParameter.VIEWER_BOUND_OFFSET_FAR,
             (long)BuiltInParameter.VIEW_PARTS_VISIBILITY,
             (long)BuiltInParameter.VIEW_NAME,
-            (long)BuiltInParameter.SHEET_NAME
+            (long)BuiltInParameter.SHEET_NAME,
+            (long)BuiltInParameter.SHEET_NUMBER
         };
 
         internal static bool IsViewOwnedBuiltInParameter(long paramId) => ViewOwnedBuiltInParameterIds.Contains(paramId);
@@ -158,6 +159,10 @@ namespace Synthetic.RevitDOM.Translation
                 model.LevelId = _identityService.ToModel(viewPlan.GenLevel?.Id, doc, isStandardsTemplate);
                 model.PlanSettings = ExtractPlanSettings(viewPlan, doc, isStandardsTemplate);
             }
+            else if (view is ViewSheet viewSheet)
+            {
+                model.SheetSettings = ExtractSheetSettings(viewSheet, doc, isStandardsTemplate);
+            }
 
             if (view.IsTemplate)
             {
@@ -199,6 +204,7 @@ namespace Synthetic.RevitDOM.Translation
             if (model == null) throw new ArgumentNullException(nameof(model));
             if (doc == null) throw new ArgumentNullException(nameof(doc));
 
+            bool wasCreated = revitElement == null;
             if (revitElement == null)
             {
                 if (model.IsViewTemplate)
@@ -297,7 +303,7 @@ namespace Synthetic.RevitDOM.Translation
                     if (string.Equals(className, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(model.ViewType?.Value, "DrawingSheet", StringComparison.OrdinalIgnoreCase))
                     {
-                        revitElement = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                        revitElement = CreateViewSheet(model, doc);
                     }
                     else if (string.Equals(className, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(model.ViewType?.Value, "Schedule", StringComparison.OrdinalIgnoreCase))
@@ -421,7 +427,7 @@ namespace Synthetic.RevitDOM.Translation
                 }
             }
 
-            if (revitElement != null && !string.IsNullOrEmpty(model.Name) && revitElement.Name != model.Name)
+            if (revitElement != null && !string.IsNullOrWhiteSpace(model.Name) && revitElement.Name != model.Name)
             {
                 try
                 {
@@ -655,6 +661,10 @@ namespace Synthetic.RevitDOM.Translation
             {
                 InjectPlanSettings(targetPlan, model.PlanSettings, doc, model.Name);
             }
+            else if (revitElement is ViewSheet targetSheet && model.SheetSettings != null)
+            {
+                InjectSheetSettings(targetSheet, model.SheetSettings, doc, wasCreated);
+            }
 
             // ViewTemplate specific properties
             if (model.IsViewTemplate && revitElement.IsTemplate)
@@ -864,6 +874,121 @@ namespace Synthetic.RevitDOM.Translation
             }
 
             return settings;
+        }
+
+        private SheetSettingsModel ExtractSheetSettings(ViewSheet viewSheet, Document doc, bool isStandardsTemplate)
+        {
+            ElementIdModel? titleBlockTypeId = null;
+            Element? placedTitleBlock = new FilteredElementCollector(doc, viewSheet.Id)
+                .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                .WhereElementIsNotElementType()
+                .FirstOrDefault();
+
+            if (placedTitleBlock != null && placedTitleBlock.GetTypeId() != ElementId.InvalidElementId)
+            {
+                titleBlockTypeId = _identityService.ToModel(placedTitleBlock.GetTypeId(), doc, isStandardsTemplate);
+            }
+
+            return new SheetSettingsModel
+            {
+                SheetNumber = viewSheet.SheetNumber,
+                TitleBlockTypeId = titleBlockTypeId
+            };
+        }
+
+        private ViewSheet CreateViewSheet(ViewModel model, Document doc)
+        {
+            string? targetSheetNumber = model.SheetSettings?.SheetNumber;
+            if (!string.IsNullOrWhiteSpace(targetSheetNumber) && HasDuplicateSheetNumber(doc, targetSheetNumber!, excludeSheetId: null))
+            {
+                throw new InvalidOperationException($"Cannot create ViewSheet with duplicate SheetNumber '{targetSheetNumber}'.");
+            }
+
+            ElementId titleBlockTypeId = ResolveTitleBlockTypeId(model.SheetSettings, doc, isCreate: true);
+            return ViewSheet.Create(doc, titleBlockTypeId);
+        }
+
+        private void InjectSheetSettings(ViewSheet targetSheet, SheetSettingsModel settings, Document doc, bool wasCreated)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.SheetNumber) &&
+                !string.Equals(targetSheet.SheetNumber, settings.SheetNumber, StringComparison.Ordinal))
+            {
+                if (HasDuplicateSheetNumber(doc, settings.SheetNumber!, excludeSheetId: targetSheet.Id))
+                {
+                    throw new InvalidOperationException($"Cannot assign duplicate SheetNumber '{settings.SheetNumber}' to sheet '{targetSheet.Name}'.");
+                }
+
+                targetSheet.SheetNumber = settings.SheetNumber;
+            }
+
+            if (!wasCreated && settings.TitleBlockTypeId != null)
+            {
+                ElementId desiredTbId = ResolveTitleBlockTypeId(settings, doc, isCreate: false);
+                if (desiredTbId != ElementId.InvalidElementId)
+                {
+                    Element? existingTb = new FilteredElementCollector(doc, targetSheet.Id)
+                        .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                        .WhereElementIsNotElementType()
+                        .FirstOrDefault();
+
+                    if (existingTb != null)
+                    {
+                        if (existingTb.GetTypeId() != desiredTbId)
+                        {
+                            existingTb.ChangeTypeId(desiredTbId);
+                        }
+                    }
+                    else if (doc.GetElement(desiredTbId) is FamilySymbol tbSymbol)
+                    {
+                        if (!tbSymbol.IsActive)
+                        {
+                            tbSymbol.Activate();
+                        }
+                        doc.Create.NewFamilyInstance(XYZ.Zero, tbSymbol, targetSheet);
+                    }
+                }
+            }
+        }
+
+        private ElementId ResolveTitleBlockTypeId(SheetSettingsModel? settings, Document doc, bool isCreate)
+        {
+            if (settings?.TitleBlockTypeId == null)
+            {
+                return ElementId.InvalidElementId;
+            }
+
+            ElementId resolvedId = _identityService.ResolveElementId(settings.TitleBlockTypeId, doc);
+            if (resolvedId != ElementId.InvalidElementId &&
+                doc.GetElement(resolvedId) is FamilySymbol tbSymbol &&
+                IsTitleBlockCategory(tbSymbol))
+            {
+                return resolvedId;
+            }
+
+            SerializationResultModel.LogWarning(
+                $"TitleBlock type '{settings.TitleBlockTypeId.Name}' for sheet '{settings.SheetNumber ?? string.Empty}' was missing or unresolved. " +
+                (isCreate ? "Falling back to InvalidElementId." : "Keeping existing titleblock."));
+            return ElementId.InvalidElementId;
+        }
+
+        private static bool HasDuplicateSheetNumber(Document doc, string sheetNumber, ElementId? excludeSheetId)
+        {
+            return new FilteredElementCollector(doc)
+                .OfClass(typeof(ViewSheet))
+                .Cast<ViewSheet>()
+                .Any(s => (excludeSheetId == null || s.Id != excludeSheetId) &&
+                          string.Equals(s.SheetNumber, sheetNumber, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsTitleBlockCategory(FamilySymbol symbol)
+        {
+            Category? cat = symbol.Category ?? symbol.Family?.FamilyCategory;
+            if (cat == null) return false;
+#if REVIT2023
+            return cat.Id.IntegerValue == (int)BuiltInCategory.OST_TitleBlocks;
+#else
+            return cat.Id.Value == (long)BuiltInCategory.OST_TitleBlocks;
+#endif
         }
 
         private void InjectPlanSettings(ViewPlan viewPlan, PlanSettingsModel settings, Document doc, string viewName)
