@@ -1374,7 +1374,7 @@ namespace Synthetic.RevitDOM.Translation
         {
             var settings = new PlanSettingsModel
             {
-                UnderlayId = _identityService.ToModel(viewPlan.GetUnderlayBaseLevel(), doc, isStandardsTemplate)
+                UnderlayBaseLevelId = _identityService.ToModel(viewPlan.GetUnderlayBaseLevel(), doc, isStandardsTemplate)
             };
 
             try
@@ -1530,19 +1530,19 @@ namespace Synthetic.RevitDOM.Translation
 
         private void InjectPlanSettings(ViewPlan viewPlan, PlanSettingsModel settings, Document doc, string viewName)
         {
-            if (settings.UnderlayId != null)
+            if (settings.UnderlayBaseLevelId != null)
             {
                 try
                 {
-                    bool isExplicitNone = IsExplicitUnlimitedOrNone(settings.UnderlayId);
+                    bool isExplicitNone = IsExplicitUnlimitedOrNone(settings.UnderlayBaseLevelId);
                     ElementId resolvedUnderlayId = isExplicitNone
                         ? ElementId.InvalidElementId
-                        : _identityService.ResolveElementId(settings.UnderlayId, doc);
+                        : _identityService.ResolveElementId(settings.UnderlayBaseLevelId, doc);
 
                     if (!isExplicitNone && resolvedUnderlayId == ElementId.InvalidElementId)
                     {
                         SerializationResultModel.LogWarning(
-                            $"Could not resolve Underlay base level '{settings.UnderlayId.Name}' for plan '{viewName}'. Skipping Underlay update.");
+                            $"Could not resolve Underlay base level '{settings.UnderlayBaseLevelId.Name}' for plan '{viewName}'. Skipping Underlay update.");
                     }
                     else
                     {

@@ -1011,8 +1011,8 @@ namespace SyntheticTests.RevitDOM
             Assert.IsNotNull(planTemplate.PlanSettings);
             Assert.IsNotNull(planTemplate.PlanSettings!.ViewRange);
             Assert.AreEqual(7.5, planTemplate.PlanSettings.ViewRange!.TopOffset);
-            Assert.IsNotNull(planTemplate.PlanSettings.UnderlayId);
-            Assert.AreEqual(-1, planTemplate.PlanSettings.UnderlayId!.Id);
+            Assert.IsNotNull(planTemplate.PlanSettings.UnderlayBaseLevelId);
+            Assert.AreEqual(-1, planTemplate.PlanSettings.UnderlayBaseLevelId!.Id);
             Assert.IsNotNull(planTemplate.PlanSettings.UnderlayOrientation);
             Assert.AreEqual("Autodesk.Revit.DB.UnderlayOrientation", planTemplate.PlanSettings.UnderlayOrientation!.Type);
             Assert.AreEqual("LookUp", planTemplate.PlanSettings.UnderlayOrientation.Value);
@@ -1029,6 +1029,35 @@ namespace SyntheticTests.RevitDOM
             Assert.IsNotNull(schedule);
             Assert.AreEqual("Autodesk.Revit.DB.ViewSchedule", schedule!.Class);
             Assert.IsFalse(schedule.IsViewTemplate);
+        }
+
+        [Test]
+        public void PocoJsonSerializer_FromJson_MigratesNestedPlanSettingsUnderlayIdToUnderlayBaseLevelId()
+        {
+            string json = @"{
+                ""Views"": {
+                    ""Plan With Legacy Nested Underlay"": {
+                        ""Class"": ""Autodesk.Revit.DB.ViewPlan"",
+                        ""Name"": ""Plan With Legacy Nested Underlay"",
+                        ""PlanSettings"": {
+                            ""UnderlayId"": { ""Class"": ""Autodesk.Revit.DB.Level"", ""Name"": ""Level 1"", ""Id"": 42 },
+                            ""UnderlayOrientation"": 0
+                        }
+                    }
+                }
+            }";
+
+            var models = PocoJsonSerializer.FromJson(json).ToList();
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings);
+            Assert.AreEqual(1, models.Count);
+
+            var plan = models.OfType<ViewModel>().Single();
+            Assert.IsNotNull(plan.PlanSettings);
+            Assert.IsNotNull(plan.PlanSettings!.UnderlayBaseLevelId);
+            Assert.AreEqual("Level 1", plan.PlanSettings.UnderlayBaseLevelId!.Name);
+            Assert.AreEqual(42L, plan.PlanSettings.UnderlayBaseLevelId.Id);
+            Assert.IsNotNull(plan.PlanSettings.UnderlayOrientation);
+            Assert.AreEqual("LookDown", plan.PlanSettings.UnderlayOrientation!.Value);
         }
 
         [Test]

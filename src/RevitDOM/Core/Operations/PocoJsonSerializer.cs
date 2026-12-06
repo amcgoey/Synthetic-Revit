@@ -287,7 +287,25 @@ namespace Synthetic.RevitDOM.Operations
             }
             itemObj.Remove("IsTemplate");
 
-            // 3. Migrate flat plan fields (ViewRange, UnderlayId, UnderlayOrientation) -> PlanSettings
+            // 3. Normalize nested PlanSettings fields (UnderlayId -> UnderlayBaseLevelId, integer UnderlayOrientation)
+            if (itemObj["PlanSettings"] is JObject existingPlanSettings)
+            {
+                if (existingPlanSettings["UnderlayBaseLevelId"] == null &&
+                    existingPlanSettings["UnderlayId"] != null &&
+                    existingPlanSettings["UnderlayId"]!.Type != JTokenType.Null)
+                {
+                    existingPlanSettings["UnderlayBaseLevelId"] = existingPlanSettings["UnderlayId"];
+                }
+                existingPlanSettings.Remove("UnderlayId");
+
+                if (existingPlanSettings["UnderlayOrientation"] != null &&
+                    existingPlanSettings["UnderlayOrientation"]!.Type == JTokenType.Integer)
+                {
+                    existingPlanSettings["UnderlayOrientation"] = ConvertUnderlayOrientationToken(existingPlanSettings["UnderlayOrientation"]!);
+                }
+            }
+
+            // 4. Migrate flat plan fields (ViewRange, UnderlayId, UnderlayOrientation) -> PlanSettings
             bool hasFlatPlanFields = itemObj["ViewRange"] != null ||
                                      itemObj["UnderlayId"] != null ||
                                      itemObj["UnderlayOrientation"] != null;
@@ -298,9 +316,9 @@ namespace Synthetic.RevitDOM.Operations
                 {
                     planSettings["ViewRange"] = itemObj["ViewRange"];
                 }
-                if (planSettings["UnderlayId"] == null && itemObj["UnderlayId"] != null && itemObj["UnderlayId"]!.Type != JTokenType.Null)
+                if (planSettings["UnderlayBaseLevelId"] == null && itemObj["UnderlayId"] != null && itemObj["UnderlayId"]!.Type != JTokenType.Null)
                 {
-                    planSettings["UnderlayId"] = itemObj["UnderlayId"];
+                    planSettings["UnderlayBaseLevelId"] = itemObj["UnderlayId"];
                 }
                 if (planSettings["UnderlayOrientation"] == null && itemObj["UnderlayOrientation"] != null && itemObj["UnderlayOrientation"]!.Type != JTokenType.Null)
                 {
@@ -315,12 +333,6 @@ namespace Synthetic.RevitDOM.Operations
                 {
                     itemObj["PlanSettings"] = planSettings;
                 }
-            }
-            else if (itemObj["PlanSettings"] is JObject existingPlanSettings &&
-                     existingPlanSettings["UnderlayOrientation"] != null &&
-                     existingPlanSettings["UnderlayOrientation"]!.Type == JTokenType.Integer)
-            {
-                existingPlanSettings["UnderlayOrientation"] = ConvertUnderlayOrientationToken(existingPlanSettings["UnderlayOrientation"]!);
             }
 
             // 4. Migrate List<int>/List<long> NonControlledParameterIds -> List<ElementIdModel>

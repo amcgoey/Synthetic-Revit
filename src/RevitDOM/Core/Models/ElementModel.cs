@@ -211,6 +211,7 @@ namespace Synthetic.RevitDOM.Models
                                          jObj["PlanSettings"] != null ||
                                          jObj["ScheduleSettings"] != null ||
                                          jObj["ViewRange"] != null ||
+                                         jObj["UnderlayId"] != null ||
                                          jObj["NonControlledParameterIds"] != null;
                     if (isViewPayload)
                     {

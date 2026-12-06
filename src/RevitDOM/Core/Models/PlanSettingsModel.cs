@@ -17,7 +17,7 @@ namespace Synthetic.RevitDOM.Models
         /// Gets or sets the underlay base level ID.
         /// </summary>
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
-        public ElementIdModel? UnderlayId { get; set; }
+        public ElementIdModel? UnderlayBaseLevelId { get; set; }
 
         /// <summary>
         /// Gets or sets the underlay top level ID.

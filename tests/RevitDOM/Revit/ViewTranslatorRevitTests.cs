@@ -892,10 +892,10 @@ namespace SyntheticTests.RevitDOM
                     .First();
 
                 Assert.IsNotNull(model.PlanSettings);
-                Assert.AreEqual(baseLevel.Name, model.PlanSettings!.UnderlayId?.Name);
+                Assert.AreEqual(baseLevel.Name, model.PlanSettings!.UnderlayBaseLevelId?.Name);
                 Assert.AreEqual(topLevel.Name, model.PlanSettings.UnderlayTopLevelId?.Name);
 
-                // Guard: when UnderlayId resolves to InvalidElementId, UnderlayTopLevelId must not throw
+                // Guard: when UnderlayBaseLevelId resolves to InvalidElementId, UnderlayTopLevelId must not throw
                 using (var t = new Transaction(doc, "Clear Underlay Base Level"))
                 {
                     t.Start();
@@ -903,15 +903,15 @@ namespace SyntheticTests.RevitDOM
                     t.Commit();
                 }
 
-                var savedBaseId = model.PlanSettings.UnderlayId;
-                model.PlanSettings.UnderlayId = new ElementIdModel { Id = -1 };
+                var savedBaseId = model.PlanSettings.UnderlayBaseLevelId;
+                model.PlanSettings.UnderlayBaseLevelId = new ElementIdModel { Id = -1 };
                 var guardResults = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
                 Assert.IsTrue(guardResults.All(r => r.Success), string.Join("; ", guardResults.Select(r => r.Message)));
                 Assert.IsTrue(guardResults[0].Warnings.Any(w => w.Contains("Underlay top level")),
                     "Expected warning when setting UnderlayTopLevelId while UnderlayBaseLevel is InvalidElementId.");
 
-                // Round-trip: restore UnderlayId and inject both base and top levels
-                model.PlanSettings.UnderlayId = savedBaseId;
+                // Round-trip: restore UnderlayBaseLevelId and inject both base and top levels
+                model.PlanSettings.UnderlayBaseLevelId = savedBaseId;
                 var roundTripResults = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
                 Assert.IsTrue(roundTripResults.All(r => r.Success), string.Join("; ", roundTripResults.Select(r => r.Message)));
                 Assert.AreEqual(baseLevel.Id, planTemplate.GetUnderlayBaseLevel());
