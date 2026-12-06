@@ -91,17 +91,17 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             StandardsEditorCatalogSnapshot? editorCatalog = null,
             Func<IEnumerable<ElementTypeWrapperVM>>? wrappedElementsProvider = null)
         {
+            _nestedDataTarget = nestedDataTarget ?? throw new ArgumentNullException(nameof(nestedDataTarget));
             _model = new ParameterModel(
                 Name: propertyName,
-                Value: nestedDataTarget != null ? "[Complex Nested Data]" : string.Empty,
+                Value: "[Complex Nested Data]",
                 ValueElemId: null,
                 StorageType: "String",
                 Id: 0,
                 GUID: null,
                 IsShared: false,
-                IsReadOnly: false
+                IsReadOnly: !IsSupportedNestedDataTarget(_nestedDataTarget)
             );
-            _nestedDataTarget = nestedDataTarget ?? throw new ArgumentNullException(nameof(nestedDataTarget));
             _userPromptService = userPromptService;
             _dialogService = dialogService;
             _editorCatalog = editorCatalog;
@@ -180,6 +180,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             get
             {
                 if (_model.IsReadOnly) return true;
+                if (_nestedDataTarget != null && !IsSupportedNestedDataTarget(_nestedDataTarget)) return true;
 
                 if (_parentModel is CategoryModel cat)
                 {
@@ -258,6 +259,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
             set
             {
+                if (IsReadOnly)
+                {
+                    return;
+                }
+
                 if (value == "<Varies>")
                 {
                     IsMixedValue = true;
@@ -458,6 +464,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 }
                 return _editNestedDataCommand;
             }
+        }
+
+        private static bool IsSupportedNestedDataTarget(object? target)
+        {
+            return target is CompoundStructureModel || target is List<CategoryGraphicOverridesModel>;
         }
 
         private void EditNestedData()

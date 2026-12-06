@@ -217,5 +217,109 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             Assert.AreEqual(1, promptService.ShownMessages.Count);
             StringAssert.Contains("not supported in the offline editor", promptService.ShownMessages[0]);
         }
+
+        [Test]
+        public void UnsupportedViewCapabilityBags_AreReadOnly_AndPromptWithoutOpeningEditor()
+        {
+            var promptService = new FakeUserPromptService();
+            var dialogService = new FakeStandardsDialogService();
+            var viewModel = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                Name = "Floor Plan Template",
+                IsViewTemplate = true,
+                PlanSettings = new PlanSettingsModel()
+            };
+
+            var wrapper = new ElementTypeWrapperVM(viewModel, null, promptService, dialogService);
+            ParameterWrapperVM planSettingsParam = wrapper.Parameters.First(p => p.Name == "PlanSettings");
+
+            Assert.IsTrue(planSettingsParam.IsReadOnly);
+
+            planSettingsParam.Value = "mutated";
+            Assert.AreEqual("[Complex Nested Data]", planSettingsParam.Value);
+            Assert.IsFalse(planSettingsParam.IsDirty);
+
+            planSettingsParam.EditNestedDataCommand.Execute(null);
+            Assert.AreEqual(0, dialogService.ShownNestedDataEditors.Count);
+            Assert.AreEqual(1, promptService.ShownMessages.Count);
+            StringAssert.Contains("not supported in the offline editor", promptService.ShownMessages[0]);
+        }
+
+        [Test]
+        public void EditNestedDataCommand_PopulateOverrides_KeysSubcategoriesByParentAndCategoryWithoutCollision()
+        {
+            var viewModel = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                Name = "Floor Plan",
+                CategoryGraphicOverrides = new List<CategoryGraphicOverridesModel>
+                {
+                    new CategoryGraphicOverridesModel
+                    {
+                        ParentCategory = new CategoryIdModel { Name = "Walls", Id = -2000011 },
+                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000012 },
+                        IsHidden = true
+                    }
+                }
+            };
+
+            var catalog = new StandardsEditorCatalogSnapshot
+            {
+                DefaultCategoryOverrides = new[]
+                {
+                    new CategoryGraphicOverridesModel
+                    {
+                        Category = new CategoryIdModel { Name = "Walls", Id = -2000011 },
+                        IsHidden = false
+                    },
+                    new CategoryGraphicOverridesModel
+                    {
+                        ParentCategory = new CategoryIdModel { Name = "Walls", Id = -2000011 },
+                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000012 },
+                        IsHidden = false
+                    },
+                    new CategoryGraphicOverridesModel
+                    {
+                        Category = new CategoryIdModel { Name = "Doors", Id = -2000023 },
+                        IsHidden = false
+                    },
+                    new CategoryGraphicOverridesModel
+                    {
+                        ParentCategory = new CategoryIdModel { Name = "Doors", Id = -2000023 },
+                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000024 },
+                        IsHidden = false
+                    }
+                }
+            };
+
+            var dialogService = new FakeStandardsDialogService
+            {
+                NestedDataEditorResult = true,
+                ConfigureNestedDataEditor = editorVm =>
+                {
+                    VisibilityOverrideRowVM wallHidden = editorVm.Overrides.First(r => r.ParentCategoryName == "Walls" && r.CategoryName == "Hidden Lines");
+                    VisibilityOverrideRowVM doorHidden = editorVm.Overrides.First(r => r.ParentCategoryName == "Doors" && r.CategoryName == "Hidden Lines");
+
+                    Assert.IsFalse(wallHidden.IsVisible);
+                    Assert.IsTrue(doorHidden.IsVisible);
+
+                    doorHidden.Halftone = true;
+                    editorVm.SaveCommand.Execute(null);
+                }
+            };
+
+            var wrapper = new ElementTypeWrapperVM(viewModel, null, null, dialogService, catalog);
+            ParameterWrapperVM vgParam = wrapper.Parameters.First(p => p.Name == "VisibilityGraphics");
+
+            vgParam.EditNestedDataCommand.Execute(null);
+
+            Assert.AreEqual(2, viewModel.CategoryGraphicOverrides.Count);
+            Assert.IsTrue(viewModel.CategoryGraphicOverrides.Any(o =>
+                o.ParentCategory?.Name == "Walls" && o.Category?.Name == "Hidden Lines" && o.IsHidden));
+            Assert.IsTrue(viewModel.CategoryGraphicOverrides.Any(o =>
+                o.ParentCategory?.Name == "Doors" && o.Category?.Name == "Hidden Lines" && !o.IsHidden && o.GraphicOverride?.Halftone == true));
+            Assert.AreEqual(0, viewModel.Parameters.Count);
+        }
     }
 }

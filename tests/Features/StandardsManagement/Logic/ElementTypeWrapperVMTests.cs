@@ -147,5 +147,53 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             Assert.IsNotNull(categoriesParam);
             Assert.AreEqual("Walls, Doors", categoriesParam!.Value);
         }
+
+        [Test]
+        public void GetUpdatedModel_ViewModel_PreservesRealParametersWithoutLeakingSyntheticWrappers()
+        {
+            var realParam = new ParameterModel("View Scale", "48", null, "Integer", -1006900, null, false, false);
+            var viewModel = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                Name = "Architectural Floor Plan",
+                IsViewTemplate = true,
+                ViewType = new EnumModel { Value = "FloorPlan", Type = "Autodesk.Revit.DB.ViewType" },
+                Scale = 48,
+                PlanSettings = new PlanSettingsModel(),
+                CategoryGraphicOverrides = new List<CategoryGraphicOverridesModel>(),
+                Parameters = new List<ParameterModel> { realParam }
+            };
+
+            var wrapper = new ElementTypeWrapperVM(viewModel);
+
+            // UI still exposes synthetic VisibilityGraphics and harvested ViewModel properties
+            Assert.IsTrue(wrapper.Parameters.Any(p => p.Name == "VisibilityGraphics"));
+            Assert.IsTrue(wrapper.Parameters.Any(p => p.Name == "Scale"));
+
+            var updated = (ViewModel)wrapper.GetUpdatedModel();
+
+            Assert.AreEqual(1, updated.Parameters.Count);
+            Assert.AreEqual("View Scale", updated.Parameters[0].Name);
+            Assert.AreEqual("48", updated.Parameters[0].Value);
+        }
+
+        [Test]
+        public void HarvestPocoProperties_ViewModel_ExcludesIsViewTemplateAndViewType()
+        {
+            var viewModel = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                Name = "Floor Plan Template",
+                IsViewTemplate = true,
+                ViewType = new EnumModel { Value = "FloorPlan", Type = "Autodesk.Revit.DB.ViewType" },
+                Scale = 96
+            };
+
+            var wrapper = new ElementTypeWrapperVM(viewModel);
+
+            Assert.IsFalse(wrapper.Parameters.Any(p => p.Name == "IsViewTemplate"));
+            Assert.IsFalse(wrapper.Parameters.Any(p => p.Name == "ViewType"));
+            Assert.IsTrue(wrapper.Parameters.Any(p => p.Name == "Scale"));
+        }
     }
 }
