@@ -199,5 +199,29 @@ namespace SyntheticTests.Architecture
             IReadOnlyList<string> failures = ArchitectureFitnessRules.EvaluateSingleSchemaExtensibleStorage(Snapshot);
             Assert.IsEmpty(failures, string.Join(Environment.NewLine, failures));
         }
+
+        [Test]
+        public void ViewTemplateLookupGuard_RejectsBareResolveElementIdForViewTemplateParameters()
+        {
+            IReadOnlyList<string> failures = ArchitectureFitnessRules.EvaluateViewTemplateLookupGuard(Snapshot);
+            Assert.IsEmpty(failures, string.Join(Environment.NewLine, failures));
+
+            const string badSnippet = @"
+using Autodesk.Revit.DB;
+public class BadTemplateLookup
+{
+    public ElementId Resolve(Parameter param, dynamic identityService, dynamic valModel, Document doc)
+    {
+        if (param.Id.Value == (long)BuiltInParameter.VIEW_TEMPLATE || param.Id.Value == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE)
+        {
+            return identityService.ResolveElementId(valModel, doc);
+        }
+        return ElementId.InvalidElementId;
+    }
+}";
+            var badTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(badSnippet);
+            IReadOnlyList<string> badViolations = ArchitectureFitnessRules.EvaluateViewTemplateLookupGuard(badTree, "BadTemplateLookup.cs");
+            Assert.IsNotEmpty(badViolations, "Bare ResolveElementId for VIEW_TEMPLATE / DEFAULT_VIEW_TEMPLATE must be rejected.");
+        }
     }
 }

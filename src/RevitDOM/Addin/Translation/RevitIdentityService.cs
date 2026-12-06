@@ -107,6 +107,95 @@ namespace Synthetic.RevitDOM.Translation
             return ElementId.InvalidElementId;
         }
 
+        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null)
+        {
+            return ResolveViewId(model, doc, isTemplate: true, expectedViewType: expectedViewType);
+        }
+
+        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null)
+        {
+            if (model == null || doc == null ||
+                string.Equals(model.Name, "<None>", StringComparison.Ordinal) ||
+                string.Equals(model.Name, "<By Category>", StringComparison.Ordinal))
+            {
+                return ElementId.InvalidElementId;
+            }
+
+            bool MatchesViewCriteria(Element? candidate)
+            {
+                if (!(candidate is View view) || view.IsTemplate != isTemplate)
+                {
+                    return false;
+                }
+
+                if (expectedViewType != null && view.ViewType != expectedViewType.Value)
+                {
+                    return false;
+                }
+
+                if (!string.IsNullOrEmpty(model.Class) && !VerifyType(view, model.Class))
+                {
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(model.UniqueId))
+            {
+                Element byUniqueId = doc.GetElement(model.UniqueId);
+                if (MatchesViewCriteria(byUniqueId))
+                {
+                    return byUniqueId.Id;
+                }
+            }
+
+            if (model.Id < 0 || (!model.IsTemplate && model.Id > 0))
+            {
+                Element byId = doc.GetElement(CreateElementId(model.Id));
+                if (MatchesViewCriteria(byId))
+                {
+                    return byId.Id;
+                }
+            }
+
+            Type expectedType = !string.IsNullOrEmpty(model.Class) ? GetRevitType(model.Class) : null;
+            if (expectedType == null || !typeof(View).IsAssignableFrom(expectedType))
+            {
+                expectedType = typeof(View);
+            }
+
+            List<View> candidates = new FilteredElementCollector(doc)
+                .OfClass(expectedType)
+                .Cast<View>()
+                .Where(v => v.IsTemplate == isTemplate && (expectedViewType == null || v.ViewType == expectedViewType.Value))
+                .ToList();
+
+            if (!string.IsNullOrEmpty(model.Name))
+            {
+                View? byName = candidates.FirstOrDefault(v => string.Equals(v.Name, model.Name, StringComparison.Ordinal));
+                if (byName != null)
+                {
+                    return byName.Id;
+                }
+            }
+
+            if (model.Aliases != null)
+            {
+                foreach (string alias in model.Aliases)
+                {
+                    if (string.IsNullOrEmpty(alias)) continue;
+                    View? byAlias = candidates.FirstOrDefault(v => string.Equals(v.Name, alias, StringComparison.Ordinal));
+                    if (byAlias != null)
+                    {
+                        return byAlias.Id;
+                    }
+                }
+            }
+
+            return ElementId.InvalidElementId;
+        }
+
         public Element ResolveElement(ElementIdModel model, Document doc)
         {
             if (model == null || doc == null) return null;
@@ -154,7 +243,7 @@ namespace Synthetic.RevitDOM.Translation
                 Type expectedType = GetRevitType(model.Class);
                 if (expectedType != null)
                 {
-                    elem = Select.ElementByNameClass(model.Name, expectedType, doc);
+                    elem = ResolveByNameWithViewAmbiguityCheck(model.Name, expectedType, model.Class, doc);
                 }
             }
 
@@ -168,7 +257,7 @@ namespace Synthetic.RevitDOM.Translation
                     {
                         if (!string.IsNullOrEmpty(alias))
                         {
-                            elem = Select.ElementByNameClass(alias, expectedType, doc);
+                            elem = ResolveByNameWithViewAmbiguityCheck(alias, expectedType, model.Class, doc);
                             if (elem != null)
                             {
                                 break;
@@ -179,6 +268,30 @@ namespace Synthetic.RevitDOM.Translation
             }
 
             return elem;
+        }
+
+        private Element? ResolveByNameWithViewAmbiguityCheck(string candidateName, Type expectedType, string className, Document doc)
+        {
+            if (typeof(View).IsAssignableFrom(expectedType))
+            {
+                var matchingViews = new FilteredElementCollector(doc)
+                    .OfClass(expectedType)
+                    .Cast<View>()
+                    .Where(v => string.Equals(v.Name, candidateName, StringComparison.Ordinal))
+                    .ToList();
+
+                if (matchingViews.Count > 1 &&
+                    matchingViews.Any(v => v.IsTemplate) &&
+                    matchingViews.Any(v => !v.IsTemplate))
+                {
+                    SerializationResultModel.LogWarning(
+                        $"Ambiguous bare View lookup for '{candidateName}' ({className}) matched multiple views with differing IsTemplate values; use ResolveViewTemplate or ResolveViewId.");
+                }
+
+                return matchingViews.FirstOrDefault();
+            }
+
+            return Select.ElementByNameClass(candidateName, expectedType, doc);
         }
 
         public IEnumerable<Element> GetElementsByElementIdModels(Document doc, IEnumerable<ElementIdModel> identifiers)

@@ -2557,5 +2557,96 @@ namespace SyntheticTests.Architecture
                        (string.Equals(u.NormalizedTarget, "System.Windows.MessageBox", StringComparison.Ordinal) ||
                         string.Equals(u.NormalizedTarget, "System.Windows.Forms.MessageBox", StringComparison.Ordinal)));
         }
+
+        public static IReadOnlyList<string> EvaluateViewTemplateLookupGuard(ArchitectureWorkspaceSnapshot snapshot)
+        {
+            var violations = new List<string>();
+            foreach (WorkspaceSourceFile file in snapshot.SourceFiles)
+            {
+                if (file.Area != SourceArea.Src)
+                {
+                    continue;
+                }
+
+                foreach (ParsedSyntaxVariant variant in file.Variants)
+                {
+                    violations.AddRange(EvaluateViewTemplateLookupGuard(variant.Tree, file.RelativeToRepoPath));
+                }
+            }
+
+            return violations.Distinct(StringComparer.Ordinal).ToList();
+        }
+
+        public static IReadOnlyList<string> EvaluateViewTemplateLookupGuard(SyntaxTree tree, string relativePath)
+        {
+            var violations = new List<string>();
+            if (tree == null) return violations;
+
+            SyntaxNode root = tree.GetRoot();
+            foreach (MethodDeclarationSyntax method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                var invocations = method.DescendantNodes().OfType<InvocationExpressionSyntax>().ToList();
+                var bareResolveCalls = new List<InvocationExpressionSyntax>();
+                bool hasTemplateAwareCall = false;
+
+                foreach (InvocationExpressionSyntax inv in invocations)
+                {
+                    string methodName = inv.Expression switch
+                    {
+                        IdentifierNameSyntax id => id.Identifier.ValueText,
+                        MemberAccessExpressionSyntax ma => ma.Name.Identifier.ValueText,
+                        MemberBindingExpressionSyntax mb => mb.Name.Identifier.ValueText,
+                        _ => string.Empty
+                    };
+
+                    if (string.Equals(methodName, "ResolveElementId", StringComparison.Ordinal) ||
+                        string.Equals(methodName, "ResolveElement", StringComparison.Ordinal))
+                    {
+                        bareResolveCalls.Add(inv);
+                    }
+                    else if (string.Equals(methodName, "ResolveViewTemplate", StringComparison.Ordinal) ||
+                             string.Equals(methodName, "ResolveViewId", StringComparison.Ordinal))
+                    {
+                        hasTemplateAwareCall = true;
+                    }
+                }
+
+                if (bareResolveCalls.Count == 0)
+                {
+                    continue;
+                }
+
+                foreach (InvocationExpressionSyntax bareCall in bareResolveCalls)
+                {
+                    if (bareCall.ArgumentList != null &&
+                        bareCall.ArgumentList.Arguments.Any(a => a.ToString().IndexOf("ViewTemplateId", StringComparison.Ordinal) >= 0))
+                    {
+                        int line = bareCall.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                        violations.Add(
+                            $"{relativePath}:{line} ({method.Identifier.ValueText}) passes ViewTemplateId to bare ResolveElementId/ResolveElement instead of ResolveViewTemplate.");
+                    }
+                }
+
+                if (!hasTemplateAwareCall)
+                {
+                    bool referencesTemplateParam = method.DescendantNodes()
+                        .OfType<IdentifierNameSyntax>()
+                        .Any(id =>
+                            string.Equals(id.Identifier.ValueText, "VIEW_TEMPLATE", StringComparison.Ordinal) ||
+                            string.Equals(id.Identifier.ValueText, "DEFAULT_VIEW_TEMPLATE", StringComparison.Ordinal) ||
+                            string.Equals(id.Identifier.ValueText, "VIEW_DEFAULT_TEMPLATE", StringComparison.Ordinal) ||
+                            string.Equals(id.Identifier.ValueText, "VIEW_TEMPLATE_FOR_SCHEDULE", StringComparison.Ordinal));
+
+                    if (referencesTemplateParam)
+                    {
+                        int line = bareResolveCalls[0].GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                        violations.Add(
+                            $"{relativePath}:{line} ({method.Identifier.ValueText}) references VIEW_TEMPLATE/DEFAULT_VIEW_TEMPLATE alongside bare ResolveElementId/ResolveElement without calling ResolveViewTemplate/ResolveViewId.");
+                    }
+                }
+            }
+
+            return violations;
+        }
     }
 }
