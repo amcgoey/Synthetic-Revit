@@ -310,5 +310,152 @@ namespace SyntheticTests.RevitDOM
 
             Assert.IsTrue(new FilteredElementCollector(docB).OfClass(typeof(Material)).Any(m => m.Name == healthyMat.Name));
         }
+
+        [Test]
+        public void ToRevit_ViewSheet_TwoDoc_PreservesSheetNumberNameAndTitleBlock_CreateAndChangeTypeIdUpdate()
+        {
+            Document docA = OpenIsolatedTestTemplateCopy();
+            Document docB = OpenIsolatedTestTemplateCopy();
+
+            var tbSeedA = new FilteredElementCollector(docA)
+                .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                .WhereElementIsElementType()
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .FirstOrDefault();
+            Assert.IsNotNull(tbSeedA, "TestTemplate must contain at least one TitleBlock FamilySymbol.");
+
+            var tbSeedB = new FilteredElementCollector(docB)
+                .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                .WhereElementIsElementType()
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .FirstOrDefault(s => s.Name == tbSeedA!.Name);
+            Assert.IsNotNull(tbSeedB, "docB must contain matching TitleBlock FamilySymbol.");
+
+            string suffix = Guid.NewGuid().ToString("N").Substring(0, 6);
+            string tbType2Name = "TB_Type2_329_" + suffix;
+            string num1 = "A101_" + suffix;
+            string num2 = "A102_" + suffix;
+
+            ViewSheet sheetA1;
+            ViewSheet sheetA2;
+            FamilySymbol tbType2A;
+            using (var tA = new Transaction(docA, "Create ViewSheets and Second TitleBlock in DocA"))
+            {
+                tA.Start();
+                tbType2A = (FamilySymbol)tbSeedA!.Duplicate(tbType2Name);
+                sheetA1 = ViewSheet.Create(docA, tbSeedA.Id);
+                sheetA1.SheetNumber = num1;
+                sheetA1.Name = "Cover Sheet " + suffix;
+
+                sheetA2 = ViewSheet.Create(docA, ElementId.InvalidElementId);
+                sheetA2.SheetNumber = num2;
+                tA.Commit();
+            }
+
+            using (var tB = new Transaction(docB, "Create Second TitleBlock in DocB"))
+            {
+                tB.Start();
+                tbSeedB!.Duplicate(tbType2Name);
+                tB.Commit();
+            }
+
+            var engine = new StandardSerializationEngine();
+            var extracted = engine.ByRevit(new Element[] { sheetA1, sheetA2 }, docA, isTemplate: true).ToList();
+            Assert.AreEqual(2, extracted.Count);
+
+            var modelA1 = extracted.OfType<ViewModel>().FirstOrDefault(v => v.SheetSettings?.SheetNumber == num1);
+            Assert.IsNotNull(modelA1);
+            Assert.AreEqual(tbSeedA.Name, modelA1!.SheetSettings!.TitleBlockTypeId?.Name);
+
+            var rehydrated = StandardSerializationEngine.FromJson(StandardSerializationEngine.ToJson(extracted)).ToList();
+            var createResults = engine.ToRevit(rehydrated, docB).ToList();
+            Assert.AreEqual(2, createResults.Count);
+            Assert.IsTrue(createResults.All(r => r.Success && r.Action == "Created"),
+                $"Expected both sheets Created, got: {string.Join("; ", createResults.Select(r => $"{r.Action}:{r.Message}"))}");
+
+            var createdB1 = new FilteredElementCollector(docB).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().FirstOrDefault(s => s.SheetNumber == num1);
+            var createdB2 = new FilteredElementCollector(docB).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().FirstOrDefault(s => s.SheetNumber == num2);
+            Assert.IsNotNull(createdB1);
+            Assert.IsNotNull(createdB2);
+            Assert.AreEqual("Cover Sheet " + suffix, createdB1!.Name);
+
+            var placedTbB1 = new FilteredElementCollector(docB, createdB1.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().FirstOrDefault();
+            Assert.IsNotNull(placedTbB1, "Created sheet B1 must have placed TitleBlock.");
+            Assert.AreEqual(tbSeedA.Name, docB.GetElement(placedTbB1!.GetTypeId())?.Name);
+
+            var placedTbB2 = new FilteredElementCollector(docB, createdB2!.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().FirstOrDefault();
+            Assert.IsNull(placedTbB2, "Created sheet B2 with InvalidElementId must have no TitleBlock.");
+
+            // Now update sheetA1's titleblock via ChangeTypeId and rename sheetA1 in docA
+            using (var tA2 = new Transaction(docA, "Update Sheet1 TitleBlock and Name in DocA"))
+            {
+                tA2.Start();
+                var placedTbA1 = new FilteredElementCollector(docA, sheetA1.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().First();
+                placedTbA1.ChangeTypeId(tbType2A.Id);
+                sheetA1.Name = "Renamed Cover " + suffix;
+                tA2.Commit();
+            }
+
+            var rehydratedUpdate = StandardSerializationEngine.FromJson(
+                StandardSerializationEngine.ToJson(engine.ByRevit(new Element[] { sheetA1 }, docA, isTemplate: true))).ToList();
+            var updateResults = engine.ToRevit(rehydratedUpdate, docB).ToList();
+            Assert.AreEqual(1, updateResults.Count);
+            Assert.IsTrue(updateResults[0].Success, $"Update failed: {updateResults[0].Message}");
+            Assert.AreEqual("Updated", updateResults[0].Action, "Renamed sheet must match by SheetNumber and Update.");
+
+            var updatedB1 = new FilteredElementCollector(docB).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().First(s => s.SheetNumber == num1);
+            Assert.AreEqual("Renamed Cover " + suffix, updatedB1.Name);
+            var updatedTbB1 = new FilteredElementCollector(docB, updatedB1.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().FirstOrDefault();
+            Assert.IsNotNull(updatedTbB1);
+            Assert.AreEqual(tbType2Name, docB.GetElement(updatedTbB1!.GetTypeId())?.Name, "TitleBlock type must be updated via ChangeTypeId.");
+        }
+
+        [Test]
+        public void ToRevit_ViewSheet_TwoDoc_MissingTitleBlockFallsBackToInvalidElementIdWithWarning()
+        {
+            Document docA = OpenIsolatedTestTemplateCopy();
+            Document docB = OpenIsolatedTestTemplateCopy();
+
+            var tbSeedA = new FilteredElementCollector(docA)
+                .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                .WhereElementIsElementType()
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .FirstOrDefault();
+            Assert.IsNotNull(tbSeedA, "TestTemplate must contain at least one TitleBlock FamilySymbol.");
+
+            string suffix = Guid.NewGuid().ToString("N").Substring(0, 6);
+            string missingTbName = "MissingTB_329_" + suffix;
+            string sheetNum = "A901_" + suffix;
+
+            ViewSheet sheetA;
+            using (var tA = new Transaction(docA, "Create Sheet with Missing TitleBlock in DocA"))
+            {
+                tA.Start();
+                var missingTbA = (FamilySymbol)tbSeedA!.Duplicate(missingTbName);
+                sheetA = ViewSheet.Create(docA, missingTbA.Id);
+                sheetA.SheetNumber = sheetNum;
+                sheetA.Name = "Missing TB Sheet " + suffix;
+                tA.Commit();
+            }
+
+            var engine = new StandardSerializationEngine();
+            var rehydrated = StandardSerializationEngine.FromJson(
+                StandardSerializationEngine.ToJson(engine.ByRevit(new Element[] { sheetA }, docA, isTemplate: true))).ToList();
+
+            var results = engine.ToRevit(rehydrated, docB).ToList();
+            Assert.AreEqual(1, results.Count);
+            Assert.IsTrue(results[0].Success, $"Sheet creation should succeed with fallback: {results[0].Message}");
+            Assert.AreEqual("Created", results[0].Action);
+            Assert.IsTrue(results[0].Warnings.Any(w => w.Contains(missingTbName)),
+                $"Expected structured warning naming '{missingTbName}', got: {string.Join(" | ", results[0].Warnings)}");
+
+            var createdB = new FilteredElementCollector(docB).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().FirstOrDefault(s => s.SheetNumber == sheetNum);
+            Assert.IsNotNull(createdB);
+            var placedTbB = new FilteredElementCollector(docB, createdB!.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().FirstOrDefault();
+            Assert.IsNull(placedTbB, "Sheet created with missing titleblock must fall back to InvalidElementId (no titleblock).");
+        }
     }
 }

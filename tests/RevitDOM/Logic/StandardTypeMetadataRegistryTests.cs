@@ -160,5 +160,71 @@ namespace SyntheticTests.RevitDOM
             var hydrated = PocoJsonSerializer.FromJson(json);
             Assert.AreEqual(3, hydrated.Count(), "All three Views/ViewTemplates must survive JSON round-trip without overwriting each other.");
         }
+
+        [Test]
+        public void SheetSettings_RoundTripsThroughPocoJsonSerializer_AndDisambiguatesUnnamedSheetsBySheetNumber()
+        {
+            var sheetA101 = new ViewModel
+            {
+                Name = "",
+                Class = "Autodesk.Revit.DB.ViewSheet",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                SheetSettings = new SheetSettingsModel
+                {
+                    SheetNumber = "A101",
+                    TitleBlockTypeId = new ElementIdModel
+                    {
+                        Name = "E1 30x42 Horizontal",
+                        Class = "Autodesk.Revit.DB.FamilySymbol",
+                        Category = "Title Blocks",
+                        IsTemplate = true
+                    }
+                }
+            };
+
+            var sheetA102 = new ViewModel
+            {
+                Name = "",
+                Class = "Autodesk.Revit.DB.ViewSheet",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                SheetSettings = new SheetSettingsModel
+                {
+                    SheetNumber = "A102"
+                }
+            };
+
+            var legacySheet = new ViewModel
+            {
+                Name = "Legacy Sheet",
+                Class = "Autodesk.Revit.DB.ViewSheet",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                SheetSettings = null
+            };
+
+            Assert.AreEqual("Views::[DrawingSheet]_A101", StandardTypeMetadataRegistry.GetCanonicalKey(sheetA101));
+            Assert.AreEqual("Views::[DrawingSheet]_A102", StandardTypeMetadataRegistry.GetCanonicalKey(sheetA102));
+            Assert.AreEqual("Views::[DrawingSheet]_Legacy Sheet", StandardTypeMetadataRegistry.GetCanonicalKey(legacySheet));
+
+            SerializationResultModel.ClearWarnings();
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { sheetA101, sheetA102, legacySheet });
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings, "Distinct SheetNumber keys must not trigger duplicate key warnings.");
+
+            var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+            Assert.AreEqual(3, hydrated.Count);
+
+            var roundTrippedA101 = hydrated.FirstOrDefault(v => v.SheetSettings?.SheetNumber == "A101");
+            Assert.IsNotNull(roundTrippedA101);
+            Assert.AreEqual("E1 30x42 Horizontal", roundTrippedA101!.SheetSettings!.TitleBlockTypeId?.Name);
+            Assert.AreEqual("Title Blocks", roundTrippedA101.SheetSettings.TitleBlockTypeId?.Category);
+
+            var roundTrippedA102 = hydrated.FirstOrDefault(v => v.SheetSettings?.SheetNumber == "A102");
+            Assert.IsNotNull(roundTrippedA102);
+            Assert.IsNull(roundTrippedA102!.SheetSettings!.TitleBlockTypeId);
+        }
     }
 }

@@ -57,6 +57,12 @@ namespace Synthetic.RevitDOM.Models
         public ThreeDSettingsModel? ThreeDSettings { get; set; }
 
         /// <summary>
+        /// Gets or sets the sheet-specific capability settings for drawing sheets.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public SheetSettingsModel? SheetSettings { get; set; }
+
+        /// <summary>
         /// Gets or sets the list of parameter IDs that are not controlled by this template.
         /// </summary>
         public List<ElementIdModel> NonControlledParameterIds { get; set; } = new List<ElementIdModel>();
