@@ -487,6 +487,402 @@ namespace SyntheticTests.RevitDOM
         }
 
         [Test]
+        public void ViewSchedule_NonRoomSingleCategory_WithFieldsSortFilterAndAppearance_RoundTripsAcrossDocuments()
+        {
+            WithRolledBackDocument(docA =>
+            {
+                ViewSchedule sourceSchedule;
+                using (var t = new Transaction(docA, "Create Door Schedule"))
+                {
+                    t.Start();
+#if REVIT2023
+                    var doorCatId = new ElementId((int)BuiltInCategory.OST_Doors);
+#else
+                    var doorCatId = new ElementId((long)BuiltInCategory.OST_Doors);
+#endif
+                    sourceSchedule = ViewSchedule.CreateSchedule(docA, doorCatId);
+                    sourceSchedule.Name = "Portable_Door_Schedule";
+
+                    ScheduleDefinition def = sourceSchedule.Definition;
+                    var schedulable = def.GetSchedulableFields();
+                    var markSf = schedulable.First(f => f.ParameterId.GetIdValue() == (long)BuiltInParameter.ALL_MODEL_MARK);
+                    var commentsSf = schedulable.First(f => f.ParameterId.GetIdValue() == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+
+                    ScheduleField markField = def.AddField(markSf);
+                    markField.ColumnHeading = "Door Tag";
+                    ScheduleField commentsField = def.AddField(commentsSf);
+                    commentsField.IsHidden = true;
+
+                    def.AddSortGroupField(new ScheduleSortGroupField(markField.FieldId, ScheduleSortOrder.Ascending)
+                    {
+                        ShowHeader = true
+                    });
+                    def.AddFilter(new ScheduleFilter(markField.FieldId, ScheduleFilterType.HasValue));
+                    def.AddFilter(new ScheduleFilter(commentsField.FieldId, ScheduleFilterType.Contains, "Fire"));
+
+                    def.IsItemized = false;
+                    def.ShowTitle = true;
+                    def.ShowHeaders = true;
+                    def.ShowGrandTotal = true;
+                    def.ShowGrandTotalTitle = true;
+                    def.GrandTotalTitle = "Door Total";
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                SerializationResultModel.ClearWarnings();
+                var extracted = engine.ByRevit(new Element[] { sourceSchedule }, docA, isTemplate: true)
+                    .OfType<ViewModel>()
+                    .ToList();
+                Assert.AreEqual(1, extracted.Count, "Warnings: " + string.Join(" | ", SerializationResultModel.CurrentThreadWarnings));
+                Assert.IsNotNull(extracted[0].ScheduleSettings);
+
+                string json = PocoJsonSerializer.ToJson(extracted);
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+
+                Document docB = docA.Application.NewProjectDocument(UnitSystem.Imperial);
+                try
+                {
+                    var results = engine.ToRevit(hydrated, docB).ToList();
+                    Assert.AreEqual(1, results.Count);
+                    Assert.IsTrue(results[0].Success, results[0].Message);
+                    Assert.AreEqual("Created", results[0].Action);
+
+                    ViewSchedule? targetSchedule = new FilteredElementCollector(docB)
+                        .OfClass(typeof(ViewSchedule))
+                        .Cast<ViewSchedule>()
+                        .FirstOrDefault(s => !s.IsTemplate && s.Name == "Portable_Door_Schedule");
+                    Assert.IsNotNull(targetSchedule);
+                    Assert.AreEqual((long)BuiltInCategory.OST_Doors, targetSchedule!.Definition.CategoryId.GetIdValue());
+                    Assert.AreEqual(2, targetSchedule.Definition.GetFieldCount());
+                    Assert.AreEqual("Door Tag", targetSchedule.Definition.GetField(0).ColumnHeading);
+                    Assert.IsTrue(targetSchedule.Definition.GetField(1).IsHidden);
+                    Assert.AreEqual(1, targetSchedule.Definition.GetSortGroupFieldCount());
+                    Assert.IsTrue(targetSchedule.Definition.GetSortGroupField(0).ShowHeader);
+                    Assert.AreEqual(2, targetSchedule.Definition.GetFilterCount());
+                    Assert.AreEqual(ScheduleFilterType.HasValue, targetSchedule.Definition.GetFilter(0).FilterType);
+                    Assert.AreEqual(ScheduleFilterType.Contains, targetSchedule.Definition.GetFilter(1).FilterType);
+                    Assert.AreEqual("Fire", targetSchedule.Definition.GetFilter(1).GetStringValue());
+                    Assert.IsFalse(targetSchedule.Definition.IsItemized);
+                    Assert.IsTrue(targetSchedule.Definition.ShowGrandTotal);
+                    Assert.AreEqual("Door Total", targetSchedule.Definition.GrandTotalTitle);
+                }
+                finally
+                {
+                    docB.Close(false);
+                }
+            });
+        }
+
+        [Test]
+        public void ViewSchedule_AllRemainingKinds_RoundTripAcrossDocuments()
+        {
+            WithRolledBackDocument(docA =>
+            {
+#if REVIT2023
+                var wallCatId = new ElementId((int)BuiltInCategory.OST_Walls);
+                var roomCatId = new ElementId((int)BuiltInCategory.OST_Rooms);
+#else
+                var wallCatId = new ElementId((long)BuiltInCategory.OST_Walls);
+                var roomCatId = new ElementId((long)BuiltInCategory.OST_Rooms);
+#endif
+                ViewSchedule multiCat;
+                ViewSchedule keySched;
+                ViewSchedule matTakeoff;
+                ViewSchedule sheetList;
+                ViewSchedule viewList;
+
+                using (var t = new Transaction(docA, "Create 5 Schedule Kinds"))
+                {
+                    t.Start();
+                    multiCat = ViewSchedule.CreateSchedule(docA, ElementId.InvalidElementId);
+                    multiCat.Name = "Portable_MultiCat";
+
+                    keySched = ViewSchedule.CreateKeySchedule(docA, roomCatId);
+                    keySched.Name = "Portable_KeySched";
+                    keySched.KeyScheduleParameterName = "Room Style Key";
+
+                    matTakeoff = ViewSchedule.CreateMaterialTakeoff(docA, wallCatId);
+                    matTakeoff.Name = "Portable_MatTakeoff";
+
+                    sheetList = ViewSchedule.CreateSheetList(docA);
+                    sheetList.Name = "Portable_SheetList";
+
+                    viewList = ViewSchedule.CreateViewList(docA);
+                    viewList.Name = "Portable_ViewList";
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                var extracted = engine.ByRevit(
+                        new Element[] { multiCat, keySched, matTakeoff, sheetList, viewList },
+                        docA,
+                        isTemplate: true)
+                    .OfType<ViewModel>()
+                    .ToList();
+                Assert.AreEqual(5, extracted.Count);
+
+                string json = PocoJsonSerializer.ToJson(extracted);
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+
+                Document docB = docA.Application.NewProjectDocument(UnitSystem.Imperial);
+                try
+                {
+                    var results = engine.ToRevit(hydrated, docB).ToList();
+                    Assert.AreEqual(5, results.Count);
+                    Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
+
+                    var schedulesB = new FilteredElementCollector(docB)
+                        .OfClass(typeof(ViewSchedule))
+                        .Cast<ViewSchedule>()
+                        .Where(s => !s.IsTemplate)
+                        .ToList();
+
+                    var bMulti = schedulesB.FirstOrDefault(s => s.Name == "Portable_MultiCat");
+                    Assert.IsNotNull(bMulti);
+                    Assert.AreEqual(ElementId.InvalidElementId, bMulti!.Definition.CategoryId);
+
+                    var bKey = schedulesB.FirstOrDefault(s => s.Name == "Portable_KeySched");
+                    Assert.IsNotNull(bKey);
+                    Assert.IsTrue(bKey!.Definition.IsKeySchedule);
+                    Assert.AreEqual((long)BuiltInCategory.OST_Rooms, bKey.Definition.CategoryId.GetIdValue());
+
+                    var bMat = schedulesB.FirstOrDefault(s => s.Name == "Portable_MatTakeoff");
+                    Assert.IsNotNull(bMat);
+                    Assert.IsTrue(bMat!.Definition.IsMaterialTakeoff);
+                    Assert.AreEqual((long)BuiltInCategory.OST_Walls, bMat.Definition.CategoryId.GetIdValue());
+
+                    var bSheet = schedulesB.FirstOrDefault(s => s.Name == "Portable_SheetList");
+                    Assert.IsNotNull(bSheet);
+                    Assert.AreEqual((long)BuiltInCategory.OST_Sheets, bSheet!.Definition.CategoryId.GetIdValue());
+
+                    var bView = schedulesB.FirstOrDefault(s => s.Name == "Portable_ViewList");
+                    Assert.IsNotNull(bView);
+                    Assert.AreEqual((long)BuiltInCategory.OST_Views, bView!.Definition.CategoryId.GetIdValue());
+                }
+                finally
+                {
+                    docB.Close(false);
+                }
+            });
+        }
+
+        [Test]
+        public void ViewSchedule_Template_MatchesSeedByCategoryAndKind_WithoutHijackingToLiveRoomSchedule()
+        {
+            WithRolledBackDocument(docA =>
+            {
+#if REVIT2023
+                var doorCatId = new ElementId((int)BuiltInCategory.OST_Doors);
+                var wallCatId = new ElementId((int)BuiltInCategory.OST_Walls);
+#else
+                var doorCatId = new ElementId((long)BuiltInCategory.OST_Doors);
+                var wallCatId = new ElementId((long)BuiltInCategory.OST_Walls);
+#endif
+                ViewSchedule doorTemplate;
+                using (var t = new Transaction(docA, "Create Door Schedule Template"))
+                {
+                    t.Start();
+                    ViewSchedule temp = ViewSchedule.CreateSchedule(docA, doorCatId);
+                    var markSf = temp.Definition.GetSchedulableFields()
+                        .First(f => f.ParameterId.GetIdValue() == (long)BuiltInParameter.ALL_MODEL_MARK);
+                    temp.Definition.AddField(markSf);
+                    doorTemplate = (ViewSchedule)temp.CreateViewTemplate();
+                    doorTemplate.Name = "Portable_Door_Schedule_Template";
+                    docA.Delete(temp.Id);
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                var extracted = engine.ByRevit(new Element[] { doorTemplate }, docA, isTemplate: true)
+                    .OfType<ViewModel>()
+                    .ToList();
+                Assert.AreEqual(1, extracted.Count);
+                Assert.IsTrue(extracted[0].IsViewTemplate);
+                Assert.IsNotNull(extracted[0].ScheduleSettings);
+
+                string json = PocoJsonSerializer.ToJson(extracted);
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+
+                Document docB = docA.Application.NewProjectDocument(UnitSystem.Imperial);
+                try
+                {
+                    // Pre-seed docB with an unrelated Wall Schedule Template to verify seed matching skips it
+                    using (var t = new Transaction(docB, "Seed Unrelated Wall Schedule Template"))
+                    {
+                        t.Start();
+                        ViewSchedule tempWall = ViewSchedule.CreateSchedule(docB, wallCatId);
+                        var wallTemplate = (ViewSchedule)tempWall.CreateViewTemplate();
+                        wallTemplate.Name = "Unrelated_Wall_Schedule_Template";
+                        docB.Delete(tempWall.Id);
+                        t.Commit();
+                    }
+
+                    var results = engine.ToRevit(hydrated, docB).ToList();
+                    Assert.AreEqual(1, results.Count);
+                    Assert.IsTrue(results[0].Success, results[0].Message);
+                    Assert.AreEqual("Created", results[0].Action);
+
+                    ViewSchedule? targetTemplate = new FilteredElementCollector(docB)
+                        .OfClass(typeof(ViewSchedule))
+                        .Cast<ViewSchedule>()
+                        .FirstOrDefault(s => s.Name == "Portable_Door_Schedule_Template");
+
+                    Assert.IsNotNull(targetTemplate);
+                    Assert.IsTrue(targetTemplate!.IsTemplate, "Schedule Template must remain IsTemplate == true (not hijacked into live schedule).");
+                    Assert.AreEqual(ViewType.Schedule, targetTemplate.ViewType);
+                    Assert.AreEqual((long)BuiltInCategory.OST_Doors, targetTemplate.Definition.CategoryId.GetIdValue());
+                    Assert.AreEqual(1, targetTemplate.Definition.GetFieldCount());
+                }
+                finally
+                {
+                    docB.Close(false);
+                }
+            });
+        }
+
+        [Test]
+        public void ViewSchedule_ImmutableCategoryOrKindMismatch_SkipsWithStructuredWarning()
+        {
+            WithRolledBackDocument(doc =>
+            {
+#if REVIT2023
+                var wallCatId = new ElementId((int)BuiltInCategory.OST_Walls);
+#else
+                var wallCatId = new ElementId((long)BuiltInCategory.OST_Walls);
+#endif
+                using (var t = new Transaction(doc, "Create Existing Wall Schedule"))
+                {
+                    t.Start();
+                    ViewSchedule existing = ViewSchedule.CreateSchedule(doc, wallCatId);
+                    existing.Name = "Mismatch_Target_Schedule";
+                    var commentsSf = existing.Definition.GetSchedulableFields()
+                        .First(f => f.ParameterId.GetIdValue() == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                    existing.Definition.AddField(commentsSf);
+                    t.Commit();
+                }
+
+                var incomingDoorSchedule = new ViewModel
+                {
+                    Name = "Mismatch_Target_Schedule",
+                    Class = "Autodesk.Revit.DB.ViewSchedule",
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "Schedule"),
+                    ScheduleSettings = new ScheduleSettingsModel
+                    {
+                        Kind = ScheduleKind.SingleCategory,
+                        CategoryId = new ElementIdModel { Name = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
+                        Fields = new List<ScheduleFieldModel>
+                        {
+                            new ScheduleFieldModel
+                            {
+                                FieldType = new EnumModel("Autodesk.Revit.DB.ScheduleFieldType", "Instance"),
+                                ParameterId = new ElementIdModel { Name = "ALL_MODEL_MARK", Id = (long)BuiltInParameter.ALL_MODEL_MARK, IsTemplate = true },
+                                FieldName = "Mark"
+                            }
+                        }
+                    }
+                };
+
+                var engine = new StandardSerializationEngine();
+                var results = engine.ToRevit(new ObjectModel[] { incomingDoorSchedule }, doc).ToList();
+                Assert.AreEqual(1, results.Count);
+                Assert.IsTrue(results[0].Success, results[0].Message);
+                Assert.IsTrue(results[0].Warnings.Any(w => w.Contains("immutable kind/category mismatch")),
+                    "Expected structured mismatch warning, got: " + string.Join(" | ", results[0].Warnings));
+
+                ViewSchedule? target = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewSchedule))
+                    .Cast<ViewSchedule>()
+                    .FirstOrDefault(s => !s.IsTemplate && s.Name == "Mismatch_Target_Schedule");
+                Assert.IsNotNull(target);
+                Assert.AreEqual((long)BuiltInCategory.OST_Walls, target!.Definition.CategoryId.GetIdValue());
+                Assert.AreEqual(1, target.Definition.GetFieldCount());
+                Assert.AreEqual((long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS, target.Definition.GetField(0).ParameterId.GetIdValue());
+            });
+        }
+
+        [Test]
+        public void ViewSchedule_CalculatedAndCombinedFields_SkipWithDependentSortsAndFiltersAndLogWarnings()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var incomingSchedule = new ViewModel
+                {
+                    Name = "Calculated_Field_Test_Schedule",
+                    Class = "Autodesk.Revit.DB.ViewSchedule",
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "Schedule"),
+                    ScheduleSettings = new ScheduleSettingsModel
+                    {
+                        Kind = ScheduleKind.SingleCategory,
+                        CategoryId = new ElementIdModel { Name = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
+                        Fields = new List<ScheduleFieldModel>
+                        {
+                            new ScheduleFieldModel
+                            {
+                                FieldType = new EnumModel("Autodesk.Revit.DB.ScheduleFieldType", "Instance"),
+                                ParameterId = new ElementIdModel { Name = "ALL_MODEL_MARK", Id = (long)BuiltInParameter.ALL_MODEL_MARK, IsTemplate = true },
+                                FieldName = "Mark"
+                            },
+                            new ScheduleFieldModel
+                            {
+                                FieldType = new EnumModel("Autodesk.Revit.DB.ScheduleFieldType", "Formula"),
+                                FieldName = "Calculated Area",
+                                IsCalculatedField = true
+                            },
+                            new ScheduleFieldModel
+                            {
+                                FieldType = new EnumModel("Autodesk.Revit.DB.ScheduleFieldType", "CombinedParameter"),
+                                FieldName = "Combined Tag"
+                            }
+                        },
+                        SortGroupFields = new List<ScheduleSortGroupFieldModel>
+                        {
+                            new ScheduleSortGroupFieldModel
+                            {
+                                FieldIndex = 1,
+                                FieldName = "Calculated Area",
+                                SortOrder = new EnumModel("Autodesk.Revit.DB.ScheduleSortOrder", "Ascending")
+                            }
+                        },
+                        Filters = new List<ScheduleFilterModel>
+                        {
+                            new ScheduleFilterModel
+                            {
+                                FieldIndex = 2,
+                                FieldName = "Combined Tag",
+                                FilterType = new EnumModel("Autodesk.Revit.DB.ScheduleFilterType", "HasValue"),
+                                ValueType = "None"
+                            }
+                        }
+                    }
+                };
+
+                var engine = new StandardSerializationEngine();
+                var results = engine.ToRevit(new ObjectModel[] { incomingSchedule }, doc).ToList();
+                Assert.AreEqual(1, results.Count);
+                Assert.IsTrue(results[0].Success, results[0].Message);
+
+                Assert.IsTrue(results[0].Warnings.Any(w => w.Contains("Calculated Area") && w.Contains("calculated/combined")),
+                    "Expected calculated field warning: " + string.Join(" | ", results[0].Warnings));
+                Assert.IsTrue(results[0].Warnings.Any(w => w.Contains("Combined Tag") && w.Contains("calculated/combined")),
+                    "Expected combined field warning: " + string.Join(" | ", results[0].Warnings));
+                Assert.IsTrue(results[0].Warnings.Any(w => w.Contains("sort/group") && w.Contains("Calculated Area")),
+                    "Expected dependent sort warning: " + string.Join(" | ", results[0].Warnings));
+                Assert.IsTrue(results[0].Warnings.Any(w => w.Contains("filter") && w.Contains("Combined Tag")),
+                    "Expected dependent filter warning: " + string.Join(" | ", results[0].Warnings));
+
+                ViewSchedule? created = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewSchedule))
+                    .Cast<ViewSchedule>()
+                    .FirstOrDefault(s => !s.IsTemplate && s.Name == "Calculated_Field_Test_Schedule");
+                Assert.IsNotNull(created);
+                Assert.AreEqual(1, created!.Definition.GetFieldCount());
+                Assert.AreEqual(0, created.Definition.GetSortGroupFieldCount());
+                Assert.AreEqual(0, created.Definition.GetFilterCount());
+            });
+        }
+
+        [Test]
         public void View_PurgesViewOwnedBuiltInParametersOnExtract_AndDoesNotMutateCallerParametersOnInject()
         {
             WithRolledBackDocument(doc =>

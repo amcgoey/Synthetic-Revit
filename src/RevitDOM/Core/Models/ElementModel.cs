@@ -209,6 +209,7 @@ namespace Synthetic.RevitDOM.Models
                     bool isViewPayload = PocoJsonSerializer.IsViewClass(className) ||
                                          jObj["IsViewTemplate"] != null ||
                                          jObj["PlanSettings"] != null ||
+                                         jObj["ScheduleSettings"] != null ||
                                          jObj["ViewRange"] != null ||
                                          jObj["NonControlledParameterIds"] != null;
                     if (isViewPayload)
