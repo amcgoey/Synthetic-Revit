@@ -51,6 +51,12 @@ namespace Synthetic.RevitDOM.Models
         public PlanSettingsModel? PlanSettings { get; set; }
 
         /// <summary>
+        /// Gets or sets the 3D-specific capability settings for 3D views and 3D view templates.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public ThreeDSettingsModel? ThreeDSettings { get; set; }
+
+        /// <summary>
         /// Gets or sets the sheet-specific capability settings for drawing sheets.
         /// </summary>
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]

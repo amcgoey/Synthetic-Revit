@@ -90,15 +90,15 @@ namespace Synthetic.RevitDOM.Translation
                 bool hasModelDisplay = HasModelDisplayAndLightingProperties(view.ViewType);
                 if (hasModelDisplay)
                 {
-                    model.DisplayStyle = new EnumModel(typeof(DisplayStyle), view.DisplayStyle);
-                    model.SunlightIntensity = view.SunlightIntensity;
-                    model.ShadowIntensity = view.ShadowIntensity;
-                    model.Discipline = new EnumModel(typeof(ViewDiscipline), view.Discipline);
-                    model.PartsVisibility = new EnumModel(typeof(PartsVisibility), view.PartsVisibility);
+                    model.DisplayStyle = TryExtractViewEnum<DisplayStyle>(view, v => v.DisplayStyle, nameof(view.DisplayStyle));
+                    model.SunlightIntensity = TryExtractViewInt(view, v => v.SunlightIntensity, nameof(view.SunlightIntensity));
+                    model.ShadowIntensity = TryExtractViewInt(view, v => v.ShadowIntensity, nameof(view.ShadowIntensity));
+                    model.Discipline = TryExtractViewEnum<ViewDiscipline>(view, v => v.Discipline, nameof(view.Discipline));
+                    model.PartsVisibility = TryExtractViewEnum<PartsVisibility>(view, v => v.PartsVisibility, nameof(view.PartsVisibility));
                 }
 
-                model.Scale = view.Scale;
-                model.DetailLevel = new EnumModel(typeof(ViewDetailLevel), view.DetailLevel);
+                model.Scale = TryExtractViewInt(view, v => v.Scale, nameof(view.Scale));
+                model.DetailLevel = TryExtractViewEnum<ViewDetailLevel>(view, v => v.DetailLevel, nameof(view.DetailLevel));
 
                 if (!view.IsTemplate && view.ViewType != ViewType.Legend)
                 {
@@ -172,6 +172,10 @@ namespace Synthetic.RevitDOM.Translation
                 model.LevelId = _identityService.ToModel(viewPlan.GenLevel?.Id, doc, isStandardsTemplate);
                 model.PlanSettings = ExtractPlanSettings(viewPlan, doc, isStandardsTemplate);
             }
+            else if (view is View3D view3D)
+            {
+                model.ThreeDSettings = ExtractThreeDSettings(view3D);
+            }
             else if (view is ViewSheet viewSheet)
             {
                 model.SheetSettings = ExtractSheetSettings(viewSheet, doc, isStandardsTemplate);
@@ -226,104 +230,7 @@ namespace Synthetic.RevitDOM.Translation
             {
                 if (model.IsViewTemplate)
                 {
-                    // Duplication strategy for view templates
-                    ViewType matchingViewType = GetMatchingViewType(model, doc);
-
-                    // 1. Search for an existing template of the matching ViewType
-                    RevitView? templateSource = new FilteredElementCollector(doc)
-                        .OfClass(typeof(RevitView))
-                        .Cast<RevitView>()
-                        .FirstOrDefault(v => v.IsTemplate &&
-                                             v.ViewType == matchingViewType &&
-                                             v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate) &&
-                                             (matchingViewType != ViewType.Schedule ||
-                                              (v is ViewSchedule vs && ScheduleTranslationHelper.MatchesScheduleSeed(vs, model.ScheduleSettings, doc, _identityService))));
-
-                    if (templateSource != null)
-                    {
-                        ElementId newViewId = templateSource.Duplicate(ViewDuplicateOption.Duplicate);
-                        revitElement = doc.GetElement(newViewId) as RevitView;
-                    }
-                    else
-                    {
-                        // 2. Search for a standard view of the matching ViewType
-                        RevitView? standardSource = new FilteredElementCollector(doc)
-                            .OfClass(typeof(RevitView))
-                            .Cast<RevitView>()
-                            .FirstOrDefault(v => !v.IsTemplate &&
-                                                 v.ViewType == matchingViewType &&
-                                                 (matchingViewType != ViewType.Schedule ||
-                                                  (v is ViewSchedule vs && ScheduleTranslationHelper.MatchesScheduleSeed(vs, model.ScheduleSettings, doc, _identityService))));
-
-                        if (standardSource != null)
-                        {
-                            revitElement = standardSource.CreateViewTemplate();
-                        }
-                        else
-                        {
-                            // 3. Fallback: Create a temporary view, create template from it, and delete the temporary view
-                            RevitView? tempView = null;
-                            if (matchingViewType == ViewType.Schedule)
-                            {
-                                tempView = ScheduleTranslationHelper.CreateScheduleByKind(doc, model.ScheduleSettings, _identityService);
-                            }
-                            else if (matchingViewType == ViewType.DraftingView)
-                            {
-                                ElementId defaultDraftingType = GetDefaultViewFamilyTypeId(doc, model);
-                                tempView = ViewDrafting.Create(doc, defaultDraftingType);
-                            }
-                            else if (matchingViewType == ViewType.Section || matchingViewType == ViewType.Detail)
-                            {
-                                ElementId defaultSectionType = GetDefaultViewFamilyTypeId(doc, model);
-                                BoundingBoxXYZ tempBox = new BoundingBoxXYZ { Min = new XYZ(-10, -10, -10), Max = new XYZ(10, 10, 10) };
-                                if (matchingViewType == ViewType.Detail)
-                                {
-                                    tempView = ViewSection.CreateDetail(doc, defaultSectionType, tempBox);
-                                }
-                                else
-                                {
-                                    tempView = ViewSection.CreateSection(doc, defaultSectionType, tempBox);
-                                }
-                            }
-                            else if (matchingViewType == ViewType.Elevation)
-                            {
-                                ElementId defaultElevationType = GetDefaultViewFamilyTypeId(doc, model);
-                                RevitView? hostPlan = new FilteredElementCollector(doc)
-                                    .OfClass(typeof(ViewPlan))
-                                    .Cast<ViewPlan>()
-                                    .FirstOrDefault(v => !v.IsTemplate);
-
-                                if (hostPlan != null)
-                                {
-                                    ElevationMarker marker = ElevationMarker.CreateElevationMarker(doc, defaultElevationType, XYZ.Zero, 100);
-                                    tempView = marker.CreateElevation(doc, hostPlan.Id, 0);
-                                }
-                            }
-                            else // FloorPlan or CeilingPlan or general plan view
-                            {
-                                ElementId defaultPlanType = GetDefaultViewFamilyTypeId(doc, model);
-                                Level? defaultLevel = new FilteredElementCollector(doc)
-                                    .OfClass(typeof(Level))
-                                    .Cast<Level>()
-                                    .FirstOrDefault();
-
-                                if (defaultLevel != null)
-                                {
-                                    tempView = ViewPlan.Create(doc, defaultPlanType, defaultLevel.Id);
-                                }
-                            }
-
-                            if (tempView != null)
-                            {
-                                revitElement = tempView.CreateViewTemplate();
-                                doc.Delete(tempView.Id);
-                            }
-                            else
-                            {
-                                throw new InvalidOperationException($"Could not instantiate a temporary view of type {matchingViewType} to create template '{model.Name}'.");
-                            }
-                        }
-                    }
+                    revitElement = CreateViewTemplateFromModel(model, doc);
                 }
                 else
                 {
@@ -501,21 +408,44 @@ namespace Synthetic.RevitDOM.Translation
                 {
                     if (model.DisplayStyle != null && !string.IsNullOrEmpty(model.DisplayStyle.Type))
                     {
-                        revitElement.DisplayStyle = (DisplayStyle)model.DisplayStyle.ToEnum();
+                        try
+                        {
+                            revitElement.DisplayStyle = (DisplayStyle)model.DisplayStyle.ToEnum();
+                        }
+                        catch (Exception ex)
+                        {
+                            SerializationResultModel.LogWarning($"Failed to set DisplayStyle on view '{model.Name}': {ex.Message}");
+                        }
                     }
 
                     if (model.SunlightIntensity.HasValue)
                     {
-                        revitElement.SunlightIntensity = model.SunlightIntensity.Value;
+                        try
+                        {
+                            revitElement.SunlightIntensity = model.SunlightIntensity.Value;
+                        }
+                        catch (Exception ex)
+                        {
+                            SerializationResultModel.LogWarning($"Failed to set SunlightIntensity on view '{model.Name}': {ex.Message}");
+                        }
                     }
+
                     if (model.ShadowIntensity.HasValue)
                     {
-                        revitElement.ShadowIntensity = model.ShadowIntensity.Value;
+                        try
+                        {
+                            revitElement.ShadowIntensity = model.ShadowIntensity.Value;
+                        }
+                        catch (Exception ex)
+                        {
+                            SerializationResultModel.LogWarning($"Failed to set ShadowIntensity on view '{model.Name}': {ex.Message}");
+                        }
                     }
                 }
 
-                // Scale
-                if (model.Scale.HasValue && model.Scale.Value > 0 && revitElement.Scale != model.Scale.Value)
+                // Scale (skip on Perspective 3D views where Scale is not applicable)
+                bool isPerspective3D = revitElement is View3D v3dScale && !v3dScale.IsTemplate && IsView3DPerspective(v3dScale);
+                if (!isPerspective3D && model.Scale.HasValue && model.Scale.Value > 0 && revitElement.Scale != model.Scale.Value)
                 {
                     try
                     {
@@ -620,9 +550,17 @@ namespace Synthetic.RevitDOM.Translation
                 }
 
                 // Parts Visibility
-                if (hasModelDisplay && model.PartsVisibility != null && !string.IsNullOrEmpty(model.PartsVisibility.Type))
+                Parameter partsParam = revitElement.get_Parameter(BuiltInParameter.VIEW_PARTS_VISIBILITY);
+                if (hasModelDisplay && partsParam != null && !partsParam.IsReadOnly && model.PartsVisibility != null && !string.IsNullOrEmpty(model.PartsVisibility.Type))
                 {
-                    revitElement.PartsVisibility = (PartsVisibility)model.PartsVisibility.ToEnum();
+                    try
+                    {
+                        revitElement.PartsVisibility = (PartsVisibility)model.PartsVisibility.ToEnum();
+                    }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to set PartsVisibility on view '{model.Name}': {ex.Message}");
+                    }
                 }
 
                 // Crop Box
@@ -748,6 +686,10 @@ namespace Synthetic.RevitDOM.Translation
             {
                 InjectPlanSettings(targetPlan, model.PlanSettings, doc, model.Name);
             }
+            else if (revitElement is View3D target3D && model.ThreeDSettings != null)
+            {
+                InjectThreeDSettings(target3D, model.ThreeDSettings, model.Name);
+            }
             else if (revitElement is ViewSheet targetSheet && model.SheetSettings != null)
             {
                 InjectSheetSettings(targetSheet, model.SheetSettings, doc, wasCreated);
@@ -827,9 +769,203 @@ namespace Synthetic.RevitDOM.Translation
             }
         }
 
+        private RevitView? CreateViewTemplateFromModel(ViewModel model, Document doc)
+        {
+            ViewType matchingViewType = GetMatchingViewType(model, doc);
+            bool wantPerspective = model.ThreeDSettings?.IsPerspective == true;
+
+            // 1. Search for an existing duplicable template of the matching ViewType (matching IsPerspective for View3D and seed kind for Schedule)
+            RevitView? templateSource = new FilteredElementCollector(doc)
+                .OfClass(typeof(RevitView))
+                .Cast<RevitView>()
+                .FirstOrDefault(v => v.IsTemplate && v.ViewType == matchingViewType &&
+                    v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate) &&
+                    (matchingViewType != ViewType.ThreeD || (v is View3D v3d && IsView3DPerspective(v3d) == wantPerspective)) &&
+                    (matchingViewType != ViewType.Schedule || (v is ViewSchedule vs && ScheduleTranslationHelper.MatchesScheduleSeed(vs, model.ScheduleSettings, doc, _identityService))));
+
+            if (templateSource != null)
+            {
+                ElementId newViewId = templateSource.Duplicate(ViewDuplicateOption.Duplicate);
+                return doc.GetElement(newViewId) as RevitView;
+            }
+
+            // 2. Search for a standard view of the matching ViewType
+            RevitView? standardSource = new FilteredElementCollector(doc)
+                .OfClass(typeof(RevitView))
+                .Cast<RevitView>()
+                .FirstOrDefault(v => !v.IsTemplate && v.ViewType == matchingViewType &&
+                    (matchingViewType != ViewType.ThreeD || (v is View3D v3d && IsView3DPerspective(v3d) == wantPerspective)) &&
+                    (matchingViewType != ViewType.Schedule || (v is ViewSchedule vs && !vs.IsTitleblockRevisionSchedule && ScheduleTranslationHelper.MatchesScheduleSeed(vs, model.ScheduleSettings, doc, _identityService))));
+
+            if (standardSource != null)
+            {
+                return standardSource.CreateViewTemplate();
+            }
+
+            // 3. Seed-and-clean fallback inside a SubTransaction so all temporary elements are committed as cleaned
+            using (var subTx = new SubTransaction(doc))
+            {
+                subTx.Start();
+                try
+                {
+                    RevitView? tempView = null;
+                    ElevationMarker? tempMarker = null;
+                    ViewPlan? tempHostPlan = null;
+                    Level? tempLevel = null;
+
+                    if (matchingViewType == ViewType.DraftingView)
+                    {
+                        ElementId defaultDraftingType = GetDefaultViewFamilyTypeId(doc, model, matchingViewType);
+                        if (defaultDraftingType != ElementId.InvalidElementId)
+                        {
+                            tempView = ViewDrafting.Create(doc, defaultDraftingType);
+                        }
+                    }
+                    else if (matchingViewType == ViewType.Section || matchingViewType == ViewType.Detail)
+                    {
+                        ElementId defaultSectionType = GetDefaultViewFamilyTypeId(doc, model, matchingViewType);
+                        if (defaultSectionType != ElementId.InvalidElementId)
+                        {
+                            BoundingBoxXYZ tempBox = new BoundingBoxXYZ { Min = new XYZ(-10, -10, -10), Max = new XYZ(10, 10, 10) };
+                            tempView = matchingViewType == ViewType.Detail
+                                ? ViewSection.CreateDetail(doc, defaultSectionType, tempBox)
+                                : ViewSection.CreateSection(doc, defaultSectionType, tempBox);
+                        }
+                    }
+                    else if (matchingViewType == ViewType.Elevation)
+                    {
+                        ElementId defaultElevationType = GetDefaultViewFamilyTypeId(doc, model, matchingViewType);
+                        if (defaultElevationType != ElementId.InvalidElementId)
+                        {
+                            ViewPlan? hostPlan = new FilteredElementCollector(doc)
+                                .OfClass(typeof(ViewPlan))
+                                .Cast<ViewPlan>()
+                                .FirstOrDefault(v => !v.IsTemplate);
+
+                            if (hostPlan == null)
+                            {
+                                ElementId floorPlanType = GetDefaultViewFamilyTypeIdByFamily(doc, ViewFamily.FloorPlan);
+                                Level? hostLevel = GetOrCreateTempLevel(doc, ref tempLevel);
+                                if (floorPlanType != ElementId.InvalidElementId && hostLevel != null)
+                                {
+                                    tempHostPlan = ViewPlan.Create(doc, floorPlanType, hostLevel.Id);
+                                    hostPlan = tempHostPlan;
+                                }
+                            }
+
+                            if (hostPlan != null)
+                            {
+                                tempMarker = ElevationMarker.CreateElevationMarker(doc, defaultElevationType, XYZ.Zero, 100);
+                                tempView = tempMarker.CreateElevation(doc, hostPlan.Id, 0);
+                            }
+                        }
+                    }
+                    else if (matchingViewType == ViewType.ThreeD)
+                    {
+                        ElementId default3DType = GetDefaultViewFamilyTypeId(doc, model, matchingViewType);
+                        if (default3DType != ElementId.InvalidElementId)
+                        {
+                            tempView = wantPerspective
+                                ? View3D.CreatePerspective(doc, default3DType)
+                                : View3D.CreateIsometric(doc, default3DType);
+                        }
+                    }
+                    else if (matchingViewType == ViewType.AreaPlan)
+                    {
+                        AreaScheme? areaScheme = new FilteredElementCollector(doc)
+                            .OfClass(typeof(AreaScheme))
+                            .Cast<AreaScheme>()
+                            .FirstOrDefault();
+                        Level? areaLevel = GetOrCreateTempLevel(doc, ref tempLevel);
+                        if (areaScheme != null && areaLevel != null)
+                        {
+                            tempView = ViewPlan.CreateAreaPlan(doc, areaScheme.Id, areaLevel.Id);
+                        }
+                    }
+                    else if (matchingViewType == ViewType.Schedule)
+                    {
+                        tempView = ScheduleTranslationHelper.CreateScheduleByKind(doc, model.ScheduleSettings, _identityService);
+                    }
+                    else
+                    {
+                        // FloorPlan, CeilingPlan, EngineeringPlan, or general plan fallback
+                        ElementId defaultPlanType = GetDefaultViewFamilyTypeId(doc, model, matchingViewType);
+                        Level? planLevel = GetOrCreateTempLevel(doc, ref tempLevel);
+                        if (defaultPlanType != ElementId.InvalidElementId && planLevel != null)
+                        {
+                            tempView = ViewPlan.Create(doc, defaultPlanType, planLevel.Id);
+                        }
+                    }
+
+                    if (tempView == null)
+                    {
+                        throw new InvalidOperationException($"Could not instantiate a temporary view of type {matchingViewType} to create template '{model.Name}'.");
+                    }
+
+                    RevitView? createdTemplate = tempView.CreateViewTemplate();
+
+                    if (tempView.IsValidObject)
+                    {
+                        doc.Delete(tempView.Id);
+                    }
+                    if (tempMarker != null && tempMarker.IsValidObject)
+                    {
+                        doc.Delete(tempMarker.Id);
+                    }
+                    if (tempHostPlan != null && tempHostPlan.IsValidObject)
+                    {
+                        doc.Delete(tempHostPlan.Id);
+                    }
+                    if (tempLevel != null && tempLevel.IsValidObject)
+                    {
+                        doc.Delete(tempLevel.Id);
+                    }
+
+                    subTx.Commit();
+                    return createdTemplate;
+                }
+                catch
+                {
+                    if (subTx.HasStarted())
+                    {
+                        subTx.RollBack();
+                    }
+                    throw;
+                }
+            }
+        }
+
+        private static Level? GetOrCreateTempLevel(Document doc, ref Level? createdTempLevel)
+        {
+            Level? existing = new FilteredElementCollector(doc)
+                .OfClass(typeof(Level))
+                .Cast<Level>()
+                .FirstOrDefault();
+            if (existing != null)
+            {
+                return existing;
+            }
+
+            createdTempLevel = Level.Create(doc, 0.0);
+            return createdTempLevel;
+        }
+
+        private static ElementId GetDefaultViewFamilyTypeIdByFamily(Document doc, ViewFamily family)
+        {
+            var defaultType = new FilteredElementCollector(doc)
+                .OfClass(typeof(ViewFamilyType))
+                .Cast<ViewFamilyType>()
+                .FirstOrDefault(t => t.ViewFamily == family);
+
+            return defaultType?.Id ?? ElementId.InvalidElementId;
+        }
+
         private ViewType GetMatchingViewType(ViewModel model, Document doc)
         {
-            if (model.ViewType != null && Enum.TryParse(model.ViewType.Value, out ViewType parsedViewType))
+            // 1. Prefer explicit ViewModel.ViewType
+            if (model.ViewType != null && !string.IsNullOrWhiteSpace(model.ViewType.Value) &&
+                Enum.TryParse<ViewType>(model.ViewType.Value, ignoreCase: true, out ViewType parsedViewType) &&
+                parsedViewType != ViewType.Undefined)
             {
                 return parsedViewType;
             }
@@ -840,7 +976,7 @@ namespace Synthetic.RevitDOM.Translation
                 return ViewType.Schedule;
             }
 
-            // Try to get ViewType from ViewFamilyType first
+            // 2. Fallback to ViewFamilyType
             ElementId vftId = _identityService.ResolveElementId(model.ViewFamilyTypeId, doc);
             if (vftId != ElementId.InvalidElementId)
             {
@@ -853,6 +989,10 @@ namespace Synthetic.RevitDOM.Translation
                             return ViewType.FloorPlan;
                         case ViewFamily.CeilingPlan:
                             return ViewType.CeilingPlan;
+                        case ViewFamily.StructuralPlan:
+                            return ViewType.EngineeringPlan;
+                        case ViewFamily.AreaPlan:
+                            return ViewType.AreaPlan;
                         case ViewFamily.Drafting:
                             return ViewType.DraftingView;
                         case ViewFamily.Section:
@@ -861,25 +1001,45 @@ namespace Synthetic.RevitDOM.Translation
                             return ViewType.Detail;
                         case ViewFamily.Elevation:
                             return ViewType.Elevation;
+                        case ViewFamily.ThreeDimensional:
+                            return ViewType.ThreeD;
+                        case ViewFamily.Schedule:
+                            return ViewType.Schedule;
                     }
                 }
             }
 
-            // Fallback to Class or ViewFamilyTypeId name
+            // 3. Fallback to Class or ViewFamilyTypeId name for legacy JSON
             string className = model.Class ?? string.Empty;
             string typeName = model.ViewFamilyTypeId?.Name ?? string.Empty;
 
-            if (className.Contains("ViewPlan") || typeName.Contains("Floor"))
-            {
-                return ViewType.FloorPlan;
-            }
             if (typeName.Contains("Ceiling"))
             {
                 return ViewType.CeilingPlan;
             }
+            if (typeName.Contains("Structural") || typeName.Contains("Engineering"))
+            {
+                return ViewType.EngineeringPlan;
+            }
+            if (typeName.Contains("Area"))
+            {
+                return ViewType.AreaPlan;
+            }
+            if (className.Contains("ViewPlan") || typeName.Contains("Floor"))
+            {
+                return ViewType.FloorPlan;
+            }
             if (className.Contains("ViewDrafting") || typeName.Contains("Drafting"))
             {
                 return ViewType.DraftingView;
+            }
+            if (className.Contains("View3D") || typeName.Contains("3D"))
+            {
+                return ViewType.ThreeD;
+            }
+            if (className.Contains("ViewSchedule") || typeName.Contains("Schedule"))
+            {
+                return ViewType.Schedule;
             }
             if (className.Contains("ViewSection"))
             {
@@ -897,37 +1057,89 @@ namespace Synthetic.RevitDOM.Translation
             return ViewType.FloorPlan; // ultimate fallback
         }
 
-        private ElementId GetDefaultViewFamilyTypeId(Document doc, ViewModel model)
+        private ElementId GetDefaultViewFamilyTypeId(Document doc, ViewModel model, ViewType? targetViewType = null)
         {
             ViewFamily family = ViewFamily.FloorPlan;
-            string className = model.Class ?? string.Empty;
-            string typeName = model.ViewFamilyTypeId?.Name ?? string.Empty;
 
-            if (className.Contains("ViewDrafting") || typeName.Contains("Drafting"))
+            if (targetViewType.HasValue)
             {
-                family = ViewFamily.Drafting;
-            }
-            else if (typeName.Contains("Ceiling"))
-            {
-                family = ViewFamily.CeilingPlan;
-            }
-            else if (typeName.Contains("Floor"))
-            {
-                family = ViewFamily.FloorPlan;
-            }
-            else if (className.Contains("ViewSection") || typeName.Contains("Section"))
-            {
-                if (typeName.Contains("Detail"))
+                switch (targetViewType.Value)
                 {
-                    family = ViewFamily.Detail;
+                    case ViewType.FloorPlan:
+                        family = ViewFamily.FloorPlan;
+                        break;
+                    case ViewType.CeilingPlan:
+                        family = ViewFamily.CeilingPlan;
+                        break;
+                    case ViewType.EngineeringPlan:
+                        family = ViewFamily.StructuralPlan;
+                        break;
+                    case ViewType.AreaPlan:
+                        family = ViewFamily.AreaPlan;
+                        break;
+                    case ViewType.DraftingView:
+                        family = ViewFamily.Drafting;
+                        break;
+                    case ViewType.Section:
+                        family = ViewFamily.Section;
+                        break;
+                    case ViewType.Detail:
+                        family = ViewFamily.Detail;
+                        break;
+                    case ViewType.Elevation:
+                        family = ViewFamily.Elevation;
+                        break;
+                    case ViewType.ThreeD:
+                        family = ViewFamily.ThreeDimensional;
+                        break;
+                    case ViewType.Schedule:
+                        family = ViewFamily.Schedule;
+                        break;
                 }
-                else if (typeName.Contains("Elevation"))
+            }
+            else
+            {
+                string className = model.Class ?? string.Empty;
+                string typeName = model.ViewFamilyTypeId?.Name ?? string.Empty;
+
+                if (className.Contains("ViewDrafting") || typeName.Contains("Drafting"))
                 {
-                    family = ViewFamily.Elevation;
+                    family = ViewFamily.Drafting;
                 }
-                else
+                else if (typeName.Contains("Ceiling"))
                 {
-                    family = ViewFamily.Section;
+                    family = ViewFamily.CeilingPlan;
+                }
+                else if (typeName.Contains("Structural") || typeName.Contains("Engineering"))
+                {
+                    family = ViewFamily.StructuralPlan;
+                }
+                else if (typeName.Contains("Area"))
+                {
+                    family = ViewFamily.AreaPlan;
+                }
+                else if (className.Contains("View3D") || typeName.Contains("3D"))
+                {
+                    family = ViewFamily.ThreeDimensional;
+                }
+                else if (typeName.Contains("Floor"))
+                {
+                    family = ViewFamily.FloorPlan;
+                }
+                else if (className.Contains("ViewSection") || typeName.Contains("Section"))
+                {
+                    if (typeName.Contains("Detail"))
+                    {
+                        family = ViewFamily.Detail;
+                    }
+                    else if (typeName.Contains("Elevation"))
+                    {
+                        family = ViewFamily.Elevation;
+                    }
+                    else
+                    {
+                        family = ViewFamily.Section;
+                    }
                 }
             }
 
@@ -970,6 +1182,158 @@ namespace Synthetic.RevitDOM.Translation
             var fallback = candidates[0];
             SerializationResultModel.LogWarning($"ViewFamilyType for view '{viewName}' was missing or unresolved. Degraded to default system type '{fallback.Name}' of family '{targetFamily}'.");
             return fallback;
+        }
+
+        private static EnumModel? TryExtractViewEnum<TEnum>(RevitView view, Func<RevitView, TEnum> getter, string propertyName)
+            where TEnum : Enum
+        {
+            try
+            {
+                return new EnumModel(typeof(TEnum), getter(view));
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to extract {propertyName} for view '{view.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
+        private static int? TryExtractViewInt(RevitView view, Func<RevitView, int> getter, string propertyName)
+        {
+            try
+            {
+                return getter(view);
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to extract {propertyName} for view '{view.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
+        private static bool IsView3DPerspective(View3D view3D)
+        {
+            try
+            {
+                return view3D.IsPerspective;
+            }
+            catch (Exception)
+            {
+                Parameter perspParam = view3D.get_Parameter(BuiltInParameter.VIEWER_PERSPECTIVE);
+                return perspParam != null && perspParam.HasValue && perspParam.AsInteger() == 1;
+            }
+        }
+
+        private static ThreeDSettingsModel ExtractThreeDSettings(View3D view3D)
+        {
+            var settings = new ThreeDSettingsModel
+            {
+                IsPerspective = IsView3DPerspective(view3D)
+            };
+
+            if (!view3D.IsTemplate && !view3D.IsPerspective)
+            {
+                try
+                {
+                    settings.IsLocked = view3D.IsLocked;
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to extract IsLocked for 3D view '{view3D.Name}': {ex.Message}");
+                }
+
+                try
+                {
+                    settings.SectionBox = view3D.GetSectionBox().ToModel();
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to extract SectionBox for 3D view '{view3D.Name}': {ex.Message}");
+                }
+            }
+
+            try
+            {
+                if (!view3D.IsTemplate)
+                {
+                    settings.IsSectionBoxActive = view3D.IsSectionBoxActive;
+                }
+                else
+                {
+                    Parameter sectionBoxParam = view3D.get_Parameter(BuiltInParameter.VIEWER_MODEL_CLIP_BOX_ACTIVE);
+                    if (sectionBoxParam != null && sectionBoxParam.HasValue)
+                    {
+                        settings.IsSectionBoxActive = sectionBoxParam.AsInteger() == 1;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to extract IsSectionBoxActive for 3D view '{view3D.Name}': {ex.Message}");
+            }
+
+            return settings;
+        }
+
+        private static void InjectThreeDSettings(View3D target3D, ThreeDSettingsModel settings, string viewName)
+        {
+            try
+            {
+                if (!target3D.IsTemplate)
+                {
+                    if (target3D.IsSectionBoxActive != settings.IsSectionBoxActive)
+                    {
+                        target3D.IsSectionBoxActive = settings.IsSectionBoxActive;
+                    }
+                }
+                else
+                {
+                    Parameter sectionBoxParam = target3D.get_Parameter(BuiltInParameter.VIEWER_MODEL_CLIP_BOX_ACTIVE);
+                    if (sectionBoxParam != null && !sectionBoxParam.IsReadOnly)
+                    {
+                        sectionBoxParam.Set(settings.IsSectionBoxActive ? 1 : 0);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to set IsSectionBoxActive on 3D view '{viewName}': {ex.Message}");
+            }
+
+            if (!target3D.IsTemplate && !target3D.IsPerspective)
+            {
+                if (settings.SectionBox != null)
+                {
+                    try
+                    {
+                        BoundingBoxXYZ? nativeBox = settings.SectionBox.ToNative();
+                        if (nativeBox != null)
+                        {
+                            target3D.SetSectionBox(nativeBox);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to set SectionBox on 3D view '{viewName}': {ex.Message}");
+                    }
+                }
+
+                try
+                {
+                    if (settings.IsLocked && !target3D.IsLocked)
+                    {
+                        target3D.SaveOrientationAndLock();
+                    }
+                    else if (!settings.IsLocked && target3D.IsLocked)
+                    {
+                        target3D.Unlock();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to update lock state on 3D view '{viewName}': {ex.Message}");
+                }
+            }
         }
 
         private PlanSettingsModel ExtractPlanSettings(ViewPlan viewPlan, Document doc, bool isStandardsTemplate)

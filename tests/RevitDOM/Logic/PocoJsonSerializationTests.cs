@@ -1057,6 +1057,61 @@ namespace SyntheticTests.RevitDOM
         }
 
         [Test]
+        public void ViewModel_ThreeDSettings_RoundTripsCleanlyAndIsNullIgnoredWhenAbsent()
+        {
+            var threeDTemplate = new ViewModel
+            {
+                Name = "3D Isometric Template",
+                Class = "Autodesk.Revit.DB.View3D",
+                IsViewTemplate = true,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "ThreeD"),
+                ThreeDSettings = new ThreeDSettingsModel
+                {
+                    IsPerspective = false,
+                    IsLocked = true,
+                    IsSectionBoxActive = true,
+                    SectionBox = new BoundingBoxXYZModel
+                    {
+                        Min = new XYZModel { X = -10.0, Y = -20.0, Z = -5.0 },
+                        Max = new XYZModel { X = 10.0, Y = 20.0, Z = 15.0 }
+                    }
+                }
+            };
+
+            var floorPlanTemplate = new ViewModel
+            {
+                Name = "Floor Plan Template",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan")
+            };
+
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { threeDTemplate, floorPlanTemplate });
+            Assert.IsTrue(json.Contains("\"ThreeDSettings\""), "ThreeDSettings should be serialized when present.");
+
+            string floorPlanOnlyJson = PocoJsonSerializer.ToJson(new ObjectModel[] { floorPlanTemplate });
+            Assert.IsFalse(floorPlanOnlyJson.Contains("\"ThreeDSettings\""), "ThreeDSettings should be omitted when null.");
+
+            var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+            var hydrated3D = hydrated.FirstOrDefault(v => v.Name == "3D Isometric Template");
+            var hydratedPlan = hydrated.FirstOrDefault(v => v.Name == "Floor Plan Template");
+
+            Assert.IsNotNull(hydrated3D);
+            Assert.IsNotNull(hydrated3D!.ThreeDSettings);
+            Assert.IsFalse(hydrated3D.ThreeDSettings!.IsPerspective);
+            Assert.IsTrue(hydrated3D.ThreeDSettings.IsLocked);
+            Assert.IsTrue(hydrated3D.ThreeDSettings.IsSectionBoxActive);
+            Assert.IsNotNull(hydrated3D.ThreeDSettings.SectionBox);
+            Assert.AreEqual(-10.0, hydrated3D.ThreeDSettings.SectionBox!.Min!.X);
+            Assert.AreEqual(15.0, hydrated3D.ThreeDSettings.SectionBox.Max!.Z);
+
+            Assert.IsNotNull(hydratedPlan);
+            Assert.IsNull(hydratedPlan!.ThreeDSettings);
+        }
+
+        [Test]
         public void CategoryIdModel_ShouldSerializeId_PreservesNegativeBuiltInIdsAndOmitsPositiveIdsInTemplateMode()
         {
             var builtInTemplate = new CategoryIdModel { Name = "Walls", Id = -2000011, IsTemplate = true };
