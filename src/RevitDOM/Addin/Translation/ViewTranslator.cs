@@ -18,6 +18,25 @@ namespace Synthetic.RevitDOM.Translation
     {
         private readonly IIdentityService _identityService;
 
+        private static readonly HashSet<long> ViewOwnedBuiltInParameterIds = new HashSet<long>
+        {
+            (long)BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP,
+            (long)BuiltInParameter.VIEW_PHASE,
+            (long)BuiltInParameter.VIEW_PHASE_FILTER,
+            (long)BuiltInParameter.VIEW_TEMPLATE,
+            (long)BuiltInParameter.VIEW_SCALE,
+            (long)BuiltInParameter.VIEW_DETAIL_LEVEL,
+            (long)BuiltInParameter.VIEW_DISCIPLINE,
+            (long)BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE,
+            (long)BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR,
+            (long)BuiltInParameter.VIEWER_BOUND_OFFSET_FAR,
+            (long)BuiltInParameter.VIEW_PARTS_VISIBILITY,
+            (long)BuiltInParameter.VIEW_NAME,
+            (long)BuiltInParameter.SHEET_NAME
+        };
+
+        internal static bool IsViewOwnedBuiltInParameter(long paramId) => ViewOwnedBuiltInParameterIds.Contains(paramId);
+
         public ViewTranslator(IIdentityService identityService)
         {
             _identityService = identityService ?? throw new ArgumentNullException(nameof(identityService));
@@ -45,7 +64,18 @@ namespace Synthetic.RevitDOM.Translation
             if (model == null) throw new ArgumentNullException(nameof(model));
             if (doc == null) throw new ArgumentNullException(nameof(doc));
 
-            model.IsTemplate = view.IsTemplate;
+            bool isStandardsTemplate = model.IsTemplate;
+            model.IsViewTemplate = view.IsTemplate;
+            model.ViewType = new EnumModel(typeof(ViewType), view.ViewType);
+
+            if (!view.IsTemplate && view.ViewTemplateId != ElementId.InvalidElementId)
+            {
+                model.ViewTemplateId = _identityService.ToModel(view.ViewTemplateId, doc, isStandardsTemplate);
+            }
+            else
+            {
+                model.ViewTemplateId = null;
+            }
 
             if (IsGraphicalView(view.ViewType))
             {
@@ -64,7 +94,10 @@ namespace Synthetic.RevitDOM.Translation
                         model.CropBoxActive = view.CropBoxActive;
                         model.CropBoxVisible = view.CropBoxVisible;
                     }
-                    catch (Exception) { }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to extract CropBox for view '{view.Name}': {ex.Message}");
+                    }
 
                     Parameter annotationCropParam = view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE);
                     if (annotationCropParam != null && annotationCropParam.HasValue)
@@ -94,7 +127,7 @@ namespace Synthetic.RevitDOM.Translation
                     model.ViewFilterOverrides = new List<ViewFilterOverrideModel>();
                     foreach (ElementId filterId in filters)
                     {
-                        ParameterFilterElement filter = doc.GetElement(filterId) as ParameterFilterElement;
+                        ParameterFilterElement? filter = doc.GetElement(filterId) as ParameterFilterElement;
                         if (filter != null)
                         {
                             OverrideGraphicSettings ogs = view.GetFilterOverrides(filterId);
@@ -106,35 +139,37 @@ namespace Synthetic.RevitDOM.Translation
                 }
             }
 
-            model.ViewFamilyTypeId = _identityService.ToModel(view.GetTypeId(), doc, model.IsTemplate);
+            model.ViewFamilyTypeId = _identityService.ToModel(view.GetTypeId(), doc, isStandardsTemplate);
 
             Parameter phaseParam = view.get_Parameter(BuiltInParameter.VIEW_PHASE);
             if (phaseParam != null && phaseParam.HasValue)
             {
-                model.Phase = _identityService.ToModel(phaseParam.AsElementId(), doc, model.IsTemplate);
+                model.Phase = _identityService.ToModel(phaseParam.AsElementId(), doc, isStandardsTemplate);
             }
 
             Parameter phaseFilterParam = view.get_Parameter(BuiltInParameter.VIEW_PHASE_FILTER);
             if (phaseFilterParam != null && phaseFilterParam.HasValue)
             {
-                model.PhaseFilter = _identityService.ToModel(phaseFilterParam.AsElementId(), doc, model.IsTemplate);
+                model.PhaseFilter = _identityService.ToModel(phaseFilterParam.AsElementId(), doc, isStandardsTemplate);
             }
 
             if (view is ViewPlan viewPlan)
             {
-                model.LevelId = _identityService.ToModel(viewPlan.GenLevel?.Id, doc, model.IsTemplate);
+                model.LevelId = _identityService.ToModel(viewPlan.GenLevel?.Id, doc, isStandardsTemplate);
+                model.PlanSettings = ExtractPlanSettings(viewPlan, doc, isStandardsTemplate);
             }
 
             if (view.IsTemplate)
             {
+                model.NonControlledParameterIds.Clear();
                 ICollection<ElementId> nonControlledIds = view.GetNonControlledTemplateParameterIds();
                 foreach (ElementId id in nonControlledIds)
                 {
-#if REVIT2023
-                    model.NonControlledParameterIds.Add(id.IntegerValue);
-#else
-                    model.NonControlledParameterIds.Add((int)id.Value);
-#endif
+                    var idModel = _identityService.ToModel(id, doc, isStandardsTemplate);
+                    if (idModel != null)
+                    {
+                        model.NonControlledParameterIds.Add(idModel);
+                    }
                 }
             }
 
@@ -144,15 +179,18 @@ namespace Synthetic.RevitDOM.Translation
                 Parameter scopeBoxParam = view.get_Parameter(BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP);
                 if (scopeBoxParam != null && scopeBoxParam.HasValue)
                 {
-                    model.ScopeBoxId = _identityService.ToModel(scopeBoxParam.AsElementId(), doc, model.IsTemplate);
+                    model.ScopeBoxId = _identityService.ToModel(scopeBoxParam.AsElementId(), doc, isStandardsTemplate);
                 }
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to extract Scope Box for view '{view.Name}': {ex.Message}");
+            }
 
-            // Purge Scope Box from generic parameters
+            // Purge View-owned BuiltInParameters from generic parameters
             if (model.Parameters != null)
             {
-                model.Parameters.RemoveAll(p => p.Id == (int)BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP);
+                model.Parameters.RemoveAll(p => IsViewOwnedBuiltInParameter(p.Id));
             }
         }
 
@@ -161,15 +199,9 @@ namespace Synthetic.RevitDOM.Translation
             if (model == null) throw new ArgumentNullException(nameof(model));
             if (doc == null) throw new ArgumentNullException(nameof(doc));
 
-            // Purge Scope Box parameter from generic parameters
-            if (model.Parameters != null)
-            {
-                model.Parameters.RemoveAll(p => p.Id == (int)BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP);
-            }
-
             if (revitElement == null)
             {
-                if (model.IsTemplate)
+                if (model.IsViewTemplate)
                 {
                     // Duplication strategy for view templates
                     ViewType matchingViewType = GetMatchingViewType(model, doc);
@@ -261,101 +293,131 @@ namespace Synthetic.RevitDOM.Translation
                 }
                 else
                 {
-                    // Physical View Creation
-                    ElementId viewFamilyTypeId = _identityService.ResolveElementId(model.ViewFamilyTypeId, doc);
-                    if (viewFamilyTypeId == ElementId.InvalidElementId)
+                    string className = model.Class ?? string.Empty;
+                    if (string.Equals(className, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(model.ViewType?.Value, "DrawingSheet", StringComparison.OrdinalIgnoreCase))
                     {
-                        viewFamilyTypeId = GetDefaultViewFamilyTypeId(doc, model);
+                        revitElement = ViewSheet.Create(doc, ElementId.InvalidElementId);
                     }
-
-                    // Determine view type from the ViewFamilyType
-                    ViewFamilyType? vft = doc.GetElement(viewFamilyTypeId) as ViewFamilyType;
-                    bool isPlan = false;
-                    bool isDrafting = false;
-                    bool isSection = false;
-                    bool isDetail = false;
-                    bool isElevation = false;
-
-                    if (vft != null)
+                    else if (string.Equals(className, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(model.ViewType?.Value, "Schedule", StringComparison.OrdinalIgnoreCase))
                     {
-                        isPlan = vft.ViewFamily == ViewFamily.FloorPlan || vft.ViewFamily == ViewFamily.CeilingPlan || vft.ViewFamily == ViewFamily.AreaPlan;
-                        isDrafting = vft.ViewFamily == ViewFamily.Drafting;
-                        isSection = vft.ViewFamily == ViewFamily.Section;
-                        isDetail = vft.ViewFamily == ViewFamily.Detail;
-                        isElevation = vft.ViewFamily == ViewFamily.Elevation;
+#if REVIT2023
+                        ElementId catId = new ElementId((int)BuiltInCategory.OST_Rooms);
+#else
+                        ElementId catId = new ElementId((long)BuiltInCategory.OST_Rooms);
+#endif
+                        revitElement = ViewSchedule.CreateSchedule(doc, catId);
                     }
                     else
                     {
-                        string className = model.Class ?? string.Empty;
-                        isPlan = className.Contains("ViewPlan");
-                        isDrafting = className.Contains("ViewDrafting");
-                        isSection = className.Contains("ViewSection") && !className.Contains("Detail") && !className.Contains("Elevation");
-                    }
-
-                    if (isPlan)
-                    {
-                        var levelId = _identityService.ResolveElementId(model.LevelId, doc);
-                        if (levelId == ElementId.InvalidElementId)
+                        // Physical View Creation
+                        ElementId viewFamilyTypeId = _identityService.ResolveElementId(model.ViewFamilyTypeId, doc);
+                        if (viewFamilyTypeId == ElementId.InvalidElementId)
                         {
-                            throw new InvalidOperationException($"Cannot create plan view '{model.Name}' because Level ID is missing or unresolved.");
+                            viewFamilyTypeId = GetDefaultViewFamilyTypeId(doc, model);
                         }
 
-                        revitElement = ViewPlan.Create(doc, viewFamilyTypeId, levelId);
-                    }
-                    else if (isDrafting)
-                    {
-                        revitElement = ViewDrafting.Create(doc, viewFamilyTypeId);
-                    }
-                    else if (isSection || isDetail)
-                    {
-                        BoundingBoxXYZ sectionBox;
-                        if (model.CropBox != null)
+                        // Determine view type from the ViewFamilyType
+                        ViewFamilyType? vft = doc.GetElement(viewFamilyTypeId) as ViewFamilyType;
+                        bool isPlan = false;
+                        bool isDrafting = false;
+                        bool isSection = false;
+                        bool isDetail = false;
+                        bool isElevation = false;
+
+                        if (vft != null)
                         {
-                            sectionBox = model.CropBox.ToNative();
+                            isPlan = vft.ViewFamily == ViewFamily.FloorPlan || vft.ViewFamily == ViewFamily.CeilingPlan || vft.ViewFamily == ViewFamily.AreaPlan;
+                            isDrafting = vft.ViewFamily == ViewFamily.Drafting;
+                            isSection = vft.ViewFamily == ViewFamily.Section;
+                            isDetail = vft.ViewFamily == ViewFamily.Detail;
+                            isElevation = vft.ViewFamily == ViewFamily.Elevation;
                         }
                         else
                         {
-                            sectionBox = new BoundingBoxXYZ();
-                            sectionBox.Min = new XYZ(-10, -10, -10);
-                            sectionBox.Max = new XYZ(10, 10, 10);
+                            isPlan = className.Contains("ViewPlan");
+                            isDrafting = className.Contains("ViewDrafting");
+                            isSection = className.Contains("ViewSection") && !className.Contains("Detail") && !className.Contains("Elevation");
                         }
 
-                        if (isDetail)
+                        if (isPlan)
                         {
-                            revitElement = ViewSection.CreateDetail(doc, viewFamilyTypeId, sectionBox);
+                            var levelId = _identityService.ResolveElementId(model.LevelId, doc);
+                            if (levelId == ElementId.InvalidElementId)
+                            {
+                                throw new InvalidOperationException($"Cannot create plan view '{model.Name}' because Level ID is missing or unresolved.");
+                            }
+
+                            revitElement = ViewPlan.Create(doc, viewFamilyTypeId, levelId);
+                        }
+                        else if (isDrafting)
+                        {
+                            revitElement = ViewDrafting.Create(doc, viewFamilyTypeId);
+                        }
+                        else if (isSection || isDetail)
+                        {
+                            BoundingBoxXYZ sectionBox;
+                            if (model.CropBox != null)
+                            {
+                                sectionBox = model.CropBox.ToNative();
+                            }
+                            else
+                            {
+                                sectionBox = new BoundingBoxXYZ();
+                                sectionBox.Min = new XYZ(-10, -10, -10);
+                                sectionBox.Max = new XYZ(10, 10, 10);
+                            }
+
+                            if (isDetail)
+                            {
+                                revitElement = ViewSection.CreateDetail(doc, viewFamilyTypeId, sectionBox);
+                            }
+                            else
+                            {
+                                revitElement = ViewSection.CreateSection(doc, viewFamilyTypeId, sectionBox);
+                            }
+                        }
+                        else if (isElevation)
+                        {
+                            RevitView? planView = new FilteredElementCollector(doc)
+                                .OfClass(typeof(ViewPlan))
+                                .Cast<ViewPlan>()
+                                .FirstOrDefault(v => !v.IsTemplate);
+
+                            if (planView == null)
+                            {
+                                throw new InvalidOperationException($"Cannot create elevation view '{model.Name}' because no non-template plan view was found to host the marker.");
+                            }
+
+                            XYZ origin = XYZ.Zero;
+                            if (model.CropBox != null && model.CropBox.Transform != null && model.CropBox.Transform.Origin != null)
+                            {
+                                origin = model.CropBox.Transform.Origin.ToNative();
+                            }
+
+                            int scale = (model.Scale.HasValue && model.Scale.Value > 0) ? model.Scale.Value : 100;
+
+                            ElevationMarker marker = ElevationMarker.CreateElevationMarker(doc, viewFamilyTypeId, origin, scale);
+                            revitElement = marker.CreateElevation(doc, planView.Id, 0);
                         }
                         else
                         {
-                            revitElement = ViewSection.CreateSection(doc, viewFamilyTypeId, sectionBox);
+                            throw new NotSupportedException($"Creating view type '{model.Class}' is not supported by ViewTranslator.");
                         }
                     }
-                    else if (isElevation)
-                    {
-                        RevitView? planView = new FilteredElementCollector(doc)
-                            .OfClass(typeof(ViewPlan))
-                            .Cast<ViewPlan>()
-                            .FirstOrDefault(v => !v.IsTemplate);
+                }
+            }
 
-                        if (planView == null)
-                        {
-                            throw new InvalidOperationException($"Cannot create elevation view '{model.Name}' because no non-template plan view was found to host the marker.");
-                        }
-
-                        XYZ origin = XYZ.Zero;
-                        if (model.CropBox != null && model.CropBox.Transform != null && model.CropBox.Transform.Origin != null)
-                        {
-                            origin = model.CropBox.Transform.Origin.ToNative();
-                        }
-
-                        int scale = (model.Scale.HasValue && model.Scale.Value > 0) ? model.Scale.Value : 100;
-
-                        ElevationMarker marker = ElevationMarker.CreateElevationMarker(doc, viewFamilyTypeId, origin, scale);
-                        revitElement = marker.CreateElevation(doc, planView.Id, 0);
-                    }
-                    else
-                    {
-                        throw new NotSupportedException($"Creating view type '{model.Class}' is not supported by ViewTranslator.");
-                    }
+            if (revitElement != null && !revitElement.IsTemplate && revitElement.ViewTemplateId != ElementId.InvalidElementId)
+            {
+                try
+                {
+                    revitElement.ViewTemplateId = ElementId.InvalidElementId;
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to detach ViewTemplateId before injecting properties on view '{model.Name}': {ex.Message}");
                 }
             }
 
@@ -365,7 +427,10 @@ namespace Synthetic.RevitDOM.Translation
                 {
                     revitElement.Name = model.Name;
                 }
-                catch (Exception) { }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to set Name '{model.Name}' on view: {ex.Message}");
+                }
             }
 
             // Apply view modifications
@@ -386,10 +451,16 @@ namespace Synthetic.RevitDOM.Translation
                 }
 
                 // Scale
-                Parameter scaleParam = revitElement.get_Parameter(BuiltInParameter.VIEW_SCALE);
-                if (scaleParam != null && !scaleParam.IsReadOnly && model.Scale.HasValue)
+                if (model.Scale.HasValue && model.Scale.Value > 0 && revitElement.Scale != model.Scale.Value)
                 {
-                    revitElement.Scale = model.Scale.Value;
+                    try
+                    {
+                        revitElement.Scale = model.Scale.Value;
+                    }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to set Scale {model.Scale.Value} on view '{model.Name}': {ex.Message}");
+                    }
                 }
 
                 // DetailLevel
@@ -431,7 +502,10 @@ namespace Synthetic.RevitDOM.Translation
                                         {
                                             revitElement.AddFilter(filterId);
                                         }
-                                        catch (Exception) { }
+                                        catch (Exception ex)
+                                        {
+                                            SerializationResultModel.LogWarning($"Failed to add filter '{filterOverride.FilterId.Name}' to view '{model.Name}': {ex.Message}");
+                                        }
                                     }
 
                                     if (revitElement.GetFilters().Contains(filterId))
@@ -441,7 +515,10 @@ namespace Synthetic.RevitDOM.Translation
                                             revitElement.SetFilterVisibility(filterId, filterOverride.IsVisible);
                                             revitElement.SetFilterOverrides(filterId, GraphicOverrideUtility.ToOverrideGraphicSettings(filterOverride, doc, _identityService));
                                         }
-                                        catch (Exception) { }
+                                        catch (Exception ex)
+                                        {
+                                            SerializationResultModel.LogWarning($"Failed to apply filter overrides '{filterOverride.FilterId.Name}' on view '{model.Name}': {ex.Message}");
+                                        }
                                     }
                                 }
                             }
@@ -477,20 +554,26 @@ namespace Synthetic.RevitDOM.Translation
                             revitElement.CropBoxVisible = model.CropBoxVisible.Value;
                         }
                     }
-                    catch (Exception) { }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to apply CropBox on view '{model.Name}': {ex.Message}");
+                    }
 
                     try
                     {
                         var annotationCropParam = revitElement.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE);
                         if (annotationCropParam != null && !annotationCropParam.IsReadOnly)
                         {
-                        if (model.AnnotationCropActive.HasValue)
-                        {
-                            annotationCropParam.Set(model.AnnotationCropActive.Value ? 1 : 0);
-                        }
+                            if (model.AnnotationCropActive.HasValue)
+                            {
+                                annotationCropParam.Set(model.AnnotationCropActive.Value ? 1 : 0);
+                            }
                         }
                     }
-                    catch (Exception) { }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to apply AnnotationCropActive on view '{model.Name}': {ex.Message}");
+                    }
 
                     try
                     {
@@ -506,7 +589,10 @@ namespace Synthetic.RevitDOM.Translation
                             farClipOffsetParam.Set(model.FarClipOffset.Value);
                         }
                     }
-                    catch (Exception) { }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to apply FarClip settings on view '{model.Name}': {ex.Message}");
+                    }
                 }
             }
 
@@ -519,7 +605,10 @@ namespace Synthetic.RevitDOM.Translation
                     phaseParam.Set(_identityService.ResolveElementId(model.Phase, doc));
                 }
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to apply Phase on view '{model.Name}': {ex.Message}");
+            }
 
             try
             {
@@ -530,7 +619,10 @@ namespace Synthetic.RevitDOM.Translation
                     phaseFilterParam.Set(_identityService.ResolveElementId(model.PhaseFilter, doc));
                 }
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to apply PhaseFilter on view '{model.Name}': {ex.Message}");
+            }
 
 
 
@@ -559,19 +651,37 @@ namespace Synthetic.RevitDOM.Translation
                 }
             }
 
+            if (revitElement is ViewPlan targetPlan && model.PlanSettings != null)
+            {
+                InjectPlanSettings(targetPlan, model.PlanSettings, doc, model.Name);
+            }
+
             // ViewTemplate specific properties
-            if (model.IsTemplate && revitElement.IsTemplate)
+            if (model.IsViewTemplate && revitElement.IsTemplate)
             {
                 List<ElementId> nonControlledIds = new List<ElementId>();
                 if (model.NonControlledParameterIds != null)
                 {
-                    foreach (int intId in model.NonControlledParameterIds)
+                    foreach (ElementIdModel idModel in model.NonControlledParameterIds)
                     {
+                        if (idModel == null) continue;
+                        ElementId resolvedId;
+                        if (idModel.Id < 0)
+                        {
 #if REVIT2023
-                        nonControlledIds.Add(new ElementId(intId));
+                            resolvedId = new ElementId((int)idModel.Id);
 #else
-                        nonControlledIds.Add(new ElementId((long)intId));
+                            resolvedId = new ElementId(idModel.Id);
 #endif
+                        }
+                        else
+                        {
+                            resolvedId = _identityService.ResolveElementId(idModel, doc);
+                        }
+                        if (resolvedId != ElementId.InvalidElementId)
+                        {
+                            nonControlledIds.Add(resolvedId);
+                        }
                     }
                 }
 
@@ -579,10 +689,41 @@ namespace Synthetic.RevitDOM.Translation
                 {
                     revitElement.SetNonControlledTemplateParameterIds(nonControlledIds);
                 }
-                catch (Exception) { }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to set NonControlledTemplateParameterIds on template '{model.Name}': {ex.Message}");
+                }
             }
 
             return revitElement;
+        }
+
+        internal static void RebindViewTemplate(ViewModel model, RevitView revitView, Document doc, IIdentityService identityService)
+        {
+            if (model == null || revitView == null || doc == null || identityService == null) return;
+            if (revitView.IsTemplate || model.ViewTemplateId == null) return;
+
+            ElementId templateId = identityService.ResolveElementId(model.ViewTemplateId, doc);
+            if (templateId == ElementId.InvalidElementId)
+            {
+                SerializationResultModel.LogWarning($"ViewTemplate '{model.ViewTemplateId.Name}' for view '{model.Name}' was missing or unresolved. Skipping template assignment.");
+                return;
+            }
+
+            if (!(doc.GetElement(templateId) is RevitView templateView) || !templateView.IsTemplate || templateView.ViewType != revitView.ViewType)
+            {
+                SerializationResultModel.LogWarning($"Resolved element '{model.ViewTemplateId.Name}' for view '{model.Name}' is not a valid View Template for ViewType '{revitView.ViewType}'. Skipping template assignment.");
+                return;
+            }
+
+            try
+            {
+                revitView.ViewTemplateId = templateId;
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to rebind ViewTemplate '{model.ViewTemplateId.Name}' on view '{model.Name}': {ex.Message}");
+            }
         }
 
         private ViewType GetMatchingViewType(ViewModel model, Document doc)
@@ -692,22 +833,119 @@ namespace Synthetic.RevitDOM.Translation
             return ElementId.InvalidElementId;
         }
 
-        protected PlanViewRangeModel ExtractViewRange(PlanViewRange viewRange, Document doc)
+        private PlanSettingsModel ExtractPlanSettings(ViewPlan viewPlan, Document doc, bool isStandardsTemplate)
+        {
+            var settings = new PlanSettingsModel
+            {
+                UnderlayId = _identityService.ToModel(viewPlan.GetUnderlayBaseLevel(), doc, isStandardsTemplate)
+            };
+
+            try
+            {
+                settings.UnderlayOrientation = new EnumModel(typeof(UnderlayOrientation), viewPlan.GetUnderlayOrientation());
+            }
+            catch (Exception ex)
+            {
+                SerializationResultModel.LogWarning($"Failed to extract UnderlayOrientation for plan '{viewPlan.Name}': {ex.Message}");
+            }
+
+            try
+            {
+                PlanViewRange viewRange = viewPlan.GetViewRange();
+                if (viewRange != null)
+                {
+                    settings.ViewRange = ExtractViewRange(viewRange, doc, isStandardsTemplate);
+                }
+            }
+            catch (Exception ex)
+            {
+                settings.ViewRange = null;
+                SerializationResultModel.LogWarning($"Failed to extract ViewRange for plan '{viewPlan.Name}': {ex.Message}");
+            }
+
+            return settings;
+        }
+
+        private void InjectPlanSettings(ViewPlan viewPlan, PlanSettingsModel settings, Document doc, string viewName)
+        {
+            if (settings.UnderlayId != null)
+            {
+                try
+                {
+                    ElementId resolvedUnderlayId = _identityService.ResolveElementId(settings.UnderlayId, doc);
+                    viewPlan.SetUnderlayBaseLevel(resolvedUnderlayId);
+                    if (settings.UnderlayOrientation != null && !string.IsNullOrEmpty(settings.UnderlayOrientation.Type))
+                    {
+                        viewPlan.SetUnderlayOrientation((UnderlayOrientation)settings.UnderlayOrientation.ToEnum());
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to apply Underlay settings on plan '{viewName}': {ex.Message}");
+                }
+            }
+
+            if (settings.ViewRange != null)
+            {
+                try
+                {
+                    PlanViewRange vr = viewPlan.GetViewRange();
+                    if (vr != null)
+                    {
+                        if (settings.ViewRange.TopLevelId != null)
+                        {
+                            ElementId lvlId = _identityService.ResolveElementId(settings.ViewRange.TopLevelId, doc);
+                            vr.SetLevelId(PlanViewPlane.TopClipPlane, lvlId);
+                            vr.SetOffset(PlanViewPlane.TopClipPlane, settings.ViewRange.TopOffset);
+                        }
+
+                        if (settings.ViewRange.CutPlaneLevelId != null)
+                        {
+                            ElementId lvlId = _identityService.ResolveElementId(settings.ViewRange.CutPlaneLevelId, doc);
+                            vr.SetLevelId(PlanViewPlane.CutPlane, lvlId);
+                            vr.SetOffset(PlanViewPlane.CutPlane, settings.ViewRange.CutPlaneOffset);
+                        }
+
+                        if (settings.ViewRange.BottomLevelId != null)
+                        {
+                            ElementId lvlId = _identityService.ResolveElementId(settings.ViewRange.BottomLevelId, doc);
+                            vr.SetLevelId(PlanViewPlane.BottomClipPlane, lvlId);
+                            vr.SetOffset(PlanViewPlane.BottomClipPlane, settings.ViewRange.BottomOffset);
+                        }
+
+                        if (settings.ViewRange.ViewDepthLevelId != null)
+                        {
+                            ElementId lvlId = _identityService.ResolveElementId(settings.ViewRange.ViewDepthLevelId, doc);
+                            vr.SetLevelId(PlanViewPlane.ViewDepthPlane, lvlId);
+                            vr.SetOffset(PlanViewPlane.ViewDepthPlane, settings.ViewRange.ViewDepthOffset);
+                        }
+
+                        viewPlan.SetViewRange(vr);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning($"Failed to apply ViewRange on plan '{viewName}': {ex.Message}");
+                }
+            }
+        }
+
+        protected PlanViewRangeModel ExtractViewRange(PlanViewRange viewRange, Document doc, bool isStandardsTemplate)
         {
             if (viewRange == null) throw new ArgumentNullException(nameof(viewRange));
             if (doc == null) throw new ArgumentNullException(nameof(doc));
 
             var model = new PlanViewRangeModel();
-            model.TopLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.TopClipPlane), doc, false);
+            model.TopLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.TopClipPlane), doc, isStandardsTemplate);
             model.TopOffset = viewRange.GetOffset(PlanViewPlane.TopClipPlane);
 
-            model.CutPlaneLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.CutPlane), doc, false);
+            model.CutPlaneLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.CutPlane), doc, isStandardsTemplate);
             model.CutPlaneOffset = viewRange.GetOffset(PlanViewPlane.CutPlane);
 
-            model.BottomLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.BottomClipPlane), doc, false);
+            model.BottomLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.BottomClipPlane), doc, isStandardsTemplate);
             model.BottomOffset = viewRange.GetOffset(PlanViewPlane.BottomClipPlane);
 
-            model.ViewDepthLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.ViewDepthPlane), doc, false);
+            model.ViewDepthLevelId = _identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.ViewDepthPlane), doc, isStandardsTemplate);
             model.ViewDepthOffset = viewRange.GetOffset(PlanViewPlane.ViewDepthPlane);
 
             return model;

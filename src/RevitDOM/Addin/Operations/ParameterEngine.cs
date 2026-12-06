@@ -57,8 +57,13 @@ namespace Synthetic.RevitDOM.Operations
         public static void InjectParameters(ElementModel model, Element element, IIdentityService identityService)
         {
             if (model.Parameters == null) return;
+            bool isViewModel = model is ViewModel;
             foreach (var paramModel in model.Parameters)
             {
+                if (isViewModel && ViewTranslator.IsViewOwnedBuiltInParameter(paramModel.Id))
+                {
+                    continue;
+                }
                 InjectParameter(paramModel, element, identityService);
             }
         }

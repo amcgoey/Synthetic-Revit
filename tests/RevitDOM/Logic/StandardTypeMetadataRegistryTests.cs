@@ -82,5 +82,38 @@ namespace SyntheticTests.RevitDOM
             Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(unknownModel, isFamilyDocument: false), "Unknown classes remain in scope in project documents.");
             Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(nullClassModel, isFamilyDocument: false), "Null-class models remain in scope in project documents.");
         }
+
+        [Test]
+        public void GetDescriptorByModel_RoutesViewModelStrictlyOnIsViewTemplate_IgnoringElementModelIsTemplate()
+        {
+            var standardsExportedLiveView = new ViewModel
+            {
+                Name = "Floor Plan 1",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan"),
+                ViewTemplateId = new ElementIdModel { Name = "Arch Plan Template", Class = "Autodesk.Revit.DB.View" },
+                PlanSettings = new PlanSettingsModel
+                {
+                    ViewRange = new PlanViewRangeModel { TopOffset = 8.0 },
+                    UnderlayOrientation = new EnumModel("Autodesk.Revit.DB.UnderlayOrientation", "LookDown")
+                }
+            };
+
+            var liveDocViewTemplate = new ViewModel
+            {
+                Name = "Arch Plan Template",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                IsTemplate = false
+            };
+
+            var filterOverride = new ViewFilterOverrideModel();
+
+            Assert.AreEqual("Views", StandardTypeMetadataRegistry.GetDescriptorByModel(standardsExportedLiveView)?.BucketName);
+            Assert.AreEqual("ViewTemplates", StandardTypeMetadataRegistry.GetDescriptorByModel(liveDocViewTemplate)?.BucketName);
+            Assert.IsTrue(filterOverride.IsEnabled, "ViewFilterOverrideModel.IsEnabled must default to true.");
+        }
     }
 }

@@ -37,13 +37,18 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotNull(view, "A non-template view should exist in the default document.");
 
                 // Act
-                var model = view!.ToModel(false);
+                var engine = new StandardSerializationEngine();
+                var model = engine.ByRevit(new Element[] { view! }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .FirstOrDefault();
 
                 // Assert
-                Assert.IsNotNull(model, "ViewModel should be successfully instantiated.");
-                Assert.AreEqual(view!.Scale, model.Scale, "Scale property should match.");
-                Assert.AreEqual(view.IsTemplate, model.IsTemplate, "IsTemplate flag should match.");
-                Assert.IsFalse(model.IsTemplate, "IsTemplate flag should be false for a live active/default view.");
+                Assert.IsNotNull(model, "ViewModel should be successfully instantiated via StandardSerializationEngine.ByRevit.");
+                Assert.AreEqual(view!.Scale, model!.Scale, "Scale property should match.");
+                Assert.AreEqual(view.IsTemplate, model.IsViewTemplate, "IsViewTemplate flag should match.");
+                Assert.IsFalse(model.IsViewTemplate, "IsViewTemplate flag should be false for a live active/default view.");
+                Assert.IsFalse(model.IsTemplate, "ElementModel.IsTemplate should be false for live-doc extraction.");
+                Assert.AreEqual(view.ViewType.ToString(), model.ViewType?.Value, "ViewType should match.");
 
                 // DetailLevel Assertion
                 Assert.IsNotNull(model.DetailLevel, "DetailLevel should not be null.");

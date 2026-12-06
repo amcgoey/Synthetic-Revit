@@ -27,14 +27,33 @@ namespace Synthetic.RevitDOM.Models
         
 
         /// <summary>
-        /// Gets or sets a value indicating whether this model is a template view/template.
+        /// Gets or sets a value indicating whether this Revit View is a View Template.
+        /// Distinct from <see cref="ElementModel.IsTemplate"/> which governs standards-mode serialization.
         /// </summary>
-        public new bool IsTemplate { get; set; }
+        public bool IsViewTemplate { get; set; }
+
+        /// <summary>
+        /// Gets or sets the Revit ViewType enum value.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public EnumModel? ViewType { get; set; }
+
+        /// <summary>
+        /// Gets or sets the View Template ID assigned to this live view.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public ElementIdModel? ViewTemplateId { get; set; }
+
+        /// <summary>
+        /// Gets or sets the plan-specific capability settings for plan views and plan templates.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public PlanSettingsModel? PlanSettings { get; set; }
 
         /// <summary>
         /// Gets or sets the list of parameter IDs that are not controlled by this template.
         /// </summary>
-        public List<int> NonControlledParameterIds { get; set; } = new List<int>();
+        public List<ElementIdModel> NonControlledParameterIds { get; set; } = new List<ElementIdModel>();
 
         /// <summary>
         /// Gets or sets the associated Revit View Template object. Ignored in JSON.

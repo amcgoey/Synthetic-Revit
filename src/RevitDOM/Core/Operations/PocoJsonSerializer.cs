@@ -194,22 +194,27 @@ namespace Synthetic.RevitDOM.Operations
 
                 Type targetType = ResolveHydrationTargetType(className, desc, bucketName);
 
+                if (targetType == typeof(ViewModel))
+                {
+                    MigrateLegacyViewJObject(itemObj, className);
+                }
+
                 var model = (ElementModel?)itemObj.ToObject(targetType, serializer);
                 if (model == null) return null;
 
                 if (string.IsNullOrEmpty(model.Class) && !string.IsNullOrEmpty(className))
                 {
-                    model.Class = className!;
+                    model.Class = NormalizeViewClassName(className)!;
                 }
 
-                // Force IsTemplate = true for ViewTemplates
+                // Force ElementModel.IsTemplate = true and ViewModel.IsViewTemplate = true for ViewTemplates
                 if (string.Equals(bucketName, "ViewTemplates", StringComparison.OrdinalIgnoreCase) ||
                     (desc != null && desc.BucketName == "ViewTemplates"))
                 {
                     model.IsTemplate = true;
                     if (model is ViewModel vm)
                     {
-                        vm.IsTemplate = true;
+                        vm.IsViewTemplate = true;
                     }
                 }
 
@@ -222,23 +227,145 @@ namespace Synthetic.RevitDOM.Operations
             }
         }
 
+        internal static bool IsViewClass(string? className)
+        {
+            if (string.IsNullOrWhiteSpace(className)) return false;
+            string normalized = NormalizeViewClassName(className)!;
+            return string.Equals(normalized, "Autodesk.Revit.DB.View", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(normalized, "Autodesk.Revit.DB.ViewPlan", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(normalized, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(normalized, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(normalized, "Autodesk.Revit.DB.ViewDrafting", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(normalized, "Autodesk.Revit.DB.ViewSection", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(normalized, "Autodesk.Revit.DB.View3D", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string? NormalizeViewClassName(string? className)
+        {
+            if (string.IsNullOrWhiteSpace(className)) return className;
+            string trimmed = className!.Trim();
+            if (trimmed.IndexOf('.') < 0 &&
+                (string.Equals(trimmed, "View", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(trimmed, "ViewPlan", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(trimmed, "ViewSheet", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(trimmed, "ViewSchedule", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(trimmed, "ViewDrafting", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(trimmed, "ViewSection", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(trimmed, "View3D", StringComparison.OrdinalIgnoreCase)))
+            {
+                // Canonicalize exact casing for known short aliases
+                if (string.Equals(trimmed, "View3D", StringComparison.OrdinalIgnoreCase)) return "Autodesk.Revit.DB.View3D";
+                if (string.Equals(trimmed, "ViewPlan", StringComparison.OrdinalIgnoreCase)) return "Autodesk.Revit.DB.ViewPlan";
+                if (string.Equals(trimmed, "ViewSheet", StringComparison.OrdinalIgnoreCase)) return "Autodesk.Revit.DB.ViewSheet";
+                if (string.Equals(trimmed, "ViewSchedule", StringComparison.OrdinalIgnoreCase)) return "Autodesk.Revit.DB.ViewSchedule";
+                if (string.Equals(trimmed, "ViewDrafting", StringComparison.OrdinalIgnoreCase)) return "Autodesk.Revit.DB.ViewDrafting";
+                if (string.Equals(trimmed, "ViewSection", StringComparison.OrdinalIgnoreCase)) return "Autodesk.Revit.DB.ViewSection";
+                return "Autodesk.Revit.DB.View";
+            }
+            return trimmed;
+        }
+
+        internal static void MigrateLegacyViewJObject(JObject itemObj, string? fallbackClassName = null)
+        {
+            if (itemObj == null) return;
+
+            // 1. Normalize short View class aliases
+            string? rawClass = itemObj["Class"]?.ToString() ?? fallbackClassName;
+            if (!string.IsNullOrWhiteSpace(rawClass))
+            {
+                string? normalized = NormalizeViewClassName(rawClass);
+                if (!string.IsNullOrEmpty(normalized))
+                {
+                    itemObj["Class"] = normalized;
+                }
+            }
+
+            // 2. Migrate legacy IsTemplate -> IsViewTemplate
+            if (itemObj["IsViewTemplate"] == null && itemObj["IsTemplate"] != null)
+            {
+                itemObj["IsViewTemplate"] = itemObj["IsTemplate"];
+            }
+            itemObj.Remove("IsTemplate");
+
+            // 3. Migrate flat plan fields (ViewRange, UnderlayId, UnderlayOrientation) -> PlanSettings
+            bool hasFlatPlanFields = itemObj["ViewRange"] != null ||
+                                     itemObj["UnderlayId"] != null ||
+                                     itemObj["UnderlayOrientation"] != null;
+            if (hasFlatPlanFields)
+            {
+                var planSettings = itemObj["PlanSettings"] as JObject ?? new JObject();
+                if (planSettings["ViewRange"] == null && itemObj["ViewRange"] != null && itemObj["ViewRange"]!.Type != JTokenType.Null)
+                {
+                    planSettings["ViewRange"] = itemObj["ViewRange"];
+                }
+                if (planSettings["UnderlayId"] == null && itemObj["UnderlayId"] != null && itemObj["UnderlayId"]!.Type != JTokenType.Null)
+                {
+                    planSettings["UnderlayId"] = itemObj["UnderlayId"];
+                }
+                if (planSettings["UnderlayOrientation"] == null && itemObj["UnderlayOrientation"] != null && itemObj["UnderlayOrientation"]!.Type != JTokenType.Null)
+                {
+                    planSettings["UnderlayOrientation"] = ConvertUnderlayOrientationToken(itemObj["UnderlayOrientation"]!);
+                }
+
+                itemObj.Remove("ViewRange");
+                itemObj.Remove("UnderlayId");
+                itemObj.Remove("UnderlayOrientation");
+
+                if (planSettings.HasValues)
+                {
+                    itemObj["PlanSettings"] = planSettings;
+                }
+            }
+            else if (itemObj["PlanSettings"] is JObject existingPlanSettings &&
+                     existingPlanSettings["UnderlayOrientation"] != null &&
+                     existingPlanSettings["UnderlayOrientation"]!.Type == JTokenType.Integer)
+            {
+                existingPlanSettings["UnderlayOrientation"] = ConvertUnderlayOrientationToken(existingPlanSettings["UnderlayOrientation"]!);
+            }
+
+            // 4. Migrate List<int>/List<long> NonControlledParameterIds -> List<ElementIdModel>
+            if (itemObj["NonControlledParameterIds"] is JArray nonControlledArray)
+            {
+                for (int i = 0; i < nonControlledArray.Count; i++)
+                {
+                    var token = nonControlledArray[i];
+                    if (token.Type == JTokenType.Integer)
+                    {
+                        long idVal = token.Value<long>();
+                        nonControlledArray[i] = new JObject
+                        {
+                            ["Class"] = string.Empty,
+                            ["Category"] = string.Empty,
+                            ["Name"] = string.Empty,
+                            ["Id"] = idVal
+                        };
+                    }
+                }
+            }
+        }
+
+        private static JToken ConvertUnderlayOrientationToken(JToken token)
+        {
+            if (token.Type == JTokenType.Integer)
+            {
+                int val = token.Value<int>();
+                string enumValue = val == 1 ? "LookUp" : "LookDown";
+                return new JObject
+                {
+                    ["Type"] = "Autodesk.Revit.DB.UnderlayOrientation",
+                    ["Value"] = enumValue
+                };
+            }
+            return token;
+        }
+
         private static Type ResolveHydrationTargetType(
             string? className,
             StandardTypeDescriptor? desc,
             string bucketName)
         {
-            // View polymorphic hydration based on Class
-            if (!string.IsNullOrEmpty(className))
-            {
-                if (string.Equals(className, "Autodesk.Revit.DB.ViewPlan", StringComparison.OrdinalIgnoreCase))
-                    return typeof(ViewPlanModel);
-                if (string.Equals(className, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase))
-                    return typeof(ViewSheetModel);
-                if (string.Equals(className, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase))
-                    return typeof(ViewScheduleModel);
-            }
-
-            if (string.Equals(bucketName, "Views", StringComparison.OrdinalIgnoreCase) ||
+            if (IsViewClass(className) ||
+                string.Equals(bucketName, "Views", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(bucketName, "ViewTemplates", StringComparison.OrdinalIgnoreCase) ||
                 (desc != null && (desc.BucketName == "Views" || desc.BucketName == "ViewTemplates")))
             {

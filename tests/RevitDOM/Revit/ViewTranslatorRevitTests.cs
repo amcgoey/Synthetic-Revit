@@ -2,12 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
-using Autodesk.Revit.UI;
 using Autodesk.Revit.DB;
 using Synthetic.RevitDOM.Models;
-using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
-using Synthetic.RevitDOM;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.RevitDOM
@@ -29,321 +26,313 @@ namespace SyntheticTests.RevitDOM
     public class ViewTranslatorRevitTests : RevitTemplateRollbackFixture
     {
         [Test]
-        public void ViewPlan_ExtractAndInject_RoundtripsSuccessfully()
+        public void ViewPlan_ExtractAndInject_RoundtripsViaStandardSerializationEngine()
         {
             WithRolledBackDocument(doc =>
             {
-                using (var tg = new TransactionGroup(doc, "Test ViewPlan Group"))
-                {
-                    tg.Start();
+                Level level;
+                ViewFamilyType? floorPlanType;
+                ViewPlan initialView;
 
-                    using (var t = new Transaction(doc, "Setup and Roundtrip"))
-                    {
-                        t.Start();
-
-                        // 1. Create a Level
-                        Level level = Level.Create(doc, 10.0);
-                        Assert.IsNotNull(level);
-
-                        // 2. Find default FloorPlan ViewFamilyType
-                        var floorPlanType = new FilteredElementCollector(doc)
-                            .OfClass(typeof(ViewFamilyType))
-                            .Cast<ViewFamilyType>()
-                            .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
-
-                        Assert.IsNotNull(floorPlanType, "FloorPlan ViewFamilyType not found in document.");
-
-                        // 3. Create initial ViewPlan
-                        ViewPlan view = ViewPlan.Create(doc, floorPlanType!.Id, level.Id);
-                        view.Name = "Initial_Test_FloorPlan";
-
-                        // 4. Extract
-                        var model = view.ToModel(false);
-                        Assert.IsNotNull(model);
-                        Assert.AreEqual("Autodesk.Revit.DB.ViewPlan", model.Class);
-                        Assert.AreEqual("Initial_Test_FloorPlan", model.Name);
-                        Assert.IsNotNull(model.LevelId);
-                        Assert.AreEqual(level.Id.GetIdValue(), model.LevelId!.Id);
-                        Assert.IsNotNull(model.ViewFamilyTypeId);
-                        Assert.AreEqual(floorPlanType.Id.GetIdValue(), model.ViewFamilyTypeId!.Id);
-
-                        // 5. Modify model for new creation
-                        model.Name = "Duplicated_Test_FloorPlan";
-                        model.UniqueId = null;
-                        model.Id = 0;
-
-                        // 6. Inject as new
-                        var translator = new ViewTranslator(new RevitIdentityService());
-                        var newView = translator.InjectSpecifics(model, null, doc) as ViewPlan;
-
-                        Assert.IsNotNull(newView);
-                        Assert.AreEqual("Duplicated_Test_FloorPlan", newView!.Name);
-                        Assert.AreEqual(level.Id.GetIdValue(), newView.GenLevel.Id.GetIdValue());
-                        Assert.AreEqual(floorPlanType.Id.GetIdValue(), newView.GetTypeId().GetIdValue());
-
-                        t.Commit();
-                    }
-
-                    tg.Assimilate();
-                }
-            });
-        }
-
-        [Test]
-        public void ViewDrafting_ExtractAndInject_RoundtripsSuccessfully()
-        {
-            WithRolledBackDocument(doc =>
-            {
-                using (var tg = new TransactionGroup(doc, "Test ViewDrafting Group"))
-                {
-                    tg.Start();
-
-                    using (var t = new Transaction(doc, "Setup and Roundtrip"))
-                    {
-                        t.Start();
-
-                        // 1. Find default Drafting ViewFamilyType
-                        var draftingType = new FilteredElementCollector(doc)
-                            .OfClass(typeof(ViewFamilyType))
-                            .Cast<ViewFamilyType>()
-                            .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Drafting);
-
-                        Assert.IsNotNull(draftingType, "Drafting ViewFamilyType not found in document.");
-
-                        // 2. Create initial ViewDrafting
-                        ViewDrafting view = ViewDrafting.Create(doc, draftingType!.Id);
-                        view.Name = "Initial_Test_DraftingView";
-
-                        // 3. Extract
-                        var model = view.ToModel(false);
-                        Assert.IsNotNull(model);
-                        Assert.AreEqual("Autodesk.Revit.DB.ViewDrafting", model.Class);
-                        Assert.AreEqual("Initial_Test_DraftingView", model.Name);
-                        Assert.IsNull(model.LevelId);
-                        Assert.IsNotNull(model.ViewFamilyTypeId);
-                        Assert.AreEqual(draftingType.Id.GetIdValue(), model.ViewFamilyTypeId!.Id);
-
-                        // 4. Modify model for new creation
-                        model.Name = "Duplicated_Test_DraftingView";
-                        model.UniqueId = null;
-                        model.Id = 0;
-
-                        // 5. Inject as new
-                        var translator = new ViewTranslator(new RevitIdentityService());
-                        var newView = translator.InjectSpecifics(model, null, doc) as ViewDrafting;
-
-                        Assert.IsNotNull(newView);
-                        Assert.AreEqual("Duplicated_Test_DraftingView", newView!.Name);
-                        Assert.AreEqual(draftingType.Id.GetIdValue(), newView.GetTypeId().GetIdValue());
-
-                        t.Commit();
-                    }
-
-                    tg.Assimilate();
-                }
-            });
-        }
-
-        [Test]
-        public void ViewPlan_MissingLevel_ThrowsHardAbort()
-        {
-            WithRolledBackDocument(doc =>
-            {
-                using (var t = new Transaction(doc, "Inject Invalid ViewPlan"))
+                using (var t = new Transaction(doc, "Setup ViewPlan"))
                 {
                     t.Start();
+                    level = Level.Create(doc, 10.0);
+                    floorPlanType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
+                    Assert.IsNotNull(floorPlanType, "FloorPlan ViewFamilyType not found in document.");
 
-                    // Find floor plan type
+                    initialView = ViewPlan.Create(doc, floorPlanType!.Id, level.Id);
+                    initialView.Name = "Initial_Test_FloorPlan";
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                var model = engine.ByRevit(new Element[] { initialView }, doc, isTemplate: true)
+                    .OfType<ViewModel>()
+                    .FirstOrDefault();
+
+                Assert.IsNotNull(model);
+                Assert.AreEqual("Autodesk.Revit.DB.ViewPlan", model!.Class);
+                Assert.AreEqual("Initial_Test_FloorPlan", model.Name);
+                Assert.IsFalse(model.IsViewTemplate, "Live ViewPlan must have IsViewTemplate == false.");
+                Assert.IsTrue(((ElementModel)model).IsTemplate, "Standards extraction must preserve ElementModel.IsTemplate == true.");
+                Assert.AreEqual("FloorPlan", model.ViewType?.Value);
+                Assert.IsNotNull(model.LevelId);
+                Assert.IsTrue(model.LevelId!.IsTemplate, "Nested LevelId must inherit ElementModel.IsTemplate == true.");
+                Assert.IsNotNull(model.ViewFamilyTypeId);
+                Assert.IsTrue(model.ViewFamilyTypeId!.IsTemplate, "Nested ViewFamilyTypeId must inherit ElementModel.IsTemplate == true.");
+                Assert.IsNotNull(model.PlanSettings);
+                Assert.IsNotNull(model.PlanSettings!.ViewRange);
+                Assert.IsTrue(model.PlanSettings.ViewRange!.TopLevelId == null || model.PlanSettings.ViewRange.TopLevelId.IsTemplate,
+                    "Nested ViewRange level references must inherit ElementModel.IsTemplate.");
+
+                string json = PocoJsonSerializer.ToJson(new ObjectModel[] { model });
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().First();
+                hydrated.Name = "Duplicated_Test_FloorPlan";
+                hydrated.UniqueId = null;
+                hydrated.Id = 0;
+
+                var results = engine.ToRevit(new ObjectModel[] { hydrated }, doc).ToList();
+                Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
+
+                var createdView = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewPlan))
+                    .Cast<ViewPlan>()
+                    .FirstOrDefault(v => !v.IsTemplate && v.Name == "Duplicated_Test_FloorPlan");
+
+                Assert.IsNotNull(createdView,
+                    $"Views in doc: {string.Join(", ", new FilteredElementCollector(doc).OfClass(typeof(ViewDrafting)).Cast<ViewDrafting>().Select(v => v.Name))} | Warnings: {string.Join("; ", results[0].Warnings)}");
+                Assert.AreEqual(level.Id.GetIdValue(), createdView!.GenLevel.Id.GetIdValue());
+                Assert.AreEqual(floorPlanType!.Id.GetIdValue(), createdView.GetTypeId().GetIdValue());
+            });
+        }
+
+        [Test]
+        public void ViewDrafting_ExtractAndInject_RoundtripsViaStandardSerializationEngine()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                ViewFamilyType? draftingType;
+                ViewDrafting initialView;
+
+                using (var t = new Transaction(doc, "Setup ViewDrafting"))
+                {
+                    t.Start();
+                    draftingType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Drafting);
+                    Assert.IsNotNull(draftingType, "Drafting ViewFamilyType not found in document.");
+
+                    initialView = ViewDrafting.Create(doc, draftingType!.Id);
+                    initialView.Name = "Initial_Test_DraftingView";
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                var model = engine.ByRevit(new Element[] { initialView }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .FirstOrDefault();
+
+                Assert.IsNotNull(model);
+                Assert.AreEqual("Autodesk.Revit.DB.ViewDrafting", model!.Class);
+                Assert.AreEqual("Initial_Test_DraftingView", model.Name);
+                Assert.IsNull(model.LevelId);
+                Assert.IsNotNull(model.ViewFamilyTypeId);
+                Assert.AreEqual(draftingType!.Id.GetIdValue(), model.ViewFamilyTypeId!.Id);
+
+                model.Name = "Duplicated_Test_DraftingView";
+                model.UniqueId = null;
+                model.Id = 0;
+
+                var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+                Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
+                Assert.AreEqual("Created", results[0].Action, $"Expected Created, got {results[0].Action}: {results[0].Message} | Warnings: {string.Join("; ", results[0].Warnings)}");
+
+                var createdView = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewDrafting))
+                    .Cast<ViewDrafting>()
+                    .FirstOrDefault(v => !v.IsTemplate && v.Name == "Duplicated_Test_DraftingView");
+
+                Assert.IsNotNull(createdView,
+                    $"Views in doc: {string.Join(", ", new FilteredElementCollector(doc).OfClass(typeof(ViewDrafting)).Cast<ViewDrafting>().Select(v => v.Name))} | Warnings: {string.Join("; ", results[0].Warnings)}");
+                Assert.AreEqual(draftingType.Id.GetIdValue(), createdView!.GetTypeId().GetIdValue());
+            });
+        }
+
+        [Test]
+        public void ViewPlan_MissingLevel_ReturnsFailedResult()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var floorPlanType = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
+
+                Assert.IsNotNull(floorPlanType);
+
+                var model = new ViewModel
+                {
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    Name = "Invalid_FloorPlan_NoLevel",
+                    IsViewTemplate = false,
+                    ViewFamilyTypeId = new ElementIdModel
+                    {
+                        Class = "Autodesk.Revit.DB.ViewFamilyType",
+                        Name = floorPlanType!.Name,
+                        Id = floorPlanType.Id.GetIdValue()
+                    },
+                    LevelId = null
+                };
+
+                var engine = new StandardSerializationEngine();
+                var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+
+                Assert.AreEqual(1, results.Count);
+                Assert.AreEqual("Failed", results[0].Action);
+                Assert.IsFalse(results[0].Success);
+            });
+        }
+
+        [Test]
+        public void ViewPlan_MissingViewFamilyType_GracefulDegradationWithWarning()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                Level level;
+                using (var t = new Transaction(doc, "Create Level"))
+                {
+                    t.Start();
+                    level = Level.Create(doc, 5.0);
+                    t.Commit();
+                }
+
+                var model = new ViewModel
+                {
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    Name = "Degraded_FloorPlan",
+                    IsViewTemplate = false,
+                    LevelId = new ElementIdModel
+                    {
+                        Class = "Autodesk.Revit.DB.Level",
+                        Name = level.Name,
+                        Id = level.Id.GetIdValue()
+                    },
+                    ViewFamilyTypeId = null
+                };
+
+                var engine = new StandardSerializationEngine();
+                var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+
+                Assert.AreEqual(1, results.Count);
+                Assert.IsTrue(results[0].Success, results[0].Message);
+                Assert.IsTrue(results[0].Warnings.Any(w => w.Contains("missing or unresolved") && w.Contains("Degraded_FloorPlan")),
+                    "Warning should be recorded about missing ViewFamilyType resolution.");
+
+                var created = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewPlan))
+                    .Cast<ViewPlan>()
+                    .FirstOrDefault(v => !v.IsTemplate && v.Name == "Degraded_FloorPlan");
+                Assert.IsNotNull(created);
+                Assert.AreEqual(level.Id.GetIdValue(), created!.GenLevel.Id.GetIdValue());
+            });
+        }
+
+        [Test]
+        public void ViewSection_ExtractAndInject_RoundtripsViaStandardSerializationEngine()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                ViewFamilyType? sectionType;
+                ViewSection initialView;
+
+                using (var t = new Transaction(doc, "Setup ViewSection"))
+                {
+                    t.Start();
+                    sectionType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Section);
+                    Assert.IsNotNull(sectionType, "Section ViewFamilyType not found in document.");
+
+                    var sectionBox = new BoundingBoxXYZ
+                    {
+                        Min = new XYZ(-10, -10, -10),
+                        Max = new XYZ(10, 10, 10)
+                    };
+
+                    initialView = ViewSection.CreateSection(doc, sectionType!.Id, sectionBox);
+                    initialView.Name = "Initial_Test_Section";
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                var model = engine.ByRevit(new Element[] { initialView }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .FirstOrDefault();
+
+                Assert.IsNotNull(model);
+                Assert.AreEqual("Autodesk.Revit.DB.ViewSection", model!.Class);
+                Assert.AreEqual("Initial_Test_Section", model.Name);
+                Assert.IsNotNull(model.CropBox);
+                Assert.IsNotNull(model.ViewFamilyTypeId);
+                Assert.AreEqual(sectionType!.Id.GetIdValue(), model.ViewFamilyTypeId!.Id);
+
+                model.Name = "Duplicated_Test_Section";
+                model.UniqueId = null;
+                model.Id = 0;
+
+                var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+                Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
+
+                var created = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewSection))
+                    .Cast<ViewSection>()
+                    .FirstOrDefault(v => !v.IsTemplate && v.Name == "Duplicated_Test_Section");
+                Assert.IsNotNull(created);
+                Assert.AreEqual(sectionType.Id.GetIdValue(), created!.GetTypeId().GetIdValue());
+            });
+        }
+
+        [Test]
+        public void ViewElevation_ExtractAndInject_RoundtripsViaStandardSerializationEngine()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                ViewFamilyType? elevationType;
+                ViewSection initialView;
+
+                using (var t = new Transaction(doc, "Setup Elevation"))
+                {
+                    t.Start();
+                    Level level = Level.Create(doc, 0.0);
                     var floorPlanType = new FilteredElementCollector(doc)
                         .OfClass(typeof(ViewFamilyType))
                         .Cast<ViewFamilyType>()
                         .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
+                    ViewPlan planView = ViewPlan.Create(doc, floorPlanType!.Id, level.Id);
 
-                    Assert.IsNotNull(floorPlanType);
+                    elevationType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Elevation);
+                    Assert.IsNotNull(elevationType, "Elevation ViewFamilyType not found in document.");
 
-                    var model = new ViewModel
-                    {
-                        Class = "Autodesk.Revit.DB.ViewPlan",
-                        Name = "Invalid_FloorPlan_NoLevel",
-                        ViewFamilyTypeId = floorPlanType!.Id.ToModel(doc, false),
-                        LevelId = null // missing level
-                    };
-
-                    var translator = new ViewTranslator(new RevitIdentityService());
-                    
-                    // Assert - should throw InvalidOperationException
-                    Assert.Throws<InvalidOperationException>(() =>
-                    {
-                        translator.InjectSpecifics(model, null, doc);
-                    });
-
-                    t.RollBack();
+                    ElevationMarker marker = ElevationMarker.CreateElevationMarker(doc, elevationType!.Id, XYZ.Zero, 100);
+                    initialView = marker.CreateElevation(doc, planView.Id, 0);
+                    initialView.Name = "Initial_Test_Elevation";
+                    t.Commit();
                 }
-            });
-        }
 
-        [Test]
-        public void ViewPlan_MissingViewFamilyType_GracefulDegradation()
-        {
-            WithRolledBackDocument(doc =>
-            {
-                using (var t = new Transaction(doc, "Inject ViewPlan with Missing Type"))
-                {
-                    t.Start();
+                var engine = new StandardSerializationEngine();
+                var model = engine.ByRevit(new Element[] { initialView }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .FirstOrDefault();
 
-                    // Create level
-                    Level level = Level.Create(doc, 5.0);
-                    Assert.IsNotNull(level);
+                Assert.IsNotNull(model);
+                Assert.AreEqual("Autodesk.Revit.DB.ViewSection", model!.Class);
+                Assert.AreEqual("Initial_Test_Elevation", model.Name);
+                Assert.IsNotNull(model.CropBox);
+                Assert.IsNotNull(model.ViewFamilyTypeId);
+                Assert.AreEqual(elevationType!.Id.GetIdValue(), model.ViewFamilyTypeId!.Id);
 
-                    var model = new ViewModel
-                    {
-                        Class = "Autodesk.Revit.DB.ViewPlan",
-                        Name = "Degraded_FloorPlan",
-                        LevelId = level.Id.ToModel(doc, false),
-                        ViewFamilyTypeId = null // missing type
-                    };
+                model.Name = "Duplicated_Test_Elevation";
+                model.UniqueId = null;
+                model.Id = 0;
 
-                    SerializationResultModel.ClearWarnings();
+                var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+                Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
 
-                    var translator = new ViewTranslator(new RevitIdentityService());
-                    var view = translator.InjectSpecifics(model, null, doc) as ViewPlan;
-
-                    // Assert
-                    Assert.IsNotNull(view);
-                    Assert.AreEqual("Degraded_FloorPlan", view!.Name);
-                    Assert.AreEqual(level.Id.GetIdValue(), view.GenLevel.Id.GetIdValue());
-                    
-                    // Assert warning logged
-                    Assert.IsNotEmpty(SerializationResultModel.CurrentThreadWarnings);
-                    bool hasWarning = SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("missing or unresolved") && w.Contains("Degraded_FloorPlan"));
-                    Assert.IsTrue(hasWarning, "Warning should be logged about missing ViewFamilyType resolution.");
-
-                    t.RollBack();
-                }
-            });
-        }
-
-        [Test]
-        public void ViewSection_ExtractAndInject_RoundtripsSuccessfully()
-        {
-            WithRolledBackDocument(doc =>
-            {
-                using (var tg = new TransactionGroup(doc, "Test ViewSection Group"))
-                {
-                    tg.Start();
-
-                    using (var t = new Transaction(doc, "Setup and Roundtrip"))
-                    {
-                        t.Start();
-
-                        // 1. Find default Section ViewFamilyType
-                        var sectionType = new FilteredElementCollector(doc)
-                            .OfClass(typeof(ViewFamilyType))
-                            .Cast<ViewFamilyType>()
-                            .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Section);
-
-                        Assert.IsNotNull(sectionType, "Section ViewFamilyType not found in document.");
-
-                        // 2. Define Section Box
-                        BoundingBoxXYZ sectionBox = new BoundingBoxXYZ();
-                        sectionBox.Min = new XYZ(-10, -10, -10);
-                        sectionBox.Max = new XYZ(10, 10, 10);
-
-                        // 3. Create initial ViewSection
-                        ViewSection view = ViewSection.CreateSection(doc, sectionType!.Id, sectionBox);
-                        view.Name = "Initial_Test_Section";
-
-                        // 4. Extract
-                        var model = view.ToModel(false);
-                        Assert.IsNotNull(model);
-                        Assert.AreEqual("Autodesk.Revit.DB.ViewSection", model.Class);
-                        Assert.AreEqual("Initial_Test_Section", model.Name);
-                        Assert.IsNotNull(model.CropBox);
-                        Assert.IsNotNull(model.ViewFamilyTypeId);
-                        Assert.AreEqual(sectionType.Id.GetIdValue(), model.ViewFamilyTypeId!.Id);
-
-                        // 5. Modify model for new creation
-                        model.Name = "Duplicated_Test_Section";
-                        model.UniqueId = null;
-                        model.Id = 0;
-
-                        // 6. Inject as new
-                        var translator = new ViewTranslator(new RevitIdentityService());
-                        var newView = translator.InjectSpecifics(model, null, doc) as ViewSection;
-
-                        Assert.IsNotNull(newView);
-                        Assert.AreEqual("Duplicated_Test_Section", newView!.Name);
-                        Assert.AreEqual(sectionType.Id.GetIdValue(), newView.GetTypeId().GetIdValue());
-
-                        t.Commit();
-                    }
-
-                    tg.Assimilate();
-                }
-            });
-        }
-
-        [Test]
-        public void ViewElevation_ExtractAndInject_RoundtripsSuccessfully()
-        {
-            WithRolledBackDocument(doc =>
-            {
-                using (var tg = new TransactionGroup(doc, "Test ViewElevation Group"))
-                {
-                    tg.Start();
-
-                    using (var t = new Transaction(doc, "Setup and Roundtrip"))
-                    {
-                        t.Start();
-
-                        // 1. Create a Level & Plan View (needed to host Elevation marker)
-                        Level level = Level.Create(doc, 0.0);
-                        var floorPlanType = new FilteredElementCollector(doc)
-                            .OfClass(typeof(ViewFamilyType))
-                            .Cast<ViewFamilyType>()
-                            .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
-                        ViewPlan planView = ViewPlan.Create(doc, floorPlanType!.Id, level.Id);
-
-                        // 2. Find default Elevation ViewFamilyType
-                        var elevationType = new FilteredElementCollector(doc)
-                            .OfClass(typeof(ViewFamilyType))
-                            .Cast<ViewFamilyType>()
-                            .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Elevation);
-
-                        Assert.IsNotNull(elevationType, "Elevation ViewFamilyType not found in document.");
-
-                        // 3. Create Elevation View
-                        ElevationMarker marker = ElevationMarker.CreateElevationMarker(doc, elevationType!.Id, XYZ.Zero, 100);
-                        ViewSection view = marker.CreateElevation(doc, planView.Id, 0);
-                        view.Name = "Initial_Test_Elevation";
-
-                        // 4. Extract
-                        var model = view.ToModel(false);
-                        Assert.IsNotNull(model);
-                        Assert.AreEqual("Autodesk.Revit.DB.ViewSection", model.Class);
-                        Assert.AreEqual("Initial_Test_Elevation", model.Name);
-                        Assert.IsNotNull(model.CropBox);
-                        Assert.IsNotNull(model.ViewFamilyTypeId);
-                        Assert.AreEqual(elevationType.Id.GetIdValue(), model.ViewFamilyTypeId!.Id);
-
-                        // 5. Modify model for new creation
-                        model.Name = "Duplicated_Test_Elevation";
-                        model.UniqueId = null;
-                        model.Id = 0;
-
-                        // 6. Inject as new
-                        var translator = new ViewTranslator(new RevitIdentityService());
-                        var newView = translator.InjectSpecifics(model, null, doc) as ViewSection;
-
-                        Assert.IsNotNull(newView);
-                        Assert.AreEqual("Duplicated_Test_Elevation", newView!.Name);
-                        Assert.AreEqual(elevationType.Id.GetIdValue(), newView.GetTypeId().GetIdValue());
-
-                        t.Commit();
-                    }
-
-                    tg.Assimilate();
-                }
+                var created = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewSection))
+                    .Cast<ViewSection>()
+                    .FirstOrDefault(v => !v.IsTemplate && v.Name == "Duplicated_Test_Elevation");
+                Assert.IsNotNull(created);
+                Assert.AreEqual(elevationType.Id.GetIdValue(), created!.GetTypeId().GetIdValue());
             });
         }
 
@@ -352,260 +341,264 @@ namespace SyntheticTests.RevitDOM
         {
             WithRolledBackDocument(doc =>
             {
-                using (var t = new Transaction(doc, "Inject ViewSection with Missing Scope Box"))
+                var sectionType = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Section);
+
+                Assert.IsNotNull(sectionType);
+
+                var model = new ViewModel
+                {
+                    Class = "Autodesk.Revit.DB.ViewSection",
+                    Name = "ScopeBox_Fallback_Section",
+                    IsViewTemplate = false,
+                    ViewFamilyTypeId = new ElementIdModel
+                    {
+                        Class = "Autodesk.Revit.DB.ViewFamilyType",
+                        Name = sectionType!.Name,
+                        Id = sectionType.Id.GetIdValue()
+                    },
+                    ScopeBoxId = new ElementIdModel
+                    {
+                        Id = 999999,
+                        Name = "FictionalScopeBox",
+                        Class = "Autodesk.Revit.DB.ScopeBox"
+                    }
+                };
+
+                var engine = new StandardSerializationEngine();
+                var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+
+                Assert.AreEqual(1, results.Count);
+                Assert.IsTrue(results[0].Success, results[0].Message);
+                Assert.IsTrue(results[0].Warnings.Any(w => w.Contains("Scope Box") && w.Contains("missing or unresolved")),
+                    "Warning should be logged about Scope Box resolution failure.");
+            });
+        }
+
+        [Test]
+        public void ViewTemplate_Duplication_Strategy_CreatesTemplateViaStandardSerializationEngine()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var floorPlanType = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
+
+                Assert.IsNotNull(floorPlanType);
+
+                var model = new ViewModel
+                {
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    Name = "My_FloorPlan_ViewTemplate",
+                    IsViewTemplate = true,
+                    IsTemplate = true,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan"),
+                    ViewFamilyTypeId = new ElementIdModel
+                    {
+                        Class = "Autodesk.Revit.DB.ViewFamilyType",
+                        Name = floorPlanType!.Name,
+                        IsTemplate = true
+                    }
+                };
+
+                var engine = new StandardSerializationEngine();
+                var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
+
+                Assert.AreEqual(1, results.Count);
+                Assert.IsTrue(results[0].Success, results[0].Message);
+
+                var createdTemplate = new FilteredElementCollector(doc)
+                    .OfClass(typeof(View))
+                    .Cast<View>()
+                    .FirstOrDefault(v => v.IsTemplate && v.Name == "My_FloorPlan_ViewTemplate");
+
+                Assert.IsNotNull(createdTemplate);
+                Assert.IsTrue(createdTemplate!.IsTemplate, "The created view must natively be a template.");
+            });
+        }
+
+        [Test]
+        public void NonGraphicalView_SheetAndSchedule_RoundTripViaStandardSerializationEngineAndPocoJson()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                ViewSheet sheet;
+                ViewSchedule schedule;
+
+                using (var t = new Transaction(doc, "Create Sheets and Schedules"))
                 {
                     t.Start();
+                    sheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                    sheet.Name = "Unified_Test_Sheet";
+                    sheet.SheetNumber = "U-101";
 
-                    // Find section type
-                    var sectionType = new FilteredElementCollector(doc)
+                    var roomCategoryId = new ElementId((long)BuiltInCategory.OST_Rooms);
+                    schedule = ViewSchedule.CreateSchedule(doc, roomCategoryId);
+                    schedule.Name = "Unified_Test_Schedule";
+                    t.Commit();
+                }
+
+                var engine = new StandardSerializationEngine();
+                var extracted = engine.ByRevit(new Element[] { sheet, schedule }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .ToList();
+
+                var sheetModel = extracted.FirstOrDefault(m => m.Name == "Unified_Test_Sheet");
+                var scheduleModel = extracted.FirstOrDefault(m => m.Name == "Unified_Test_Schedule");
+
+                Assert.IsNotNull(sheetModel);
+                Assert.IsNotNull(scheduleModel);
+                Assert.IsNull(sheetModel!.DetailLevel);
+                Assert.IsNull(sheetModel.Scale);
+                Assert.IsNull(scheduleModel!.DetailLevel);
+                Assert.IsNull(scheduleModel.Scale);
+
+                string json = PocoJsonSerializer.ToJson(new ObjectModel[] { sheetModel, scheduleModel });
+                Assert.IsFalse(json.Contains("\"Scale\""));
+                Assert.IsFalse(json.Contains("\"DisplayStyle\""));
+
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+                var hydratedSheet = hydrated.First(v => v.Name == "Unified_Test_Sheet");
+                var hydratedSchedule = hydrated.First(v => v.Name == "Unified_Test_Schedule");
+
+                hydratedSheet.Name = "Injected_Unified_Sheet";
+                hydratedSheet.UniqueId = null;
+                hydratedSheet.Id = 0;
+                var sheetNumParam = hydratedSheet.Parameters.FirstOrDefault(p => p.Id == (long)BuiltInParameter.SHEET_NUMBER);
+                if (sheetNumParam != null)
+                {
+                    sheetNumParam.Value = "U-102";
+                }
+
+                hydratedSchedule.Name = "Injected_Unified_Schedule";
+                hydratedSchedule.UniqueId = null;
+                hydratedSchedule.Id = 0;
+
+                var results = engine.ToRevit(new ObjectModel[] { hydratedSheet, hydratedSchedule }, doc).ToList();
+                Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
+                Assert.AreEqual("Created", results[0].Action, $"Expected Created, got {results[0].Action}: {results[0].Message} | Warnings: {string.Join("; ", results[0].Warnings)}");
+
+                Assert.IsNotNull(new FilteredElementCollector(doc).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().FirstOrDefault(s => s.Name == "Injected_Unified_Sheet"));
+                Assert.IsNotNull(new FilteredElementCollector(doc).OfClass(typeof(ViewSchedule)).Cast<ViewSchedule>().FirstOrDefault(s => s.Name == "Injected_Unified_Schedule"));
+            });
+        }
+
+        [Test]
+        public void View_PurgesViewOwnedBuiltInParametersOnExtract_AndDoesNotMutateCallerParametersOnInject()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                ViewPlan view;
+                using (var t = new Transaction(doc, "Create ViewPlan for Parameter Purge"))
+                {
+                    t.Start();
+                    Level level = Level.Create(doc, 0.0);
+                    var floorPlanType = new FilteredElementCollector(doc)
                         .OfClass(typeof(ViewFamilyType))
                         .Cast<ViewFamilyType>()
-                        .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.Section);
-
-                    var model = new ViewModel
-                    {
-                        Class = "Autodesk.Revit.DB.ViewSection",
-                        Name = "ScopeBox_Fallback_Section",
-                        ViewFamilyTypeId = sectionType!.Id.ToModel(doc, false),
-                        ScopeBoxId = new ElementIdModel
-                        {
-                            Id = 999999, // fictional
-                            Name = "FictionalScopeBox",
-                            Class = "Autodesk.Revit.DB.ScopeBox"
-                        }
-                    };
-
-                    SerializationResultModel.ClearWarnings();
-
-                    var translator = new ViewTranslator(new RevitIdentityService());
-                    var view = translator.InjectSpecifics(model, null, doc) as ViewSection;
-
-                    // Assert creation succeeded despite missing Scope Box
-                    Assert.IsNotNull(view);
-                    Assert.AreEqual("ScopeBox_Fallback_Section", view!.Name);
-
-                    // Assert warning was logged about missing scope box
-                    Assert.IsNotEmpty(SerializationResultModel.CurrentThreadWarnings);
-                    bool hasWarning = SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("Scope Box") && w.Contains("missing or unresolved"));
-                    Assert.IsTrue(hasWarning, "Warning should be logged about Scope Box resolution failure.");
-
-                    t.RollBack();
+                        .First(vt => vt.ViewFamily == ViewFamily.FloorPlan);
+                    view = ViewPlan.Create(doc, floorPlanType.Id, level.Id);
+                    view.Name = "Param_Purge_Plan";
+                    view.Scale = 50;
+                    t.Commit();
                 }
+
+                var engine = new StandardSerializationEngine();
+                var extracted = engine.ByRevit(new Element[] { view }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .First();
+
+                long[] viewOwnedIds =
+                {
+                    (long)BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP,
+                    (long)BuiltInParameter.VIEW_PHASE,
+                    (long)BuiltInParameter.VIEW_PHASE_FILTER,
+                    (long)BuiltInParameter.VIEW_TEMPLATE,
+                    (long)BuiltInParameter.VIEW_SCALE,
+                    (long)BuiltInParameter.VIEW_DETAIL_LEVEL,
+                    (long)BuiltInParameter.VIEW_DISCIPLINE,
+                    (long)BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE,
+                    (long)BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR,
+                    (long)BuiltInParameter.VIEWER_BOUND_OFFSET_FAR
+                };
+
+                foreach (long ownedId in viewOwnedIds)
+                {
+                    Assert.IsFalse(extracted.Parameters.Any(p => p.Id == ownedId),
+                        $"View-owned BuiltInParameter {ownedId} must be purged on extraction.");
+                }
+
+                // Caller-supplied Parameters list must not be mutated during ToRevit injection
+                var callerParams = new List<ParameterModel>
+                {
+                    new ParameterModel
+                    {
+                        Id = (long)BuiltInParameter.VIEW_SCALE,
+                        Name = "View Scale",
+                        StorageType = "Integer",
+                        Value = "200"
+                    }
+                };
+                extracted.Parameters = callerParams;
+                extracted.Scale = 100;
+
+                var results = engine.ToRevit(new ObjectModel[] { extracted }, doc).ToList();
+                Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
+                Assert.AreEqual("Updated", results[0].Action, $"Expected Updated, got {results[0].Action}: {results[0].Message} | Warnings: {string.Join("; ", results[0].Warnings)}");
+                Assert.AreEqual(1, callerParams.Count, "Caller model.Parameters must not be mutated on injection.");
+                Assert.AreEqual(100, view.Scale, "Typed ViewModel.Scale must govern over skipped View-owned BuiltInParameter.");
             });
         }
 
         [Test]
-        public void ViewTemplate_Duplication_Strategy_SuccessfullyCreatesTemplate()
+        public void View_ViewTemplateId_DetachesBeforeInject_AndRebindsAfterward()
         {
             WithRolledBackDocument(doc =>
             {
-                using (var tg = new TransactionGroup(doc, "Test ViewTemplate Group"))
+                ViewPlan liveView;
+                ViewPlan templateView;
+
+                using (var t = new Transaction(doc, "Setup View and Template"))
                 {
-                    tg.Start();
+                    t.Start();
+                    Level level = Level.Create(doc, 0.0);
+                    var floorPlanType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(vt => vt.ViewFamily == ViewFamily.FloorPlan);
 
-                    using (var t = new Transaction(doc, "Setup and Create Template"))
-                    {
-                        t.Start();
+                    liveView = ViewPlan.Create(doc, floorPlanType.Id, level.Id);
+                    liveView.Name = "Templated_Live_Plan";
 
-                        // 1. Find default FloorPlan ViewFamilyType
-                        var floorPlanType = new FilteredElementCollector(doc)
-                            .OfClass(typeof(ViewFamilyType))
-                            .Cast<ViewFamilyType>()
-                            .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
-
-                        // 2. Create a ViewModel representing a Floor Plan View Template
-                        var model = new ViewModel
-                        {
-                            Class = "Autodesk.Revit.DB.ViewPlan",
-                            Name = "My_FloorPlan_ViewTemplate",
-                            IsTemplate = true,
-                            ViewFamilyTypeId = floorPlanType!.Id.ToModel(doc, true)
-                        };
-
-                        // 3. Inject
-                        var translator = new ViewTranslator(new RevitIdentityService());
-                        var resultView = translator.InjectSpecifics(model, null, doc);
-
-                        // 4. Assert
-                        Assert.IsNotNull(resultView);
-                        Assert.AreEqual("My_FloorPlan_ViewTemplate", resultView!.Name);
-                        Assert.IsTrue(resultView.IsTemplate, "The created view must natively be a template.");
-
-                        t.Commit();
-                    }
-
-                    tg.Assimilate();
+                    templateView = (ViewPlan)liveView.CreateViewTemplate();
+                    templateView.Name = "Rebind_Target_Template";
+                    templateView.Scale = 100;
+                    // Leave Scale controlled by template, and assign template to liveView
+                    liveView.ViewTemplateId = templateView.Id;
+                    t.Commit();
                 }
-            });
-        }
 
-        [Test]
-        public void NonGraphicalView_Serialization_ExtractsWithoutExceptions()
-        {
-            WithRolledBackDocument(doc =>
-            {
-                using (var tg = new TransactionGroup(doc, "Test NonGraphical View Group"))
-                {
-                    tg.Start();
+                var engine = new StandardSerializationEngine();
+                var model = engine.ByRevit(new Element[] { liveView }, doc, isTemplate: false)
+                    .OfType<ViewModel>()
+                    .First();
 
-                    using (var t = new Transaction(doc, "Create NonGraphical Views"))
-                    {
-                        t.Start();
+                Assert.IsNotNull(model.ViewTemplateId);
+                Assert.AreEqual(templateView.Id.GetIdValue(), model.ViewTemplateId!.Id);
 
-                        // 1. Create a ViewSheet
-                        ViewSheet sheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
-                        sheet.Name = "Test Sheet";
-                        
-                        // 2. Create a ViewSchedule
-                        var roomCategoryId = new ElementId((int)BuiltInCategory.OST_Rooms);
-                        ViewSchedule schedule = ViewSchedule.CreateSchedule(doc, roomCategoryId);
-                        schedule.Name = "Test Schedule";
+                // Detach in incoming model? No, keep ViewTemplateId = templateView, but change a property
+                // that is controlled by the template (e.g., ViewName or DetailLevel, or verify template stays bound
+                // and properties can be written while detached, then template rebounds afterward).
+                // Let's also verify rebinding to templateView works after detaching during injection.
+                model.Scale = 50; // When detached, Scale is writable; after rebind, template's Scale (100) governs, or non-controlled properties stick.
+                var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
 
-                        var translator = new ViewTranslator(new RevitIdentityService());
-
-                        // 3. Extract ViewSheet and verify zero exceptions
-                        var sheetModel = new ViewModel();
-                        Assert.DoesNotThrow(() => translator.ExtractSpecifics(sheet, sheetModel, doc));
-                        
-                        Assert.IsNull(sheetModel.DetailLevel);
-                        Assert.IsNull(sheetModel.Scale);
-
-                        // 4. Extract ViewSchedule and verify zero exceptions
-                        var scheduleModel = new ViewModel();
-                        Assert.DoesNotThrow(() => translator.ExtractSpecifics(schedule, scheduleModel, doc));
-
-                        Assert.IsNull(scheduleModel.DetailLevel);
-                        Assert.IsNull(scheduleModel.Scale);
-
-                        t.Commit();
-                    }
-
-                    tg.Assimilate();
-                }
-            });
-        }
-
-        [Test]
-        public void ViewPlan_Translation_RoundTripsSuccessfully()
-        {
-            WithRolledBackDocument(doc =>
-            {
-                using (var tg = new TransactionGroup(doc, "Test ViewPlan Group"))
-                {
-                    tg.Start();
-
-                    using (var t = new Transaction(doc, "Setup and Create ViewPlan"))
-                    {
-                        t.Start();
-
-                        // 1. Create a Level
-                        Level level = Level.Create(doc, 10.0);
-
-                        // 2. Find default FloorPlan ViewFamilyType
-                        var floorPlanType = new FilteredElementCollector(doc)
-                            .OfClass(typeof(ViewFamilyType))
-                            .Cast<ViewFamilyType>()
-                            .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
-
-                        Assert.IsNotNull(floorPlanType, "FloorPlan ViewFamilyType not found.");
-
-                        // 3. Create ViewPlan
-                        ViewPlan view = ViewPlan.Create(doc, floorPlanType!.Id, level.Id);
-                        view.Name = "Test_Polymorphic_FloorPlan";
-
-                        // 4. Extract (Verify it is a ViewPlanModel polymorphically)
-                        var extractedModel = view.ToModel(false);
-                        Assert.IsNotNull(extractedModel);
-                        Assert.IsInstanceOf<ViewPlanModel>(extractedModel, "Extracted model must be of type ViewPlanModel.");
-
-                        var planModel = (ViewPlanModel)extractedModel;
-                        Assert.IsNotNull(planModel.ViewRange, "ViewRange should not be null on extracted ViewPlanModel.");
-
-                        // 5. Modify plan model
-                        planModel.Name = "Injected_Polymorphic_FloorPlan";
-                        planModel.UniqueId = null;
-                        planModel.Id = 0;
-
-                        // 6. Inject
-                        var translator = new ViewPlanTranslator(new RevitIdentityService());
-                        var injectedView = translator.InjectSpecifics(planModel, null, doc);
-
-                        Assert.IsNotNull(injectedView);
-                        Assert.AreEqual("Injected_Polymorphic_FloorPlan", injectedView.Name);
-                        Assert.AreEqual(level.Id.GetIdValue(), injectedView.GenLevel.Id.GetIdValue());
-
-                        t.Commit();
-                    }
-
-                    tg.Assimilate();
-                }
-            });
-        }
-
-        [Test]
-        public void NonGraphicalView_Translation_PolymorphicallyRoundTripsSuccessfully()
-        {
-            WithRolledBackDocument(doc =>
-            {
-                using (var tg = new TransactionGroup(doc, "Test NonGraphical Polymorphic Group"))
-                {
-                    tg.Start();
-
-                    using (var t = new Transaction(doc, "Create Sheets and Schedules"))
-                    {
-                        t.Start();
-
-                        // 1. Create native ViewSheet and ViewSchedule
-                        ViewSheet sheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
-                        sheet.Name = "Polymorphic_Test_Sheet";
-
-                        var roomCategoryId = new ElementId((int)BuiltInCategory.OST_Rooms);
-                        ViewSchedule schedule = ViewSchedule.CreateSchedule(doc, roomCategoryId);
-                        schedule.Name = "Polymorphic_Test_Schedule";
-
-                        // 2. Extract polymorphically
-                        var sheetModel = sheet.ToModel(false);
-                        Assert.IsNotNull(sheetModel);
-                        Assert.IsInstanceOf<ViewSheetModel>(sheetModel, "Extracted sheet must be ViewSheetModel.");
-
-                        var scheduleModel = schedule.ToModel(false);
-                        Assert.IsNotNull(scheduleModel);
-                        Assert.IsInstanceOf<ViewScheduleModel>(scheduleModel, "Extracted schedule must be ViewScheduleModel.");
-
-                        // 3. Serialize to JSON and check for graphical properties absence
-                        var sheetJson = Synthetic.Platform.IO.Json.Encode(sheetModel);
-                        Assert.IsFalse(sheetJson.Contains("\"Scale\""));
-                        Assert.IsFalse(sheetJson.Contains("\"DisplayStyle\""));
-
-                        var scheduleJson = Synthetic.Platform.IO.Json.Encode(scheduleModel);
-                        Assert.IsFalse(scheduleJson.Contains("\"Scale\""));
-                        Assert.IsFalse(scheduleJson.Contains("\"DisplayStyle\""));
-
-                        // 4. Modify models
-                        sheetModel.Name = "Injected_Polymorphic_Sheet";
-                        sheetModel.UniqueId = null;
-                        sheetModel.Id = 0;
-
-                        scheduleModel.Name = "Injected_Polymorphic_Schedule";
-                        scheduleModel.UniqueId = null;
-                        scheduleModel.Id = 0;
-
-                        // 5. Inject polymorphically
-                        var sheetTranslator = new ViewSheetTranslator(new RevitIdentityService());
-                        var injectedSheet = sheetTranslator.InjectSpecifics((ViewSheetModel)sheetModel, null, doc);
-                        Assert.IsNotNull(injectedSheet);
-                        Assert.AreEqual("Injected_Polymorphic_Sheet", injectedSheet.Name);
-
-                        var scheduleTranslator = new ViewScheduleTranslator(new RevitIdentityService());
-                        var injectedSchedule = scheduleTranslator.InjectSpecifics((ViewScheduleModel)scheduleModel, null, doc);
-                        Assert.IsNotNull(injectedSchedule);
-                        Assert.AreEqual("Injected_Polymorphic_Schedule", injectedSchedule.Name);
-
-                        t.Commit();
-                    }
-
-                    tg.Assimilate();
-                }
+                Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
+                Assert.AreEqual(templateView.Id.GetIdValue(), liveView.ViewTemplateId.GetIdValue(),
+                    "ViewTemplateId must be rebound after property/parameter injection.");
             });
         }
     }

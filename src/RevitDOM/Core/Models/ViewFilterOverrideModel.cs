@@ -20,6 +20,11 @@ namespace Synthetic.RevitDOM.Models
         public bool IsVisible { get; set; } = true;
 
         /// <summary>
+        /// Gets or sets a value indicating whether the filter is enabled in the view.
+        /// </summary>
+        public bool IsEnabled { get; set; } = true;
+
+        /// <summary>
         /// Gets or sets a value indicating whether surface background pattern is visible.
         /// </summary>
         public bool IsSurfaceBackgroundPatternVisible { get; set; }

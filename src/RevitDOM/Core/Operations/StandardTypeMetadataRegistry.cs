@@ -543,7 +543,7 @@ namespace Synthetic.RevitDOM.Operations
                 // Disambiguate ViewTemplates vs Views
                 if (model is ViewModel vm)
                 {
-                    return vm.IsTemplate ? GetDescriptorByBucket("ViewTemplates") : GetDescriptorByBucket("Views");
+                    return vm.IsViewTemplate ? GetDescriptorByBucket("ViewTemplates") : GetDescriptorByBucket("Views");
                 }
 
                 var byClass = GetDescriptorByClass(em.Class);
@@ -567,7 +567,7 @@ namespace Synthetic.RevitDOM.Operations
 
             if (model is ViewModel viewModel)
             {
-                return viewModel.IsTemplate ? GetDescriptorByBucket("ViewTemplates") : GetDescriptorByBucket("Views");
+                return viewModel.IsViewTemplate ? GetDescriptorByBucket("ViewTemplates") : GetDescriptorByBucket("Views");
             }
 
             if (model is HostObjTypeModel)

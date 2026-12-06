@@ -168,11 +168,16 @@ namespace Synthetic.RevitDOM.Operations
                         new TranslatorBinding(
                             typeof(ViewModel),
                             id => new ViewTranslator(id),
-                            new[] { typeof(ViewDrafting), typeof(ViewSection) },
-                            new[] { "Autodesk.Revit.DB.View", "Autodesk.Revit.DB.View3D" }),
-                        new TranslatorBinding(typeof(ViewPlanModel), id => new ViewPlanTranslator(id), new[] { typeof(ViewPlan) }),
-                        new TranslatorBinding(typeof(ViewSheetModel), id => new ViewSheetTranslator(id), new[] { typeof(ViewSheet) }),
-                        new TranslatorBinding(typeof(ViewScheduleModel), id => new ViewScheduleTranslator(id), new[] { typeof(ViewSchedule) })
+                            new[]
+                            {
+                                typeof(ViewDrafting),
+                                typeof(ViewSection),
+                                typeof(ViewPlan),
+                                typeof(ViewSheet),
+                                typeof(ViewSchedule),
+                                typeof(View3D),
+                                typeof(Autodesk.Revit.DB.View)
+                            })
                     },
                     (doc, groupings, ct) => CollectViews(doc, isTemplate: false, "Views", groupings, ct)),
 

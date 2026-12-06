@@ -250,6 +250,11 @@ namespace Synthetic.RevitDOM.Operations
                                     {
                                         // Inject standard base parameters
                                         ParameterEngine.InjectParameters(elementModel, revitElement, _identityService);
+
+                                        if (elementModel is ViewModel viewModel && revitElement is Autodesk.Revit.DB.View revitView)
+                                        {
+                                            ViewTranslator.RebindViewTemplate(viewModel, revitView, doc, _identityService);
+                                        }
                                     }
 
                                     BindResultingElementToModel(resultingElement, elementModel, doc, aliases, modelsWithAliases);
