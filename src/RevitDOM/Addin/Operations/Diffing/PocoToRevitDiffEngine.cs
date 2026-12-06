@@ -89,11 +89,14 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                     ElementId fakeTargetId = new ElementId(fakeIdCounter--);
 #endif
 
+                    string canonicalKey = StandardTypeMetadataRegistry.GetCanonicalKey(incomingModel);
+
                     // Standard/POCO wrapper
                     var targetType = new DuplicateTypeModel
                     {
                         RevitTypeId = fakeTargetId.ToModel(target, false),
                         Name = incomingModel.Name,
+                        CanonicalKey = canonicalKey,
                         Parameters = new Dictionary<string, string>()
                     };
 
@@ -102,6 +105,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                     {
                         RevitTypeId = liveElement.Id.ToModel(target, false),
                         Name = liveElement.Name,
+                        CanonicalKey = canonicalKey,
                         Parameters = new Dictionary<string, string>()
                     };
 

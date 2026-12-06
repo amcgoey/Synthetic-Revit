@@ -274,7 +274,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _onActiveDocumentContextUpdated = onActiveDocumentContextUpdated;
 
             StagingQueueView = CollectionViewSource.GetDefaultView(StagingQueue);
-            StagingQueueView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(QueueItemModel.ClassName)));
+            StagingQueueView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(QueueItemModel.GroupName)));
 
             PushToQueueCommand = new RelayCommand(ExecutePushToQueue, CanExecuteActions);
             RemoveFromQueueCommand = new RelayCommand(ExecuteRemoveFromQueue, CanExecuteRemove);
@@ -333,14 +333,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             var existingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in StagingQueue)
             {
-                if (item.Model is ElementModel elem)
-                {
-                    if (!string.IsNullOrEmpty(elem.UniqueId))
-                    {
-                        existingKeys.Add(elem.UniqueId);
-                    }
-                    existingKeys.Add($"{elem.Class}|{elem.Name}");
-                }
+                AddStagingKeys(item.Model, existingKeys);
             }
 
             // A queue of newly staged items to scan recursively
@@ -351,11 +344,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 if (item.Element == null) continue;
 
-                string key = !string.IsNullOrEmpty(item.Element.UniqueId)
-                    ? item.Element.UniqueId
-                    : $"{item.Element.Class}|{item.Element.Name}";
+                string key = GetStagingKey(item.Element);
 
-                if (!existingKeys.Contains(key))
+                if (!string.IsNullOrEmpty(key) && !existingKeys.Contains(key))
                 {
                     var clonedPoco = item.Element.DeepClone();
                     if (clonedPoco != null)
@@ -363,11 +354,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         var queueItem = new QueueItemModel(clonedPoco, willEnforce, willSave);
                         StagingQueue.Add(queueItem);
 
-                        if (!string.IsNullOrEmpty(item.Element.UniqueId))
-                        {
-                            existingKeys.Add(item.Element.UniqueId);
-                        }
-                        existingKeys.Add($"{item.Element.Class}|{item.Element.Name}");
+                        AddStagingKeys(item.Element, existingKeys);
 
                         stagingQueue.Enqueue(queueItem);
                     }
@@ -390,11 +377,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     var sourcePoco = _pocoIdentityService.ResolveElement(dep, sourceElements);
                     if (sourcePoco != null)
                     {
-                        string depKey = !string.IsNullOrEmpty(sourcePoco.UniqueId)
-                            ? sourcePoco.UniqueId
-                            : $"{sourcePoco.Class}|{sourcePoco.Name}";
+                        string depKey = GetStagingKey(sourcePoco);
 
-                        if (!existingKeys.Contains(depKey))
+                        if (!string.IsNullOrEmpty(depKey) && !existingKeys.Contains(depKey))
                         {
                             var clonedDep = sourcePoco.DeepClone();
                             if (clonedDep != null)
@@ -411,17 +396,36 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                                 queueItem.DependencyOrigin = parentName;
                                 StagingQueue.Add(queueItem);
 
-                                if (!string.IsNullOrEmpty(sourcePoco.UniqueId))
-                                {
-                                    existingKeys.Add(sourcePoco.UniqueId);
-                                }
-                                existingKeys.Add($"{sourcePoco.Class}|{sourcePoco.Name}");
+                                AddStagingKeys(sourcePoco, existingKeys);
 
                                 stagingQueue.Enqueue(queueItem);
                             }
                         }
                     }
                 }
+            }
+        }
+
+        private static string GetStagingKey(ObjectModel? model)
+        {
+            if (model is ElementModel elem && !string.IsNullOrEmpty(elem.UniqueId))
+            {
+                return elem.UniqueId;
+            }
+            return StandardTypeMetadataRegistry.GetCanonicalKey(model);
+        }
+
+        private static void AddStagingKeys(ObjectModel? model, HashSet<string> keys)
+        {
+            if (model is ElementModel elem && !string.IsNullOrEmpty(elem.UniqueId))
+            {
+                keys.Add(elem.UniqueId);
+            }
+
+            string canonicalKey = StandardTypeMetadataRegistry.GetCanonicalKey(model);
+            if (!string.IsNullOrEmpty(canonicalKey))
+            {
+                keys.Add(canonicalKey);
             }
         }
 
@@ -462,6 +466,24 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 if (items.Any(e => e.Model is CategoryModel cat && string.IsNullOrEmpty(cat.ParentCategoryName)))
                 {
                     return false;
+                }
+
+                if (items.Any(e => e.Model is ViewModel))
+                {
+                    if (!items.All(e => e.Model is ViewModel))
+                    {
+                        return false;
+                    }
+
+                    var firstView = (ViewModel)items[0].Model;
+                    string? firstViewType = firstView.ViewType?.Value;
+
+                    if (!items.All(e => e.Model is ViewModel vm &&
+                                        vm.IsViewTemplate == firstView.IsViewTemplate &&
+                                        string.Equals(vm.ViewType?.Value, firstViewType, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return false;
+                    }
                 }
 
                 string firstCategory = items[0].Category;
@@ -699,8 +721,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 foreach (var mapping in cluster.TypeMappings)
                 {
+                    var targetCanonicalKey = mapping.TargetType?.CanonicalKey;
                     var targetName = mapping.TargetType?.Name;
-                    var queueItem = SelectedQueueItems.FirstOrDefault(q => q.Name == targetName);
+                    var queueItem = !string.IsNullOrEmpty(targetCanonicalKey)
+                        ? SelectedQueueItems.FirstOrDefault(q => string.Equals(q.CanonicalKey, targetCanonicalKey, StringComparison.OrdinalIgnoreCase))
+                        : SelectedQueueItems.FirstOrDefault(q => q.Name == targetName);
                     if (queueItem != null && queueItem.Model is ElementModel element)
                     {
                         foreach (var row in mapping.ParameterResolutions)

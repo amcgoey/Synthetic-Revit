@@ -108,5 +108,32 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             Assert.AreEqual(originalKey, item1.ItemKey);
             Assert.AreEqual("Dash", item1.Name);
         }
+
+        [Test]
+        public void CanonicalKeyAndGroupName_DistinguishViewFromViewTemplate()
+        {
+            var view = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            };
+            var template = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            };
+
+            var viewItem = new QueueItemModel(view, true, false);
+            var templateItem = new QueueItemModel(template, true, false);
+
+            Assert.AreEqual("Views::[FloorPlan]_Standard", viewItem.CanonicalKey);
+            Assert.AreEqual("ViewTemplates::[FloorPlan]_Standard", templateItem.CanonicalKey);
+            Assert.AreEqual("Views", viewItem.GroupName);
+            Assert.AreEqual("View Templates", templateItem.GroupName);
+        }
     }
 }

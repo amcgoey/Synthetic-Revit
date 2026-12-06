@@ -12,6 +12,7 @@ namespace Synthetic.RevitDOM.Models
     {
         private ElementIdModel _revitTypeId = new ElementIdModel { Id = -1 };
         private string _name = string.Empty;
+        private string _canonicalKey = string.Empty;
         private Dictionary<string, string> _parameters;
 
         /// <summary>
@@ -38,6 +39,15 @@ namespace Synthetic.RevitDOM.Models
         {
             get => _name;
             set => SetProperty(ref _name, value);
+        }
+
+        /// <summary>
+        /// Canonical registry-scoped identity key for exact conflict resolution matching.
+        /// </summary>
+        public string CanonicalKey
+        {
+            get => _canonicalKey;
+            set => SetProperty(ref _canonicalKey, value);
         }
 
         /// <summary>

@@ -4,6 +4,8 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using Synthetic.Features.StandardsManagement.Adapters;
 using Synthetic.Features.StandardsManagement.Models;
@@ -11,6 +13,7 @@ using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.Features.StandardsManagement.Settings;
 using Synthetic.Platform.UI;
 using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Operations;
 using Synthetic.RevitDOM.Translation;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
@@ -418,7 +421,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 var el = qItem.TargetModel;
                 if (el == oldElement) continue;
 
-                UpdateModelReferences(el, nameAndAliases, newName);
+                UpdateModelReferences(el, oldElement as ElementModel, nameAndAliases, newName);
             }
         }
 
@@ -434,54 +437,216 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 }
             }
 
+            ElementModel? sourceElement = oldElements.FirstOrDefault()?.Model as ElementModel;
+
             foreach (var qItem in StagingQueue)
             {
                 var el = qItem.TargetModel;
                 if (oldElements.Contains(qItem)) continue;
 
-                UpdateModelReferences(el, nameAndAliases, newName);
+                UpdateModelReferences(el, sourceElement, nameAndAliases, newName);
             }
         }
 
-        private static void UpdateModelReferences(ObjectModel el, List<string> nameAndAliases, string newName)
+        private static void UpdateModelReferences(
+            ObjectModel el,
+            ElementModel? sourceElement,
+            List<string> nameAndAliases,
+            string newName)
         {
-            void UpdateReferencedId(ElementIdModel? idModel)
+            string? sourceClass = sourceElement?.Class;
+            ViewModel? sourceView = sourceElement as ViewModel;
+            bool isSourceView = sourceView != null;
+            bool isSourceViewTemplate = sourceView?.IsViewTemplate == true;
+            string? sourceViewType = sourceView?.ViewType?.Value;
+
+            bool IsClassCompatible(string? targetClass)
             {
-                if (idModel != null && nameAndAliases.Contains(idModel.Name, StringComparer.OrdinalIgnoreCase))
+                if (string.IsNullOrEmpty(targetClass) || string.IsNullOrEmpty(sourceClass))
                 {
-                    idModel.Name = newName;
-                    idModel.Id = 0;
-                    idModel.UniqueId = null;
+                    return true;
                 }
+
+                if (string.Equals(targetClass, sourceClass, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                var sourceDesc = StandardTypeMetadataRegistry.GetDescriptorByClass(sourceClass);
+                var targetDesc = StandardTypeMetadataRegistry.GetDescriptorByClass(targetClass);
+                if (sourceDesc != null && targetDesc != null)
+                {
+                    return string.Equals(sourceDesc.BucketName, targetDesc.BucketName, StringComparison.OrdinalIgnoreCase);
+                }
+
+                return false;
             }
+
+            bool ShouldRewriteIdModel(ElementIdModel? idModel, bool isTemplateSlot, string? expectedTargetViewType)
+            {
+                if (idModel == null || !nameAndAliases.Contains(idModel.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                if (isTemplateSlot)
+                {
+                    if (!isSourceView || !isSourceViewTemplate)
+                    {
+                        return false;
+                    }
+
+                    if (!string.IsNullOrEmpty(sourceViewType) &&
+                        !string.IsNullOrEmpty(expectedTargetViewType) &&
+                        !string.Equals(sourceViewType, expectedTargetViewType, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+                else if (isSourceView)
+                {
+                    // A ViewModel cannot match non-view slots (MaterialId, FillPatternId, LevelId, TitleBlockTypeId, etc.)
+                    return false;
+                }
+
+                return IsClassCompatible(idModel.Class);
+            }
+
+            static void RewriteIdModel(ElementIdModel idModel, string updatedName)
+            {
+                idModel.Name = updatedName;
+                idModel.Id = 0;
+                idModel.UniqueId = null;
+            }
+
+            var handledIdModels = new HashSet<ElementIdModel>(ReferenceEqualityComparer.Instance);
+            string? hostViewType = (el as ViewModel)?.ViewType?.Value;
 
             if (el is ElementModel elModel && elModel.Parameters != null)
             {
                 foreach (var param in elModel.Parameters)
                 {
-                    if (param.StorageType == "ElementId" && nameAndAliases.Contains(param.Value, StringComparer.OrdinalIgnoreCase))
+                    if (param.ValueElemId != null)
                     {
-                        param.Value = newName;
+                        handledIdModels.Add(param.ValueElemId);
+                    }
+
+                    if (param.StorageType != "ElementId") continue;
+
+                    bool isTemplateParam = param.Id == -1006905 ||
+                                           string.Equals(param.Name, "View Template", StringComparison.OrdinalIgnoreCase) ||
+                                           string.Equals(param.Name, "Default Template applied to new views", StringComparison.OrdinalIgnoreCase);
+
+                    if (isTemplateParam && (!isSourceView || !isSourceViewTemplate))
+                    {
+                        continue;
+                    }
+
+                    if (isTemplateParam &&
+                        !string.IsNullOrEmpty(sourceViewType) &&
+                        !string.IsNullOrEmpty(hostViewType) &&
+                        !string.Equals(sourceViewType, hostViewType, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    bool valueMatches = !string.IsNullOrEmpty(param.Value) &&
+                                        nameAndAliases.Contains(param.Value, StringComparer.OrdinalIgnoreCase) &&
+                                        (!isSourceView || isTemplateParam);
+                    bool elemIdMatches = ShouldRewriteIdModel(param.ValueElemId, isTemplateParam, hostViewType);
+
+                    if (valueMatches || elemIdMatches)
+                    {
+                        if (valueMatches)
+                        {
+                            param.Value = newName;
+                        }
+
+                        if (param.ValueElemId != null &&
+                            (elemIdMatches || (string.IsNullOrEmpty(param.ValueElemId.Class) &&
+                                               nameAndAliases.Contains(param.ValueElemId.Name, StringComparer.OrdinalIgnoreCase))))
+                        {
+                            RewriteIdModel(param.ValueElemId, newName);
+                        }
                     }
                 }
             }
 
-            if (el is HostObjTypeModel hostObj && hostObj.Structure != null && hostObj.Structure.Layers != null)
+            if (el is ViewModel targetView && targetView.ViewTemplateId != null)
             {
-                foreach (var layer in hostObj.Structure.Layers)
+                handledIdModels.Add(targetView.ViewTemplateId);
+                if (ShouldRewriteIdModel(targetView.ViewTemplateId, isTemplateSlot: true, expectedTargetViewType: targetView.ViewType?.Value))
                 {
-                    UpdateReferencedId(layer.MaterialId);
+                    RewriteIdModel(targetView.ViewTemplateId, newName);
                 }
             }
 
-            if (el is MaterialModel mat)
+            // Traverse all remaining ElementIdModel fields across ViewModel, capability bags, HostObjTypeModel, MaterialModel, etc.
+            var allIdModels = new List<ElementIdModel>();
+            CollectIdModels(el, new HashSet<object>(ReferenceEqualityComparer.Instance), allIdModels);
+            foreach (var idModel in allIdModels)
             {
-                UpdateReferencedId(mat.SurfaceForegroundPatternId);
-                UpdateReferencedId(mat.SurfaceBackgroundPatternId);
-                UpdateReferencedId(mat.CutForegroundPatternId);
-                UpdateReferencedId(mat.CutBackgroundPatternId);
-                UpdateReferencedId(mat.AppearanceAssetId);
+                if (handledIdModels.Contains(idModel)) continue;
+                if (ShouldRewriteIdModel(idModel, isTemplateSlot: false, expectedTargetViewType: null))
+                {
+                    RewriteIdModel(idModel, newName);
+                }
             }
+        }
+
+        private static void CollectIdModels(object? obj, HashSet<object> visited, List<ElementIdModel> results)
+        {
+            if (obj == null) return;
+            if (obj is string || obj.GetType().IsValueType) return;
+            if (!visited.Add(obj)) return;
+
+            if (obj is ElementIdModel idModel)
+            {
+                results.Add(idModel);
+                return;
+            }
+
+            if (obj is System.Collections.IEnumerable enumerable)
+            {
+                foreach (var item in enumerable)
+                {
+                    CollectIdModels(item, visited, results);
+                }
+                return;
+            }
+
+            string? ns = obj.GetType().Namespace;
+            if (ns != null && ns.StartsWith("Synthetic", StringComparison.OrdinalIgnoreCase))
+            {
+                var properties = obj.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance);
+                foreach (var prop in properties)
+                {
+                    if (prop.GetIndexParameters().Length > 0) continue;
+                    if (prop.PropertyType == typeof(string) || prop.PropertyType.IsValueType) continue;
+
+                    try
+                    {
+                        var val = prop.GetValue(obj);
+                        if (val != null)
+                        {
+                            CollectIdModels(val, visited, results);
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore properties that throw
+                    }
+                }
+            }
+        }
+
+        private sealed class ReferenceEqualityComparer : IEqualityComparer<object>
+        {
+            public static readonly ReferenceEqualityComparer Instance = new ReferenceEqualityComparer();
+
+            public new bool Equals(object? x, object? y) => ReferenceEquals(x, y);
+
+            public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
         }
 
         private void RegisterPropertyChangedHandlers()

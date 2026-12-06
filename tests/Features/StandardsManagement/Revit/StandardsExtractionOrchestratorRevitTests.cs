@@ -78,5 +78,52 @@ namespace SyntheticTests.Features.StandardsManagement
                     "Material's DependencyOrigin should match the WallType's Name that pulled it in.");
             });
         }
+
+        [Test]
+        public void Extract_WhenViewReferencesSameNamedViewTemplateInTemplateMode_ExtractsTemplateWithoutCollision()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                const string sharedName = "OrchestratorSharedViewName";
+                ViewPlan liveView;
+                Autodesk.Revit.DB.View templateView;
+
+                using (var t = new Transaction(doc, "Create Same-Named View and ViewTemplate"))
+                {
+                    t.Start();
+                    var vft = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ViewFamilyType))
+                        .Cast<ViewFamilyType>()
+                        .First(x => x.ViewFamily == ViewFamily.FloorPlan);
+                    var level = new FilteredElementCollector(doc)
+                        .OfClass(typeof(Level))
+                        .Cast<Level>()
+                        .First();
+
+                    liveView = ViewPlan.Create(doc, vft.Id, level.Id);
+                    liveView.Name = sharedName;
+
+                    var seedForTemplate = ViewPlan.Create(doc, vft.Id, level.Id);
+                    templateView = seedForTemplate.CreateViewTemplate();
+                    templateView.Name = sharedName;
+                    doc.Delete(seedForTemplate.Id);
+
+                    liveView.ViewTemplateId = templateView.Id;
+                    t.Commit();
+                }
+
+                var orchestrator = new StandardsExtractionOrchestrator(new RevitIdentityService());
+
+                // Act: Extract starting ONLY with the live View in standards/template mode (UniqueIds stripped)
+                var results = orchestrator.Extract(doc, new List<Element> { liveView }, null, isTemplate: true);
+
+                var viewModels = results.OfType<ViewModel>().Where(v => v.Name == sharedName).ToList();
+                Assert.IsTrue(viewModels.Any(v => !v.IsViewTemplate), "Live View POCO should be extracted.");
+                var extractedTemplate = viewModels.FirstOrDefault(v => v.IsViewTemplate);
+                Assert.IsNotNull(extractedTemplate, "Same-named View Template dependency should be extracted without colliding with the live View.");
+                Assert.AreEqual(sharedName, extractedTemplate!.DependencyOrigin,
+                    "Extracted View Template's DependencyOrigin should reference the parent View's Name.");
+            });
+        }
     }
 }
