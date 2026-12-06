@@ -174,6 +174,71 @@ namespace SyntheticTests.RevitDOM
             Assert.IsFalse(service.AreSameIdentity(idModel, elemNullId1));
             Assert.IsFalse(service.AreSameIdentity(elemNullId1, idModel));
         }
+
+        [Test]
+        public void ResolveElement_ShortAndQualifiedClassAliases_MatchInBothDirections()
+        {
+            var pool = new List<ElementModel>
+            {
+                new ViewModel
+                {
+                    UniqueId = "viewplan-guid-1",
+                    Id = 3001,
+                    Name = "Level 1",
+                    Class = "Autodesk.Revit.DB.ViewPlan"
+                },
+                new ViewModel
+                {
+                    UniqueId = "viewplan-guid-2",
+                    Id = 3002,
+                    Name = "Level 2",
+                    Class = "ViewPlan"
+                }
+            };
+
+            // Short reference -> namespace-qualified pool element
+            var shortRef = new ElementIdModel { UniqueId = "viewplan-guid-1", Class = "ViewPlan" };
+            var resolved1 = _service.ResolveElement(shortRef, pool);
+            Assert.IsNotNull(resolved1);
+            Assert.AreEqual("Level 1", resolved1!.Name);
+
+            // Namespace-qualified reference -> short-name pool element
+            var qualifiedRef = new ElementIdModel { UniqueId = "viewplan-guid-2", Class = "Autodesk.Revit.DB.ViewPlan" };
+            var resolved2 = _service.ResolveElement(qualifiedRef, pool);
+            Assert.IsNotNull(resolved2);
+            Assert.AreEqual("Level 2", resolved2!.Name);
+        }
+
+        [Test]
+        public void ResolveElement_ViewClassFamilyAliases_ResolveAcrossViewSubclasses()
+        {
+            var pool = new List<ElementModel>
+            {
+                new ViewModel
+                {
+                    UniqueId = "template-guid-1",
+                    Id = 4001,
+                    Name = "Arch Plan Template",
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    IsViewTemplate = true
+                }
+            };
+
+            // Base View class reference resolves ViewPlan pool element by UniqueId and by Name
+            var baseById = new ElementIdModel { UniqueId = "template-guid-1", Class = "Autodesk.Revit.DB.View" };
+            var byIdResult = _service.ResolveElement(baseById, pool);
+            Assert.IsNotNull(byIdResult);
+            Assert.AreEqual("Arch Plan Template", byIdResult!.Name);
+
+            var baseByName = new ElementIdModel { Name = "Arch Plan Template", Class = "View" };
+            var byNameResult = _service.ResolveElement(baseByName, pool);
+            Assert.IsNotNull(byNameResult);
+            Assert.AreEqual("template-guid-1", byNameResult!.UniqueId);
+
+            // Non-view class still fails type verification
+            var wrongType = new ElementIdModel { UniqueId = "template-guid-1", Class = "Autodesk.Revit.DB.Material" };
+            Assert.IsNull(_service.ResolveElement(wrongType, pool));
+        }
     }
 }
 

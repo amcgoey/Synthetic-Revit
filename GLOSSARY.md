@@ -91,7 +91,15 @@ _Avoid_: Execution VM, queue runner
 The process of combining existing standard elements with newly extracted standard elements prior to export or update operations.
 
 **Duplicate Detection (Standards)**:
-The strict mechanism for identifying matching standard elements during a Standards Merge or template serialization, disambiguating elements by their element class, category or parent family, and element name.
+The strict mechanism for identifying matching standard elements during a Standards Merge or template serialization, disambiguating elements by their element class, category or parent family, and element name (and for Views and View Templates, by `(IsViewTemplate, ViewType, Name, SheetNumber?)`).
+
+**View Template**:
+A reusable Revit view standard (`Autodesk.Revit.DB.View` with `IsTemplate == true`) governing graphic overrides, visibility, view range, detail level, scale, and parameter control checkboxes across views of a matching `ViewType`, in scope for **Standards Extraction** and cross-document **Serialization Engine** round-tripping.
+_Avoid_: View preset, view style
+
+**Canvas View**:
+A non-template physical model view (`FloorPlan`, `CeilingPlan`, `EngineeringPlan`, `AreaPlan`, `Section`, `Elevation`, `Detail`, or `ThreeD` with `IsTemplate == false`) bound to project-specific levels, spatial coordinates, elevation markers, or model geometry, excluded from **Standards Extraction** and **Serialization Engine** creation per ADR-0009.
+_Avoid_: Live model view, physical view, spatial view
 
 **Document Scope**:
 The classification of a standard element as Project-Only, Family-Only, or Universal, governing which Revit document kinds may analyze or enforce it.

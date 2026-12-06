@@ -1,9 +1,47 @@
 {
   "ViewTemplates": {
     "Golden_Plan_Template": {
-      "ViewRange": {
-        "TopOffset": 7.5,
-        "TopLevelId": {
+      "IsViewTemplate": true,
+      "PlanSettings": {
+        "ViewRange": {
+          "TopOffset": 7.5,
+          "TopLevelId": {
+            "Class": "",
+            "Category": "",
+            "Name": "",
+            "Aliases": null,
+            "Id": -1,
+            "UniqueId": null
+          },
+          "CutPlaneOffset": 4.0,
+          "CutPlaneLevelId": {
+            "Class": "",
+            "Category": "",
+            "Name": "",
+            "Aliases": null,
+            "Id": -1,
+            "UniqueId": null
+          },
+          "BottomOffset": 0.0,
+          "BottomLevelId": {
+            "Class": "",
+            "Category": "",
+            "Name": "",
+            "Aliases": null,
+            "Id": -1,
+            "UniqueId": null
+          },
+          "ViewDepthOffset": 0.0,
+          "ViewDepthLevelId": {
+            "Class": "",
+            "Category": "",
+            "Name": "",
+            "Aliases": null,
+            "Id": -1,
+            "UniqueId": null
+          }
+        },
+        "UnderlayBaseLevelId": {
           "Class": "",
           "Category": "",
           "Name": "",
@@ -11,46 +49,20 @@
           "Id": -1,
           "UniqueId": null
         },
-        "CutPlaneOffset": 4.0,
-        "CutPlaneLevelId": {
-          "Class": "",
-          "Category": "",
-          "Name": "",
-          "Aliases": null,
-          "Id": -1,
-          "UniqueId": null
-        },
-        "BottomOffset": 0.0,
-        "BottomLevelId": {
-          "Class": "",
-          "Category": "",
-          "Name": "",
-          "Aliases": null,
-          "Id": -1,
-          "UniqueId": null
-        },
-        "ViewDepthOffset": 0.0,
-        "ViewDepthLevelId": {
-          "Class": "",
-          "Category": "",
-          "Name": "",
-          "Aliases": null,
-          "Id": -1,
-          "UniqueId": null
+        "UnderlayOrientation": {
+          "Type": "Autodesk.Revit.DB.UnderlayOrientation",
+          "Value": "LookDown"
         }
       },
-      "UnderlayId": {
-        "Class": "",
-        "Category": "",
-        "Name": "",
-        "Aliases": null,
-        "Id": -1,
-        "UniqueId": null
-      },
-      "UnderlayOrientation": 0,
-      "IsTemplate": true,
       "NonControlledParameterIds": [
-        -1006905
+        {
+          "Class": "",
+          "Category": "",
+          "Name": "",
+          "Aliases": null,
+          "Id": -1006905,
+          "UniqueId": null
+        }
       ],
       "DisplayStyle": {
         "Type": "Autodesk.Revit.DB.DisplayStyle",
@@ -96,55 +108,59 @@
   },
   "Views": {
     "Golden_Floor_Plan": {
-      "ViewRange": {
-        "TopOffset": 7.5,
-        "TopLevelId": {
-          "Class": "Autodesk.Revit.DB.Level",
-          "Category": "Levels",
-          "Name": "Level 1",
+      "IsViewTemplate": false,
+      "PlanSettings": {
+        "ViewRange": {
+          "TopOffset": 7.5,
+          "TopLevelId": {
+            "Class": "Autodesk.Revit.DB.Level",
+            "Category": "Levels",
+            "Name": "Level 1",
+            "Aliases": null,
+            "Id": 0,
+            "UniqueId": null
+          },
+          "CutPlaneOffset": 4.0,
+          "CutPlaneLevelId": {
+            "Class": "Autodesk.Revit.DB.Level",
+            "Category": "Levels",
+            "Name": "Level 1",
+            "Aliases": null,
+            "Id": 0,
+            "UniqueId": null
+          },
+          "BottomOffset": 0.0,
+          "BottomLevelId": {
+            "Class": "Autodesk.Revit.DB.Level",
+            "Category": "Levels",
+            "Name": "Level 1",
+            "Aliases": null,
+            "Id": 0,
+            "UniqueId": null
+          },
+          "ViewDepthOffset": 0.0,
+          "ViewDepthLevelId": {
+            "Class": "Autodesk.Revit.DB.Level",
+            "Category": "Levels",
+            "Name": "Level 1",
+            "Aliases": null,
+            "Id": 0,
+            "UniqueId": null
+          }
+        },
+        "UnderlayBaseLevelId": {
+          "Class": "",
+          "Category": "",
+          "Name": "",
           "Aliases": null,
-          "Id": 0,
+          "Id": -1,
           "UniqueId": null
         },
-        "CutPlaneOffset": 4.0,
-        "CutPlaneLevelId": {
-          "Class": "Autodesk.Revit.DB.Level",
-          "Category": "Levels",
-          "Name": "Level 1",
-          "Aliases": null,
-          "Id": 0,
-          "UniqueId": null
-        },
-        "BottomOffset": 0.0,
-        "BottomLevelId": {
-          "Class": "Autodesk.Revit.DB.Level",
-          "Category": "Levels",
-          "Name": "Level 1",
-          "Aliases": null,
-          "Id": 0,
-          "UniqueId": null
-        },
-        "ViewDepthOffset": 0.0,
-        "ViewDepthLevelId": {
-          "Class": "Autodesk.Revit.DB.Level",
-          "Category": "Levels",
-          "Name": "Level 1",
-          "Aliases": null,
-          "Id": 0,
-          "UniqueId": null
+        "UnderlayOrientation": {
+          "Type": "Autodesk.Revit.DB.UnderlayOrientation",
+          "Value": "LookDown"
         }
       },
-      "UnderlayId": {
-        "Class": "",
-        "Category": "",
-        "Name": "",
-        "Aliases": null,
-        "Id": -1,
-        "UniqueId": null
-      },
-      "UnderlayOrientation": 0,
-      "IsTemplate": false,
-      "NonControlledParameterIds": [],
       "DisplayStyle": {
         "Type": "Autodesk.Revit.DB.DisplayStyle",
         "Value": "ShadingWithEdges"
@@ -187,6 +203,7 @@
             "UniqueId": null
           },
           "IsVisible": true,
+          "IsEnabled": true,
           "IsSurfaceBackgroundPatternVisible": true,
           "SurfaceBackgroundPatternColor": {
             "Blue": 0,

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Operations;
 
 namespace Synthetic.RevitDOM.Translation
 {
@@ -134,8 +135,43 @@ namespace Synthetic.RevitDOM.Translation
             if (string.IsNullOrEmpty(expectedClass)) return true;
             if (string.IsNullOrEmpty(poco.Class)) return true;
 
-            // Strict class matching: exact string comparison of the class name, ignoring case.
-            return string.Equals(poco.Class, expectedClass, StringComparison.OrdinalIgnoreCase);
+            if (string.Equals(poco.Class, expectedClass, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            foreach (var candidate in StandardTypeMetadataRegistry.GetNamespaceAliasCandidates(poco.Class))
+            {
+                if (string.Equals(candidate, expectedClass, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            foreach (var candidate in StandardTypeMetadataRegistry.GetNamespaceAliasCandidates(expectedClass))
+            {
+                if (string.Equals(candidate, poco.Class, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            var pocoDesc = StandardTypeMetadataRegistry.GetDescriptorByClass(poco.Class);
+            var expectedDesc = StandardTypeMetadataRegistry.GetDescriptorByClass(expectedClass);
+            if (pocoDesc != null && expectedDesc != null)
+            {
+                if (pocoDesc.ModelType == typeof(ViewModel) && expectedDesc.ModelType == typeof(ViewModel))
+                {
+                    return true;
+                }
+
+                if (ReferenceEquals(pocoDesc, expectedDesc) && pocoDesc.BucketName != "HostObjTypes")
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 }

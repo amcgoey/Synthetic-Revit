@@ -57,8 +57,13 @@ namespace Synthetic.RevitDOM.Operations
         public static void InjectParameters(ElementModel model, Element element, IIdentityService identityService)
         {
             if (model.Parameters == null) return;
+            bool isViewModel = model is ViewModel;
             foreach (var paramModel in model.Parameters)
             {
+                if (isViewModel && ViewTranslator.IsViewOwnedBuiltInParameter(paramModel.Id))
+                {
+                    continue;
+                }
                 InjectParameter(paramModel, element, identityService);
             }
         }
@@ -221,7 +226,9 @@ namespace Synthetic.RevitDOM.Operations
                 return param.Set(ElementId.InvalidElementId);
             }
 
-            ElementId targetId = identityService.ResolveElementId(valModel, doc);
+            ElementId targetId = IsViewTemplateParameter(param)
+                ? identityService.ResolveViewTemplate(valModel, doc, (param.Element as Autodesk.Revit.DB.View)?.ViewType)
+                : identityService.ResolveElementId(valModel, doc);
             if (targetId != ElementId.InvalidElementId)
             {
                 try
@@ -254,6 +261,18 @@ namespace Synthetic.RevitDOM.Operations
             }
 
             return false;
+        }
+
+        private static bool IsViewTemplateParameter(Parameter param)
+        {
+#if REVIT2023
+            long paramId = param.Id.IntegerValue;
+#else
+            long paramId = param.Id.Value;
+#endif
+            return paramId == (long)BuiltInParameter.VIEW_TEMPLATE ||
+                   paramId == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE ||
+                   paramId == (long)BuiltInParameter.VIEW_TEMPLATE_FOR_SCHEDULE;
         }
 
         private static bool ModifyElementIdParameter(Parameter param, ElementIdModel? valModel, Document doc)

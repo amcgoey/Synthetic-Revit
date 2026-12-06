@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Synthetic.Features.StandardsManagement.Models;
 using Synthetic.Features.StandardsManagement.Services;
 using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Operations;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.StandardsManagement.ViewModels
@@ -62,6 +63,26 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 if (Model is ElementModel elementModel)
                 {
                     return elementModel.Class ?? "Unknown Class";
+                }
+                return Model.GetType().Name;
+            }
+        }
+
+        /// <summary>
+        /// Gets the registry-owned canonical scoped key for this staged element.
+        /// </summary>
+        public string CanonicalKey => StandardTypeMetadataRegistry.GetCanonicalKey(Model);
+
+        /// <summary>
+        /// Gets the taxonomy display group name used to group staged items (separating View Templates from Views).
+        /// </summary>
+        public string GroupName
+        {
+            get
+            {
+                if (Model is ElementModel elementModel)
+                {
+                    return StandardsHierarchyUtility.GetClassName(elementModel);
                 }
                 return Model.GetType().Name;
             }

@@ -111,6 +111,19 @@ namespace Synthetic.RevitDOM.Operations
                 : FormatCompositeKey(null, (m as ElementModel)?.Name);
         }
 
+        public static string ViewKeySelector(ObjectModel m)
+        {
+            if (m is ViewModel vm)
+            {
+                string keyPart = (vm.SheetSettings != null && !string.IsNullOrWhiteSpace(vm.SheetSettings.SheetNumber))
+                    ? vm.SheetSettings.SheetNumber!
+                    : vm.Name;
+                return FormatCompositeKey(vm.ViewType?.Value, keyPart);
+            }
+
+            return FormatCompositeKey(null, (m as ElementModel)?.Name);
+        }
+
         public static string FormatFamilySymbolKey(ObjectModel m)
         {
             if (m is not ElementModel em) return string.Empty;
@@ -301,14 +314,15 @@ namespace Synthetic.RevitDOM.Operations
                     tier: 6,
                     scope: DocumentScope.ProjectOnly,
                     groupName: "Views",
-                    className: "View Templates"),
+                    className: "View Templates",
+                    customKeySelector: ViewKeySelector),
 
                 // 12. Views
                 new StandardTypeDescriptor(
                     bucketName: "Views",
                     defaultClass: "Autodesk.Revit.DB.View",
                     modelType: typeof(ViewModel),
-                    tier: 6,
+                    tier: 7,
                     scope: DocumentScope.ProjectOnly,
                     groupName: "Views",
                     className: "Views",
@@ -320,7 +334,8 @@ namespace Synthetic.RevitDOM.Operations
                         "Autodesk.Revit.DB.ViewSheet",
                         "Autodesk.Revit.DB.ViewSchedule",
                         "Autodesk.Revit.DB.View3D"
-                    }),
+                    },
+                    customKeySelector: ViewKeySelector),
 
                 // 13. GridTypes
                 new StandardTypeDescriptor(
@@ -543,7 +558,7 @@ namespace Synthetic.RevitDOM.Operations
                 // Disambiguate ViewTemplates vs Views
                 if (model is ViewModel vm)
                 {
-                    return vm.IsTemplate ? GetDescriptorByBucket("ViewTemplates") : GetDescriptorByBucket("Views");
+                    return vm.IsViewTemplate ? GetDescriptorByBucket("ViewTemplates") : GetDescriptorByBucket("Views");
                 }
 
                 var byClass = GetDescriptorByClass(em.Class);
@@ -567,7 +582,7 @@ namespace Synthetic.RevitDOM.Operations
 
             if (model is ViewModel viewModel)
             {
-                return viewModel.IsTemplate ? GetDescriptorByBucket("ViewTemplates") : GetDescriptorByBucket("Views");
+                return viewModel.IsViewTemplate ? GetDescriptorByBucket("ViewTemplates") : GetDescriptorByBucket("Views");
             }
 
             if (model is HostObjTypeModel)
@@ -585,7 +600,7 @@ namespace Synthetic.RevitDOM.Operations
 
         public static int GetTier(ObjectModel? model)
         {
-            if (model == null) return 8;
+            if (model == null) return 9;
 
             var desc = GetDescriptorByModel(model);
             if (desc != null)
@@ -594,8 +609,30 @@ namespace Synthetic.RevitDOM.Operations
             }
 
             if (model is ElementTypeModel) return 5;
-            if (model is ElementModel) return 7;
-            return 8;
+            if (model is ElementModel) return 8;
+            return 9;
+        }
+
+        /// <summary>
+        /// Returns a bucket-scoped canonical identity key for the given model (e.g., <c>ViewTemplates::[FloorPlan]_Standard</c>).
+        /// </summary>
+        public static string GetCanonicalKey(ObjectModel? model)
+        {
+            if (model == null) return string.Empty;
+
+            var desc = GetDescriptorByModel(model);
+            if (desc != null)
+            {
+                return $"{desc.BucketName}::{desc.GetKey(model)}";
+            }
+
+            if (model is ElementModel em)
+            {
+                string cls = !string.IsNullOrWhiteSpace(em.Class) ? em.Class : "Unknown";
+                return $"{cls}::{em.Name ?? string.Empty}";
+            }
+
+            return string.Empty;
         }
 
         /// <summary>

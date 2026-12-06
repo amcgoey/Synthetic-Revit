@@ -168,11 +168,16 @@ namespace Synthetic.RevitDOM.Operations
                         new TranslatorBinding(
                             typeof(ViewModel),
                             id => new ViewTranslator(id),
-                            new[] { typeof(ViewDrafting), typeof(ViewSection) },
-                            new[] { "Autodesk.Revit.DB.View", "Autodesk.Revit.DB.View3D" }),
-                        new TranslatorBinding(typeof(ViewPlanModel), id => new ViewPlanTranslator(id), new[] { typeof(ViewPlan) }),
-                        new TranslatorBinding(typeof(ViewSheetModel), id => new ViewSheetTranslator(id), new[] { typeof(ViewSheet) }),
-                        new TranslatorBinding(typeof(ViewScheduleModel), id => new ViewScheduleTranslator(id), new[] { typeof(ViewSchedule) })
+                            new[]
+                            {
+                                typeof(ViewDrafting),
+                                typeof(ViewSection),
+                                typeof(ViewPlan),
+                                typeof(ViewSheet),
+                                typeof(ViewSchedule),
+                                typeof(View3D),
+                                typeof(Autodesk.Revit.DB.View)
+                            })
                     },
                     (doc, groupings, ct) => CollectViews(doc, isTemplate: false, "Views", groupings, ct)),
 
@@ -434,27 +439,25 @@ namespace Synthetic.RevitDOM.Operations
             IReadOnlyCollection<string>? selectedGroupings,
             CancellationToken cancellationToken)
         {
-            var viewTypes = new[]
-            {
-                typeof(ViewDrafting),
-                typeof(ViewSection),
-                typeof(ViewPlan),
-                typeof(ViewSheet),
-                typeof(ViewSchedule)
-            };
+            return CollectOfClass(
+                doc,
+                typeof(Autodesk.Revit.DB.View),
+                requiredClassName,
+                selectedGroupings,
+                cancellationToken,
+                e => e is Autodesk.Revit.DB.View v && (isTemplate ? v.IsTemplate : IsPortableNonTemplateView(v)));
+        }
 
-            var results = new List<Element>();
-            foreach (var vt in viewTypes)
+        internal static bool IsPortableNonTemplateView(Autodesk.Revit.DB.View v)
+        {
+            if (v == null || v.IsTemplate) return false;
+            if (v is ViewDrafting || v is ViewSheet) return true;
+            if (v.ViewType == ViewType.Legend) return true;
+            if (v is ViewSchedule vs)
             {
-                results.AddRange(CollectOfClass(
-                    doc,
-                    vt,
-                    requiredClassName,
-                    selectedGroupings,
-                    cancellationToken,
-                    e => e is Autodesk.Revit.DB.View v && v.IsTemplate == isTemplate));
+                return !vs.IsTitleblockRevisionSchedule && vs.ViewType == ViewType.Schedule;
             }
-            return results;
+            return false;
         }
 
         private static IEnumerable<Element> CollectFamilySymbols(
@@ -600,6 +603,33 @@ namespace Synthetic.RevitDOM.Operations
                 }
             }
 
+            // 5. ViewModel (IsViewTemplate, ViewType): disambiguate Views vs View Templates and ViewTypes (empty ViewType acts as legacy wildcard).
+            if (incomingModel is ViewModel viewModel && liveElement is Autodesk.Revit.DB.View liveView)
+            {
+                if (liveView.IsTemplate != viewModel.IsViewTemplate)
+                {
+                    return false;
+                }
+
+                if (viewModel.ViewType != null && !string.IsNullOrWhiteSpace(viewModel.ViewType.Value))
+                {
+                    if (!string.Equals(liveView.ViewType.ToString(), viewModel.ViewType.Value, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+
+                if (liveElement is ViewSheet liveSheet &&
+                    viewModel.SheetSettings != null &&
+                    !string.IsNullOrWhiteSpace(viewModel.SheetSettings.SheetNumber))
+                {
+                    if (!string.Equals(liveSheet.SheetNumber, viewModel.SheetSettings.SheetNumber, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+            }
+
             return true;
         }
 
@@ -645,7 +675,29 @@ namespace Synthetic.RevitDOM.Operations
                 }
             }
 
-            // 2. Query all elements of the expected Revit class in doc matching e.Name == incomingModel.Name
+            // 2. ViewSheet SheetNumber-first resolution (handles unnamed or renamed sheets)
+            if (incomingModel is ViewModel sheetViewModel &&
+                !sheetViewModel.IsViewTemplate &&
+                sheetViewModel.SheetSettings != null &&
+                !string.IsNullOrWhiteSpace(sheetViewModel.SheetSettings.SheetNumber))
+            {
+                string targetSheetNumber = sheetViewModel.SheetSettings.SheetNumber!;
+                var sheetCandidate = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewSheet))
+                    .Cast<ViewSheet>()
+                    .FirstOrDefault(s =>
+                        string.Equals(s.SheetNumber, targetSheetNumber, StringComparison.OrdinalIgnoreCase) &&
+                        MatchesDisambiguators(incomingModel, s));
+                if (sheetCandidate != null)
+                {
+                    return sheetCandidate;
+                }
+
+                // When SheetNumber is explicitly specified, do not fall back to Name-only matching.
+                return null;
+            }
+
+            // 3. Query all elements of the expected Revit class in doc matching e.Name == incomingModel.Name
             if (!string.IsNullOrEmpty(incomingModel.Name) && !string.IsNullOrEmpty(incomingModel.Class))
             {
                 Type? elemClass = Select.RevitClassByString(incomingModel.Class);

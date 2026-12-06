@@ -130,14 +130,22 @@ namespace Synthetic.RevitDOM.Operations
             var results = new List<SerializationResultModel>();
             var sortedModels = ImportExecutionRunner.Sort(models);
 
-            // Establish the deferred post-commit queue
+            // Establish the deferred post-commit queue and post-Tier-6 ViewFamilyType default-template queue
             var modelsWithAliases = new List<(ElementId PrimaryId, ElementModel Model)>();
+            var pendingViewFamilyTypeBindings = new List<(ElementTypeModel Model, SerializationResultModel Result)>();
+            bool postTier6PassExecuted = false;
             IFailuresPreprocessor effectivePreprocessor = failuresPreprocessor ?? FailurePipelines.ObserveOnly();
 
             doc.ExecuteCommittedBatchGroup("Import Models", () =>
             {
                 foreach (var model in sortedModels)
                 {
+                    if (!postTier6PassExecuted && StandardTypeMetadataRegistry.GetTier(model) > 6)
+                    {
+                        ApplyViewFamilyTypeDefaultTemplatePostPass(pendingViewFamilyTypeBindings, doc, effectivePreprocessor);
+                        postTier6PassExecuted = true;
+                    }
+
                     SerializationResultModel.ClearWarnings();
                     if (cancellationToken.IsCancellationRequested)
                     {
@@ -189,6 +197,17 @@ namespace Synthetic.RevitDOM.Operations
                         continue;
                     }
 
+                    if (model is ViewModel incomingViewModel && ShouldSkipNonPortableView(incomingViewModel, out string skipReason))
+                    {
+                        SerializationResultModel.LogWarning(skipReason);
+                        results.Add(new SerializationResultModel(model, incomingViewModel.ElementId)
+                        {
+                            Action = "Skipped",
+                            Message = skipReason
+                        });
+                        continue;
+                    }
+
                     var translator = _dispatcher.GetTranslator(model);
                     if (translator == null)
                     {
@@ -227,22 +246,34 @@ namespace Synthetic.RevitDOM.Operations
                         {
                             BindResultingElementToModel(element, elementModel, doc, aliases, modelsWithAliases);
 
-                            results.Add(new SerializationResultModel(model, identityModel)
+                            var unchangedResult = new SerializationResultModel(model, identityModel)
                             {
                                 Action = "Unchanged",
                                 Message = "Object is identical to the target model. Edit skipped."
-                            });
+                            };
+                            results.Add(unchangedResult);
+                            QueueViewFamilyTypeForDefaultTemplatePostPass(elementModel, unchangedResult, pendingViewFamilyTypeBindings);
                         }
                         else
                         {
                             try
                             {
+                                bool skippedDueToMissingSeed = false;
+                                string? seedSkipReason = null;
+
                                 doc.ExecuteTransaction($"Import {modelName}", effectivePreprocessor, () =>
                                 {
                                     // Inject specific properties and handle creation
                                     var resultingElement = translator.InjectSpecifics(elementModel, element, doc);
                                     if (resultingElement == null)
                                     {
+                                        if (elementModel is ViewModel && SerializationResultModel.CurrentThreadWarnings.Count > 0)
+                                        {
+                                            skippedDueToMissingSeed = true;
+                                            seedSkipReason = SerializationResultModel.CurrentThreadWarnings[SerializationResultModel.CurrentThreadWarnings.Count - 1];
+                                            return;
+                                        }
+
                                         throw new InvalidOperationException($"Element '{modelName}' could not be resolved or created.");
                                     }
 
@@ -250,13 +281,31 @@ namespace Synthetic.RevitDOM.Operations
                                     {
                                         // Inject standard base parameters
                                         ParameterEngine.InjectParameters(elementModel, revitElement, _identityService);
+
+                                        if (elementModel is ViewModel viewModel && revitElement is Autodesk.Revit.DB.View revitView)
+                                        {
+                                            ViewTranslator.RebindViewTemplate(viewModel, revitView, doc, _identityService);
+                                        }
                                     }
 
                                     BindResultingElementToModel(resultingElement, elementModel, doc, aliases, modelsWithAliases);
                                 });
 
-                                string actionStr = (element == null) ? "Created" : "Updated";
-                                results.Add(new SerializationResultModel(model, identityModel) { Action = actionStr });
+                                if (skippedDueToMissingSeed)
+                                {
+                                    results.Add(new SerializationResultModel(model, identityModel)
+                                    {
+                                        Action = "Skipped",
+                                        Message = seedSkipReason ?? $"Skipped '{modelName}': required target-document seed is missing."
+                                    });
+                                }
+                                else
+                                {
+                                    string actionStr = (element == null) ? "Created" : "Updated";
+                                    var writeResult = new SerializationResultModel(model, identityModel) { Action = actionStr };
+                                    results.Add(writeResult);
+                                    QueueViewFamilyTypeForDefaultTemplatePostPass(elementModel, writeResult, pendingViewFamilyTypeBindings);
+                                }
                             }
                             catch (Exception ex)
                             {
@@ -276,6 +325,12 @@ namespace Synthetic.RevitDOM.Operations
                             Message = "Model must inherit from ElementModel to be imported."
                         });
                     }
+                }
+
+                if (!postTier6PassExecuted)
+                {
+                    ApplyViewFamilyTypeDefaultTemplatePostPass(pendingViewFamilyTypeBindings, doc, effectivePreprocessor);
+                    postTier6PassExecuted = true;
                 }
 
                 // Alias processing inside TransactionGroup prior to Assimilate()
@@ -298,13 +353,35 @@ namespace Synthetic.RevitDOM.Operations
                         try
                         {
                             SerializationResultModel.ClearWarnings();
-                            // Resolve the redundant alias element
-                            var aliasIdModel = new ElementIdModel
+                            // Resolve the redundant alias element via disambiguated target resolution (allowPositiveId: false)
+                            ElementModel aliasLookupModel = model.DeepClone();
+                            aliasLookupModel.Name = aliasString;
+                            aliasLookupModel.ElementId = new ElementIdModel
                             {
                                 Name = aliasString,
-                                Class = model.Class
+                                Class = model.Class,
+                                Category = model.Category,
+                                IsTemplate = model.IsTemplate
                             };
-                            ElementId aliasId = _identityService.ResolveElementId(aliasIdModel, doc);
+                            aliasLookupModel.Aliases = new List<string>();
+
+                            Element? aliasElement = StandardTypeRegistry.ResolveTargetElement(
+                                aliasLookupModel,
+                                doc,
+                                _identityService,
+                                allowPositiveId: false);
+                            ElementId aliasId = aliasElement != null
+                                ? _identityService.ResolveElementId(
+                                    new ElementIdModel
+                                    {
+                                        UniqueId = aliasElement.UniqueId,
+                                        Name = aliasString,
+                                        Class = model.Class,
+                                        Category = model.Category,
+                                        IsTemplate = model.IsTemplate
+                                    },
+                                    doc)
+                                : ElementId.InvalidElementId;
 
                             if (aliasId == null || aliasId == ElementId.InvalidElementId)
                             {
@@ -359,30 +436,49 @@ namespace Synthetic.RevitDOM.Operations
 
             return results;
         }
-        private class IgnoreIdContractResolver : Newtonsoft.Json.Serialization.DefaultContractResolver
+        internal class IgnoreIdContractResolver : Newtonsoft.Json.Serialization.DefaultContractResolver
         {
-            protected override IList<Newtonsoft.Json.Serialization.JsonProperty> CreateProperties(Type type, Newtonsoft.Json.MemberSerialization memberSerialization)
+            protected override Newtonsoft.Json.Serialization.JsonProperty CreateProperty(System.Reflection.MemberInfo member, Newtonsoft.Json.MemberSerialization memberSerialization)
             {
-                IList<Newtonsoft.Json.Serialization.JsonProperty> properties = base.CreateProperties(type, memberSerialization);
-                
-                properties = properties.Where(p =>
-                {
-                    bool isIdOrUniqueId = p.PropertyName == "Id" || p.PropertyName == "UniqueId";
-                    bool isTargetType = typeof(ElementIdModel).IsAssignableFrom(type) || 
-                                       typeof(ElementModel).IsAssignableFrom(type);
-                    return !(isIdOrUniqueId && isTargetType);
-                }).ToList();
+                Newtonsoft.Json.Serialization.JsonProperty property = base.CreateProperty(member, memberSerialization);
+                Type? declaringType = property.DeclaringType;
+                if (declaringType == null) return property;
 
-                return properties;
+                bool isIdTarget = typeof(ElementIdModel).IsAssignableFrom(declaringType) ||
+                                  typeof(ElementModel).IsAssignableFrom(declaringType) ||
+                                  typeof(CategoryIdModel).IsAssignableFrom(declaringType);
+
+                if (!isIdTarget) return property;
+
+                if (property.PropertyName == "UniqueId")
+                {
+                    property.ShouldSerialize = _ => false;
+                }
+                else if (property.PropertyName == "Id")
+                {
+                    property.ShouldSerialize = instance =>
+                    {
+                        if (instance is ElementIdModel eid) return eid.Id < 0;
+                        if (instance is ElementModel em) return em.Id < 0;
+                        if (instance is CategoryIdModel cid) return cid.Id < 0;
+                        return false;
+                    };
+                }
+
+                return property;
             }
         }
 
         private bool IsElementSameAsModel(ElementModel incomingModel, Element liveElement, Document doc)
         {
             // 1. Extract the live element into an ElementModel to compare translator-specific properties
+            var savedWarnings = new List<string>(SerializationResultModel.CurrentThreadWarnings);
             try
             {
-                var liveModel = _dispatcher.Extract(liveElement, isTemplate: true) as ElementModel;
+                SerializationResultModel.ClearWarnings();
+                var liveModel = liveElement is Autodesk.Revit.DB.View liveView
+                    ? (ElementModel)ViewTranslator.ExtractLiveViewModel(liveView, doc, _identityService, incomingModel.IsTemplate)
+                    : _dispatcher.Extract(liveElement, isTemplate: true) as ElementModel;
                 if (liveModel == null) return false;
 
                 // Clone both models to avoid modifying the original structures
@@ -411,6 +507,14 @@ namespace Synthetic.RevitDOM.Operations
             {
                 // Fallback to false if extraction/serialization errors out to be safe
                 return false;
+            }
+            finally
+            {
+                SerializationResultModel.ClearWarnings();
+                if (savedWarnings.Count > 0)
+                {
+                    SerializationResultModel.CurrentThreadWarnings.AddRange(savedWarnings);
+                }
             }
 
             // 2. Compare parameters
@@ -511,6 +615,171 @@ namespace Synthetic.RevitDOM.Operations
             }
 
             return primaryId;
+        }
+
+        private static bool ShouldSkipNonPortableView(ViewModel viewModel, out string skipReason)
+        {
+            skipReason = string.Empty;
+            if (viewModel.IsViewTemplate)
+            {
+                return false;
+            }
+
+            string? viewType = viewModel.ViewType?.Value;
+            if (!string.IsNullOrWhiteSpace(viewType))
+            {
+                if (string.Equals(viewType, "DraftingView", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(viewType, "DrawingSheet", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(viewType, "Schedule", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(viewType, "Legend", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                skipReason = $"Skipped '{viewModel.Name}' ({viewType}): non-template physical Canvas Views and non-portable system views are excluded per ADR-0009.";
+                return true;
+            }
+
+            string className = viewModel.Class ?? string.Empty;
+            if (string.Equals(className, "Autodesk.Revit.DB.ViewDrafting", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "ViewDrafting", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "Autodesk.Revit.DB.ViewSheet", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "ViewSheet", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(className, "ViewSchedule", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            skipReason = $"Skipped '{viewModel.Name}' ({(string.IsNullOrWhiteSpace(className) ? "View" : className)}): non-template physical Canvas Views and non-portable system views are excluded per ADR-0009.";
+            return true;
+        }
+
+        private static void QueueViewFamilyTypeForDefaultTemplatePostPass(
+            ElementModel elementModel,
+            SerializationResultModel result,
+            List<(ElementTypeModel Model, SerializationResultModel Result)> queue)
+        {
+            if (elementModel is ElementTypeModel vftModel &&
+                string.Equals(vftModel.Class, "Autodesk.Revit.DB.ViewFamilyType", StringComparison.Ordinal) &&
+                vftModel.Element is ViewFamilyType)
+            {
+                queue.Add((vftModel, result));
+            }
+        }
+
+        private void ApplyViewFamilyTypeDefaultTemplatePostPass(
+            List<(ElementTypeModel Model, SerializationResultModel Result)> vftEntries,
+            Document doc,
+            IFailuresPreprocessor effectivePreprocessor)
+        {
+            foreach (var (vftModel, result) in vftEntries)
+            {
+                if (!(vftModel.Element is ViewFamilyType vft) || !vft.IsValidObject)
+                {
+                    continue;
+                }
+
+                ParameterModel? defaultTemplateParam = vftModel.Parameters?
+                    .FirstOrDefault(p => !p.IsReadOnly && p.Id == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE);
+                if (defaultTemplateParam == null)
+                {
+                    continue;
+                }
+
+                SerializationResultModel.ClearWarnings();
+                try
+                {
+                    ElementIdModel? valModel = defaultTemplateParam.ValueElemId;
+                    ElementId targetTemplateId;
+
+                    if (valModel == null ||
+                        string.IsNullOrEmpty(valModel.Name) ||
+                        string.Equals(valModel.Name, "<None>", StringComparison.Ordinal) ||
+                        string.Equals(valModel.Name, "<By Category>", StringComparison.Ordinal))
+                    {
+                        targetTemplateId = ElementId.InvalidElementId;
+                    }
+                    else
+                    {
+                        ViewType? expectedViewType = MapViewFamilyToViewType(vft.ViewFamily);
+                        targetTemplateId = _identityService.ResolveViewTemplate(valModel, doc, expectedViewType);
+                        if (targetTemplateId == ElementId.InvalidElementId)
+                        {
+                            SerializationResultModel.LogWarning(
+                                $"Default ViewTemplate '{valModel.Name}' for ViewFamilyType '{vftModel.Name}' was missing or unresolved. Skipping default template assignment.");
+                            continue;
+                        }
+
+                        if (!vft.IsValidDefaultTemplate(targetTemplateId))
+                        {
+                            SerializationResultModel.LogWarning(
+                                $"Resolved ViewTemplate '{valModel.Name}' is not a valid default template for ViewFamilyType '{vftModel.Name}' ({vft.ViewFamily}). Skipping default template assignment.");
+                            continue;
+                        }
+                    }
+
+                    if (vft.DefaultTemplateId == targetTemplateId)
+                    {
+                        continue;
+                    }
+
+                    doc.ExecuteTransaction($"Bind Default Template for {vftModel.Name}", effectivePreprocessor, () =>
+                    {
+                        vft.DefaultTemplateId = targetTemplateId;
+                    });
+
+                    if (string.Equals(result.Action, "Unchanged", StringComparison.Ordinal))
+                    {
+                        result.Action = "Updated";
+                        result.Message = "Updated default view template.";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SerializationResultModel.LogWarning(
+                        $"Failed to bind Default ViewTemplate for ViewFamilyType '{vftModel.Name}': {ex.Message}");
+                }
+                finally
+                {
+                    if (SerializationResultModel.CurrentThreadWarnings.Count > 0)
+                    {
+                        result.Warnings.AddRange(SerializationResultModel.CurrentThreadWarnings);
+                        SerializationResultModel.ClearWarnings();
+                    }
+                }
+            }
+        }
+
+        private static ViewType? MapViewFamilyToViewType(ViewFamily viewFamily)
+        {
+            switch (viewFamily)
+            {
+                case ViewFamily.FloorPlan:
+                    return ViewType.FloorPlan;
+                case ViewFamily.CeilingPlan:
+                    return ViewType.CeilingPlan;
+                case ViewFamily.StructuralPlan:
+                    return ViewType.EngineeringPlan;
+                case ViewFamily.AreaPlan:
+                    return ViewType.AreaPlan;
+                case ViewFamily.ThreeDimensional:
+                    return ViewType.ThreeD;
+                case ViewFamily.Section:
+                    return ViewType.Section;
+                case ViewFamily.Elevation:
+                    return ViewType.Elevation;
+                case ViewFamily.Detail:
+                    return ViewType.Detail;
+                case ViewFamily.Drafting:
+                    return ViewType.DraftingView;
+                case ViewFamily.Schedule:
+                    return ViewType.Schedule;
+                case ViewFamily.Legend:
+                    return ViewType.Legend;
+                default:
+                    return null;
+            }
         }
 
         public ObjectModel? ExtractCategory(Autodesk.Revit.DB.Category category, Document doc, bool isTemplate)

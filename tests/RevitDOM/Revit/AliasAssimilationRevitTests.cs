@@ -117,6 +117,68 @@ namespace SyntheticTests.RevitDOM
         }
 
         [Test]
+        public void ToRevit_ViewTemplateAliasSwap_PreservesSameNamedLiveView()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault();
+                var vftFloor = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .FirstOrDefault(v => v.ViewFamily == ViewFamily.FloorPlan);
+                Assert.IsNotNull(level);
+                Assert.IsNotNull(vftFloor);
+
+                string sharedAliasName = "SharedAliasView_323_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                string primaryTemplateName = "PrimaryTemplate_323_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                string liveOnlyAliasName = "LiveOnlyView_323_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+
+                ViewPlan liveSameNamed;
+                ViewPlan liveOnlyView;
+                Autodesk.Revit.DB.View primaryTemplate;
+
+                using (var t = new Transaction(doc, "Setup Views for Template Alias Swap"))
+                {
+                    t.Start();
+                    liveSameNamed = ViewPlan.Create(doc, vftFloor!.Id, level!.Id);
+                    liveSameNamed.Name = sharedAliasName;
+
+                    liveOnlyView = ViewPlan.Create(doc, vftFloor.Id, level.Id);
+                    liveOnlyView.Name = liveOnlyAliasName;
+
+                    var seedPrimary = ViewPlan.Create(doc, vftFloor.Id, level.Id);
+                    primaryTemplate = seedPrimary.CreateViewTemplate();
+                    primaryTemplate.Name = primaryTemplateName;
+                    doc.Delete(seedPrimary.Id);
+
+                    t.Commit();
+                }
+
+                // Import primaryTemplate with an alias matching liveOnlyAliasName (no template has that name, only a live view)
+                var incomingTemplate = new ViewModel
+                {
+                    Name = primaryTemplateName,
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    IsViewTemplate = true,
+                    IsTemplate = true,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan"),
+                    Aliases = new List<string> { liveOnlyAliasName }
+                };
+
+                var engine = new StandardSerializationEngine();
+                var results = engine.ToRevit(new List<ObjectModel> { incomingTemplate }, doc).ToList();
+
+                // Assert liveOnlyView was NOT deleted or merged as a template alias
+                Autodesk.Revit.DB.View? survivingLiveView = new FilteredElementCollector(doc)
+                    .OfClass(typeof(Autodesk.Revit.DB.View))
+                    .Cast<Autodesk.Revit.DB.View>()
+                    .FirstOrDefault(v => !v.IsTemplate && v.Name == liveOnlyAliasName);
+                Assert.IsNotNull(survivingLiveView, "Same-named live view must never be deleted when swapping a View Template alias.");
+                Assert.IsFalse(results.Any(r => r.Action == "Merged Alias"), "Live view must not be merged as a View Template alias.");
+            });
+        }
+
+        [Test]
         public void ToRevit_GracefulDegradation_OnAliasFailure()
         {
             WithRolledBackDocument(doc =>
@@ -208,6 +270,16 @@ namespace SyntheticTests.RevitDOM
                 }
             }
             return id;
+        }
+
+        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null)
+        {
+            return _realService.ResolveViewTemplate(model, doc, expectedViewType);
+        }
+
+        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null)
+        {
+            return _realService.ResolveViewId(model, doc, isTemplate, expectedViewType);
         }
 
         public Element ResolveElement(ElementIdModel model, Document doc)

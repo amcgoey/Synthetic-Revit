@@ -202,14 +202,14 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             if (_editorCatalog != null && _editorCatalog.DefaultCategoryOverrides.Count > 0)
             {
-                var existingLookup = new Dictionary<string, CategoryGraphicOverridesModel>(StringComparer.OrdinalIgnoreCase);
+                var existingLookup = new Dictionary<(string Parent, string Category), CategoryGraphicOverridesModel>(OverrideKeyComparer.Instance);
                 if (existingOverrides != null)
                 {
                     foreach (var ov in existingOverrides)
                     {
                         if (ov.Category?.Name != null)
                         {
-                            existingLookup[ov.Category.Name] = ov;
+                            existingLookup[BuildOverrideKey(ov)] = ov;
                         }
                     }
                 }
@@ -218,7 +218,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 {
                     CategoryGraphicOverridesModel effectiveOverride;
                     if (defaultOverride.Category?.Name != null &&
-                        existingLookup.TryGetValue(defaultOverride.Category.Name, out CategoryGraphicOverridesModel? found))
+                        existingLookup.TryGetValue(BuildOverrideKey(defaultOverride), out CategoryGraphicOverridesModel? found))
                     {
                         effectiveOverride = found;
                     }
@@ -235,6 +235,32 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 foreach (var overrideModel in existingOverrides)
                 {
                     Overrides.Add(new VisibilityOverrideRowVM(overrideModel, AvailablePatterns, AvailableLineStyles));
+                }
+            }
+        }
+
+        private static (string Parent, string Category) BuildOverrideKey(CategoryGraphicOverridesModel ov)
+        {
+            return (ov.ParentCategory?.Name ?? string.Empty, ov.Category?.Name ?? string.Empty);
+        }
+
+        private sealed class OverrideKeyComparer : IEqualityComparer<(string Parent, string Category)>
+        {
+            public static readonly OverrideKeyComparer Instance = new OverrideKeyComparer();
+
+            public bool Equals((string Parent, string Category) x, (string Parent, string Category) y)
+            {
+                return string.Equals(x.Parent, y.Parent, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(x.Category, y.Category, StringComparison.OrdinalIgnoreCase);
+            }
+
+            public int GetHashCode((string Parent, string Category) obj)
+            {
+                unchecked
+                {
+                    int h1 = StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Parent ?? string.Empty);
+                    int h2 = StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Category ?? string.Empty);
+                    return (h1 * 397) ^ h2;
                 }
             }
         }

@@ -188,22 +188,26 @@ namespace SyntheticTests.RevitDOM
             var models = LoadGoldenModels("View.json");
             Assert.AreEqual(2, models.Count);
 
-            var planTemplate = models.OfType<ViewPlanModel>().FirstOrDefault(v => v.Name == "Golden_Plan_Template");
-            Assert.IsNotNull(planTemplate, "ViewTemplates entry must hydrate polymorphically to ViewPlanModel.");
-            Assert.IsTrue(planTemplate!.IsTemplate);
+            var planTemplate = models.OfType<ViewModel>().FirstOrDefault(v => v.Name == "Golden_Plan_Template");
+            Assert.IsNotNull(planTemplate, "ViewTemplates entry must hydrate to unified ViewModel.");
+            Assert.IsTrue(planTemplate!.IsViewTemplate);
             Assert.IsTrue(((ElementModel)planTemplate).IsTemplate);
             Assert.AreEqual(1, planTemplate.NonControlledParameterIds.Count);
+            Assert.AreEqual(-1006905L, planTemplate.NonControlledParameterIds[0].Id);
+            Assert.IsNotNull(planTemplate.PlanSettings);
+            Assert.IsNotNull(planTemplate.PlanSettings!.ViewRange);
 
-            var floorPlan = models.OfType<ViewPlanModel>().FirstOrDefault(v => v.Name == "Golden_Floor_Plan");
-            Assert.IsNotNull(floorPlan, "Views entry must hydrate polymorphically to ViewPlanModel.");
-            Assert.IsFalse(floorPlan!.IsTemplate);
+            var floorPlan = models.OfType<ViewModel>().FirstOrDefault(v => v.Name == "Golden_Floor_Plan");
+            Assert.IsNotNull(floorPlan, "Views entry must hydrate to unified ViewModel.");
+            Assert.IsFalse(floorPlan!.IsViewTemplate);
             Assert.AreEqual("ShadingWithEdges", floorPlan.DisplayStyle?.Value);
             Assert.AreEqual(100, floorPlan.Scale);
-            Assert.IsNotNull(floorPlan.ViewRange);
-            Assert.AreEqual(7.5, floorPlan.ViewRange!.TopOffset);
+            Assert.IsNotNull(floorPlan.PlanSettings?.ViewRange);
+            Assert.AreEqual(7.5, floorPlan.PlanSettings!.ViewRange!.TopOffset);
             Assert.IsNotNull(floorPlan.CropBox);
             Assert.IsNotNull(floorPlan.ViewFilterOverrides);
             Assert.AreEqual(1, floorPlan.ViewFilterOverrides!.Count);
+            Assert.IsTrue(floorPlan.ViewFilterOverrides[0].IsEnabled);
             Assert.AreEqual("Golden_Wall_Comment_Filter", floorPlan.ViewFilterOverrides[0].FilterId?.Name);
             Assert.IsNotNull(floorPlan.CategoryGraphicOverrides);
             Assert.AreEqual(1, floorPlan.CategoryGraphicOverrides!.Count);

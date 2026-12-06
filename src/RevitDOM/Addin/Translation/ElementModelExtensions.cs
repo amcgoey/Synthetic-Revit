@@ -123,14 +123,10 @@ namespace Synthetic.RevitDOM.Translation
             }
             if (revitElement is View view)
             {
-                if (view.IsTemplate)
-                {
-                    return view.ToTemplateModel(isTemplate);
-                }
-                else
-                {
-                    return view.ToModel(isTemplate);
-                }
+                var viewModel = new ViewModel();
+                viewModel.Populate(view, isTemplate);
+                new ViewTranslator(new RevitIdentityService()).ExtractSpecifics(view, viewModel, view.Document);
+                return viewModel;
             }
             if (revitElement is GridType gridType)
             {

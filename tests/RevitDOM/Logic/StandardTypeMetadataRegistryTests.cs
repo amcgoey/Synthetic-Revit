@@ -1,3 +1,4 @@
+using System.Linq;
 using NUnit.Framework;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
@@ -81,6 +82,149 @@ namespace SyntheticTests.RevitDOM
             Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(projectOnlyModel, isFamilyDocument: false), "ProjectOnly models must be in scope in project documents.");
             Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(unknownModel, isFamilyDocument: false), "Unknown classes remain in scope in project documents.");
             Assert.IsTrue(StandardTypeMetadataRegistry.IsInDocumentScope(nullClassModel, isFamilyDocument: false), "Null-class models remain in scope in project documents.");
+        }
+
+        [Test]
+        public void GetDescriptorByModel_RoutesViewModelStrictlyOnIsViewTemplate_IgnoringElementModelIsTemplate()
+        {
+            var standardsExportedLiveView = new ViewModel
+            {
+                Name = "Floor Plan 1",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan"),
+                ViewTemplateId = new ElementIdModel { Name = "Arch Plan Template", Class = "Autodesk.Revit.DB.View" },
+                PlanSettings = new PlanSettingsModel
+                {
+                    ViewRange = new PlanViewRangeModel { TopOffset = 8.0 },
+                    UnderlayOrientation = new EnumModel("Autodesk.Revit.DB.UnderlayOrientation", "LookDown")
+                }
+            };
+
+            var liveDocViewTemplate = new ViewModel
+            {
+                Name = "Arch Plan Template",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                IsTemplate = false
+            };
+
+            var filterOverride = new ViewFilterOverrideModel();
+
+            Assert.AreEqual("Views", StandardTypeMetadataRegistry.GetDescriptorByModel(standardsExportedLiveView)?.BucketName);
+            Assert.AreEqual("ViewTemplates", StandardTypeMetadataRegistry.GetDescriptorByModel(liveDocViewTemplate)?.BucketName);
+            Assert.IsTrue(filterOverride.IsEnabled, "ViewFilterOverrideModel.IsEnabled must default to true.");
+        }
+
+        [Test]
+        public void GetCanonicalKey_ViewAndViewTemplateAndViewTypes_ProduceDistinctKeys()
+        {
+            var floorPlanView = new ViewModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan")
+            };
+            var floorPlanTemplate = new ViewModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan")
+            };
+            var ceilingPlanTemplate = new ViewModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "CeilingPlan")
+            };
+            var legacyTemplate = new ViewModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                ViewType = null
+            };
+
+            Assert.AreEqual("Views::[FloorPlan]_Standard", StandardTypeMetadataRegistry.GetCanonicalKey(floorPlanView));
+            Assert.AreEqual("ViewTemplates::[FloorPlan]_Standard", StandardTypeMetadataRegistry.GetCanonicalKey(floorPlanTemplate));
+            Assert.AreEqual("ViewTemplates::[CeilingPlan]_Standard", StandardTypeMetadataRegistry.GetCanonicalKey(ceilingPlanTemplate));
+            Assert.AreEqual("ViewTemplates::Standard", StandardTypeMetadataRegistry.GetCanonicalKey(legacyTemplate));
+
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { floorPlanView, floorPlanTemplate, ceilingPlanTemplate });
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings, "Distinct ViewType/IsViewTemplate keys must not trigger duplicate key warnings.");
+
+            var hydrated = PocoJsonSerializer.FromJson(json);
+            Assert.AreEqual(3, hydrated.Count(), "All three Views/ViewTemplates must survive JSON round-trip without overwriting each other.");
+        }
+
+        [Test]
+        public void SheetSettings_RoundTripsThroughPocoJsonSerializer_AndDisambiguatesUnnamedSheetsBySheetNumber()
+        {
+            var sheetA101 = new ViewModel
+            {
+                Name = "",
+                Class = "Autodesk.Revit.DB.ViewSheet",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                SheetSettings = new SheetSettingsModel
+                {
+                    SheetNumber = "A101",
+                    TitleBlockTypeId = new ElementIdModel
+                    {
+                        Name = "E1 30x42 Horizontal",
+                        Class = "Autodesk.Revit.DB.FamilySymbol",
+                        Category = "Title Blocks",
+                        IsTemplate = true
+                    }
+                }
+            };
+
+            var sheetA102 = new ViewModel
+            {
+                Name = "",
+                Class = "Autodesk.Revit.DB.ViewSheet",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                SheetSettings = new SheetSettingsModel
+                {
+                    SheetNumber = "A102"
+                }
+            };
+
+            var legacySheet = new ViewModel
+            {
+                Name = "Legacy Sheet",
+                Class = "Autodesk.Revit.DB.ViewSheet",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                SheetSettings = null
+            };
+
+            Assert.AreEqual("Views::[DrawingSheet]_A101", StandardTypeMetadataRegistry.GetCanonicalKey(sheetA101));
+            Assert.AreEqual("Views::[DrawingSheet]_A102", StandardTypeMetadataRegistry.GetCanonicalKey(sheetA102));
+            Assert.AreEqual("Views::[DrawingSheet]_Legacy Sheet", StandardTypeMetadataRegistry.GetCanonicalKey(legacySheet));
+
+            SerializationResultModel.ClearWarnings();
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { sheetA101, sheetA102, legacySheet });
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings, "Distinct SheetNumber keys must not trigger duplicate key warnings.");
+
+            var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+            Assert.AreEqual(3, hydrated.Count);
+
+            var roundTrippedA101 = hydrated.FirstOrDefault(v => v.SheetSettings?.SheetNumber == "A101");
+            Assert.IsNotNull(roundTrippedA101);
+            Assert.AreEqual("E1 30x42 Horizontal", roundTrippedA101!.SheetSettings!.TitleBlockTypeId?.Name);
+            Assert.AreEqual("Title Blocks", roundTrippedA101.SheetSettings.TitleBlockTypeId?.Category);
+
+            var roundTrippedA102 = hydrated.FirstOrDefault(v => v.SheetSettings?.SheetNumber == "A102");
+            Assert.IsNotNull(roundTrippedA102);
+            Assert.IsNull(roundTrippedA102!.SheetSettings!.TitleBlockTypeId);
         }
     }
 }

@@ -127,5 +127,26 @@ namespace SyntheticTests.RevitDOM
                 Assert.AreEqual("SampleValue", val, "Dictionary indexer retrieval must return value for distinct ElementIdModel key.");
             });
         }
+
+        [Test]
+        public void PropertyKind_DefaultsToParameter_AndRaisesPropertyChangedWithTypedValue()
+        {
+            var row = new ParameterDiffRowModel();
+            Assert.AreEqual(DiffPropertyKind.Parameter, row.PropertyKind);
+
+            var changed = new List<string>();
+            row.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName != null) changed.Add(e.PropertyName);
+            };
+
+            row.PropertyKind = DiffPropertyKind.ViewPlanSettings;
+            Assert.AreEqual(DiffPropertyKind.ViewPlanSettings, row.PropertyKind);
+            Assert.Contains(nameof(row.PropertyKind), changed);
+
+            var planSettings = new PlanSettingsModel { UnderlayOrientation = new EnumModel("UnderlayOrientation", "LookDown") };
+            var option = new ParameterValueOption { DisplayText = "LookDown", TypedValue = planSettings };
+            Assert.AreSame(planSettings, option.TypedValue);
+        }
     }
 }

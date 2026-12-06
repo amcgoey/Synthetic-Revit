@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using Synthetic.RevitDOM.Operations;
 
 namespace Synthetic.RevitDOM.Models
 {
@@ -198,6 +200,31 @@ namespace Synthetic.RevitDOM.Models
         /// <returns>An ElementModel instance.</returns>
         public static ElementModel ByJSON(string JSON)
         {
+            if (!string.IsNullOrWhiteSpace(JSON))
+            {
+                try
+                {
+                    var jObj = JObject.Parse(JSON);
+                    string? className = jObj["Class"]?.ToString();
+                    bool isViewPayload = PocoJsonSerializer.IsViewClass(className) ||
+                                         jObj["IsViewTemplate"] != null ||
+                                         jObj["PlanSettings"] != null ||
+                                         jObj["ScheduleSettings"] != null ||
+                                         jObj["ViewRange"] != null ||
+                                         jObj["UnderlayId"] != null ||
+                                         jObj["NonControlledParameterIds"] != null;
+                    if (isViewPayload)
+                    {
+                        PocoJsonSerializer.MigrateLegacyViewJObject(jObj, className);
+                        return jObj.ToObject<ViewModel>()!;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Fall through to standard deserialization error handling
+                }
+            }
+
             return JsonConvert.DeserializeObject<ElementModel>(JSON)!;
         }
 

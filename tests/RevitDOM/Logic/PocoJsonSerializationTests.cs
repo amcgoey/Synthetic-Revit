@@ -25,10 +25,10 @@ namespace SyntheticTests.RevitDOM
         }
 
         [Test]
-        public void ViewSheetModel_Serialization_OmitsGraphicalPropertiesWhenNull()
+        public void ViewSheet_Serialization_OmitsGraphicalPropertiesWhenNull()
         {
             // Arrange
-            var sheetModel = new ViewSheetModel
+            var sheetModel = new ViewModel
             {
                 Name = "Sheet_Test",
                 Class = "Autodesk.Revit.DB.ViewSheet",
@@ -46,13 +46,14 @@ namespace SyntheticTests.RevitDOM
             Assert.IsFalse(json.Contains("\"SunlightIntensity\""), "JSON should not contain SunlightIntensity.");
             Assert.IsFalse(json.Contains("\"ShadowIntensity\""), "JSON should not contain ShadowIntensity.");
             Assert.IsFalse(json.Contains("\"CropBoxActive\""), "JSON should not contain CropBoxActive.");
+            Assert.IsFalse(json.Contains("\"ScheduleSettings\""), "JSON should not contain ScheduleSettings when null.");
         }
 
         [Test]
-        public void ViewScheduleModel_Serialization_OmitsGraphicalPropertiesWhenNull()
+        public void ViewSchedule_Serialization_OmitsGraphicalPropertiesWhenNull()
         {
             // Arrange
-            var scheduleModel = new ViewScheduleModel
+            var scheduleModel = new ViewModel
             {
                 Name = "Schedule_Test",
                 Class = "Autodesk.Revit.DB.ViewSchedule",
@@ -70,6 +71,91 @@ namespace SyntheticTests.RevitDOM
             Assert.IsFalse(json.Contains("\"SunlightIntensity\""), "JSON should not contain SunlightIntensity.");
             Assert.IsFalse(json.Contains("\"ShadowIntensity\""), "JSON should not contain ShadowIntensity.");
             Assert.IsFalse(json.Contains("\"CropBoxActive\""), "JSON should not contain CropBoxActive.");
+            Assert.IsFalse(json.Contains("\"ScheduleSettings\""), "JSON should not contain ScheduleSettings when null.");
+        }
+
+        [Test]
+        public void ScheduleSettings_RoundTripsThroughPocoJsonSerializer_AndScansDependencies()
+        {
+            var model = new ViewModel
+            {
+                Name = "Door Schedule",
+                Class = "Autodesk.Revit.DB.ViewSchedule",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "Schedule"),
+                ScheduleSettings = new ScheduleSettingsModel
+                {
+                    CategoryId = new ElementIdModel { Name = "OST_Doors", Id = -2000023, IsTemplate = true },
+                    Kind = ScheduleKind.SingleCategory,
+                    IsMaterialTakeoff = false,
+                    IsKeySchedule = false,
+                    IsItemized = true,
+                    Fields = new System.Collections.Generic.List<ScheduleFieldModel>
+                    {
+                        new ScheduleFieldModel
+                        {
+                            FieldType = new EnumModel("Autodesk.Revit.DB.ScheduleFieldType", "Instance"),
+                            ParameterId = new ElementIdModel { Name = "ALL_MODEL_MARK", Id = -1001203, IsTemplate = true },
+                            FieldName = "Mark",
+                            ColumnHeading = "Door Mark",
+                            IsHidden = false
+                        }
+                    },
+                    SortGroupFields = new System.Collections.Generic.List<ScheduleSortGroupFieldModel>
+                    {
+                        new ScheduleSortGroupFieldModel
+                        {
+                            FieldIndex = 0,
+                            FieldName = "Mark",
+                            SortOrder = new EnumModel("Autodesk.Revit.DB.ScheduleSortOrder", "Ascending"),
+                            ShowHeader = true
+                        }
+                    },
+                    Filters = new System.Collections.Generic.List<ScheduleFilterModel>
+                    {
+                        new ScheduleFilterModel
+                        {
+                            FieldIndex = 0,
+                            FieldName = "Mark",
+                            FilterType = new EnumModel("Autodesk.Revit.DB.ScheduleFilterType", "HasValue"),
+                            ValueType = "None"
+                        }
+                    },
+                    Appearance = new ScheduleAppearanceModel
+                    {
+                        ShowTitle = true,
+                        ShowHeaders = true,
+                        ShowGrandTotal = true,
+                        ShowGrandTotalTitle = true,
+                        ShowGrandTotalCount = true,
+                        GrandTotalTitle = "Total Doors",
+                        TitleTextTypeId = new ElementIdModel { Name = "Schedule Title", Class = "Autodesk.Revit.DB.TextNoteType", IsTemplate = true }
+                    }
+                }
+            };
+
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { model });
+            var hydrated = new System.Collections.Generic.List<ElementModel>(PocoJsonSerializer.FromJson(json));
+
+            Assert.AreEqual(1, hydrated.Count);
+            var roundTripped = hydrated[0] as ViewModel;
+            Assert.IsNotNull(roundTripped);
+            Assert.IsNotNull(roundTripped!.ScheduleSettings);
+            Assert.AreEqual(ScheduleKind.SingleCategory, roundTripped.ScheduleSettings!.Kind);
+            Assert.AreEqual("OST_Doors", roundTripped.ScheduleSettings.CategoryId?.Name);
+            Assert.AreEqual(-2000023, roundTripped.ScheduleSettings.CategoryId?.Id);
+            Assert.AreEqual(1, roundTripped.ScheduleSettings.Fields.Count);
+            Assert.AreEqual("Door Mark", roundTripped.ScheduleSettings.Fields[0].ColumnHeading);
+            Assert.AreEqual(1, roundTripped.ScheduleSettings.SortGroupFields.Count);
+            Assert.AreEqual("Ascending", roundTripped.ScheduleSettings.SortGroupFields[0].SortOrder?.Value);
+            Assert.AreEqual(1, roundTripped.ScheduleSettings.Filters.Count);
+            Assert.AreEqual("HasValue", roundTripped.ScheduleSettings.Filters[0].FilterType?.Value);
+            Assert.AreEqual("Total Doors", roundTripped.ScheduleSettings.Appearance?.GrandTotalTitle);
+
+            var deps = new System.Collections.Generic.List<ElementIdModel>(RevitDomDependencyScanner.Scan(roundTripped));
+            Assert.IsTrue(deps.Exists(d => d.Name == "OST_Doors"));
+            Assert.IsTrue(deps.Exists(d => d.Name == "ALL_MODEL_MARK"));
+            Assert.IsTrue(deps.Exists(d => d.Name == "Schedule Title"));
         }
 
         [Test]
@@ -280,10 +366,10 @@ namespace SyntheticTests.RevitDOM
             Assert.IsNotNull(textElem);
             Assert.AreEqual("Autodesk.Revit.DB.TextElementType", textElem!.Class, "TextElementType must be preserved from ElementTypes.");
 
-            var template = models.Find(m => m.Name == "PlanTemplate");
-            Assert.IsNotNull(template);
-            Assert.IsInstanceOf<ViewPlanModel>(template, "ViewPlan class in ViewTemplates must hydrate polymorphically to ViewPlanModel.");
-            Assert.IsTrue(template!.IsTemplate, "IsTemplate must be forced to true for ViewTemplates entries.");
+            var template = models.Find(m => m.Name == "PlanTemplate") as ViewModel;
+            Assert.IsNotNull(template, "ViewPlan class in ViewTemplates must hydrate to ViewModel.");
+            Assert.IsTrue(template!.IsViewTemplate, "IsViewTemplate must be forced to true for ViewTemplates entries.");
+            Assert.IsTrue(((ElementModel)template).IsTemplate, "ElementModel.IsTemplate must be forced to true for ViewTemplates entries.");
         }
 
         [Test]
@@ -445,18 +531,21 @@ namespace SyntheticTests.RevitDOM
             Assert.IsNotNull(note);
             Assert.AreEqual("Autodesk.Revit.DB.TextNoteType", note!.Class);
 
-            // 11. ViewTemplates: polymorphic ViewPlanModel with IsTemplate = true
-            var planTemplate = models.Find(m => m.Name == "PlanTemplate") as ViewPlanModel;
-            Assert.IsNotNull(planTemplate, "ViewPlan in ViewTemplates must hydrate to ViewPlanModel.");
-            Assert.IsTrue(planTemplate!.IsTemplate, "IsTemplate must be true for ViewTemplates.");
+            // 11. ViewTemplates: unified ViewModel with IsViewTemplate = true and ElementModel.IsTemplate = true
+            var planTemplate = models.Find(m => m.Name == "PlanTemplate") as ViewModel;
+            Assert.IsNotNull(planTemplate, "ViewPlan in ViewTemplates must hydrate to ViewModel.");
+            Assert.IsTrue(planTemplate!.IsViewTemplate, "IsViewTemplate must be true for ViewTemplates.");
+            Assert.IsTrue(((ElementModel)planTemplate).IsTemplate, "ElementModel.IsTemplate must be true for ViewTemplates.");
 
-            // 12. Views: ViewSheetModel and ViewScheduleModel
-            var sheet = models.Find(m => m.Name == "Sheet1") as ViewSheetModel;
-            Assert.IsNotNull(sheet, "ViewSheet must hydrate to ViewSheetModel.");
+            // 12. Views: unified ViewModel for Sheet and Schedule
+            var sheet = models.Find(m => m.Name == "Sheet1") as ViewModel;
+            Assert.IsNotNull(sheet, "ViewSheet must hydrate to ViewModel.");
             Assert.AreEqual("Autodesk.Revit.DB.ViewSheet", sheet!.Class);
+            Assert.IsFalse(sheet.IsViewTemplate);
 
-            var schedule = models.Find(m => m.Name == "Schedule1") as ViewScheduleModel;
-            Assert.IsNotNull(schedule, "ViewSchedule must hydrate to ViewScheduleModel.");
+            var schedule = models.Find(m => m.Name == "Schedule1") as ViewModel;
+            Assert.IsNotNull(schedule, "ViewSchedule must hydrate to ViewModel.");
+            Assert.IsFalse(schedule!.IsViewTemplate);
 
             // 13. GridTypes (retired marker -> ElementTypeModel)
             var grid = models.Find(m => m.Name == "Grid1") as ElementTypeModel;
@@ -875,6 +964,270 @@ namespace SyntheticTests.RevitDOM
             Assert.IsTrue(roundTripped.Any(m => m.ViewFamily == "FloorPlan" && m.Name == "Architectural Plan"));
             Assert.IsTrue(roundTripped.Any(m => m.ViewFamily == "CeilingPlan" && m.Name == "Architectural Plan"));
             Assert.IsTrue(roundTripped.Any(m => m.ViewFamily == null && m.FamilyName == "Detail" && m.Name == "Legacy Detail"));
+        }
+
+        [Test]
+        public void PocoJsonSerializer_FromJson_MigratesLegacyViewJsonFieldsAndShortAliases()
+        {
+            string legacyJson = @"{
+                ""ViewTemplates"": {
+                    ""Legacy Plan Template"": {
+                        ""Class"": ""ViewPlan"",
+                        ""Name"": ""Legacy Plan Template"",
+                        ""IsTemplate"": true,
+                        ""ViewRange"": {
+                            ""TopOffset"": 7.5,
+                            ""CutPlaneOffset"": 4.0,
+                            ""BottomOffset"": 0.0,
+                            ""ViewDepthOffset"": 0.0
+                        },
+                        ""UnderlayId"": { ""Class"": """", ""Name"": """", ""Id"": -1 },
+                        ""UnderlayOrientation"": 1,
+                        ""NonControlledParameterIds"": [-1006905, 9001002003]
+                    }
+                },
+                ""Views"": {
+                    ""Legacy Sheet"": {
+                        ""Class"": ""ViewSheet"",
+                        ""Name"": ""Legacy Sheet"",
+                        ""IsTemplate"": false
+                    },
+                    ""Legacy Schedule"": {
+                        ""Class"": ""ViewSchedule"",
+                        ""Name"": ""Legacy Schedule""
+                    }
+                }
+            }";
+
+            var models = PocoJsonSerializer.FromJson(legacyJson).ToList();
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings);
+            Assert.AreEqual(3, models.Count);
+
+            var planTemplate = models.OfType<ViewModel>().FirstOrDefault(v => v.Name == "Legacy Plan Template");
+            Assert.IsNotNull(planTemplate);
+            Assert.AreEqual("Autodesk.Revit.DB.ViewPlan", planTemplate!.Class);
+            Assert.IsTrue(planTemplate.IsViewTemplate);
+            Assert.IsTrue(((ElementModel)planTemplate).IsTemplate);
+            Assert.IsNotNull(planTemplate.PlanSettings);
+            Assert.IsNotNull(planTemplate.PlanSettings!.ViewRange);
+            Assert.AreEqual(7.5, planTemplate.PlanSettings.ViewRange!.TopOffset);
+            Assert.IsNotNull(planTemplate.PlanSettings.UnderlayBaseLevelId);
+            Assert.AreEqual(-1, planTemplate.PlanSettings.UnderlayBaseLevelId!.Id);
+            Assert.IsNotNull(planTemplate.PlanSettings.UnderlayOrientation);
+            Assert.AreEqual("Autodesk.Revit.DB.UnderlayOrientation", planTemplate.PlanSettings.UnderlayOrientation!.Type);
+            Assert.AreEqual("LookUp", planTemplate.PlanSettings.UnderlayOrientation.Value);
+            Assert.AreEqual(2, planTemplate.NonControlledParameterIds.Count);
+            Assert.AreEqual(-1006905L, planTemplate.NonControlledParameterIds[0].Id);
+            Assert.AreEqual(9001002003L, planTemplate.NonControlledParameterIds[1].Id);
+
+            var sheet = models.OfType<ViewModel>().FirstOrDefault(v => v.Name == "Legacy Sheet");
+            Assert.IsNotNull(sheet);
+            Assert.AreEqual("Autodesk.Revit.DB.ViewSheet", sheet!.Class);
+            Assert.IsFalse(sheet.IsViewTemplate);
+
+            var schedule = models.OfType<ViewModel>().FirstOrDefault(v => v.Name == "Legacy Schedule");
+            Assert.IsNotNull(schedule);
+            Assert.AreEqual("Autodesk.Revit.DB.ViewSchedule", schedule!.Class);
+            Assert.IsFalse(schedule.IsViewTemplate);
+        }
+
+        [Test]
+        public void PocoJsonSerializer_FromJson_MigratesNestedPlanSettingsUnderlayIdToUnderlayBaseLevelId()
+        {
+            string json = @"{
+                ""Views"": {
+                    ""Plan With Legacy Nested Underlay"": {
+                        ""Class"": ""Autodesk.Revit.DB.ViewPlan"",
+                        ""Name"": ""Plan With Legacy Nested Underlay"",
+                        ""PlanSettings"": {
+                            ""UnderlayId"": { ""Class"": ""Autodesk.Revit.DB.Level"", ""Name"": ""Level 1"", ""Id"": 42 },
+                            ""UnderlayOrientation"": 0
+                        }
+                    }
+                }
+            }";
+
+            var models = PocoJsonSerializer.FromJson(json).ToList();
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings);
+            Assert.AreEqual(1, models.Count);
+
+            var plan = models.OfType<ViewModel>().Single();
+            Assert.IsNotNull(plan.PlanSettings);
+            Assert.IsNotNull(plan.PlanSettings!.UnderlayBaseLevelId);
+            Assert.AreEqual("Level 1", plan.PlanSettings.UnderlayBaseLevelId!.Name);
+            Assert.AreEqual(42L, plan.PlanSettings.UnderlayBaseLevelId.Id);
+            Assert.IsNotNull(plan.PlanSettings.UnderlayOrientation);
+            Assert.AreEqual("LookDown", plan.PlanSettings.UnderlayOrientation!.Value);
+        }
+
+        [Test]
+        public void ElementModel_ByJSON_MigratesLegacyViewJsonIntoUnifiedViewModel()
+        {
+            string legacySingleViewJson = @"{
+                ""Class"": ""ViewPlan"",
+                ""Name"": ""Single Legacy Plan"",
+                ""IsTemplate"": true,
+                ""ViewRange"": { ""TopOffset"": 9.0, ""CutPlaneOffset"": 4.0, ""BottomOffset"": 0.0, ""ViewDepthOffset"": 0.0 },
+                ""UnderlayOrientation"": 0,
+                ""NonControlledParameterIds"": [-1006905]
+            }";
+
+            ElementModel hydrated = ElementModel.ByJSON(legacySingleViewJson);
+
+            Assert.IsInstanceOf<ViewModel>(hydrated);
+            var vm = (ViewModel)hydrated;
+            Assert.AreEqual("Autodesk.Revit.DB.ViewPlan", vm.Class);
+            Assert.IsTrue(vm.IsViewTemplate);
+            Assert.IsNotNull(vm.PlanSettings);
+            Assert.AreEqual(9.0, vm.PlanSettings!.ViewRange!.TopOffset);
+            Assert.AreEqual("LookDown", vm.PlanSettings.UnderlayOrientation?.Value);
+            Assert.AreEqual(1, vm.NonControlledParameterIds.Count);
+            Assert.AreEqual(-1006905L, vm.NonControlledParameterIds[0].Id);
+        }
+
+        [Test]
+        public void ViewModel_ThreeDSettings_RoundTripsCleanlyAndIsNullIgnoredWhenAbsent()
+        {
+            var threeDTemplate = new ViewModel
+            {
+                Name = "3D Isometric Template",
+                Class = "Autodesk.Revit.DB.View3D",
+                IsViewTemplate = true,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "ThreeD"),
+                ThreeDSettings = new ThreeDSettingsModel
+                {
+                    IsPerspective = false,
+                    IsLocked = true,
+                    IsSectionBoxActive = true,
+                    SectionBox = new BoundingBoxXYZModel
+                    {
+                        Min = new XYZModel { X = -10.0, Y = -20.0, Z = -5.0 },
+                        Max = new XYZModel { X = 10.0, Y = 20.0, Z = 15.0 }
+                    }
+                }
+            };
+
+            var floorPlanTemplate = new ViewModel
+            {
+                Name = "Floor Plan Template",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                IsTemplate = true,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan")
+            };
+
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { threeDTemplate, floorPlanTemplate });
+            Assert.IsTrue(json.Contains("\"ThreeDSettings\""), "ThreeDSettings should be serialized when present.");
+
+            string floorPlanOnlyJson = PocoJsonSerializer.ToJson(new ObjectModel[] { floorPlanTemplate });
+            Assert.IsFalse(floorPlanOnlyJson.Contains("\"ThreeDSettings\""), "ThreeDSettings should be omitted when null.");
+
+            var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+            var hydrated3D = hydrated.FirstOrDefault(v => v.Name == "3D Isometric Template");
+            var hydratedPlan = hydrated.FirstOrDefault(v => v.Name == "Floor Plan Template");
+
+            Assert.IsNotNull(hydrated3D);
+            Assert.IsNotNull(hydrated3D!.ThreeDSettings);
+            Assert.IsFalse(hydrated3D.ThreeDSettings!.IsPerspective);
+            Assert.IsTrue(hydrated3D.ThreeDSettings.IsLocked);
+            Assert.IsTrue(hydrated3D.ThreeDSettings.IsSectionBoxActive);
+            Assert.IsNotNull(hydrated3D.ThreeDSettings.SectionBox);
+            Assert.AreEqual(-10.0, hydrated3D.ThreeDSettings.SectionBox!.Min!.X);
+            Assert.AreEqual(15.0, hydrated3D.ThreeDSettings.SectionBox.Max!.Z);
+
+            Assert.IsNotNull(hydratedPlan);
+            Assert.IsNull(hydratedPlan!.ThreeDSettings);
+        }
+
+        [Test]
+        public void CategoryIdModel_ShouldSerializeId_PreservesNegativeBuiltInIdsAndOmitsPositiveIdsInTemplateMode()
+        {
+            var builtInTemplate = new CategoryIdModel { Name = "Walls", Id = -2000011, IsTemplate = true };
+            var customSubcatTemplate = new CategoryIdModel { Name = "CustomSubcat", Id = 12345, IsTemplate = true };
+            var customSubcatLive = new CategoryIdModel { Name = "CustomSubcat", Id = 12345, IsTemplate = false };
+
+            var builtInObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(builtInTemplate));
+            var customTemplateObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(customSubcatTemplate));
+            var customLiveObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(customSubcatLive));
+
+            Assert.IsTrue(builtInObj.ContainsKey("Id"), "Negative built-in CategoryIdModel.Id must be preserved in template mode.");
+            Assert.AreEqual(-2000011L, (long)builtInObj["Id"]!);
+            Assert.IsFalse(customTemplateObj.ContainsKey("Id"), "Positive custom CategoryIdModel.Id must be omitted in template mode.");
+            Assert.IsTrue(customLiveObj.ContainsKey("Id"), "Positive CategoryIdModel.Id must be serialized in live-doc mode.");
+            Assert.AreEqual(12345L, (long)customLiveObj["Id"]!);
+        }
+
+        [Test]
+        public void ViewModel_NonControlledParameterIds_SerializesOnlyForViewTemplatesWhenNonEmpty()
+        {
+            var liveView = new ViewModel
+            {
+                Name = "Live Schedule",
+                Class = "Autodesk.Revit.DB.ViewSchedule",
+                IsViewTemplate = false,
+                IsTemplate = true,
+                NonControlledParameterIds = new List<ElementIdModel>
+                {
+                    new ElementIdModel { Id = -1006905L, Name = "BuiltInParameter.VIEW_SCALE", Class = "Autodesk.Revit.DB.ParameterElement", IsTemplate = true }
+                }
+            };
+            var emptyTemplate = new ViewModel
+            {
+                Name = "Empty Template",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                IsTemplate = true
+            };
+            var populatedTemplate = new ViewModel
+            {
+                Name = "Populated Template",
+                Class = "Autodesk.Revit.DB.ViewPlan",
+                IsViewTemplate = true,
+                IsTemplate = true,
+                NonControlledParameterIds = new List<ElementIdModel>
+                {
+                    new ElementIdModel { Id = -1006905L, Name = "BuiltInParameter.VIEW_SCALE", Class = "Autodesk.Revit.DB.ParameterElement", IsTemplate = true }
+                }
+            };
+
+            string liveJson = PocoJsonSerializer.ToJson(new ObjectModel[] { liveView });
+            string emptyJson = PocoJsonSerializer.ToJson(new ObjectModel[] { emptyTemplate });
+            string populatedJson = PocoJsonSerializer.ToJson(new ObjectModel[] { populatedTemplate });
+
+            Assert.IsFalse(liveJson.Contains("\"NonControlledParameterIds\""), "Non-template ViewModels must not serialize NonControlledParameterIds.");
+            Assert.IsFalse(emptyJson.Contains("\"NonControlledParameterIds\""), "Empty View Templates must not serialize NonControlledParameterIds.");
+            Assert.IsTrue(populatedJson.Contains("\"NonControlledParameterIds\""), "Non-empty View Templates must serialize NonControlledParameterIds.");
+        }
+
+        [Test]
+        public void ElementIdModel_ShouldSerializeUniqueId_PreservesSharedParameterGuidInTemplateMode()
+        {
+            string sharedGuid = "a1b2c3d4-e5f6-4789-9012-abcdef123456";
+            var sharedParamId = new ElementIdModel
+            {
+                Id = 54321L,
+                Name = "Studio_View_Discipline_Note",
+                Class = "Autodesk.Revit.DB.SharedParameterElement",
+                UniqueId = sharedGuid,
+                IsTemplate = true
+            };
+            var regularElementId = new ElementIdModel
+            {
+                Id = 12345L,
+                Name = "Level 1",
+                Class = "Autodesk.Revit.DB.Level",
+                UniqueId = "doc-local-unique-id",
+                IsTemplate = true
+            };
+
+            var sharedObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(sharedParamId));
+            var regularObj = JObject.Parse(Newtonsoft.Json.JsonConvert.SerializeObject(regularElementId));
+
+            Assert.IsTrue(sharedObj.ContainsKey("UniqueId"), "SharedParameterElement GuidValue in UniqueId must be preserved in template mode.");
+            Assert.AreEqual(sharedGuid, (string)sharedObj["UniqueId"]!);
+            Assert.IsFalse(sharedObj.ContainsKey("Id"), "Positive SharedParameterElement Id must still be omitted in template mode.");
+            Assert.IsFalse(regularObj.ContainsKey("UniqueId"), "Non-shared ElementIdModel.UniqueId must be omitted in template mode.");
         }
     }
 }

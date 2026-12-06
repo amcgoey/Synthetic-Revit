@@ -75,10 +75,31 @@ namespace Synthetic.Features.StandardsManagement
 
                 // Scan for the next level of dependencies
                 var missingDependencies = new List<ElementIdModel>();
+                var nextBatchElements = new List<Element>();
 
                 foreach (var poco in pocos)
                 {
                     if (poco == null) continue;
+
+                    string parentName = poco is ElementModel elem ? elem.Name : string.Empty;
+
+                    // Resolve View Template references through template-filtered lookup so same-named live Views never shadow templates
+                    if (poco is ViewModel vm && vm.ViewTemplateId != null)
+                    {
+                        QueueTemplateDependency(doc, vm.ViewTemplateId, vm.ViewType?.Value, parentName, visitedIdentities, dependencyOrigins, nextBatchElements);
+                    }
+
+                    if (poco is ElementModel elemWithParams && elemWithParams.Parameters != null)
+                    {
+                        string? expectedViewType = (poco as ViewModel)?.ViewType?.Value;
+                        foreach (var param in elemWithParams.Parameters)
+                        {
+                            if (param?.ValueElemId != null && IsViewTemplateParameter(param))
+                            {
+                                QueueTemplateDependency(doc, param.ValueElemId, expectedViewType, parentName, visitedIdentities, dependencyOrigins, nextBatchElements);
+                            }
+                        }
+                    }
 
                     // Scan POCO for nested ElementIdModel references
                     var dependencies = RevitDomDependencyScanner.Scan(poco);
@@ -86,6 +107,12 @@ namespace Synthetic.Features.StandardsManagement
                     foreach (var dep in dependencies)
                     {
                         if (dep == null) continue;
+                        if (poco is ViewModel parentVm && ReferenceEquals(dep, parentVm.ViewTemplateId)) continue;
+                        if (poco is ElementModel parentEm && parentEm.Parameters != null &&
+                            parentEm.Parameters.Any(p => p != null && IsViewTemplateParameter(p) && ReferenceEquals(dep, p.ValueElemId)))
+                        {
+                            continue;
+                        }
 
                         string depKey = GetIdentityKey(dep);
 
@@ -95,12 +122,6 @@ namespace Synthetic.Features.StandardsManagement
                             if (!dependencyOrigins.ContainsKey(depKey))
                             {
                                 missingDependencies.Add(dep);
-
-                                string parentName = string.Empty;
-                                if (poco is ElementModel elem)
-                                {
-                                    parentName = elem.Name;
-                                }
                                 dependencyOrigins[depKey] = parentName;
                             }
                         }
@@ -111,15 +132,74 @@ namespace Synthetic.Features.StandardsManagement
                 if (missingDependencies.Count > 0)
                 {
                     var nextBatch = _identityService.GetElementsByElementIdModels(doc, missingDependencies);
-                    currentBatch = nextBatch.ToList();
+                    nextBatchElements.AddRange(nextBatch);
                 }
-                else
-                {
-                    currentBatch.Clear();
-                }
+
+                currentBatch = nextBatchElements;
             }
 
             return finalPocos;
+        }
+
+        private void QueueTemplateDependency(
+            Document doc,
+            ElementIdModel templateRef,
+            string? expectedViewTypeName,
+            string parentName,
+            HashSet<string> visitedIdentities,
+            Dictionary<string, string> dependencyOrigins,
+            List<Element> nextBatchElements)
+        {
+            ViewType? expectedViewType = null;
+            if (!string.IsNullOrEmpty(expectedViewTypeName) && Enum.TryParse(expectedViewTypeName, ignoreCase: true, out ViewType parsed))
+            {
+                expectedViewType = parsed;
+            }
+
+            ElementId templateId = _identityService.ResolveViewTemplate(templateRef, doc, expectedViewType);
+            if (templateId == ElementId.InvalidElementId)
+            {
+                SerializationResultModel.LogWarning($"Dependency not found: {templateRef.Name} ({templateRef.Class})");
+                return;
+            }
+
+            Element? templateElement = doc.GetElement(templateId);
+            if (templateElement == null) return;
+
+            string canonicalTemplateKey = GetTemplateDependencyKey(templateRef, templateElement, expectedViewTypeName);
+            if (visitedIdentities.Contains(canonicalTemplateKey) || dependencyOrigins.ContainsKey(canonicalTemplateKey))
+            {
+                return;
+            }
+
+            dependencyOrigins[canonicalTemplateKey] = parentName;
+            nextBatchElements.Add(templateElement);
+        }
+
+        private static bool IsViewTemplateParameter(ParameterModel param)
+        {
+            return param.Id == (long)BuiltInParameter.VIEW_TEMPLATE ||
+                   param.Id == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE ||
+                   param.Id == (long)BuiltInParameter.VIEW_TEMPLATE_FOR_SCHEDULE;
+        }
+
+        private static string GetTemplateDependencyKey(ElementIdModel templateRef, Element resolvedElement, string? expectedViewTypeName)
+        {
+            if (!string.IsNullOrEmpty(templateRef.UniqueId))
+            {
+                return templateRef.UniqueId!;
+            }
+
+            var probeModel = new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = resolvedElement.Name,
+                IsViewTemplate = true,
+                ViewType = resolvedElement is Autodesk.Revit.DB.View v
+                    ? new EnumModel("ViewType", v.ViewType.ToString())
+                    : (!string.IsNullOrEmpty(expectedViewTypeName) ? new EnumModel("ViewType", expectedViewTypeName!) : null)
+            };
+            return StandardTypeMetadataRegistry.GetCanonicalKey(probeModel);
         }
 
         private string GetIdentityKey(ObjectModel model)
@@ -129,6 +209,11 @@ namespace Synthetic.Features.StandardsManagement
                 if (!string.IsNullOrEmpty(elem.UniqueId))
                 {
                     return elem.UniqueId;
+                }
+                string canonical = StandardTypeMetadataRegistry.GetCanonicalKey(elem);
+                if (!string.IsNullOrEmpty(canonical))
+                {
+                    return canonical;
                 }
                 return $"{elem.Class}_{elem.Name}";
             }

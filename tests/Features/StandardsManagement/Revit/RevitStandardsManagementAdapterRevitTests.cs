@@ -110,7 +110,7 @@ namespace SyntheticTests.Features.StandardsManagement
                 });
 
                 Assert.AreEqual(1, viewsOutcome.Sources.Count);
-                Assert.IsTrue(viewsOutcome.Sources[0].Elements.OfType<ViewModel>().All(v => !v.IsTemplate));
+                Assert.IsTrue(viewsOutcome.Sources[0].Elements.OfType<ViewModel>().All(v => !v.IsViewTemplate));
 
                 StandardsExtractionOutcome templatesOutcome = adapter.ExtractStandards(new StandardsExtractionRequest
                 {
@@ -119,7 +119,7 @@ namespace SyntheticTests.Features.StandardsManagement
                 });
 
                 Assert.AreEqual(1, templatesOutcome.Sources.Count);
-                Assert.IsTrue(templatesOutcome.Sources[0].Elements.OfType<ViewModel>().All(v => v.IsTemplate));
+                Assert.IsTrue(templatesOutcome.Sources[0].Elements.OfType<ViewModel>().All(v => v.IsViewTemplate));
             });
         }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Data;
@@ -274,7 +275,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _onActiveDocumentContextUpdated = onActiveDocumentContextUpdated;
 
             StagingQueueView = CollectionViewSource.GetDefaultView(StagingQueue);
-            StagingQueueView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(QueueItemModel.ClassName)));
+            StagingQueueView.GroupDescriptions.Add(new PropertyGroupDescription(nameof(QueueItemModel.GroupName)));
 
             PushToQueueCommand = new RelayCommand(ExecutePushToQueue, CanExecuteActions);
             RemoveFromQueueCommand = new RelayCommand(ExecuteRemoveFromQueue, CanExecuteRemove);
@@ -333,14 +334,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             var existingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in StagingQueue)
             {
-                if (item.Model is ElementModel elem)
-                {
-                    if (!string.IsNullOrEmpty(elem.UniqueId))
-                    {
-                        existingKeys.Add(elem.UniqueId);
-                    }
-                    existingKeys.Add($"{elem.Class}|{elem.Name}");
-                }
+                AddStagingKeys(item.Model, existingKeys);
             }
 
             // A queue of newly staged items to scan recursively
@@ -351,11 +345,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 if (item.Element == null) continue;
 
-                string key = !string.IsNullOrEmpty(item.Element.UniqueId)
-                    ? item.Element.UniqueId
-                    : $"{item.Element.Class}|{item.Element.Name}";
+                string key = GetStagingKey(item.Element);
 
-                if (!existingKeys.Contains(key))
+                if (!string.IsNullOrEmpty(key) && !existingKeys.Contains(key))
                 {
                     var clonedPoco = item.Element.DeepClone();
                     if (clonedPoco != null)
@@ -363,11 +355,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         var queueItem = new QueueItemModel(clonedPoco, willEnforce, willSave);
                         StagingQueue.Add(queueItem);
 
-                        if (!string.IsNullOrEmpty(item.Element.UniqueId))
-                        {
-                            existingKeys.Add(item.Element.UniqueId);
-                        }
-                        existingKeys.Add($"{item.Element.Class}|{item.Element.Name}");
+                        AddStagingKeys(item.Element, existingKeys);
 
                         stagingQueue.Enqueue(queueItem);
                     }
@@ -390,11 +378,9 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     var sourcePoco = _pocoIdentityService.ResolveElement(dep, sourceElements);
                     if (sourcePoco != null)
                     {
-                        string depKey = !string.IsNullOrEmpty(sourcePoco.UniqueId)
-                            ? sourcePoco.UniqueId
-                            : $"{sourcePoco.Class}|{sourcePoco.Name}";
+                        string depKey = GetStagingKey(sourcePoco);
 
-                        if (!existingKeys.Contains(depKey))
+                        if (!string.IsNullOrEmpty(depKey) && !existingKeys.Contains(depKey))
                         {
                             var clonedDep = sourcePoco.DeepClone();
                             if (clonedDep != null)
@@ -411,17 +397,36 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                                 queueItem.DependencyOrigin = parentName;
                                 StagingQueue.Add(queueItem);
 
-                                if (!string.IsNullOrEmpty(sourcePoco.UniqueId))
-                                {
-                                    existingKeys.Add(sourcePoco.UniqueId);
-                                }
-                                existingKeys.Add($"{sourcePoco.Class}|{sourcePoco.Name}");
+                                AddStagingKeys(sourcePoco, existingKeys);
 
                                 stagingQueue.Enqueue(queueItem);
                             }
                         }
                     }
                 }
+            }
+        }
+
+        private static string GetStagingKey(ObjectModel? model)
+        {
+            if (model is ElementModel elem && !string.IsNullOrEmpty(elem.UniqueId))
+            {
+                return elem.UniqueId;
+            }
+            return StandardTypeMetadataRegistry.GetCanonicalKey(model);
+        }
+
+        private static void AddStagingKeys(ObjectModel? model, HashSet<string> keys)
+        {
+            if (model is ElementModel elem && !string.IsNullOrEmpty(elem.UniqueId))
+            {
+                keys.Add(elem.UniqueId);
+            }
+
+            string canonicalKey = StandardTypeMetadataRegistry.GetCanonicalKey(model);
+            if (!string.IsNullOrEmpty(canonicalKey))
+            {
+                keys.Add(canonicalKey);
             }
         }
 
@@ -462,6 +467,24 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 if (items.Any(e => e.Model is CategoryModel cat && string.IsNullOrEmpty(cat.ParentCategoryName)))
                 {
                     return false;
+                }
+
+                if (items.Any(e => e.Model is ViewModel))
+                {
+                    if (!items.All(e => e.Model is ViewModel))
+                    {
+                        return false;
+                    }
+
+                    var firstView = (ViewModel)items[0].Model;
+                    string? firstViewType = firstView.ViewType?.Value;
+
+                    if (!items.All(e => e.Model is ViewModel vm &&
+                                        vm.IsViewTemplate == firstView.IsViewTemplate &&
+                                        string.Equals(vm.ViewType?.Value, firstViewType, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return false;
+                    }
                 }
 
                 string firstCategory = items[0].Category;
@@ -699,13 +722,22 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 foreach (var mapping in cluster.TypeMappings)
                 {
+                    var targetCanonicalKey = mapping.TargetType?.CanonicalKey;
                     var targetName = mapping.TargetType?.Name;
-                    var queueItem = SelectedQueueItems.FirstOrDefault(q => q.Name == targetName);
+                    var queueItem = !string.IsNullOrEmpty(targetCanonicalKey)
+                        ? SelectedQueueItems.FirstOrDefault(q => string.Equals(q.CanonicalKey, targetCanonicalKey, StringComparison.OrdinalIgnoreCase))
+                        : SelectedQueueItems.FirstOrDefault(q => q.Name == targetName);
                     if (queueItem != null && queueItem.Model is ElementModel element)
                     {
                         foreach (var row in mapping.ParameterResolutions)
                         {
-                            if (row.IsSourceWinning && row.Options != null && row.Options.Count > 0)
+                            if (!row.IsSourceWinning || row.Options == null || row.Options.Count == 0) continue;
+
+                            if (row.PropertyKind != DiffPropertyKind.Parameter && element is ViewModel viewModel)
+                            {
+                                ApplyTypedViewDiffRow(viewModel, row.PropertyKind, row.Options[0]);
+                            }
+                            else
                             {
                                 var param = element.Parameters?.FirstOrDefault(p => p.Name == row.ParameterName);
                                 if (param != null)
@@ -721,6 +753,99 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             _parent.ActiveWorkspace = WorkspaceMode.Idle;
             ActiveDiffClusters.Clear();
+        }
+
+        private static void ApplyTypedViewDiffRow(ViewModel viewModel, DiffPropertyKind kind, ParameterValueOption winningOption)
+        {
+            object? typed = winningOption.TypedValue;
+            string text = winningOption.DisplayText ?? string.Empty;
+
+            switch (kind)
+            {
+                case DiffPropertyKind.ViewScale:
+                    if (typed is int scaleInt) viewModel.Scale = scaleInt;
+                    else if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedScale)) viewModel.Scale = parsedScale;
+                    break;
+                case DiffPropertyKind.ViewDetailLevel:
+                    viewModel.DetailLevel = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.ViewDetailLevel");
+                    break;
+                case DiffPropertyKind.ViewDisplayStyle:
+                    viewModel.DisplayStyle = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.DisplayStyle");
+                    break;
+                case DiffPropertyKind.ViewDiscipline:
+                    viewModel.Discipline = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.ViewDiscipline");
+                    break;
+                case DiffPropertyKind.ViewPartsVisibility:
+                    viewModel.PartsVisibility = CloneOrWrapEnum(typed, text, "Autodesk.Revit.DB.PartsVisibility");
+                    break;
+                case DiffPropertyKind.ViewTemplateId:
+                    viewModel.ViewTemplateId = (typed as ElementIdModel)?.DeepClone();
+                    break;
+                case DiffPropertyKind.ViewPhase:
+                    viewModel.Phase = (typed as ElementIdModel)?.DeepClone();
+                    break;
+                case DiffPropertyKind.ViewPhaseFilter:
+                    viewModel.PhaseFilter = (typed as ElementIdModel)?.DeepClone();
+                    break;
+                case DiffPropertyKind.ViewFarClipSettings:
+                    if (typed is int farClipInt) viewModel.FarClipSettings = farClipInt;
+                    else if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedFarClip)) viewModel.FarClipSettings = parsedFarClip;
+                    break;
+                case DiffPropertyKind.ViewFarClipOffset:
+                    if (typed is double farOffset) viewModel.FarClipOffset = farOffset;
+                    else if (double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out double parsedOffset)) viewModel.FarClipOffset = parsedOffset;
+                    break;
+                case DiffPropertyKind.ViewShadowIntensity:
+                    if (typed is int shadowInt) viewModel.ShadowIntensity = shadowInt;
+                    else if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedShadow)) viewModel.ShadowIntensity = parsedShadow;
+                    break;
+                case DiffPropertyKind.ViewSunlightIntensity:
+                    if (typed is int sunInt) viewModel.SunlightIntensity = sunInt;
+                    else if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSun)) viewModel.SunlightIntensity = parsedSun;
+                    break;
+                case DiffPropertyKind.ViewCropBoxActive:
+                    if (typed is bool cropActive) viewModel.CropBoxActive = cropActive;
+                    else if (bool.TryParse(text, out bool parsedCropActive)) viewModel.CropBoxActive = parsedCropActive;
+                    break;
+                case DiffPropertyKind.ViewCropBoxVisible:
+                    if (typed is bool cropVisible) viewModel.CropBoxVisible = cropVisible;
+                    else if (bool.TryParse(text, out bool parsedCropVisible)) viewModel.CropBoxVisible = parsedCropVisible;
+                    break;
+                case DiffPropertyKind.ViewAnnotationCropActive:
+                    if (typed is bool annoActive) viewModel.AnnotationCropActive = annoActive;
+                    else if (bool.TryParse(text, out bool parsedAnnoActive)) viewModel.AnnotationCropActive = parsedAnnoActive;
+                    break;
+                case DiffPropertyKind.ViewCategoryGraphicOverrides:
+                    viewModel.CategoryGraphicOverrides = (typed as IEnumerable<CategoryGraphicOverridesModel>)?.Select(m => m.DeepClone()).ToList();
+                    break;
+                case DiffPropertyKind.ViewFilterOverrides:
+                    viewModel.ViewFilterOverrides = (typed as IEnumerable<ViewFilterOverrideModel>)?.Select(m => m.DeepClone()).ToList();
+                    break;
+                case DiffPropertyKind.ViewNonControlledParameterIds:
+                    viewModel.NonControlledParameterIds = (typed as IEnumerable<ElementIdModel>)?.Select(m => m.DeepClone()).ToList() ?? new List<ElementIdModel>();
+                    break;
+                case DiffPropertyKind.ViewPlanSettings:
+                    viewModel.PlanSettings = (typed as PlanSettingsModel)?.DeepClone();
+                    break;
+                case DiffPropertyKind.ViewThreeDSettings:
+                    viewModel.ThreeDSettings = (typed as ThreeDSettingsModel)?.DeepClone();
+                    break;
+                case DiffPropertyKind.ViewScheduleSettings:
+                    viewModel.ScheduleSettings = (typed as ScheduleSettingsModel)?.DeepClone();
+                    break;
+                case DiffPropertyKind.ViewSheetSettings:
+                    viewModel.SheetSettings = (typed as SheetSettingsModel)?.DeepClone();
+                    break;
+            }
+        }
+
+        private static EnumModel? CloneOrWrapEnum(object? typed, string displayText, string defaultTypeName)
+        {
+            if (typed is EnumModel enumModel)
+            {
+                return new EnumModel(enumModel.Type, enumModel.Value);
+            }
+            return string.IsNullOrWhiteSpace(displayText) ? null : new EnumModel(defaultTypeName, displayText);
         }
 
         private void ExecuteBatchFindReplace(object? parameter)

@@ -445,5 +445,161 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsTrue(StandardTypeRegistry.MatchesDisambiguators(wildcard, vftCeiling));
             });
         }
+
+        [Test]
+        public void ViewModel_MatchesDisambiguatorsAndResolveTargetElement_DisambiguatesIsViewTemplateAndViewType()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault();
+                var vfts = new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>().ToList();
+                var vftFloor = vfts.FirstOrDefault(v => v.ViewFamily == ViewFamily.FloorPlan);
+                var vftCeiling = vfts.FirstOrDefault(v => v.ViewFamily == ViewFamily.CeilingPlan);
+                Assert.IsNotNull(level, "Baseline document must contain a Level.");
+                Assert.IsNotNull(vftFloor, "Baseline document must contain a FloorPlan ViewFamilyType.");
+                Assert.IsNotNull(vftCeiling, "Baseline document must contain a CeilingPlan ViewFamilyType.");
+
+                string collidingName = "CollideView_323_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                string ceilingTemplateName = "CeilingTpl_323_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                ViewPlan liveFloor = null!;
+                ViewPlan liveCeiling = null!;
+                Autodesk.Revit.DB.View templateFloor = null!;
+                Autodesk.Revit.DB.View templateCeiling = null!;
+
+                using (var trans = new Transaction(doc, "Create Colliding Views and Templates"))
+                {
+                    trans.Start();
+                    liveFloor = ViewPlan.Create(doc, vftFloor!.Id, level!.Id);
+                    liveFloor.Name = collidingName;
+
+                    liveCeiling = ViewPlan.Create(doc, vftCeiling!.Id, level.Id);
+                    liveCeiling.Name = collidingName;
+
+                    var seedFloor = ViewPlan.Create(doc, vftFloor.Id, level.Id);
+                    templateFloor = seedFloor.CreateViewTemplate();
+                    templateFloor.Name = collidingName;
+                    doc.Delete(seedFloor.Id);
+
+                    var seedCeiling = ViewPlan.Create(doc, vftCeiling.Id, level.Id);
+                    templateCeiling = seedCeiling.CreateViewTemplate();
+                    templateCeiling.Name = ceilingTemplateName;
+                    doc.Delete(seedCeiling.Id);
+
+                    trans.Commit();
+                }
+
+                var modelLiveFloor = new ViewModel
+                {
+                    Name = collidingName,
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    IsViewTemplate = false,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan")
+                };
+                var modelLiveCeiling = new ViewModel
+                {
+                    Name = collidingName,
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    IsViewTemplate = false,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "CeilingPlan")
+                };
+                var modelTemplateFloor = new ViewModel
+                {
+                    Name = collidingName,
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    IsViewTemplate = true,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "FloorPlan")
+                };
+                var modelTemplateCeiling = new ViewModel
+                {
+                    Name = ceilingTemplateName,
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    IsViewTemplate = true,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "CeilingPlan")
+                };
+                var modelLegacyTemplateWildcard = new ViewModel
+                {
+                    Name = collidingName,
+                    Class = "Autodesk.Revit.DB.ViewPlan",
+                    IsViewTemplate = true,
+                    ViewType = null
+                };
+
+                Assert.IsTrue(StandardTypeRegistry.MatchesDisambiguators(modelLiveFloor, liveFloor));
+                Assert.IsFalse(StandardTypeRegistry.MatchesDisambiguators(modelLiveFloor, liveCeiling));
+                Assert.IsFalse(StandardTypeRegistry.MatchesDisambiguators(modelLiveFloor, templateFloor));
+
+                Assert.IsTrue(StandardTypeRegistry.MatchesDisambiguators(modelTemplateFloor, templateFloor));
+                Assert.IsFalse(StandardTypeRegistry.MatchesDisambiguators(modelTemplateFloor, liveFloor));
+                Assert.IsFalse(StandardTypeRegistry.MatchesDisambiguators(modelTemplateFloor, templateCeiling));
+
+                Assert.IsTrue(StandardTypeRegistry.MatchesDisambiguators(modelLegacyTemplateWildcard, templateFloor));
+                Assert.IsTrue(StandardTypeRegistry.MatchesDisambiguators(modelLegacyTemplateWildcard, templateCeiling));
+                Assert.IsFalse(StandardTypeRegistry.MatchesDisambiguators(modelLegacyTemplateWildcard, liveFloor));
+
+                Assert.AreEqual(liveFloor.Id, StandardTypeRegistry.ResolveTargetElement(modelLiveFloor, doc)?.Id);
+                Assert.AreEqual(liveCeiling.Id, StandardTypeRegistry.ResolveTargetElement(modelLiveCeiling, doc)?.Id);
+                Assert.AreEqual(templateFloor.Id, StandardTypeRegistry.ResolveTargetElement(modelTemplateFloor, doc)?.Id);
+                Assert.AreEqual(templateCeiling.Id, StandardTypeRegistry.ResolveTargetElement(modelTemplateCeiling, doc)?.Id);
+            });
+        }
+
+        [Test]
+        public void ViewSheet_ResolveTargetElement_MatchesBySheetNumberFirst_EvenWhenUnnamedOrRenamed()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                string suffix = Guid.NewGuid().ToString("N").Substring(0, 6);
+                string numA = "T329A_" + suffix;
+                string numB = "T329B_" + suffix;
+
+                ViewSheet sheetA = null!;
+                ViewSheet sheetB = null!;
+                using (var trans = new Transaction(doc, "Create ViewSheets for Disambiguation"))
+                {
+                    trans.Start();
+                    sheetA = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                    sheetA.SheetNumber = numA;
+                    sheetA.Name = "Original Sheet Name " + suffix;
+
+                    sheetB = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                    sheetB.SheetNumber = numB;
+                    trans.Commit();
+                }
+
+                var modelRenamed = new ViewModel
+                {
+                    Name = "Completely Different Name",
+                    Class = "Autodesk.Revit.DB.ViewSheet",
+                    IsViewTemplate = false,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                    SheetSettings = new SheetSettingsModel { SheetNumber = numA }
+                };
+
+                var modelUnnamed = new ViewModel
+                {
+                    Name = "",
+                    Class = "Autodesk.Revit.DB.ViewSheet",
+                    IsViewTemplate = false,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                    SheetSettings = new SheetSettingsModel { SheetNumber = numB }
+                };
+
+                var modelNonExistentNumberSameName = new ViewModel
+                {
+                    Name = sheetA.Name,
+                    Class = "Autodesk.Revit.DB.ViewSheet",
+                    IsViewTemplate = false,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "DrawingSheet"),
+                    SheetSettings = new SheetSettingsModel { SheetNumber = "NONEXISTENT_" + suffix }
+                };
+
+                Assert.IsTrue(StandardTypeRegistry.MatchesDisambiguators(modelRenamed, sheetA));
+                Assert.IsFalse(StandardTypeRegistry.MatchesDisambiguators(modelRenamed, sheetB));
+
+                Assert.AreEqual(sheetA.Id, StandardTypeRegistry.ResolveTargetElement(modelRenamed, doc)?.Id, "Renamed sheet must resolve by SheetNumber first.");
+                Assert.AreEqual(sheetB.Id, StandardTypeRegistry.ResolveTargetElement(modelUnnamed, doc)?.Id, "Unnamed sheet must resolve by SheetNumber even when Name is empty.");
+                Assert.IsNull(StandardTypeRegistry.ResolveTargetElement(modelNonExistentNumberSameName, doc), "Non-existent SheetNumber must not fall back to matching a different sheet by Name.");
+            });
+        }
     }
 }

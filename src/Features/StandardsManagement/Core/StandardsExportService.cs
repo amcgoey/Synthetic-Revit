@@ -28,11 +28,7 @@ namespace Synthetic.Features.StandardsManagement
 
         private static bool IsValidModelForExport(ObjectModel? model)
         {
-            if (model is ElementModel em)
-            {
-                return !string.IsNullOrWhiteSpace(em.Class) && !string.IsNullOrWhiteSpace(em.Name);
-            }
-            return model != null;
+            return StandardsMergeUtility.HasValidIdentity(model);
         }
 
         private static List<ObjectModel> CollectValidModelsForExport(IEnumerable<QueueItemModel> fileItems)

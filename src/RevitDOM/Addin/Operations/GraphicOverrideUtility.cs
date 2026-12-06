@@ -22,7 +22,7 @@ namespace Synthetic.RevitDOM.Operations
             if (view == null) return;
 
             Document document = view.Document;
-            Category? category = serialOverride.Category.GetCategory(document);
+            Category? category = serialOverride.Category.GetCategory(document, serialOverride.ParentCategory);
 
             if (category != null)
             {
@@ -32,9 +32,9 @@ namespace Synthetic.RevitDOM.Operations
                     {
                         view.SetCategoryHidden(category.Id, serialOverride.IsHidden);
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
-                        // Ignore if setting hidden fails (e.g. read-only views/categories)
+                        SerializationResultModel.LogWarning($"Failed to set category hidden for '{serialOverride.Category.Name}' on view '{view.Name}': {ex.Message}");
                     }
                 }
 
@@ -45,9 +45,23 @@ namespace Synthetic.RevitDOM.Operations
                         OverrideGraphicSettings ogs = ToOverrideGraphicSettings(serialOverride.GraphicOverride, document, identityService);
                         view.SetCategoryOverrides(category.Id, ogs);
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
-                        // Ignore if override graphics settings fail to apply
+                        SerializationResultModel.LogWarning($"Failed to set category overrides for '{serialOverride.Category.Name}' on view '{view.Name}': {ex.Message}");
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        if (CategoryGraphicOverrideTranslator.IsModified(view.GetCategoryOverrides(category.Id)))
+                        {
+                            view.SetCategoryOverrides(category.Id, new OverrideGraphicSettings());
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        SerializationResultModel.LogWarning($"Failed to clear category overrides for '{serialOverride.Category.Name}' on view '{view.Name}': {ex.Message}");
                     }
                 }
             }
@@ -69,58 +83,30 @@ namespace Synthetic.RevitDOM.Operations
             if (model == null) throw new ArgumentNullException(nameof(model));
             if (document == null) throw new ArgumentNullException(nameof(document));
 
-            OverrideGraphicSettings ogs = new OverrideGraphicSettings();
-
-            ogs.SetSurfaceBackgroundPatternVisible(model.IsSurfaceBackgroundPatternVisible);
-            if (model.SurfaceBackgroundPatternColor != null)
-            {
-                ogs.SetSurfaceBackgroundPatternColor(model.SurfaceBackgroundPatternColor.ToColor());
-            }
-            ogs.SetSurfaceBackgroundPatternId(ResolveFillPatternId(model.SurfaceBackgroundPatternId, document, identityService));
-
-            ogs.SetSurfaceForegroundPatternVisible(model.IsSurfaceForegroundPatternVisible);
-            if (model.SurfaceForegroundPatternColor != null)
-            {
-                ogs.SetSurfaceForegroundPatternColor(model.SurfaceForegroundPatternColor.ToColor());
-            }
-            ogs.SetSurfaceForegroundPatternId(ResolveFillPatternId(model.SurfaceForegroundPatternId, document, identityService));
-
-            if (model.ProjectionLineColor != null)
-            {
-                ogs.SetProjectionLineColor(model.ProjectionLineColor.ToColor());
-            }
-            ogs.SetProjectionLinePatternId(ResolveLinePatternId(model.ProjectionLinePatternId, document, identityService));
-            ogs.SetProjectionLineWeight(model.ProjectionLineWeight);
-
-            ogs.SetCutBackgroundPatternVisible(model.IsCutBackgroundPatternVisible);
-            if (model.CutBackgroundPatternColor != null)
-            {
-                ogs.SetCutBackgroundPatternColor(model.CutBackgroundPatternColor.ToColor());
-            }
-            ogs.SetCutBackgroundPatternId(ResolveFillPatternId(model.CutBackgroundPatternId, document, identityService));
-
-            ogs.SetCutForegroundPatternVisible(model.IsCutForegroundPatternVisible);
-            if (model.CutForegroundPatternColor != null)
-            {
-                ogs.SetCutForegroundPatternColor(model.CutForegroundPatternColor.ToColor());
-            }
-            ogs.SetCutForegroundPatternId(ResolveFillPatternId(model.CutForegroundPatternId, document, identityService));
-
-            if (model.CutLineColor != null)
-            {
-                ogs.SetCutLineColor(model.CutLineColor.ToColor());
-            }
-            ogs.SetCutLinePatternId(ResolveLinePatternId(model.CutLinePatternId, document, identityService));
-            ogs.SetCutLineWeight(model.CutLineWeight);
-
-            ogs.SetSurfaceTransparency(model.Transparency);
-            ogs.SetHalftone(model.Halftone);
-            if (model.DetailLevel != null)
-            {
-                ogs.SetDetailLevel((ViewDetailLevel)model.DetailLevel.ToEnum());
-            }
-
-            return ogs;
+            return BuildOverrideGraphicSettings(
+                document,
+                identityService,
+                model.IsSurfaceBackgroundPatternVisible,
+                model.SurfaceBackgroundPatternColor,
+                model.SurfaceBackgroundPatternId,
+                model.IsSurfaceForegroundPatternVisible,
+                model.SurfaceForegroundPatternColor,
+                model.SurfaceForegroundPatternId,
+                model.ProjectionLineColor,
+                model.ProjectionLinePatternId,
+                model.ProjectionLineWeight,
+                model.IsCutBackgroundPatternVisible,
+                model.CutBackgroundPatternColor,
+                model.CutBackgroundPatternId,
+                model.IsCutForegroundPatternVisible,
+                model.CutForegroundPatternColor,
+                model.CutForegroundPatternId,
+                model.CutLineColor,
+                model.CutLinePatternId,
+                model.CutLineWeight,
+                model.Transparency,
+                model.Halftone,
+                model.DetailLevel);
         }
 
         /// <summary>
@@ -139,55 +125,106 @@ namespace Synthetic.RevitDOM.Operations
             if (model == null) throw new ArgumentNullException(nameof(model));
             if (document == null) throw new ArgumentNullException(nameof(document));
 
+            return BuildOverrideGraphicSettings(
+                document,
+                identityService,
+                model.IsSurfaceBackgroundPatternVisible,
+                model.SurfaceBackgroundPatternColor,
+                model.SurfaceBackgroundPatternId,
+                model.IsSurfaceForegroundPatternVisible,
+                model.SurfaceForegroundPatternColor,
+                model.SurfaceForegroundPatternId,
+                model.ProjectionLineColor,
+                model.ProjectionLinePatternId,
+                model.ProjectionLineWeight,
+                model.IsCutBackgroundPatternVisible,
+                model.CutBackgroundPatternColor,
+                model.CutBackgroundPatternId,
+                model.IsCutForegroundPatternVisible,
+                model.CutForegroundPatternColor,
+                model.CutForegroundPatternId,
+                model.CutLineColor,
+                model.CutLinePatternId,
+                model.CutLineWeight,
+                model.Transparency,
+                model.Halftone,
+                model.DetailLevel);
+        }
+
+        private static OverrideGraphicSettings BuildOverrideGraphicSettings(
+            Document document,
+            IIdentityService identityService,
+            bool isSurfaceBgVisible,
+            ColorModel? surfaceBgColor,
+            ElementIdModel? surfaceBgPatternId,
+            bool isSurfaceFgVisible,
+            ColorModel? surfaceFgColor,
+            ElementIdModel? surfaceFgPatternId,
+            ColorModel? projLineColor,
+            ElementIdModel? projLinePatternId,
+            int projLineWeight,
+            bool isCutBgVisible,
+            ColorModel? cutBgColor,
+            ElementIdModel? cutBgPatternId,
+            bool isCutFgVisible,
+            ColorModel? cutFgColor,
+            ElementIdModel? cutFgPatternId,
+            ColorModel? cutLineColor,
+            ElementIdModel? cutLinePatternId,
+            int cutLineWeight,
+            int transparency,
+            bool halftone,
+            EnumModel? detailLevel)
+        {
             OverrideGraphicSettings ogs = new OverrideGraphicSettings();
 
-            ogs.SetSurfaceBackgroundPatternVisible(model.IsSurfaceBackgroundPatternVisible);
-            if (model.SurfaceBackgroundPatternColor != null)
+            ogs.SetSurfaceBackgroundPatternVisible(isSurfaceBgVisible);
+            if (surfaceBgColor != null)
             {
-                ogs.SetSurfaceBackgroundPatternColor(model.SurfaceBackgroundPatternColor.ToColor());
+                ogs.SetSurfaceBackgroundPatternColor(surfaceBgColor.ToColor());
             }
-            ogs.SetSurfaceBackgroundPatternId(ResolveFillPatternId(model.SurfaceBackgroundPatternId, document, identityService));
+            ogs.SetSurfaceBackgroundPatternId(ResolveFillPatternId(surfaceBgPatternId, document, identityService));
 
-            ogs.SetSurfaceForegroundPatternVisible(model.IsSurfaceForegroundPatternVisible);
-            if (model.SurfaceForegroundPatternColor != null)
+            ogs.SetSurfaceForegroundPatternVisible(isSurfaceFgVisible);
+            if (surfaceFgColor != null)
             {
-                ogs.SetSurfaceForegroundPatternColor(model.SurfaceForegroundPatternColor.ToColor());
+                ogs.SetSurfaceForegroundPatternColor(surfaceFgColor.ToColor());
             }
-            ogs.SetSurfaceForegroundPatternId(ResolveFillPatternId(model.SurfaceForegroundPatternId, document, identityService));
+            ogs.SetSurfaceForegroundPatternId(ResolveFillPatternId(surfaceFgPatternId, document, identityService));
 
-            if (model.ProjectionLineColor != null)
+            if (projLineColor != null)
             {
-                ogs.SetProjectionLineColor(model.ProjectionLineColor.ToColor());
+                ogs.SetProjectionLineColor(projLineColor.ToColor());
             }
-            ogs.SetProjectionLinePatternId(ResolveLinePatternId(model.ProjectionLinePatternId, document, identityService));
-            ogs.SetProjectionLineWeight(model.ProjectionLineWeight);
+            ogs.SetProjectionLinePatternId(ResolveLinePatternId(projLinePatternId, document, identityService));
+            ogs.SetProjectionLineWeight(projLineWeight);
 
-            ogs.SetCutBackgroundPatternVisible(model.IsCutBackgroundPatternVisible);
-            if (model.CutBackgroundPatternColor != null)
+            ogs.SetCutBackgroundPatternVisible(isCutBgVisible);
+            if (cutBgColor != null)
             {
-                ogs.SetCutBackgroundPatternColor(model.CutBackgroundPatternColor.ToColor());
+                ogs.SetCutBackgroundPatternColor(cutBgColor.ToColor());
             }
-            ogs.SetCutBackgroundPatternId(ResolveFillPatternId(model.CutBackgroundPatternId, document, identityService));
+            ogs.SetCutBackgroundPatternId(ResolveFillPatternId(cutBgPatternId, document, identityService));
 
-            ogs.SetCutForegroundPatternVisible(model.IsCutForegroundPatternVisible);
-            if (model.CutForegroundPatternColor != null)
+            ogs.SetCutForegroundPatternVisible(isCutFgVisible);
+            if (cutFgColor != null)
             {
-                ogs.SetCutForegroundPatternColor(model.CutForegroundPatternColor.ToColor());
+                ogs.SetCutForegroundPatternColor(cutFgColor.ToColor());
             }
-            ogs.SetCutForegroundPatternId(ResolveFillPatternId(model.CutForegroundPatternId, document, identityService));
+            ogs.SetCutForegroundPatternId(ResolveFillPatternId(cutFgPatternId, document, identityService));
 
-            if (model.CutLineColor != null)
+            if (cutLineColor != null)
             {
-                ogs.SetCutLineColor(model.CutLineColor.ToColor());
+                ogs.SetCutLineColor(cutLineColor.ToColor());
             }
-            ogs.SetCutLinePatternId(ResolveLinePatternId(model.CutLinePatternId, document, identityService));
-            ogs.SetCutLineWeight(model.CutLineWeight);
+            ogs.SetCutLinePatternId(ResolveLinePatternId(cutLinePatternId, document, identityService));
+            ogs.SetCutLineWeight(cutLineWeight);
 
-            ogs.SetSurfaceTransparency(model.Transparency);
-            ogs.SetHalftone(model.Halftone);
-            if (model.DetailLevel != null)
+            ogs.SetSurfaceTransparency(transparency);
+            ogs.SetHalftone(halftone);
+            if (detailLevel != null)
             {
-                ogs.SetDetailLevel((ViewDetailLevel)model.DetailLevel.ToEnum());
+                ogs.SetDetailLevel((ViewDetailLevel)detailLevel.ToEnum());
             }
 
             return ogs;
@@ -201,22 +238,32 @@ namespace Synthetic.RevitDOM.Operations
             return ToOverrideGraphicSettings(model, document, new RevitIdentityService());
         }
 
+        private static bool IsUnsetPatternReference(ElementIdModel? patternModel)
+        {
+            return patternModel == null ||
+                   patternModel.Id == -1 ||
+                   (patternModel.Id == 0 &&
+                    string.IsNullOrWhiteSpace(patternModel.Name) &&
+                    string.IsNullOrWhiteSpace(patternModel.UniqueId));
+        }
+
         /// <summary>
         /// Resolves a FillPatternElement ID from an ElementIdModel using the injected IIdentityService.
         /// </summary>
         public static ElementId ResolveFillPatternId(ElementIdModel? patternModel, Document? document, IIdentityService identityService)
         {
-            if (patternModel == null) return ElementId.InvalidElementId;
-            if (patternModel.Id == -1 || patternModel.Id == 0) return ElementId.InvalidElementId;
+            if (IsUnsetPatternReference(patternModel)) return ElementId.InvalidElementId;
             if (document != null)
             {
-                var elem = identityService.ResolveElement(patternModel, document);
+                var elem = identityService.ResolveElement(patternModel!, document);
                 if (elem is FillPatternElement fpe)
                 {
                     return fpe.Id;
                 }
             }
-            return patternModel.ToElementId();
+
+            SerializationResultModel.LogWarning($"Unresolved FillPatternElement '{patternModel!.Name}' (Id={patternModel.Id}); leaving pattern un-overridden.");
+            return ElementId.InvalidElementId;
         }
 
         /// <summary>
@@ -232,14 +279,14 @@ namespace Synthetic.RevitDOM.Operations
         /// </summary>
         public static ElementId ResolveLinePatternId(ElementIdModel? patternModel, Document? document, IIdentityService identityService)
         {
-            if (patternModel == null) return ElementId.InvalidElementId;
+            if (IsUnsetPatternReference(patternModel)) return ElementId.InvalidElementId;
             long solidIdVal;
 #if REVIT2023
             solidIdVal = LinePatternElement.GetSolidPatternId().IntegerValue;
 #else
             solidIdVal = LinePatternElement.GetSolidPatternId().Value;
 #endif
-            if (patternModel.Id == solidIdVal || string.Equals(patternModel.Name, "Solid", StringComparison.OrdinalIgnoreCase))
+            if (patternModel!.Id == solidIdVal || string.Equals(patternModel.Name, "Solid", StringComparison.OrdinalIgnoreCase))
             {
                 return LinePatternElement.GetSolidPatternId();
             }
@@ -251,7 +298,9 @@ namespace Synthetic.RevitDOM.Operations
                     return lpe.Id;
                 }
             }
-            return patternModel.ToElementId();
+
+            SerializationResultModel.LogWarning($"Unresolved LinePatternElement '{patternModel.Name}' (Id={patternModel.Id}); leaving pattern un-overridden.");
+            return ElementId.InvalidElementId;
         }
 
         /// <summary>
