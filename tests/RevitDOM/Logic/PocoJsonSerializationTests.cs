@@ -46,6 +46,7 @@ namespace SyntheticTests.RevitDOM
             Assert.IsFalse(json.Contains("\"SunlightIntensity\""), "JSON should not contain SunlightIntensity.");
             Assert.IsFalse(json.Contains("\"ShadowIntensity\""), "JSON should not contain ShadowIntensity.");
             Assert.IsFalse(json.Contains("\"CropBoxActive\""), "JSON should not contain CropBoxActive.");
+            Assert.IsFalse(json.Contains("\"ScheduleSettings\""), "JSON should not contain ScheduleSettings when null.");
         }
 
         [Test]
@@ -70,6 +71,91 @@ namespace SyntheticTests.RevitDOM
             Assert.IsFalse(json.Contains("\"SunlightIntensity\""), "JSON should not contain SunlightIntensity.");
             Assert.IsFalse(json.Contains("\"ShadowIntensity\""), "JSON should not contain ShadowIntensity.");
             Assert.IsFalse(json.Contains("\"CropBoxActive\""), "JSON should not contain CropBoxActive.");
+            Assert.IsFalse(json.Contains("\"ScheduleSettings\""), "JSON should not contain ScheduleSettings when null.");
+        }
+
+        [Test]
+        public void ScheduleSettings_RoundTripsThroughPocoJsonSerializer_AndScansDependencies()
+        {
+            var model = new ViewModel
+            {
+                Name = "Door Schedule",
+                Class = "Autodesk.Revit.DB.ViewSchedule",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "Schedule"),
+                ScheduleSettings = new ScheduleSettingsModel
+                {
+                    CategoryId = new ElementIdModel { Name = "OST_Doors", Id = -2000023, IsTemplate = true },
+                    Kind = ScheduleKind.SingleCategory,
+                    IsMaterialTakeoff = false,
+                    IsKeySchedule = false,
+                    IsItemized = true,
+                    Fields = new System.Collections.Generic.List<ScheduleFieldModel>
+                    {
+                        new ScheduleFieldModel
+                        {
+                            FieldType = new EnumModel("Autodesk.Revit.DB.ScheduleFieldType", "Instance"),
+                            ParameterId = new ElementIdModel { Name = "ALL_MODEL_MARK", Id = -1001203, IsTemplate = true },
+                            FieldName = "Mark",
+                            ColumnHeading = "Door Mark",
+                            IsHidden = false
+                        }
+                    },
+                    SortGroupFields = new System.Collections.Generic.List<ScheduleSortGroupFieldModel>
+                    {
+                        new ScheduleSortGroupFieldModel
+                        {
+                            FieldIndex = 0,
+                            FieldName = "Mark",
+                            SortOrder = new EnumModel("Autodesk.Revit.DB.ScheduleSortOrder", "Ascending"),
+                            ShowHeader = true
+                        }
+                    },
+                    Filters = new System.Collections.Generic.List<ScheduleFilterModel>
+                    {
+                        new ScheduleFilterModel
+                        {
+                            FieldIndex = 0,
+                            FieldName = "Mark",
+                            FilterType = new EnumModel("Autodesk.Revit.DB.ScheduleFilterType", "HasValue"),
+                            ValueType = "None"
+                        }
+                    },
+                    Appearance = new ScheduleAppearanceModel
+                    {
+                        ShowTitle = true,
+                        ShowHeaders = true,
+                        ShowGrandTotal = true,
+                        ShowGrandTotalTitle = true,
+                        ShowGrandTotalCount = true,
+                        GrandTotalTitle = "Total Doors",
+                        TitleTextTypeId = new ElementIdModel { Name = "Schedule Title", Class = "Autodesk.Revit.DB.TextNoteType", IsTemplate = true }
+                    }
+                }
+            };
+
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { model });
+            var hydrated = new System.Collections.Generic.List<ElementModel>(PocoJsonSerializer.FromJson(json));
+
+            Assert.AreEqual(1, hydrated.Count);
+            var roundTripped = hydrated[0] as ViewModel;
+            Assert.IsNotNull(roundTripped);
+            Assert.IsNotNull(roundTripped!.ScheduleSettings);
+            Assert.AreEqual(ScheduleKind.SingleCategory, roundTripped.ScheduleSettings!.Kind);
+            Assert.AreEqual("OST_Doors", roundTripped.ScheduleSettings.CategoryId?.Name);
+            Assert.AreEqual(-2000023, roundTripped.ScheduleSettings.CategoryId?.Id);
+            Assert.AreEqual(1, roundTripped.ScheduleSettings.Fields.Count);
+            Assert.AreEqual("Door Mark", roundTripped.ScheduleSettings.Fields[0].ColumnHeading);
+            Assert.AreEqual(1, roundTripped.ScheduleSettings.SortGroupFields.Count);
+            Assert.AreEqual("Ascending", roundTripped.ScheduleSettings.SortGroupFields[0].SortOrder?.Value);
+            Assert.AreEqual(1, roundTripped.ScheduleSettings.Filters.Count);
+            Assert.AreEqual("HasValue", roundTripped.ScheduleSettings.Filters[0].FilterType?.Value);
+            Assert.AreEqual("Total Doors", roundTripped.ScheduleSettings.Appearance?.GrandTotalTitle);
+
+            var deps = new System.Collections.Generic.List<ElementIdModel>(RevitDomDependencyScanner.Scan(roundTripped));
+            Assert.IsTrue(deps.Exists(d => d.Name == "OST_Doors"));
+            Assert.IsTrue(deps.Exists(d => d.Name == "ALL_MODEL_MARK"));
+            Assert.IsTrue(deps.Exists(d => d.Name == "Schedule Title"));
         }
 
         [Test]

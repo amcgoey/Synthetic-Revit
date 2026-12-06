@@ -57,6 +57,12 @@ namespace Synthetic.RevitDOM.Models
         public SheetSettingsModel? SheetSettings { get; set; }
 
         /// <summary>
+        /// Gets or sets the schedule-specific capability settings for schedules and schedule templates.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public ScheduleSettingsModel? ScheduleSettings { get; set; }
+
+        /// <summary>
         /// Gets or sets the list of parameter IDs that are not controlled by this template.
         /// </summary>
         public List<ElementIdModel> NonControlledParameterIds { get; set; } = new List<ElementIdModel>();

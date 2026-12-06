@@ -176,6 +176,10 @@ namespace Synthetic.RevitDOM.Translation
             {
                 model.SheetSettings = ExtractSheetSettings(viewSheet, doc, isStandardsTemplate);
             }
+            else if (view is ViewSchedule viewSchedule)
+            {
+                model.ScheduleSettings = ScheduleTranslationHelper.ExtractScheduleSettings(viewSchedule, doc, _identityService, isStandardsTemplate);
+            }
 
             if (view.IsTemplate)
             {
@@ -229,7 +233,11 @@ namespace Synthetic.RevitDOM.Translation
                     RevitView? templateSource = new FilteredElementCollector(doc)
                         .OfClass(typeof(RevitView))
                         .Cast<RevitView>()
-                        .FirstOrDefault(v => v.IsTemplate && v.ViewType == matchingViewType && v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate));
+                        .FirstOrDefault(v => v.IsTemplate &&
+                                             v.ViewType == matchingViewType &&
+                                             v.CanViewBeDuplicated(ViewDuplicateOption.Duplicate) &&
+                                             (matchingViewType != ViewType.Schedule ||
+                                              (v is ViewSchedule vs && ScheduleTranslationHelper.MatchesScheduleSeed(vs, model.ScheduleSettings, doc, _identityService))));
 
                     if (templateSource != null)
                     {
@@ -242,7 +250,10 @@ namespace Synthetic.RevitDOM.Translation
                         RevitView? standardSource = new FilteredElementCollector(doc)
                             .OfClass(typeof(RevitView))
                             .Cast<RevitView>()
-                            .FirstOrDefault(v => !v.IsTemplate && v.ViewType == matchingViewType);
+                            .FirstOrDefault(v => !v.IsTemplate &&
+                                                 v.ViewType == matchingViewType &&
+                                                 (matchingViewType != ViewType.Schedule ||
+                                                  (v is ViewSchedule vs && ScheduleTranslationHelper.MatchesScheduleSeed(vs, model.ScheduleSettings, doc, _identityService))));
 
                         if (standardSource != null)
                         {
@@ -252,7 +263,11 @@ namespace Synthetic.RevitDOM.Translation
                         {
                             // 3. Fallback: Create a temporary view, create template from it, and delete the temporary view
                             RevitView? tempView = null;
-                            if (matchingViewType == ViewType.DraftingView)
+                            if (matchingViewType == ViewType.Schedule)
+                            {
+                                tempView = ScheduleTranslationHelper.CreateScheduleByKind(doc, model.ScheduleSettings, _identityService);
+                            }
+                            else if (matchingViewType == ViewType.DraftingView)
                             {
                                 ElementId defaultDraftingType = GetDefaultViewFamilyTypeId(doc, model);
                                 tempView = ViewDrafting.Create(doc, defaultDraftingType);
@@ -337,12 +352,7 @@ namespace Synthetic.RevitDOM.Translation
                     else if (string.Equals(className, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(model.ViewType?.Value, "Schedule", StringComparison.OrdinalIgnoreCase))
                     {
-#if REVIT2023
-                        ElementId catId = new ElementId((int)BuiltInCategory.OST_Rooms);
-#else
-                        ElementId catId = new ElementId((long)BuiltInCategory.OST_Rooms);
-#endif
-                        revitElement = ViewSchedule.CreateSchedule(doc, catId);
+                        revitElement = ScheduleTranslationHelper.CreateScheduleByKind(doc, model.ScheduleSettings, _identityService);
                     }
                     else
                     {
@@ -742,6 +752,10 @@ namespace Synthetic.RevitDOM.Translation
             {
                 InjectSheetSettings(targetSheet, model.SheetSettings, doc, wasCreated);
             }
+            else if (revitElement is ViewSchedule targetSchedule && model.ScheduleSettings != null)
+            {
+                ScheduleTranslationHelper.InjectScheduleSettings(targetSchedule, model.ScheduleSettings, doc, _identityService, model.Name);
+            }
 
             // ViewTemplate specific properties
             if (model.IsViewTemplate && revitElement.IsTemplate)
@@ -815,6 +829,17 @@ namespace Synthetic.RevitDOM.Translation
 
         private ViewType GetMatchingViewType(ViewModel model, Document doc)
         {
+            if (model.ViewType != null && Enum.TryParse(model.ViewType.Value, out ViewType parsedViewType))
+            {
+                return parsedViewType;
+            }
+
+            if (model.ScheduleSettings != null ||
+                string.Equals(model.Class, "Autodesk.Revit.DB.ViewSchedule", StringComparison.OrdinalIgnoreCase))
+            {
+                return ViewType.Schedule;
+            }
+
             // Try to get ViewType from ViewFamilyType first
             ElementId vftId = _identityService.ResolveElementId(model.ViewFamilyTypeId, doc);
             if (vftId != ElementId.InvalidElementId)
