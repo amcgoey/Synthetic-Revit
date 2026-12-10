@@ -1,0 +1,572 @@
+<Window x:Class="Synthetic.Features.Worksets.Settings.WorksetWizardWindow"
+        x:Name="WizardRoot"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Synthetic.Platform.UI;assembly=Synthetic.Core"
+        xmlns:theme="clr-namespace:Synthetic.Platform.UI"
+        Title="CONFIGURE WORKSETS SETTINGS"
+        Height="580" Width="820"
+        MinHeight="520" MinWidth="760"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False"
+        Style="{DynamicResource SyntheticWindowStyle}"
+        local:WindowChromeBehavior.EnableWindowCommands="True">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <theme:SyntheticThemeDictionary />
+            </ResourceDictionary.MergedDictionaries>
+
+            <BooleanToVisibilityConverter x:Key="BoolToVis" />
+
+            <!-- Source Card Button Style -->
+            <Style x:Key="SourceCardButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="{DynamicResource Synthetic.Brushes.ControlSurface}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.BorderNormal}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="11,10" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Top" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="CardBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="4"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="CardBorder" Property="Background" Value="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="CardBorder" Property="Opacity" Value="0.6" />
+                                    <Setter Property="Cursor" Value="Arrow" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Workset Group Tab ListBoxItem Style -->
+            <Style x:Key="WorksetGroupTabItemStyle" TargetType="ListBoxItem">
+                <Setter Property="Background" Value="{DynamicResource Synthetic.Brushes.BackgroundBase}" />
+                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.BorderNormal}" />
+                <Setter Property="BorderThickness" Value="1,1,1,0" />
+                <Setter Property="Padding" Value="11,7" />
+                <Setter Property="Margin" Value="0,0,4,0" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="TabBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="4,4,0,0">
+                                <Grid>
+                                    <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                      VerticalAlignment="Center"
+                                                      HorizontalAlignment="Center" />
+                                    <Border x:Name="ActiveBar"
+                                            Height="2"
+                                            VerticalAlignment="Bottom"
+                                            Background="{DynamicResource Synthetic.Brushes.AccentActive}"
+                                            Visibility="Collapsed" />
+                                </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="TabBorder" Property="Background" Value="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextPrimary}" />
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter TargetName="TabBorder" Property="Background" Value="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextPrimary}" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                    <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Master-Detail Split Body -->
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="265" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Pane: 1. Workbook Source -->
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="1. WORKBOOK SOURCE"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                           Margin="0,0,0,8" />
+
+                <!-- Card 1: Firmwide Standard -->
+                <Button Command="{Binding SelectSourceCommand}"
+                        CommandParameter="FirmwideStandard"
+                        IsEnabled="{Binding FirmwideCard.IsAvailable}"
+                        Margin="0,0,0,8">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource SourceCardButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsFirmwideSelected}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.AccentActive}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0" Width="12" Height="12" Margin="0,0,7,0" VerticalAlignment="Center">
+                                <Ellipse Stroke="{DynamicResource Synthetic.Brushes.TextSecondary}" StrokeThickness="1.5" />
+                                <Ellipse Width="6" Height="6"
+                                         Fill="{DynamicResource Synthetic.Brushes.AccentActive}"
+                                         Visibility="{Binding IsFirmwideSelected, Converter={StaticResource BoolToVis}}" />
+                            </Grid>
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding FirmwideCard.Title}"
+                                       FontSize="12.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"
+                                       VerticalAlignment="Center" />
+                            <Border Grid.Column="2"
+                                    CornerRadius="3"
+                                    Padding="6,2"
+                                    BorderThickness="1"
+                                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                    Background="{DynamicResource Synthetic.Brushes.BackgroundBase}">
+                                <TextBlock Text="{Binding FirmwideCard.StatusBadge}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource Synthetic.Brushes.Success}" />
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="{Binding FirmwideCard.DisplayPath}"
+                                   FontFamily="Consolas"
+                                   FontSize="11"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                    </StackPanel>
+                </Button>
+
+                <!-- Card 2: Project Folder -->
+                <Button Command="{Binding SelectSourceCommand}"
+                        CommandParameter="ProjectFolder"
+                        IsEnabled="{Binding ProjectFolderCard.IsAvailable}"
+                        Margin="0,0,0,8">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource SourceCardButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsProjectFolderSelected}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.AccentActive}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0" Width="12" Height="12" Margin="0,0,7,0" VerticalAlignment="Center">
+                                <Ellipse Stroke="{DynamicResource Synthetic.Brushes.TextSecondary}" StrokeThickness="1.5" />
+                                <Ellipse Width="6" Height="6"
+                                         Fill="{DynamicResource Synthetic.Brushes.AccentActive}"
+                                         Visibility="{Binding IsProjectFolderSelected, Converter={StaticResource BoolToVis}}" />
+                            </Grid>
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding ProjectFolderCard.Title}"
+                                       FontSize="12.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"
+                                       VerticalAlignment="Center" />
+                            <Border Grid.Column="2"
+                                    CornerRadius="3"
+                                    Padding="6,2"
+                                    BorderThickness="1"
+                                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                    Background="{DynamicResource Synthetic.Brushes.BackgroundBase}">
+                                <TextBlock Text="{Binding ProjectFolderCard.StatusBadge}"
+                                           FontSize="11">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Warning}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ProjectFolderCard.Status}" Value="Ready">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="{Binding ProjectFolderCard.DisplayPath}"
+                                   FontFamily="Consolas"
+                                   FontSize="11"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                    </StackPanel>
+                </Button>
+
+                <!-- Card 3: Custom Location -->
+                <Border CornerRadius="4" BorderThickness="1" Padding="11,10">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="{DynamicResource Synthetic.Brushes.ControlSurface}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.BorderNormal}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCustomLocationSelected}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.AccentActive}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <StackPanel>
+                        <Button Command="{Binding SelectSourceCommand}"
+                                CommandParameter="CustomLocation"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Padding="0"
+                                HorizontalContentAlignment="Stretch"
+                                Cursor="Hand">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <ContentPresenter />
+                                </ControlTemplate>
+                            </Button.Template>
+                            <StackPanel>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid Grid.Column="0" Width="12" Height="12" Margin="0,0,7,0" VerticalAlignment="Center">
+                                        <Ellipse Stroke="{DynamicResource Synthetic.Brushes.TextSecondary}" StrokeThickness="1.5" />
+                                        <Ellipse Width="6" Height="6"
+                                                 Fill="{DynamicResource Synthetic.Brushes.AccentActive}"
+                                                 Visibility="{Binding IsCustomLocationSelected, Converter={StaticResource BoolToVis}}" />
+                                    </Grid>
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding CustomLocationCard.Title}"
+                                               FontSize="12.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"
+                                               VerticalAlignment="Center" />
+                                    <Border Grid.Column="2"
+                                            CornerRadius="3"
+                                            Padding="6,2"
+                                            BorderThickness="1"
+                                            BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                            Background="{DynamicResource Synthetic.Brushes.BackgroundBase}">
+                                        <TextBlock Text="{Binding CustomLocationCard.StatusBadge}"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                    </Border>
+                                </Grid>
+                                <TextBlock Text="{Binding CustomLocationCard.DisplayPath}"
+                                           FontFamily="Consolas"
+                                           FontSize="11"
+                                           TextWrapping="Wrap"
+                                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                            </StackPanel>
+                        </Button>
+                        <Button Content="Browse Excel..."
+                                Command="{Binding BrowseCommand}"
+                                Style="{DynamicResource Synthetic.Styles.SecondaryButton.Right}"
+                                HorizontalAlignment="Left"
+                                Margin="0,8,0,0"
+                                Padding="10,4" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- Right Pane: 2. Workset Groups -->
+            <Border Grid.Column="2"
+                    Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="12">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Detail Header -->
+                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="2. WORKSET GROUPS"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                        <Border Grid.Column="1"
+                                CornerRadius="3"
+                                Padding="8,3"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                Background="{DynamicResource Synthetic.Brushes.BackgroundBase}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsLoading}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasError}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="{Binding StatusPillText}" FontSize="11.5">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsLoading}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.AccentActive}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding HasError}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Error}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Border>
+                    </Grid>
+
+                    <!-- Clickable Worksheet Tabs -->
+                    <ListBox Grid.Row="1"
+                             ItemsSource="{Binding AvailableGroups}"
+                             SelectedItem="{Binding SelectedGroup, Mode=TwoWay}"
+                             ItemContainerStyle="{StaticResource WorksetGroupTabItemStyle}"
+                             Background="Transparent"
+                             BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                             BorderThickness="0,0,0,1"
+                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                             ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                             Margin="0,0,0,8">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                    </ListBox>
+
+                    <!-- Error / Diagnostic Message -->
+                    <TextBlock Grid.Row="2"
+                               Text="{Binding StatusMessage}"
+                               Foreground="{DynamicResource Synthetic.Brushes.Error}"
+                               TextWrapping="Wrap"
+                               FontSize="12"
+                               Margin="0,0,0,8">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding StatusMessage}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <!-- Flat Workset Preview / Selection Table (8+ rows) -->
+                    <Border Grid.Row="3"
+                            MinHeight="330"
+                            Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                            BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                            BorderThickness="1"
+                            CornerRadius="4">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <!-- Table Header -->
+                            <Grid Grid.Row="0"
+                                  Background="{DynamicResource Synthetic.Brushes.BackgroundBase}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="160" />
+                                </Grid.ColumnDefinitions>
+
+                                <CheckBox Grid.Column="0"
+                                          Width="36"
+                                          IsThreeState="True"
+                                          IsChecked="{Binding AllSelected, Mode=TwoWay}"
+                                          Visibility="{Binding ShowSelectionCheckboxes, Converter={StaticResource BoolToVis}}"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          ToolTip="Select or deselect all worksets" />
+                                <TextBlock Grid.Column="1"
+                                           Text="WORKSET NAME"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Margin="8,7"
+                                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                <TextBlock Grid.Column="2"
+                                           Text="DEFAULT VIS"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Margin="8,7"
+                                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                <TextBlock Grid.Column="3"
+                                           Text="ALIAS"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Margin="8,7"
+                                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                            </Grid>
+
+                            <!-- Table Rows -->
+                            <ListBox Grid.Row="1"
+                                     ItemsSource="{Binding Worksets}"
+                                     BorderThickness="0"
+                                     Background="Transparent"
+                                     HorizontalContentAlignment="Stretch"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="100" />
+                                                <ColumnDefinition Width="160" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <CheckBox Grid.Column="0"
+                                                      Width="36"
+                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      Visibility="{Binding DataContext.ShowSelectionCheckboxes, ElementName=WizardRoot, Converter={StaticResource BoolToVis}}"
+                                                      HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding Name, Mode=OneWay}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="8,2"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}" />
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding VisibilityText, Mode=OneWay}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="8,2">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsDefaultVisible}" Value="True">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBlock Grid.Column="3"
+                                                       Text="{Binding AliasText, Mode=OneWay}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="8,2"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- Footer -->
+        <Border Grid.Row="1"
+                Margin="0,16,0,0"
+                Padding="0,12,0,0"
+                BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                BorderThickness="0,1,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Text="{Binding FooterHint}"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                           FontSize="12" />
+
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            HorizontalAlignment="Right">
+                    <Button Content="Cancel"
+                            Command="{Binding CancelCommand}"
+                            Style="{DynamicResource Synthetic.Styles.SecondaryButton.Right}"
+                            Margin="0,0,10,0" />
+                    <Button Content="Save"
+                            Command="{Binding SaveCommand}"
+                            Style="{DynamicResource Synthetic.Styles.PrimaryButton}"
+                            Visibility="{Binding IsDashboardMode, Converter={StaticResource BoolToVis}}" />
+                    <Button Content="Save"
+                            Command="{Binding SaveCommand}"
+                            Style="{DynamicResource Synthetic.Styles.SecondaryButton.Right}"
+                            Visibility="{Binding ShowSelectionCheckboxes, Converter={StaticResource BoolToVis}}"
+                            Margin="0,0,10,0" />
+                    <Button Content="{Binding SaveAndImportLabel}"
+                            Command="{Binding SaveAndImportCommand}"
+                            Style="{DynamicResource Synthetic.Styles.PrimaryButton}"
+                            Visibility="{Binding ShowSelectionCheckboxes, Converter={StaticResource BoolToVis}}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

@@ -1,0 +1,6 @@
+{
+  "name": "revit-development",
+  "displayName": "Revit Development",
+  "version": "1.0.0",
+  "description": "Synthetic Revit add-in development playbooks: multi-version builds, transactions, failure handling, WPF MVVM, ExternalEvent dispatch, Extensible Storage, FilteredElementCollector, ribbon config, testing, and journal telemetry."
+}
