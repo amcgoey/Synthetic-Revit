@@ -329,6 +329,8 @@ SyntheticSettings.json
 
 # Local deploy scripts
 Deploy to INC Server.bat
+build/Deploy-To-INC-Server.bat
+build/Install-Synthetic-Workstation.bat
 
 build/Sync-NotebookLM.ps1
 
