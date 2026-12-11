@@ -222,3 +222,19 @@ _Avoid_: 2D converter, DWG tracer, detail generator
 **Workset Group**:
 A named worksheet in a worksets Excel workbook defining a set of Revit workset definitions (name, default visibility, alias, and description) available for import and project setup.
 _Avoid_: Excel tab, workset sheet, worksheet group
+
+**Geolocation Anchor**:
+The project-stored geographic reference that binds a Revit Shared Coordinate point, vertical datum mode, True North orientation, and optional **Lot Boundary** to real-world WGS84 coordinates.
+_Avoid_: Site pin, geo config, location override
+
+**Geolocation Frame**:
+The pure coordinate and vertical-datum transformation model converting positions and orientations between Revit Internal coordinates, Revit Shared Coordinates, local East-North-Up meters, orthometric mean sea level, and WGS84 ellipsoidal coordinates.
+_Avoid_: Geo converter, coordinate helper, projection service
+
+**Lot Boundary**:
+An optional closed 2D parcel polygon defined in Revit Shared Coordinates used to excise surrounding 3D Tiles context above street grade.
+_Avoid_: Site outline, clip box, parcel mask
+
+**Acquire Geolocation Anchor**:
+The operation that reads a **Geolocation Anchor** from another Revit project or linked model and applies it to the active project.
+_Avoid_: Copy coordinates, import site pin, clone geolocation
