@@ -100,6 +100,9 @@ Assert-True ($properties["ProductName"] -eq "Synthetic for Revit") "Property Pro
 Assert-True ($properties["Manufacturer"] -eq "Synthetic BIM") "Property Manufacturer must be 'Synthetic BIM', got '$($properties['Manufacturer'])'."
 Assert-True (-not [string]::IsNullOrWhiteSpace($properties["UpgradeCode"])) "Property UpgradeCode must be present."
 Assert-True ($properties["INSTALLLEVEL"] -eq "1") "Property INSTALLLEVEL must be '1', got '$($properties['INSTALLLEVEL'])'."
+$secureProps = @($properties["SecureCustomProperties"] -split ';')
+Assert-True ($secureProps -contains "FIRMWIDE_SETTINGS_FILE") "SecureCustomProperties must include 'FIRMWIDE_SETTINGS_FILE', got '$($properties['SecureCustomProperties'])'."
+Assert-True ($secureProps -contains "KEEP_FIRMWIDE_SETTINGS") "SecureCustomProperties must include 'KEEP_FIRMWIDE_SETTINGS', got '$($properties['SecureCustomProperties'])'."
 if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
     Assert-True ($properties["ProductVersion"] -eq $ExpectedVersion) "Property ProductVersion must match '$ExpectedVersion', got '$($properties['ProductVersion'])'."
 }
@@ -232,7 +235,95 @@ foreach ($lp in $lockPerms) {
     Assert-True ($lp.SDDLText -eq $expectedSddl) "MsiLockPermissionsEx row '$($lp.LockObject)' must use hardened SDDL '$expectedSddl', got '$($lp.SDDLText)'."
 }
 
-# 8. Optional Generic SyntheticSettings.json content verification via extracted CAB or staging path
+# 8. Inspect CustomAction & InstallExecuteSequence tables (#350)
+$customActions = @{}
+foreach ($r in (Get-MsiTableRows -Db $database -TableName "CustomAction")) {
+    $customActions[$r.Action] = $r
+}
+
+$inScriptFlag = 0x0400
+$rollbackFlag = 0x0100
+$commitFlag = 0x0200
+$noImpersonateFlag = 0x0800
+
+foreach ($caName in @("StageFirmwideSettings", "WriteFirmwideSettings", "RollbackFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings", "ZeroFeatureGuard")) {
+    Assert-True ($customActions.ContainsKey($caName)) "CustomAction '$caName' missing from CustomAction table."
+}
+
+if ($customActions.ContainsKey("StageFirmwideSettings")) {
+    $t = [int]$customActions["StageFirmwideSettings"].Type
+    Assert-True (($t -band $inScriptFlag) -eq 0) "StageFirmwideSettings must be immediate (not InScript), Type=$t."
+    Assert-True (($t -band $noImpersonateFlag) -eq 0) "StageFirmwideSettings must run in caller context (Impersonate=yes), Type=$t."
+}
+if ($customActions.ContainsKey("WriteFirmwideSettings")) {
+    $t = [int]$customActions["WriteFirmwideSettings"].Type
+    Assert-True (($t -band $inScriptFlag) -ne 0) "WriteFirmwideSettings must be deferred (InScript), Type=$t."
+    Assert-True (($t -band $noImpersonateFlag) -ne 0) "WriteFirmwideSettings must have Impersonate=no, Type=$t."
+}
+if ($customActions.ContainsKey("RollbackFirmwideSettings")) {
+    $t = [int]$customActions["RollbackFirmwideSettings"].Type
+    Assert-True (($t -band ($inScriptFlag -bor $rollbackFlag)) -eq ($inScriptFlag -bor $rollbackFlag)) "RollbackFirmwideSettings must be deferred rollback, Type=$t."
+    Assert-True (($t -band $noImpersonateFlag) -ne 0) "RollbackFirmwideSettings must have Impersonate=no, Type=$t."
+}
+if ($customActions.ContainsKey("CommitFirmwideSettings")) {
+    $t = [int]$customActions["CommitFirmwideSettings"].Type
+    Assert-True (($t -band ($inScriptFlag -bor $commitFlag)) -eq ($inScriptFlag -bor $commitFlag)) "CommitFirmwideSettings must be deferred commit, Type=$t."
+    Assert-True (($t -band $noImpersonateFlag) -ne 0) "CommitFirmwideSettings must have Impersonate=no, Type=$t."
+}
+if ($customActions.ContainsKey("RemoveFirmwideSettings")) {
+    $t = [int]$customActions["RemoveFirmwideSettings"].Type
+    Assert-True (($t -band $inScriptFlag) -ne 0) "RemoveFirmwideSettings must be deferred (InScript), Type=$t."
+    Assert-True (($t -band $noImpersonateFlag) -ne 0) "RemoveFirmwideSettings must have Impersonate=no, Type=$t."
+}
+if ($customActions.ContainsKey("ZeroFeatureGuard")) {
+    $t = [int]$customActions["ZeroFeatureGuard"].Type
+    Assert-True (($t -band 0x3F) -eq 19) "ZeroFeatureGuard must be Type 19 Error custom action, Type=$t."
+}
+
+$execSeq = @{}
+foreach ($r in (Get-MsiTableRows -Db $database -TableName "InstallExecuteSequence")) {
+    $execSeq[$r.Action] = $r
+}
+
+foreach ($seqAction in @("CostFinalize", "InstallInitialize", "RemoveFolders", "ZeroFeatureGuard", "StageFirmwideSettings", "RollbackFirmwideSettings", "WriteFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings")) {
+    Assert-True ($execSeq.ContainsKey($seqAction)) "InstallExecuteSequence missing '$seqAction'."
+}
+
+if ($execSeq.ContainsKey("ZeroFeatureGuard") -and $execSeq.ContainsKey("CostFinalize") -and $execSeq.ContainsKey("InstallInitialize")) {
+    $zSeq = [int]$execSeq["ZeroFeatureGuard"].Sequence
+    $cfSeq = [int]$execSeq["CostFinalize"].Sequence
+    $iiSeq = [int]$execSeq["InstallInitialize"].Sequence
+    Assert-True ($zSeq -gt $cfSeq -and $zSeq -lt $iiSeq) "ZeroFeatureGuard ($zSeq) must be scheduled after CostFinalize ($cfSeq) and before InstallInitialize ($iiSeq)."
+    $zCond = $execSeq["ZeroFeatureGuard"].Condition
+    foreach ($yr in $revitYears) {
+        Assert-True ($zCond -match "&Revit$yr<>3") "ZeroFeatureGuard condition must guard '&Revit$yr<>3', got '$zCond'."
+    }
+}
+
+if ($execSeq.ContainsKey("StageFirmwideSettings") -and $execSeq.ContainsKey("InstallInitialize")) {
+    $sSeq = [int]$execSeq["StageFirmwideSettings"].Sequence
+    $iiSeq = [int]$execSeq["InstallInitialize"].Sequence
+    Assert-True ($sSeq -lt $iiSeq) "StageFirmwideSettings ($sSeq) must run before InstallInitialize ($iiSeq)."
+}
+
+if ($execSeq.ContainsKey("RollbackFirmwideSettings") -and $execSeq.ContainsKey("WriteFirmwideSettings") -and $execSeq.ContainsKey("CommitFirmwideSettings")) {
+    $rSeq = [int]$execSeq["RollbackFirmwideSettings"].Sequence
+    $wSeq = [int]$execSeq["WriteFirmwideSettings"].Sequence
+    $cSeq = [int]$execSeq["CommitFirmwideSettings"].Sequence
+    Assert-True ($rSeq -lt $wSeq -and $wSeq -lt $cSeq) "Sequence order must be Rollback ($rSeq) < Write ($wSeq) < Commit ($cSeq)."
+}
+
+if ($execSeq.ContainsKey("RemoveFirmwideSettings") -and $execSeq.ContainsKey("RemoveFolders")) {
+    $rmSeq = [int]$execSeq["RemoveFirmwideSettings"].Sequence
+    $rfSeq = [int]$execSeq["RemoveFolders"].Sequence
+    Assert-True ($rmSeq -lt $rfSeq) "RemoveFirmwideSettings ($rmSeq) must run before RemoveFolders ($rfSeq)."
+    $rmCond = $execSeq["RemoveFirmwideSettings"].Condition
+    Assert-True ($rmCond -match 'REMOVE="ALL"') "RemoveFirmwideSettings condition must require REMOVE=`"ALL`", got '$rmCond'."
+    Assert-True ($rmCond -match 'NOT UPGRADINGPRODUCTCODE') "RemoveFirmwideSettings condition must guard 'NOT UPGRADINGPRODUCTCODE', got '$rmCond'."
+    Assert-True ($rmCond -match 'KEEP_FIRMWIDE_SETTINGS<>"1"') "RemoveFirmwideSettings condition must guard 'KEEP_FIRMWIDE_SETTINGS<>`"1`"', got '$rmCond'."
+}
+
+# 9. Optional Generic SyntheticSettings.json content verification via extracted CAB or staging path
 if (-not [string]::IsNullOrWhiteSpace($ExpectedGenericSettingsPath)) {
     Assert-True (Test-Path -LiteralPath $ExpectedGenericSettingsPath) "ExpectedGenericSettingsPath not found: $ExpectedGenericSettingsPath"
     if (Test-Path -LiteralPath $ExpectedGenericSettingsPath) {
