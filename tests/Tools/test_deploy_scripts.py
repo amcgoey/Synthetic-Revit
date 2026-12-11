@@ -374,6 +374,53 @@ class TestDeployScripts(unittest.TestCase):
         )
         self.assertGreaterEqual(res_missing_boot.returncode, 8, msg=res_missing_boot.stdout + res_missing_boot.stderr)
 
+    def test_install_workstation_refreshes_and_clears_programdata_firmwide_override(self):
+        unc_root = os.path.join(self.root, "unc_share")
+        prog_data = os.path.join(self.root, "ProgramData")
+        prog_files = os.path.join(self.root, "Program Files")
+        revit_root = os.path.join(self.root, "Autodesk")
+        os.makedirs(os.path.join(revit_root, "Revit 2026"), exist_ok=True)
+
+        _write_bytes(os.path.join(unc_root, "Synthetic", "Bootstrap", "v1", "Synthetic.Bootstrap2026.dll"), b"BOOT_2026")
+        _write_bytes(os.path.join(unc_root, "Synthetic", "Payload", "2026", "Synthetic2026.dll"), b"PAY_2026")
+        _write_bytes(os.path.join(unc_root, "Manifest for Deploy", "Synthetic2026.addin"), b"<Addin>2026</Addin>")
+
+        # 1. Pre-seed stale MSI override in %PROGRAMDATA_ROOT%\Synthetic\SyntheticSettings.json
+        programdata_override = os.path.join(prog_data, "Synthetic", "SyntheticSettings.json")
+        _write_bytes(programdata_override, b'{"Stale":"MSI"}')
+
+        # UNC overlay includes SyntheticSettings.json -> refreshes ProgramData override
+        unc_settings = os.path.join(unc_root, "Synthetic", "Payload", "2026", "SyntheticSettings.json")
+        _write_bytes(unc_settings, b'{"HotPatch":"Overlay"}')
+
+        res_refresh = self._run_bat(
+            INSTALL_WORKSTATION_BAT,
+            {
+                "UNC_SERVER_PATH": unc_root,
+                "PROGRAMDATA_ROOT": prog_data,
+                "PROGRAMFILES_ROOT": prog_files,
+                "REVIT_INSTALL_ROOT": revit_root,
+                "NO_PAUSE": "1",
+            },
+        )
+        self.assertEqual(res_refresh.returncode, 0, msg=res_refresh.stdout + res_refresh.stderr)
+        self.assertEqual(_read_bytes(programdata_override), b'{"HotPatch":"Overlay"}')
+
+        # 2. Remove SyntheticSettings.json from UNC payload -> clears ProgramData override
+        os.remove(unc_settings)
+        res_clear = self._run_bat(
+            INSTALL_WORKSTATION_BAT,
+            {
+                "UNC_SERVER_PATH": unc_root,
+                "PROGRAMDATA_ROOT": prog_data,
+                "PROGRAMFILES_ROOT": prog_files,
+                "REVIT_INSTALL_ROOT": revit_root,
+                "NO_PAUSE": "1",
+            },
+        )
+        self.assertEqual(res_clear.returncode, 0, msg=res_clear.stdout + res_clear.stderr)
+        self.assertFalse(os.path.exists(programdata_override))
+
 
 if __name__ == "__main__":
     unittest.main()

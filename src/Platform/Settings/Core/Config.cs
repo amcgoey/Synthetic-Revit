@@ -50,10 +50,46 @@ namespace Synthetic.Platform.Settings
         public static string defaultSettingsFile => "SyntheticSettings.json";
 
         /// <summary>
-        /// Gets the default full file path to the settings file. Ignored in JSON.
+        /// Gets the default full file path to the firmwide settings file. Ignored in JSON.
+        /// Resolution order: SYNTHETIC_FIRMWIDE_SETTINGS_PATH env var -> SYNTHETIC_ADDIN_ROOT env var ->
+        /// shared ProgramData override (when present) -> payload default under <see cref="addinPath"/>.
         /// </summary>
         [JsonIgnore]
-        public static string defaultSettingsPath => Path.Combine(addinPath, defaultSettingsFile);
+        public static string defaultSettingsPath => ResolveDefaultSettingsPath();
+
+        internal static string GetMachineWideSettingsPath()
+        {
+            string commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string baseDir = !string.IsNullOrWhiteSpace(commonAppData)
+                ? commonAppData
+                : @"C:\ProgramData";
+            return Path.Combine(baseDir, "Synthetic", defaultSettingsFile);
+        }
+
+        internal static string ResolveDefaultSettingsPath(string? machineWideOverridePath = null)
+        {
+            string? envFirmwidePath = Environment.GetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH");
+            if (!string.IsNullOrWhiteSpace(envFirmwidePath))
+            {
+                return envFirmwidePath.Trim();
+            }
+
+            string? envRoot = Environment.GetEnvironmentVariable("SYNTHETIC_ADDIN_ROOT");
+            if (!string.IsNullOrWhiteSpace(envRoot))
+            {
+                return Path.Combine(envRoot.Trim(), defaultSettingsFile);
+            }
+
+            string resolvedMachineOverride = !string.IsNullOrWhiteSpace(machineWideOverridePath)
+                ? machineWideOverridePath!.Trim()
+                : GetMachineWideSettingsPath();
+            if (!string.IsNullOrWhiteSpace(resolvedMachineOverride) && File.Exists(resolvedMachineOverride))
+            {
+                return resolvedMachineOverride;
+            }
+
+            return Path.Combine(addinPath, defaultSettingsFile);
+        }
 
         /// <summary>
         /// Gets or sets the collection of configuration setting key-value pairs.
@@ -212,7 +248,7 @@ namespace Synthetic.Platform.Settings
         /// <returns>The default settings file path.</returns>
         public static string FilePathDefaults()
         {
-            return Path.Combine(addinPath, defaultSettingsFile);
+            return ResolveDefaultSettingsPath();
         }
 
         /// <summary>
@@ -264,12 +300,13 @@ namespace Synthetic.Platform.Settings
         }
 
         /// <summary>
-        /// Writes the application level configuration.
+        /// Disabled at runtime: firmwide settings are read-only outside installer elevation.
         /// </summary>
         /// <param name="settings">The <see cref="Config"/> settings to save.</param>
+        [Obsolete("WriteAppConfig is disabled; firmwide settings are read-only at runtime. Use SettingsManager or Config.WriteToFile with an explicit writable path.", error: false)]
         public static void WriteAppConfig(Config settings)
         {
-            WriteToFile(FilePathDefaults(), settings);
+            throw new NotSupportedException("Runtime writes to firmwide application config are not supported.");
         }
     }
 }

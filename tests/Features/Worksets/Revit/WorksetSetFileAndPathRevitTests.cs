@@ -176,5 +176,43 @@ namespace SyntheticTests.Features.Worksets
             Assert.AreEqual(@"C:\Initial", persistedAfterFailure.WorksetPath);
             Assert.AreEqual("InitialGroup", persistedAfterFailure.WorksetGroup);
         }
+
+        [Test]
+        public void WorksetWizardSourceResolver_FirmwideCard_HonorsFirmwideDefaultsWorksetPath()
+        {
+            string? originalFirmwidePath = Environment.GetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH");
+            string tempRoot = Path.Combine(Path.GetTempPath(), "WorksetResolverPathTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+            try
+            {
+                string customWorksetsDir = Path.Combine(tempRoot, "FirmWorksets");
+                Directory.CreateDirectory(customWorksetsDir);
+                string customWorkbook = Path.Combine(customWorksetsDir, "FirmWorksets.xlsx");
+                File.WriteAllText(customWorkbook, "placeholder");
+
+                string firmwideFile = Path.Combine(tempRoot, "FirmwideSettings.json");
+                Config.WriteToFile(
+                    firmwideFile,
+                    new Config(WorksetSettings.Name, new WorksetSettings("FirmWorksets.xlsx", customWorksetsDir, "Worksets")));
+
+                Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", firmwideFile);
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = false;
+
+                Document doc = NewTrackedProjectDocument();
+                WorksetWizardSourceContext context = WorksetWizardSourceResolver.Resolve(doc, new WorksetSettings().Defaults());
+                Assert.IsTrue(context.FirmwideStandard.IsAvailable);
+                Assert.AreEqual("FirmWorksets.xlsx", context.FirmwideStandard.WorksetFile);
+                Assert.AreEqual(customWorkbook, context.FirmwideStandard.WorksetPath);
+            }
+            finally
+            {
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = true;
+                Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", originalFirmwidePath);
+                if (Directory.Exists(tempRoot))
+                {
+                    Directory.Delete(tempRoot, recursive: true);
+                }
+            }
+        }
     }
 }
