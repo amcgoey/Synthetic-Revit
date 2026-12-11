@@ -1,4 +1,6 @@
 <Project>
+  <Import Project="$(MSBuildThisFileDirectory)..\build\Synthetic.Version.targets" />
+
   <PropertyGroup Condition="'$(GenerateDocumentationFile)' == 'true' And '$(IsRevitPayloadProject)' == 'true'">
     <DocumentationFile>$(OutputPath)$(AssemblyName).xml</DocumentationFile>
   </PropertyGroup>
@@ -38,7 +40,7 @@
              Link="SyntheticSettings.template.json"
              CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(MSBuildThisFileDirectory)Platform\Settings\Addin\Defaults\SyntheticSettings.json"
-             Condition="Exists('$(MSBuildThisFileDirectory)Platform\Settings\Addin\Defaults\SyntheticSettings.json')"
+             Condition="'$(IncludeLocalFirmSettings)' != 'false' And Exists('$(MSBuildThisFileDirectory)Platform\Settings\Addin\Defaults\SyntheticSettings.json')"
              Link="SyntheticSettings.json"
              CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)Features\Worksets\Addin\Defaults\SyntheticWorksets.xlsx"
@@ -227,5 +229,15 @@
     <ItemGroup>
       <FileWrites Include="$(_SignStampFile)" />
     </ItemGroup>
+  </Target>
+
+  <Target Name="StageGenericSyntheticSettings"
+          AfterTargets="Build"
+          Condition="'$(IsRevitPayloadProject)' == 'true' And '$(IncludeLocalFirmSettings)' == 'false' And '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_GenericSettingsScript>$(MSBuildThisFileDirectory)..\build\Invoke-GenericSettingsGenerator.ps1</_GenericSettingsScript>
+      <_GenericSettingsOutputPath>$(TargetDir)SyntheticSettings.json</_GenericSettingsOutputPath>
+    </PropertyGroup>
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(_GenericSettingsScript)&quot; -OutputPath &quot;$(_GenericSettingsOutputPath)&quot; -Configuration &quot;$(Configuration)&quot; -IsolatedBuildRoot &quot;$(SyntheticIsolatedBuildRoot)&quot; -RunId &quot;$(SyntheticRunId)&quot;" />
   </Target>
 </Project>
