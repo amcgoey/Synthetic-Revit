@@ -215,7 +215,7 @@ namespace Synthetic.Platform.Settings
                 {
                     try
                     {
-                        string defaultPath = Path.Combine(Config.addinPath, "SyntheticSettings.json");
+                        string defaultPath = Config.defaultSettingsPath;
                         if (File.Exists(defaultPath))
                         {
                             Config? defaultConfig = Config.ReadFromFile(defaultPath);

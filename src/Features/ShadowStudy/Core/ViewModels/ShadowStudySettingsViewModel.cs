@@ -1127,9 +1127,14 @@ namespace Synthetic.Features.ShadowStudy.ViewModels
         private static ShadowStudySettings LoadFirmwideDisplaySettings()
         {
             var displaySettings = new ShadowStudySettings().Defaults();
+            if (SettingsRuntimeOptions.SuppressFirmwideDiskFallback)
+            {
+                return displaySettings;
+            }
+
             try
             {
-                string defaultPath = Path.Combine(Config.addinPath, Config.defaultSettingsFile);
+                string defaultPath = Config.defaultSettingsPath;
                 if (File.Exists(defaultPath))
                 {
                     Config? defaultConfig = Config.ReadFromFile(defaultPath);

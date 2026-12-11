@@ -27,7 +27,10 @@ namespace Synthetic.Features.Worksets.Utilities
             string file = !string.IsNullOrWhiteSpace(firmwideDefaults.WorksetFile)
                 ? firmwideDefaults.WorksetFile!
                 : "SyntheticWorksets.xlsx";
-            string fullPath = Path.Combine(Config.addinPath, file);
+            string directory = !string.IsNullOrWhiteSpace(firmwideDefaults.WorksetPath)
+                ? firmwideDefaults.WorksetPath!.Trim()
+                : Config.addinPath;
+            string fullPath = Path.Combine(directory, file);
 
             return File.Exists(fullPath)
                 ? WorksetSourceCardDescriptor.Ready(
