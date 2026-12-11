@@ -1,0 +1,35 @@
+<Project>
+
+  <Import Project="..\Synthetic.Version.props" />
+
+  <PropertyGroup Condition="'$(SyntheticIsolatedBuildRoot)' != ''">
+    <SyntheticRunId Condition="'$(SyntheticRunId)' == ''">default</SyntheticRunId>
+    <_SyntheticIsolatedBuildRootTrimmed>$(SyntheticIsolatedBuildRoot.TrimEnd('\').TrimEnd('/'))</_SyntheticIsolatedBuildRootTrimmed>
+    <BaseIntermediateOutputPath>$(_SyntheticIsolatedBuildRootTrimmed)\obj\GenericSettingsGenerator\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+    <OutputPath>$(_SyntheticIsolatedBuildRootTrimmed)\bin\GenericSettingsGenerator_$(SyntheticRunId)\</OutputPath>
+    <OutDir>$(OutputPath)</OutDir>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows8.0</TargetFramework>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>9.0</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Synthetic.Core\Synthetic.Core.csproj"
+                      SetTargetFramework="TargetFramework=net10.0-windows8.0" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <Import Project="..\Synthetic.Version.targets" />
+
+</Project>

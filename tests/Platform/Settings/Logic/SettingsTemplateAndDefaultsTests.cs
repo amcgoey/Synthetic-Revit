@@ -6,6 +6,8 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Settings;
+using Synthetic.Features.Worksets.Settings;
+using Synthetic.Platform.Host;
 using Synthetic.Platform.Settings;
 using SyntheticTests.Helpers;
 
@@ -366,6 +368,28 @@ namespace SyntheticTests.Platform.Settings
             };
             string changedJson = JsonConvert.SerializeObject(changedSettings, Formatting.Indented);
             Assert.IsTrue(SyncDriftComparer.HasSyncDrift(changedJson, baselineSettings));
+        }
+
+        [Test]
+        public void GenericSettingsDefaults_CreatesSanitizedGenericConfig_WithShippedWorksetDefaults()
+        {
+            Config genericConfig = GenericSettingsDefaults.CreateDefaultConfig();
+            Assert.IsNotNull(genericConfig.settings);
+            CollectionAssert.AreEquivalent(ExpectedTemplateModuleKeys, genericConfig.settings.Keys);
+            Assert.IsFalse(genericConfig.Contains(SettingsModuleKeys.Sync));
+
+            string json = GenericSettingsDefaults.SerializeDefaultConfig();
+            StringAssert.DoesNotContain("[ENTER_PATH_HERE]", json);
+            StringAssert.DoesNotContain("INC Worksets.xlsx", json);
+
+            Config roundTripped = Config.ByJson(json);
+            CollectionAssert.AreEquivalent(ExpectedTemplateModuleKeys, roundTripped.settings.Keys);
+
+            WorksetSettings worksets = roundTripped.GetSettings<WorksetSettings>(WorksetSettings.Name);
+            Assert.AreEqual("SyntheticWorksets.xlsx", worksets.WorksetFile);
+            Assert.IsNull(worksets.WorksetPath);
+            Assert.AreEqual("Worksets", worksets.WorksetGroup);
+            StringAssert.EndsWith("SyntheticWorksets.xlsx", worksets.FullPath());
         }
 
         private static void AssertObjectHasProperties(JToken? token, params string[] expectedPropertyNames)
