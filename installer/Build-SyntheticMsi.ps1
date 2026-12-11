@@ -3,7 +3,9 @@ param(
     [string]$StagingRoot = "",
     [string]$RunId = "msi",
     [string]$SyntheticVersion = "",
-    [switch]$SkipVerify
+    [switch]$SkipVerify,
+    [switch]$Sign,
+    [string]$SignCommand = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,6 +35,16 @@ if (-not (Test-Path $dotnetExe)) {
 }
 
 $years = @("2023", "2024", "2025", "2026", "2027")
+
+$prevSignEnabled = $env:SyntheticSignEnabled
+$prevSignCommand = $env:SyntheticSignCommand
+try {
+if ($Sign) {
+    $env:SyntheticSignEnabled = "true"
+    if (-not [string]::IsNullOrWhiteSpace($SignCommand)) {
+        $env:SyntheticSignCommand = $SignCommand
+    }
+}
 
 foreach ($year in $years) {
     $projPath = Join-Path $repoRoot "src\Synthetic$year\Synthetic$year.csproj"
@@ -142,5 +154,18 @@ if (-not $SkipVerify) {
     & $verifyScript @verifyParams
     if ($LASTEXITCODE -ne 0) {
         throw "MSI verification failed with exit code $LASTEXITCODE."
+    }
+}
+}
+finally {
+    if ($null -eq $prevSignEnabled) {
+        Remove-Item Env:SyntheticSignEnabled -ErrorAction SilentlyContinue
+    } else {
+        $env:SyntheticSignEnabled = $prevSignEnabled
+    }
+    if ($null -eq $prevSignCommand) {
+        Remove-Item Env:SyntheticSignCommand -ErrorAction SilentlyContinue
+    } else {
+        $env:SyntheticSignCommand = $prevSignCommand
     }
 }
