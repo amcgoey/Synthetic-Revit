@@ -1,5 +1,6 @@
 <Project>
   <Import Project="$(MSBuildThisFileDirectory)..\build\Synthetic.Version.targets" />
+  <Import Project="$(MSBuildThisFileDirectory)..\build\Synthetic.Signing.targets" />
 
   <PropertyGroup Condition="'$(GenerateDocumentationFile)' == 'true' And '$(IsRevitPayloadProject)' == 'true'">
     <DocumentationFile>$(OutputPath)$(AssemblyName).xml</DocumentationFile>
@@ -197,7 +198,7 @@
   <Target Name="SignDebugBuild"
           AfterTargets="CoreCompile"
           BeforeTargets="CopyFilesToOutputDirectory"
-          Condition="'$(Configuration)' == 'Debug' And '$(DesignTimeBuild)' != 'true' And '$(IsCrossTargetingBuild)' != 'true'"
+          Condition="'$(Configuration)' == 'Debug' And '$(SyntheticSignEnabled)' != 'true' And '$(DesignTimeBuild)' != 'true' And '$(IsCrossTargetingBuild)' != 'true'"
           Inputs="@(IntermediateAssembly)"
           Outputs="$(IntermediateOutputPath)$(AssemblyName).signed.stamp">
     <PropertyGroup>

@@ -1,0 +1,57 @@
+<Project>
+  <PropertyGroup>
+    <SyntheticSignEnabled Condition="'$(SyntheticSignEnabled)' == ''">false</SyntheticSignEnabled>
+    <SyntheticSignCommand Condition="'$(SyntheticSignCommand)' == ''"></SyntheticSignCommand>
+    <SignOutput Condition="'$(SyntheticSignEnabled)' == 'true' And '$(SignOutput)' == ''">true</SignOutput>
+  </PropertyGroup>
+
+  <Target Name="SyntheticSignArtifacts"
+          AfterTargets="CoreCompile"
+          BeforeTargets="CopyFilesToOutputDirectory"
+          Condition="'$(SyntheticSignEnabled)' == 'true' And '$(DesignTimeBuild)' != 'true' And '$(IsCrossTargetingBuild)' != 'true' And '$(OutputType)' != 'Package' And '$(OutputType)' != 'Bundle' And '$(OutputType)' != 'Module'">
+    <ItemGroup>
+      <_SyntheticSignCandidate Remove="@(_SyntheticSignCandidate)" />
+      <_SyntheticSignCandidate Include="@(IntermediateAssembly)"
+                               Condition="$([System.String]::new('%(Filename)').StartsWith('Synthetic', System.StringComparison.OrdinalIgnoreCase)) And '%(Extension)' == '.dll'" />
+    </ItemGroup>
+
+    <Error Code="SYN002"
+           Condition="'@(_SyntheticSignCandidate)' != '' And '$(SyntheticSignCommand.Trim())' == ''"
+           Text="SyntheticSignEnabled is true, but SyntheticSignCommand is not configured and SyntheticSignArtifacts was not overridden." />
+
+    <Exec Condition="'@(_SyntheticSignCandidate)' != '' And $(SyntheticSignCommand.Contains('{file}'))"
+          Command="$(SyntheticSignCommand.Replace('{file}', '%(_SyntheticSignCandidate.FullPath)'))"
+          IgnoreExitCode="false" />
+    <Exec Condition="'@(_SyntheticSignCandidate)' != '' And !$(SyntheticSignCommand.Contains('{file}'))"
+          Command="$(SyntheticSignCommand) &quot;%(_SyntheticSignCandidate.FullPath)&quot;"
+          IgnoreExitCode="false" />
+  </Target>
+
+  <Target Name="SignCabs"
+          Condition="'$(SyntheticSignEnabled)' == 'true' And '$(DesignTimeBuild)' != 'true' And '@(SignCabs)' != ''">
+    <Error Code="SYN002"
+           Condition="'$(SyntheticSignCommand.Trim())' == ''"
+           Text="SyntheticSignEnabled is true, but SyntheticSignCommand is not configured and SignCabs was not overridden." />
+
+    <Exec Condition="$(SyntheticSignCommand.Contains('{file}'))"
+          Command="$(SyntheticSignCommand.Replace('{file}', '%(SignCabs.FullPath)'))"
+          IgnoreExitCode="false" />
+    <Exec Condition="!$(SyntheticSignCommand.Contains('{file}'))"
+          Command="$(SyntheticSignCommand) &quot;%(SignCabs.FullPath)&quot;"
+          IgnoreExitCode="false" />
+  </Target>
+
+  <Target Name="SignMsi"
+          Condition="'$(SyntheticSignEnabled)' == 'true' And '$(DesignTimeBuild)' != 'true' And '@(SignMsi)' != ''">
+    <Error Code="SYN002"
+           Condition="'$(SyntheticSignCommand.Trim())' == ''"
+           Text="SyntheticSignEnabled is true, but SyntheticSignCommand is not configured and SignMsi was not overridden." />
+
+    <Exec Condition="$(SyntheticSignCommand.Contains('{file}'))"
+          Command="$(SyntheticSignCommand.Replace('{file}', '%(SignMsi.FullPath)'))"
+          IgnoreExitCode="false" />
+    <Exec Condition="!$(SyntheticSignCommand.Contains('{file}'))"
+          Command="$(SyntheticSignCommand) &quot;%(SignMsi.FullPath)&quot;"
+          IgnoreExitCode="false" />
+  </Target>
+</Project>
