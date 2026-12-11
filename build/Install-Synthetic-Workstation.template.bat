@@ -65,6 +65,15 @@ REM Mirror Payload/<Year> for Stage-While-Open updates
 robocopy "%UNC_SERVER_PATH%\Synthetic\Payload\%YEAR%" "%TARGET_ADDINS_ROOT%\Synthetic\Payload\%YEAR%" /MIR /R:3 /W:2 /NP
 if errorlevel 8 exit /b %ERRORLEVEL%
 
+REM Refresh or clear shared ProgramData firmwide override so stale MSI settings do not shadow hot-patches
+if exist "%UNC_SERVER_PATH%\Synthetic\Payload\%YEAR%\SyntheticSettings.json" (
+    if not exist "%PROGRAMDATA_ROOT%\Synthetic\" mkdir "%PROGRAMDATA_ROOT%\Synthetic"
+    copy /y "%UNC_SERVER_PATH%\Synthetic\Payload\%YEAR%\SyntheticSettings.json" "%PROGRAMDATA_ROOT%\Synthetic\SyntheticSettings.json" >nul
+    if errorlevel 1 exit /b 8
+) else (
+    if exist "%PROGRAMDATA_ROOT%\Synthetic\SyntheticSettings.json" del /f /q "%PROGRAMDATA_ROOT%\Synthetic\SyntheticSettings.json"
+)
+
 exit /b 0
 
 :fail
