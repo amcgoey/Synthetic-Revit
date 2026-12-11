@@ -19,13 +19,30 @@ $installerProj = Join-Path $PSScriptRoot "Synthetic.Installer\Synthetic.Installe
 $verifyScript = Join-Path $PSScriptRoot "Verify-SyntheticMsi.ps1"
 
 if ([string]::IsNullOrWhiteSpace($StagingRoot)) {
-    $StagingRoot = Join-Path $PSScriptRoot ".staging"
+    $StagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) "SyntheticInstallerStaging"
 }
 $StagingRoot = [System.IO.Path]::GetFullPath($StagingRoot)
 $harvestRoot = Join-Path $StagingRoot "harvest"
 
 if (Test-Path -LiteralPath $harvestRoot) {
-    Remove-Item -LiteralPath $harvestRoot -Recurse -Force
+    $removed = $false
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        try {
+            Remove-Item -LiteralPath $harvestRoot -Recurse -Force -ErrorAction Stop
+            $removed = $true
+            break
+        }
+        catch {
+            if ($attempt -lt 4) {
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    }
+    if (-not $removed -and (Test-Path -LiteralPath $harvestRoot)) {
+        $fallbackName = "harvest-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)
+        Write-Warning "Could not remove locked harvest directory '$harvestRoot'; falling back to '$fallbackName'."
+        $harvestRoot = Join-Path $StagingRoot $fallbackName
+    }
 }
 New-Item -ItemType Directory -Path $harvestRoot -Force | Out-Null
 

@@ -5,7 +5,7 @@
     <OutputName>Synthetic</OutputName>
     <OutputType>Package</OutputType>
     <InstallerPlatform>x64</InstallerPlatform>
-    <SyntheticStagingRoot Condition="'$(SyntheticStagingRoot)' == ''">$(MSBuildThisFileDirectory)..\.staging</SyntheticStagingRoot>
+    <SyntheticStagingRoot Condition="'$(SyntheticStagingRoot)' == ''">$([System.IO.Path]::GetTempPath())SyntheticInstallerStaging</SyntheticStagingRoot>
     <SyntheticHarvestRoot Condition="'$(SyntheticHarvestRoot)' == ''">$(SyntheticStagingRoot)\harvest</SyntheticHarvestRoot>
     <DefineConstants>$(DefineConstants);SyntheticVersion=$(SyntheticVersion);SyntheticHarvestRoot=$(SyntheticHarvestRoot)</DefineConstants>
   </PropertyGroup>
