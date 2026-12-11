@@ -346,3 +346,7 @@ scratch/
 
 # Google API Credentials and configuration folder
 auth/
+
+# MSI Installer staging and WiX debug symbols
+installer/.staging/
+*.wixpdb

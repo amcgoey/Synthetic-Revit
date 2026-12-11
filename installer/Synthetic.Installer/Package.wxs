@@ -1,0 +1,197 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="Synthetic for Revit"
+           Manufacturer="Synthetic BIM"
+           Version="$(var.SyntheticVersion)"
+           UpgradeCode="B7F8C3D1-4E2A-4A9B-9C1D-8E5F6A7B8C9D"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <MajorUpgrade Schedule="afterInstallValidate"
+                  AllowSameVersionUpgrades="no"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <Property Id="INSTALLLEVEL" Value="1" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="0" />
+
+    <!-- Revit 2023-2027 installation detection -->
+    <Property Id="REVIT_2023_EXE">
+      <DirectorySearch Id="SearchRevit2023Dir" Path="[ProgramFiles64Folder]Autodesk\Revit 2023">
+        <FileSearch Id="SearchRevit2023Exe" Name="Revit.exe" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="REVIT_2024_EXE">
+      <DirectorySearch Id="SearchRevit2024Dir" Path="[ProgramFiles64Folder]Autodesk\Revit 2024">
+        <FileSearch Id="SearchRevit2024Exe" Name="Revit.exe" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="REVIT_2025_EXE">
+      <DirectorySearch Id="SearchRevit2025Dir" Path="[ProgramFiles64Folder]Autodesk\Revit 2025">
+        <FileSearch Id="SearchRevit2025Exe" Name="Revit.exe" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="REVIT_2026_EXE">
+      <DirectorySearch Id="SearchRevit2026Dir" Path="[ProgramFiles64Folder]Autodesk\Revit 2026">
+        <FileSearch Id="SearchRevit2026Exe" Name="Revit.exe" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="REVIT_2027_EXE">
+      <DirectorySearch Id="SearchRevit2027Dir" Path="[ProgramFiles64Folder]Autodesk\Revit 2027">
+        <FileSearch Id="SearchRevit2027Exe" Name="Revit.exe" />
+      </DirectorySearch>
+    </Property>
+
+    <!-- Directory layout: ProgramData (<2027 + shared SyntheticDataDir) and Program Files (2027+) -->
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="SyntheticDataDir" Name="Synthetic" />
+      <Directory Id="ProgramDataAutodeskDir" Name="Autodesk">
+        <Directory Id="ProgramDataRevitDir" Name="Revit">
+          <Directory Id="ProgramDataAddinsDir" Name="Addins">
+            <Directory Id="RevitAddins2022Dir" Name="2022" />
+            <Directory Id="RevitAddins2023Dir" Name="2023" />
+            <Directory Id="RevitAddins2024Dir" Name="2024" />
+            <Directory Id="RevitAddins2025Dir" Name="2025" />
+            <Directory Id="RevitAddins2026Dir" Name="2026" />
+            <Directory Id="ProgramDataSyntheticDir" Name="Synthetic">
+              <Directory Id="ProgramDataBootstrapRootDir" Name="Bootstrap">
+                <Directory Id="ProgramDataBootstrapV1Dir" Name="v1" />
+              </Directory>
+              <Directory Id="ProgramDataPayloadRootDir" Name="Payload">
+                <Directory Id="Payload2023Dir" Name="2023" />
+                <Directory Id="Payload2024Dir" Name="2024" />
+                <Directory Id="Payload2025Dir" Name="2025" />
+                <Directory Id="Payload2026Dir" Name="2026" />
+              </Directory>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="ProgramFilesAutodeskDir" Name="Autodesk">
+        <Directory Id="ProgramFilesRevitDir" Name="Revit">
+          <Directory Id="ProgramFilesAddinsDir" Name="Addins">
+            <Directory Id="RevitAddins2027Dir" Name="2027" />
+            <Directory Id="ProgramFilesSyntheticDir" Name="Synthetic">
+              <Directory Id="ProgramFilesBootstrapRootDir" Name="Bootstrap">
+                <Directory Id="ProgramFilesBootstrapV1Dir" Name="v1" />
+              </Directory>
+              <Directory Id="ProgramFilesPayloadRootDir" Name="Payload">
+                <Directory Id="Payload2027Dir" Name="2027" />
+              </Directory>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Legacy Assets directory path for recursive cleanup -->
+    <Property Id="LEGACY_ASSETS_DIR" Secure="yes" />
+    <SetProperty Id="LEGACY_ASSETS_DIR"
+                 Value="[ProgramDataSyntheticDir]Assets"
+                 After="CostFinalize"
+                 Sequence="execute" />
+
+    <!-- Core component group: hardened ProgramData ACLs + legacy cleanup -->
+    <ComponentGroup Id="CoreComponents">
+      <Component Id="CompSyntheticDataDir"
+                 Directory="SyntheticDataDir"
+                 Guid="A1E3E8C2-7B90-4A11-9D31-100000000001">
+        <CreateFolder>
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+        </CreateFolder>
+      </Component>
+
+      <Component Id="CompProgramDataSyntheticDir"
+                 Directory="ProgramDataSyntheticDir"
+                 Guid="A1E3E8C2-7B90-4A11-9D31-100000000002">
+        <CreateFolder>
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+        </CreateFolder>
+        <RemoveFile Id="RemoveLegacyFlatSyntheticAddins" Name="Synthetic202*.*" On="install" />
+        <RemoveFile Id="RemoveLegacyFlatNewtonsoft" Name="Newtonsoft.Json.*" On="install" />
+        <RemoveFile Id="RemoveLegacyFlatSettings" Name="SyntheticSettings*.json" On="install" />
+        <RemoveFile Id="RemoveLegacyFlatWorksets" Name="SyntheticWorksets.xlsx" On="install" />
+        <RemoveFile Id="RemoveLegacyFlatIncWorksets" Name="INC Worksets.xlsx" On="install" />
+        <RemoveFile Id="RemoveLegacyFlatMergeResult" Name="MergeDuplicates_Step6_ExecutionResult.json" On="install" />
+        <util:RemoveFolderEx Id="RemoveLegacyAssetsDir" On="install" Property="LEGACY_ASSETS_DIR" />
+      </Component>
+
+      <Component Id="CompLegacy2022AddinCleanup"
+                 Directory="RevitAddins2022Dir"
+                 Guid="A1E3E8C2-7B90-4A11-9D31-100000000003">
+        <RemoveFile Id="RemoveLegacy2022Addin" Name="Synthetic2022.addin" On="install" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Year-scoped payload component groups -->
+    <ComponentGroup Id="Revit2023Components">
+      <Files Directory="RevitAddins2023Dir" Include="$(var.SyntheticHarvestRoot)\2023\Addin\**" />
+      <Files Directory="ProgramDataBootstrapV1Dir" Include="$(var.SyntheticHarvestRoot)\2023\Bootstrap\**" />
+      <Files Directory="Payload2023Dir" Include="$(var.SyntheticHarvestRoot)\2023\Payload\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="Revit2024Components">
+      <Files Directory="RevitAddins2024Dir" Include="$(var.SyntheticHarvestRoot)\2024\Addin\**" />
+      <Files Directory="ProgramDataBootstrapV1Dir" Include="$(var.SyntheticHarvestRoot)\2024\Bootstrap\**" />
+      <Files Directory="Payload2024Dir" Include="$(var.SyntheticHarvestRoot)\2024\Payload\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="Revit2025Components">
+      <Files Directory="RevitAddins2025Dir" Include="$(var.SyntheticHarvestRoot)\2025\Addin\**" />
+      <Files Directory="ProgramDataBootstrapV1Dir" Include="$(var.SyntheticHarvestRoot)\2025\Bootstrap\**" />
+      <Files Directory="Payload2025Dir" Include="$(var.SyntheticHarvestRoot)\2025\Payload\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="Revit2026Components">
+      <Files Directory="RevitAddins2026Dir" Include="$(var.SyntheticHarvestRoot)\2026\Addin\**" />
+      <Files Directory="ProgramDataBootstrapV1Dir" Include="$(var.SyntheticHarvestRoot)\2026\Bootstrap\**" />
+      <Files Directory="Payload2026Dir" Include="$(var.SyntheticHarvestRoot)\2026\Payload\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="Revit2027Components">
+      <Files Directory="RevitAddins2027Dir" Include="$(var.SyntheticHarvestRoot)\2027\Addin\**" />
+      <Files Directory="ProgramFilesBootstrapV1Dir" Include="$(var.SyntheticHarvestRoot)\2027\Bootstrap\**" />
+      <Files Directory="Payload2027Dir" Include="$(var.SyntheticHarvestRoot)\2027\Payload\**" />
+    </ComponentGroup>
+
+    <!-- Feature tree -->
+    <Feature Id="Core"
+             Title="Synthetic Core"
+             Level="1"
+             AllowAbsent="no"
+             Display="hidden">
+      <ComponentGroupRef Id="CoreComponents" />
+    </Feature>
+
+    <Feature Id="Revit2023" Title="Revit 2023" Level="1000">
+      <Level Value="1" Condition="REVIT_2023_EXE" />
+      <ComponentGroupRef Id="Revit2023Components" />
+    </Feature>
+
+    <Feature Id="Revit2024" Title="Revit 2024" Level="1000">
+      <Level Value="1" Condition="REVIT_2024_EXE" />
+      <ComponentGroupRef Id="Revit2024Components" />
+    </Feature>
+
+    <Feature Id="Revit2025" Title="Revit 2025" Level="1000">
+      <Level Value="1" Condition="REVIT_2025_EXE" />
+      <ComponentGroupRef Id="Revit2025Components" />
+    </Feature>
+
+    <Feature Id="Revit2026" Title="Revit 2026" Level="1000">
+      <Level Value="1" Condition="REVIT_2026_EXE" />
+      <ComponentGroupRef Id="Revit2026Components" />
+    </Feature>
+
+    <Feature Id="Revit2027" Title="Revit 2027" Level="1000">
+      <Level Value="1" Condition="REVIT_2027_EXE" />
+      <ComponentGroupRef Id="Revit2027Components" />
+    </Feature>
+  </Package>
+</Wix>
