@@ -17,4 +17,5 @@
   </ItemGroup>
 
   <Import Project="..\..\build\Synthetic.Version.targets" />
+  <Import Project="..\..\build\Synthetic.Signing.targets" />
 </Project>

@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Settings;
 using Synthetic.Features.ShadowStudy.ViewModels;
+using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
 
@@ -442,6 +444,45 @@ namespace SyntheticTests.Features.ShadowStudy
             Assert.IsFalse(vm.IsValid);
             Assert.IsTrue(vm.HasValidationErrors);
             StringAssert.Contains("Preset 'Empty New Preset' must include at least one study date.", vm.ValidationErrorMessage);
+        }
+
+        [Test]
+        [NonParallelizable]
+        public void SummaryText_WhenNotOverridden_ReadsUnifiedFirmwideConfigAndHonorsSuppressFirmwideDiskFallback()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "ShadowStudyFirmwideTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string? prevFirmwidePath = Environment.GetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH");
+            bool prevSuppress = SettingsRuntimeOptions.SuppressFirmwideDiskFallback;
+            try
+            {
+                string firmwideFile = Path.Combine(tempDir, "FirmwideShadowSettings.json");
+                var firmwideShadow = new ShadowStudySettings().Defaults();
+                firmwideShadow.DefaultTimeIncrementMinutes = 45;
+                var config = new Config(ShadowStudySettings.Name, firmwideShadow);
+                Config.WriteToFile(firmwideFile, config);
+
+                Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", firmwideFile);
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = false;
+
+                var vm = new ShadowStudySettingsViewModel(
+                    () => new ShadowStudySettings().Defaults(),
+                    _ => { },
+                    () => { },
+                    () => false,
+                    new FakeTextInputPromptService());
+
+                StringAssert.Contains("45 min", vm.SummaryText);
+
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = true;
+                StringAssert.DoesNotContain("45 min", vm.SummaryText);
+            }
+            finally
+            {
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = prevSuppress;
+                Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", prevFirmwidePath);
+                Directory.Delete(tempDir, true);
+            }
         }
 
         private sealed class FakeTextInputPromptService : ITextInputPromptService
