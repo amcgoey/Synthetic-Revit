@@ -35,6 +35,16 @@ namespace Synthetic.Installer.CustomActions
     /// </summary>
     public static class FirmwideSettingsService
     {
+        public static FirmwideSettingsValidationResult ValidateOptionalPath(string? rawPath)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                return FirmwideSettingsValidationResult.Success(Array.Empty<byte>());
+            }
+
+            return ValidateAndRead(rawPath);
+        }
+
         public static FirmwideSettingsValidationResult ValidateAndRead(string? rawPath)
         {
             var path = (rawPath ?? string.Empty).Trim();

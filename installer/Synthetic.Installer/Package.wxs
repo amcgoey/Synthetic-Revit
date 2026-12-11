@@ -18,7 +18,11 @@
     <Property Id="INSTALLLEVEL" Value="1" />
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="0" />
     <Property Id="FIRMWIDE_SETTINGS_FILE" Secure="yes" />
+    <Property Id="FIRMWIDE_SETTINGS_VALID" Value="1" />
+    <Property Id="SYNTHETIC_HAS_REVIT" Value="0" />
     <Property Id="KEEP_FIRMWIDE_SETTINGS" Secure="yes" />
+
+    <UIRef Id="SyntheticUI" />
 
     <!-- Revit 2023-2027 installation detection -->
     <Property Id="REVIT_2023_EXE">
@@ -202,6 +206,24 @@
 
     <CustomAction Id="ZeroFeatureGuard"
                   Error="At least one Revit version feature (2023-2027) must be selected for installation." />
+
+    <CustomAction Id="BrowseFirmwideSettings"
+                  BinaryRef="SyntheticCustomActionsDll"
+                  DllEntry="BrowseFirmwideSettings"
+                  Execute="immediate"
+                  Return="check" />
+
+    <CustomAction Id="ValidateFirmwideSettings"
+                  BinaryRef="SyntheticCustomActionsDll"
+                  DllEntry="ValidateFirmwideSettings"
+                  Execute="immediate"
+                  Return="check" />
+
+    <CustomAction Id="CheckRevitFeaturesSelected"
+                  BinaryRef="SyntheticCustomActionsDll"
+                  DllEntry="CheckRevitFeaturesSelected"
+                  Execute="immediate"
+                  Return="check" />
 
     <CustomAction Id="StageFirmwideSettings"
                   BinaryRef="SyntheticCustomActionsDll"

@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using NUnit.Framework;
 using Synthetic.Installer.CustomActions;
+using WixToolset.Dtf.WindowsInstaller;
 
 namespace Synthetic.Installer.CustomActions.Tests
 {
@@ -221,6 +222,54 @@ namespace Synthetic.Installer.CustomActions.Tests
             Assert.That(File.Exists(targetPath), Is.False);
             Assert.That(Directory.Exists(dataDir), Is.True);
             Assert.That(File.Exists(otherFile), Is.True);
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("   \t  ")]
+        public void ValidateOptionalPath_BlankOrWhitespace_ReturnsSuccessWithEmptyContent(string? rawPath)
+        {
+            var result = FirmwideSettingsService.ValidateOptionalPath(rawPath);
+
+            Assert.That(result.IsSuccess, Is.True);
+            Assert.That(result.ErrorMessage, Is.Null.Or.Empty);
+            Assert.That(result.Content, Is.Not.Null);
+            Assert.That(result.Content!, Is.Empty);
+        }
+
+        [Test]
+        public void ValidateOptionalPath_InvalidNonBlankPath_ReturnsFailure()
+        {
+            var missingPath = Path.Combine(_tempDir, "MissingFirm.json");
+
+            var result = FirmwideSettingsService.ValidateOptionalPath(missingPath);
+
+            Assert.That(result.IsSuccess, Is.False);
+            Assert.That(result.ErrorMessage, Does.Contain("not found"));
+        }
+
+        [Test]
+        public void ValidateOptionalPath_ValidJsonFile_ReturnsSuccessWithBytes()
+        {
+            var filePath = Path.Combine(_tempDir, "Firm.json");
+            var expectedBytes = Encoding.UTF8.GetBytes("{\"Settings\":{\"Worksets\":{}}}");
+            File.WriteAllBytes(filePath, expectedBytes);
+
+            var result = FirmwideSettingsService.ValidateOptionalPath(filePath);
+
+            Assert.That(result.IsSuccess, Is.True);
+            Assert.That(result.Content, Is.EqualTo(expectedBytes));
+        }
+
+        [TestCase(InstallState.Absent, InstallState.Local, ExpectedResult = true)]
+        [TestCase(InstallState.Absent, InstallState.Absent, ExpectedResult = false)]
+        [TestCase(InstallState.Absent, InstallState.Unknown, ExpectedResult = false)]
+        [TestCase(InstallState.Local, InstallState.Unknown, ExpectedResult = true)]
+        [TestCase(InstallState.Local, InstallState.Absent, ExpectedResult = false)]
+        [TestCase(InstallState.Local, InstallState.Local, ExpectedResult = true)]
+        public bool WillFeatureBeInstalled_EvaluatesCurrentAndRequestedStates(InstallState current, InstallState requested)
+        {
+            return CustomActions.WillFeatureBeInstalled(current, requested);
         }
     }
 }

@@ -1,0 +1,118 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Fragment>
+    <UI Id="SyntheticUI">
+      <UIRef Id="WixUI_Common" />
+
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="WelcomeDlg" />
+      <DialogRef Id="CustomizeDlg" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ExitDialog" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="CancelDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="OutOfDiskDlg" />
+      <DialogRef Id="OutOfRbDiskDlg" />
+      <DialogRef Id="WaitForCostingDlg" />
+
+      <!-- Optional Firmwide Settings File Picker Dialog -->
+      <Dialog Id="FirmwideSettingsDlg" Width="370" Height="270" Title="!(loc.CustomizeDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.CustomizeDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="210" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Firmwide Settings (Optional)" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Select a firm SyntheticSettings.json file or leave blank for generic defaults." />
+
+        <Control Id="IntroText" Type="Text" X="20" Y="60" Width="330" Height="36" NoPrefix="yes"
+                 Text="If your organization uses a shared Firmwide Settings file (SyntheticSettings.json), browse to it below. Leave this field blank to install Synthetic with generic default settings." />
+
+        <Control Id="FirmwideSettingsLabel" Type="Text" X="20" Y="105" Width="330" Height="15" NoPrefix="yes"
+                 Text="&amp;Firmwide Settings file (optional):" />
+
+        <Control Id="FirmwideSettingsPathEdit" Type="Edit" X="20" Y="122" Width="264" Height="18" Property="FIRMWIDE_SETTINGS_FILE" />
+
+        <Control Id="BrowseButton" Type="PushButton" X="292" Y="122" Width="58" Height="18" Text="&amp;Browse...">
+          <Publish Event="DoAction" Value="BrowseFirmwideSettings" Order="1" />
+          <Publish Property="FIRMWIDE_SETTINGS_FILE" Value="[FIRMWIDE_SETTINGS_FILE]" Order="2" />
+          <Publish Property="FIRMWIDE_SETTINGS_VALID" Value="[FIRMWIDE_SETTINGS_VALID]" Order="3" />
+          <Publish Property="FIRMWIDE_SETTINGS_ERROR" Value="[FIRMWIDE_SETTINGS_ERROR]" Order="4" />
+        </Control>
+
+        <Control Id="ValidationErrorText" Type="Text" X="20" Y="150" Width="330" Height="56" Transparent="yes" NoPrefix="yes" Hidden="yes" Text="[FIRMWIDE_SETTINGS_ERROR]"
+                 ShowCondition='FIRMWIDE_SETTINGS_VALID = "0"'
+                 HideCondition='FIRMWIDE_SETTINGS_VALID &lt;&gt; "0"' />
+
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="CustomizeDlg" />
+        </Control>
+
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="DoAction" Value="ValidateFirmwideSettings" Order="1" />
+          <Publish Event="SpawnDialog" Value="FirmwideSettingsErrorDlg" Condition='FIRMWIDE_SETTINGS_VALID = "0"' Order="2" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition='FIRMWIDE_SETTINGS_VALID = "1"' Order="3" />
+        </Control>
+
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <!-- Modal validation error dialog for invalid Firmwide Settings path -->
+      <Dialog Id="FirmwideSettingsErrorDlg" Width="260" Height="95" Title="[ProductName] Setup">
+        <Control Id="ErrorIcon" Type="Icon" X="15" Y="15" Width="24" Height="24" ToolTip="Error" FixedSize="yes" IconSize="32" Text="WixUI_Ico_Exclam" />
+        <Control Id="ErrorText" Type="Text" X="48" Y="15" Width="196" Height="45" NoPrefix="yes" Text="[FIRMWIDE_SETTINGS_ERROR]" />
+        <Control Id="OK" Type="PushButton" X="102" Y="65" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <!-- Modal error dialog when zero Revit Version features are selected -->
+      <Dialog Id="NoRevitFeatureDlg" Width="260" Height="90" Title="[ProductName] Setup">
+        <Control Id="ErrorIcon" Type="Icon" X="15" Y="15" Width="24" Height="24" ToolTip="Error" FixedSize="yes" IconSize="32" Text="WixUI_Ico_Exclam" />
+        <Control Id="ErrorText" Type="Text" X="48" Y="15" Width="196" Height="40" NoPrefix="yes"
+                 Text="At least one Revit version feature (2023-2027) must be selected for installation." />
+        <Control Id="OK" Type="PushButton" X="102" Y="60" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <!-- Wizard navigation wiring -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CustomizeDlg" Condition="NOT Installed" />
+
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Condition="Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Condition="NOT Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Next" Event="DoAction" Value="CheckRevitFeaturesSelected" Order="1" />
+      <Publish Dialog="CustomizeDlg" Control="Next" Event="SpawnDialog" Value="NoRevitFeatureDlg" Condition='SYNTHETIC_HAS_REVIT = "0"' Order="2" />
+      <Publish Dialog="CustomizeDlg" Control="Next" Event="NewDialog" Value="FirmwideSettingsDlg" Condition='SYNTHETIC_HAS_REVIT = "1"' Order="3" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="FirmwideSettingsDlg" Condition='NOT Installed OR WixUI_InstallMode = "Change"' />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Condition='WixUI_InstallMode = "Repair" OR WixUI_InstallMode = "Remove"' />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Event="NewDialog" Value="CustomizeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" />
+    </UI>
+  </Fragment>
+</Wix>

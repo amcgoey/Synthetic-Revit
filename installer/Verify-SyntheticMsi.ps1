@@ -246,8 +246,16 @@ $rollbackFlag = 0x0100
 $commitFlag = 0x0200
 $noImpersonateFlag = 0x0800
 
-foreach ($caName in @("StageFirmwideSettings", "WriteFirmwideSettings", "RollbackFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings", "ZeroFeatureGuard")) {
+foreach ($caName in @("StageFirmwideSettings", "WriteFirmwideSettings", "RollbackFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings", "ZeroFeatureGuard", "BrowseFirmwideSettings", "ValidateFirmwideSettings", "CheckRevitFeaturesSelected")) {
     Assert-True ($customActions.ContainsKey($caName)) "CustomAction '$caName' missing from CustomAction table."
+}
+
+foreach ($uiCa in @("BrowseFirmwideSettings", "ValidateFirmwideSettings", "CheckRevitFeaturesSelected")) {
+    if ($customActions.ContainsKey($uiCa)) {
+        $t = [int]$customActions[$uiCa].Type
+        Assert-True (($t -band $inScriptFlag) -eq 0) "$uiCa must be immediate (not InScript), Type=$t."
+        Assert-True (($t -band $noImpersonateFlag) -eq 0) "$uiCa must run in caller context (Impersonate=yes), Type=$t."
+    }
 }
 
 if ($customActions.ContainsKey("StageFirmwideSettings")) {
@@ -323,7 +331,57 @@ if ($execSeq.ContainsKey("RemoveFirmwideSettings") -and $execSeq.ContainsKey("Re
     Assert-True ($rmCond -match 'KEEP_FIRMWIDE_SETTINGS<>"1"') "RemoveFirmwideSettings condition must guard 'KEEP_FIRMWIDE_SETTINGS<>`"1`"', got '$rmCond'."
 }
 
-# 9. Optional Generic SyntheticSettings.json content verification via extracted CAB or staging path
+# 9. Inspect Interactive Wizard UI tables (#352): Dialog, Control, ControlCondition, ControlEvent
+$dialogs = @{}
+foreach ($r in (Get-MsiTableRows -Db $database -TableName "Dialog")) {
+    $dialogs[$r.Dialog] = $r
+}
+
+foreach ($dlgName in @("WelcomeDlg", "CustomizeDlg", "FirmwideSettingsDlg", "FirmwideSettingsErrorDlg", "NoRevitFeatureDlg", "VerifyReadyDlg", "MaintenanceWelcomeDlg", "MaintenanceTypeDlg", "ExitDialog", "ProgressDlg", "FatalError", "UserExit", "CancelDlg")) {
+    Assert-True ($dialogs.ContainsKey($dlgName)) "Dialog table missing '$dlgName'."
+}
+
+$controls = Get-MsiTableRows -Db $database -TableName "Control"
+$findControl = {
+    param([string]$Dlg, [string]$Ctrl)
+    $controls | Where-Object { $_.Dialog_ -eq $Dlg -and $_.Control -eq $Ctrl } | Select-Object -First 1
+}
+
+$treeCtrl = & $findControl "CustomizeDlg" "Tree"
+Assert-True ($null -ne $treeCtrl -and $treeCtrl.Type -eq "SelectionTree") "CustomizeDlg must contain SelectionTree control 'Tree'."
+
+$pathEdit = & $findControl "FirmwideSettingsDlg" "FirmwideSettingsPathEdit"
+Assert-True ($null -ne $pathEdit -and $pathEdit.Type -eq "Edit" -and $pathEdit.Property -eq "FIRMWIDE_SETTINGS_FILE") "FirmwideSettingsDlg must contain Edit control 'FirmwideSettingsPathEdit' bound to FIRMWIDE_SETTINGS_FILE."
+
+$browseBtn = & $findControl "FirmwideSettingsDlg" "BrowseButton"
+Assert-True ($null -ne $browseBtn -and $browseBtn.Type -eq "PushButton") "FirmwideSettingsDlg must contain PushButton 'BrowseButton'."
+
+$errText = & $findControl "FirmwideSettingsDlg" "ValidationErrorText"
+Assert-True ($null -ne $errText -and $errText.Type -eq "Text") "FirmwideSettingsDlg must contain Text control 'ValidationErrorText'."
+
+$controlConditions = Get-MsiTableRows -Db $database -TableName "ControlCondition"
+$showErrCond = $controlConditions | Where-Object { $_.Dialog_ -eq "FirmwideSettingsDlg" -and $_.Control_ -eq "ValidationErrorText" -and $_.Action -eq "show" }
+Assert-True ($null -ne $showErrCond -and $showErrCond.Condition -match 'FIRMWIDE_SETTINGS_VALID\s*=\s*"0"') "ValidationErrorText must have show ControlCondition on FIRMWIDE_SETTINGS_VALID = `"0`"."
+
+$controlEvents = Get-MsiTableRows -Db $database -TableName "ControlEvent"
+$hasEvent = {
+    param([string]$Dlg, [string]$Ctrl, [string]$Ev, [string]$Arg)
+    $match = $controlEvents | Where-Object { $_.Dialog_ -eq $Dlg -and $_.Control_ -eq $Ctrl -and $_.Event -eq $Ev -and $_.Argument -eq $Arg }
+    return ($null -ne $match)
+}
+
+Assert-True (& $hasEvent "WelcomeDlg" "Next" "NewDialog" "CustomizeDlg") "WelcomeDlg.Next must navigate to CustomizeDlg."
+Assert-True (& $hasEvent "CustomizeDlg" "Next" "DoAction" "CheckRevitFeaturesSelected") "CustomizeDlg.Next must invoke CheckRevitFeaturesSelected."
+Assert-True (& $hasEvent "CustomizeDlg" "Next" "SpawnDialog" "NoRevitFeatureDlg") "CustomizeDlg.Next must spawn NoRevitFeatureDlg when zero features selected."
+Assert-True (& $hasEvent "CustomizeDlg" "Next" "NewDialog" "FirmwideSettingsDlg") "CustomizeDlg.Next must navigate to FirmwideSettingsDlg."
+Assert-True (& $hasEvent "FirmwideSettingsDlg" "BrowseButton" "DoAction" "BrowseFirmwideSettings") "FirmwideSettingsDlg.BrowseButton must invoke BrowseFirmwideSettings."
+Assert-True (& $hasEvent "FirmwideSettingsDlg" "Next" "DoAction" "ValidateFirmwideSettings") "FirmwideSettingsDlg.Next must invoke ValidateFirmwideSettings."
+Assert-True (& $hasEvent "FirmwideSettingsDlg" "Next" "SpawnDialog" "FirmwideSettingsErrorDlg") "FirmwideSettingsDlg.Next must spawn FirmwideSettingsErrorDlg on invalid input."
+Assert-True (& $hasEvent "FirmwideSettingsDlg" "Next" "NewDialog" "VerifyReadyDlg") "FirmwideSettingsDlg.Next must navigate to VerifyReadyDlg on valid input."
+Assert-True (& $hasEvent "FirmwideSettingsDlg" "Back" "NewDialog" "CustomizeDlg") "FirmwideSettingsDlg.Back must navigate to CustomizeDlg."
+Assert-True (& $hasEvent "VerifyReadyDlg" "Back" "NewDialog" "FirmwideSettingsDlg") "VerifyReadyDlg.Back must navigate to FirmwideSettingsDlg."
+
+# 10. Optional Generic SyntheticSettings.json content verification via extracted CAB or staging path
 if (-not [string]::IsNullOrWhiteSpace($ExpectedGenericSettingsPath)) {
     Assert-True (Test-Path -LiteralPath $ExpectedGenericSettingsPath) "ExpectedGenericSettingsPath not found: $ExpectedGenericSettingsPath"
     if (Test-Path -LiteralPath $ExpectedGenericSettingsPath) {

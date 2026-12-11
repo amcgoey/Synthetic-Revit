@@ -18,7 +18,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Synthetic.Installer.CustomActions.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Windows.Forms" />
   </ItemGroup>
 
   <Import Project="..\..\build\Synthetic.Version.targets" />
