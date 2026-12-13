@@ -15,3 +15,5 @@ We partition shared geolocation under `src/Platform/Geolocation/` into a pure `C
 - Moving a clipped `SurveyPoint` shifts the building in 3D Tiles alongside Revit Shared Coordinates, whereas moving an unclipped `SurveyPoint` moves only the marker icon without shifting the building.
 - All `Core/` coordinate, datum, True/Grid North convergence, and **Lot Boundary** math is deterministic and testable in headless **Logic Tests** across `net48;net8.0-windows8.0;net10.0-windows8.0` with zero Revit or network dependencies.
 - Cross-slice consumers (3D Tiles Viewer, camera sync, and future Forma workflows) share one **Module** and **Seam** without touching existing `Features/SharedCoordinates` or `Features/ShadowStudy` implementations.
+
+> **Addendum ([#342](https://github.com/amcgoey/Synthetic-Revit/issues/342)):** Wayfinder `#342` expanded **Lot Boundary** on `GeolocationAnchor` to `IReadOnlyList<LotBoundaryPolygon>`, supporting multiple closed 2D parcel polygons authored via dual-source input (interactive **3D Tiles Viewer** draw/edit or closed Revit curve import).

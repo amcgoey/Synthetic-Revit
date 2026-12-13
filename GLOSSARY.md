@@ -232,7 +232,7 @@ The pure coordinate and vertical-datum transformation model converting positions
 _Avoid_: Geo converter, coordinate helper, projection service
 
 **Lot Boundary**:
-An optional closed 2D parcel polygon defined in Revit Shared Coordinates used to excise surrounding 3D Tiles context above street grade.
+One or more optional closed 2D parcel polygons defined in Revit Shared Coordinates used to excise surrounding 3D Tiles context above street grade.
 _Avoid_: Site outline, clip box, parcel mask
 
 **Acquire Geolocation Anchor**:
