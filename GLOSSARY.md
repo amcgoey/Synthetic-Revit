@@ -238,3 +238,7 @@ _Avoid_: Site outline, clip box, parcel mask
 **Acquire Geolocation Anchor**:
 The operation that reads a **Geolocation Anchor** from another Revit project or linked model and applies it to the active project.
 _Avoid_: Copy coordinates, import site pin, clone geolocation
+
+**3D Tiles Viewer**:
+The modeless, interactive 3D viewport that renders exported Revit model geometry inside Google Maps Photorealistic 3D Tiles using the project's **Geolocation Anchor** and optional **Lot Boundary**, supporting live 3D navigation, bidirectional saved camera views, and image export.
+_Avoid_: Map Viewer, Cesium window, external renderer
