@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Synthetic 3D Tiles Prototype (#343)</title>
+  <script>
+    window.CESIUM_BASE_URL = './Cesium/';
+  </script>
+  <script src="./Cesium/Cesium.js"></script>
+  <link href="./Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <style>
+    html, body, #cesiumContainer {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #1b2230;
+      font-family: "Segoe UI", system-ui, sans-serif;
+    }
+
+    .cesium-viewer-toolbar,
+    .cesium-viewer-animationContainer,
+    .cesium-viewer-timelineContainer,
+    .cesium-viewer-fullscreenContainer,
+    .cesium-viewer-infoBoxContainer,
+    .cesium-viewer-selectionIndicatorContainer,
+    .cesium-viewer-bottom {
+      display: none !important;
+    }
+
+    /* Safe Frame overlay */
+    #safeFrameOverlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: none;
+      z-index: 20;
+    }
+    .sf-bar {
+      position: absolute;
+      background: rgba(12, 16, 24, 0.72);
+    }
+    #sfBorder {
+      position: absolute;
+      border: 1.5px solid rgba(255, 255, 255, 0.85);
+      box-sizing: border-box;
+    }
+
+    /* Draw mode banner */
+    #drawBanner {
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(20, 26, 38, 0.9);
+      color: #f0f4ff;
+      border: 1px solid #4d88ff;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      z-index: 30;
+      display: none;
+      pointer-events: none;
+    }
+
+    #navHint {
+      position: fixed;
+      top: 8px;
+      right: 10px;
+      background: rgba(12, 16, 24, 0.65);
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 4px;
+      z-index: 25;
+      pointer-events: none;
+    }
+
+    #captureOverlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(18, 22, 32, 0.92);
+      color: #f0f4ff;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 600;
+      z-index: 50;
+      pointer-events: none;
+    }
+
+    /* Compliant Google Maps attribution HUD */
+    #attributionHud {
+      position: fixed;
+      left: 10px;
+      bottom: 8px;
+      right: 10px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      pointer-events: none;
+      z-index: 25;
+    }
+    #googleLogoBadge {
+      font-family: "Product Sans", "Segoe UI", Arial, sans-serif;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+      color: #ffffff;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.6);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    #copyrightText {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.92);
+      background: rgba(0, 0, 0, 0.45);
+      padding: 2px 7px;
+      border-radius: 4px;
+      max-width: calc(100% - 140px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+
+  <div id="safeFrameOverlay">
+    <div id="sfTop" class="sf-bar"></div>
+    <div id="sfBottom" class="sf-bar"></div>
+    <div id="sfLeft" class="sf-bar"></div>
+    <div id="sfRight" class="sf-bar"></div>
+    <div id="sfBorder"></div>
+  </div>
+
+  <div id="drawBanner">Click 3D Tiles to add lot polygon vertices · Double-click or Right-click to finish polygon</div>
+  <div id="navHint">LMB: Orbit · RMB: Look · MMB/Shift+LMB: Pan · Scroll: Zoom · WASD/QE: Fly</div>
+  <div id="captureOverlay">Capturing high-res PNG…</div>
+
+  <div id="attributionHud">
+    <div id="googleLogoBadge">Google Maps</div>
+    <div id="copyrightText">3D Tiles attribution loading…</div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

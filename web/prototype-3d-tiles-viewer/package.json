@@ -1,0 +1,12 @@
+{
+  "name": "prototype-3d-tiles-viewer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Throwaway Wayfinder #343 prototype viewer for Google Photorealistic 3D Tiles + CesiumJS 1.145+",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "cesium": "^1.145.0"
+  }
+}

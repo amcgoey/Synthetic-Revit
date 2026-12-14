@@ -1,0 +1,151 @@
+<Window x:Class="Synthetic.Features.Prototype3DTilesSpike.Addin.Prototype3DTilesWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:theme="clr-namespace:Synthetic.Platform.UI"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="Synthetic 3D Tiles Prototype (#343)"
+        Width="1280" Height="820"
+        MinWidth="960" MinHeight="620"
+        AllowsTransparency="False"
+        WindowStartupLocation="CenterScreen"
+        Style="{DynamicResource SyntheticWindowStyle}">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <theme:SyntheticThemeDictionary />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="320" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Left Docked Control & Telemetry Sidebar -->
+        <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="12">
+            <StackPanel>
+                <TextBlock Text="3D Tiles Prototype (#343)" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <CheckBox x:Name="PinAboveRevitCheckBox" Content="Pin above Revit (Owner)" IsChecked="False"
+                          Checked="PinAboveRevit_Changed" Unchecked="PinAboveRevit_Changed" Margin="0,0,0,8"/>
+
+                <TextBlock x:Name="TelemetryText" FontSize="11" TextWrapping="Wrap" Opacity="0.85" Margin="0,0,0,10"/>
+
+                <!-- Anchor -->
+                <TextBlock Text="Geolocation Anchor (WGS84 / ENU)" FontWeight="SemiBold" Margin="0,4,0,4"/>
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,4,4">
+                        <TextBlock Text="Lat (°)" FontSize="11"/>
+                        <TextBox x:Name="LatBox" Text="40.7580"/>
+                    </StackPanel>
+                    <StackPanel Grid.Row="0" Grid.Column="1" Margin="4,0,0,4">
+                        <TextBlock Text="Lon (°)" FontSize="11"/>
+                        <TextBox x:Name="LonBox" Text="-73.9855"/>
+                    </StackPanel>
+                    <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,4,0">
+                        <TextBlock Text="Height Ellipsoid (m)" FontSize="11"/>
+                        <TextBox x:Name="HeightBox" Text="-14.5"/>
+                    </StackPanel>
+                    <StackPanel Grid.Row="1" Grid.Column="1" Margin="4,0,0,0">
+                        <TextBlock Text="True North (°)" FontSize="11"/>
+                        <TextBox x:Name="TrueNorthBox" Text="0.0"/>
+                    </StackPanel>
+                </Grid>
+                <Button Content="Apply Anchor" Click="ApplyAnchor_Click" Margin="0,0,0,4"/>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Content="Snap Height to Tiles" Click="SnapHeight_Click" Margin="0,0,4,0"/>
+                    <Button Grid.Column="1" Content="Reset View (Above)" Click="ResetView_Click" Margin="4,0,0,0"/>
+                </Grid>
+
+                <!-- Revit Geometry Export -->
+                <TextBlock Text="Revit View3D &amp; .glb Export" FontWeight="SemiBold" Margin="0,4,0,4"/>
+                <ComboBox x:Name="View3DCombo" DisplayMemberPath="Name" Margin="0,0,0,6"/>
+                <Button Content="Export .glb &amp; Place in Viewer" Click="ExportGlb_Click" Margin="0,0,0,10"/>
+
+                <!-- Lot Clipping -->
+                <TextBlock Text="Lot Boundary Clipping Mode" FontWeight="SemiBold" Margin="0,4,0,4"/>
+                <ComboBox x:Name="ClipModeCombo" SelectionChanged="ClipMode_Changed" Margin="0,0,0,6">
+                    <ComboBoxItem Content="CustomShader Multi-Poly" Tag="customShader" IsSelected="True"/>
+                    <ComboBoxItem Content="ClippingPolygonCollection" Tag="clippingPolygon"/>
+                    <ComboBoxItem Content="ClippingPlaneCollection (Poly 0)" Tag="clippingPlane"/>
+                    <ComboBoxItem Content="Off" Tag="off"/>
+                </ComboBox>
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Base Z (m): " VerticalAlignment="Center" FontSize="11"/>
+                    <TextBox x:Name="BaseZBox" Grid.Column="1" Text="1.0"/>
+                </Grid>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Content="Draw Lot Polygon" Click="DrawPolygon_Click" Margin="0,0,4,0"/>
+                    <Button Grid.Column="1" Content="Clear Polygons" Click="ClearPolygons_Click" Margin="4,0,0,0"/>
+                </Grid>
+
+                <!-- Camera Sync & FOV -->
+                <TextBlock Text="Camera Round-Trip &amp; Framing" FontWeight="SemiBold" Margin="0,4,0,4"/>
+                <Button Content="Revit View3D → Viewer" Click="SyncFromRevit_Click" Margin="0,0,0,4"/>
+                <Button Content="Viewer → Save Back to Revit View3D" Click="SyncToRevit_Click" Margin="0,0,0,8"/>
+
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
+                    <TextBlock Text="HFOV: " FontSize="11"/>
+                    <TextBlock x:Name="HfovValueText" Text="70°" FontSize="11" FontWeight="SemiBold"/>
+                </StackPanel>
+                <Slider x:Name="HfovSlider" Minimum="10" Maximum="140" Value="70" TickFrequency="5"
+                        ValueChanged="FovControl_Changed" Margin="0,0,0,6"/>
+                <CheckBox x:Name="SyncRevitVfovCheck" Content="Sync Revit VFOV mode" IsChecked="False"
+                          Checked="FovControl_Changed" Unchecked="FovControl_Changed" Margin="0,0,0,6"/>
+
+                <TextBlock Text="Safe Frame Aspect" FontSize="11" Margin="0,0,0,2"/>
+                <ComboBox x:Name="SafeFrameCombo" SelectionChanged="SafeFrame_Changed" Margin="0,0,0,10">
+                    <ComboBoxItem Content="Off" Tag="0" IsSelected="True"/>
+                    <ComboBoxItem Content="16:9 (1.778)" Tag="1.7777778"/>
+                    <ComboBoxItem Content="4:3 (1.333)" Tag="1.3333333"/>
+                    <ComboBoxItem Content="1:1 (1.000)" Tag="1.0"/>
+                </ComboBox>
+
+                <!-- Render & Capture -->
+                <TextBlock Text="Render &amp; Offscreen Capture" FontWeight="SemiBold" Margin="0,4,0,4"/>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                    <CheckBox x:Name="ShadowsCheck" Content="Shadows" IsChecked="True"
+                              Checked="RenderOpt_Changed" Unchecked="RenderOpt_Changed" Margin="0,0,12,0"/>
+                    <CheckBox x:Name="SsaoCheck" Content="SSAO" IsChecked="True"
+                              Checked="RenderOpt_Changed" Unchecked="RenderOpt_Changed"/>
+                </StackPanel>
+                <ComboBox x:Name="CapturePresetCombo" Margin="0,0,0,6">
+                    <ComboBoxItem Content="Viewport" Tag="0x0" IsSelected="True"/>
+                    <ComboBoxItem Content="Full HD (1920x1080)" Tag="1920x1080"/>
+                    <ComboBoxItem Content="Ultra HD (3840x2160)" Tag="3840x2160"/>
+                </ComboBox>
+                <Button Content="Capture PNG (with Attribution)" Click="CapturePng_Click" Margin="0,0,0,10"/>
+
+                <!-- Diagnostic Log -->
+                <TextBlock Text="State &amp; Round-Trip Log" FontWeight="SemiBold" Margin="0,4,0,4"/>
+                <TextBox x:Name="LogTextBox" IsReadOnly="True" TextWrapping="Wrap" Height="170"
+                         VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="10.5"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Right WebView2 Viewport -->
+        <wv2:WebView2 x:Name="MapWebView" Grid.Column="1" />
+    </Grid>
+</Window>
