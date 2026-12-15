@@ -1,0 +1,1859 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE (Wayfinder #354 — throwaway UI exploration, not production code)
+  Question: "Three structurally different variants of the 3D Tiles Viewer & Locate Drawer UI,
+  switchable via ?variant=A|B|C and the floating bottom switcher bar."
+  - Variant A: Right Inspector Rail (full-height WebView2 left + 368px right rail with top Locate Action Bar)
+  - Variant B: Dual-Dock Studio Split (248px left Views dock + center WebView2 + collapsible 344px right Locate/Export drawer)
+  - Variant C: Top Command Bar + Bottom Workbench Tray (widescreen WebView2 + collapsible 3-column bottom tray)
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Prototype — 3D Tiles Viewer &amp; Locate Drawer UI (#354)</title>
+<style>
+  :root {
+    --bg-base: #1C1B1A;
+    --bg-surface: #252423;
+    --bg-control: #2E2D2C;
+    --bg-canvas: #141413;
+    --accent: #E65100;
+    --accent-hover: #FF6D1F;
+    --accent-text: #121111;
+    --border: #3A3938;
+    --success: #7A8F75;
+    --warning: #C2A26A;
+    --error: #D37B75;
+    --text-primary: #F1F1F1;
+    --text-secondary: #A1A1AA;
+    --radius: 4px;
+    --font-title: "Barlow Condensed", "Segoe UI", sans-serif;
+    --font-body: "PT Sans Narrow", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "Cascadia Mono", "Consolas", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #10100F; color: var(--text-primary);
+    font-family: var(--font-body); font-size: 13px; line-height: 1.25;
+    overflow: hidden; user-select: none;
+  }
+
+  /* Custom scrollbars */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: var(--bg-base); }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: #52504E; }
+
+  /* Synthetic Window Shell */
+  .app-shell {
+    display: flex; flex-direction: column;
+    width: 100vw; height: 100vh;
+    background: var(--bg-base);
+    border: 1px solid var(--border);
+  }
+
+  /* Custom Synthetic Window Chrome */
+  .win-chrome {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 34px; padding: 0 10px;
+    background: var(--bg-base);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .win-title-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .win-brand {
+    font-family: var(--font-title); font-weight: 700; font-size: 13px;
+    letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-primary);
+    display: flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .win-brand-dot { width: 8px; height: 8px; background: var(--accent); border-radius: 2px; }
+  .win-doc-name {
+    color: var(--text-secondary); font-size: 12px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .win-controls { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .pin-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 22px; padding: 0 8px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--bg-surface);
+    color: var(--text-secondary); font-size: 11px; cursor: pointer;
+  }
+  .pin-btn.active {
+    border-color: var(--accent); color: var(--text-primary); background: rgba(230, 81, 0, 0.14);
+  }
+  .chrome-btn {
+    width: 26px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; border: none; color: var(--text-secondary);
+    border-radius: var(--radius); cursor: pointer; font-size: 12px;
+  }
+  .chrome-btn:hover { background: var(--bg-control); color: var(--accent); }
+  .chrome-btn.close:hover { background: var(--error); color: #121111; }
+
+  /* Slim Status / Context Bar */
+  .status-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-height: 36px; padding: 4px 12px;
+    background: var(--bg-surface); border-bottom: 1px solid var(--border);
+    flex-shrink: 0; flex-wrap: wrap;
+  }
+  .status-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 7px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--bg-control);
+    font-size: 11px; color: var(--text-secondary); white-space: nowrap;
+  }
+  .badge.success { border-color: rgba(122, 143, 117, 0.5); color: var(--success); }
+  .badge.warning { border-color: rgba(194, 162, 106, 0.55); color: var(--warning); }
+  .badge.error { border-color: rgba(211, 123, 117, 0.55); color: var(--error); }
+  .badge.accent { border-color: rgba(230, 81, 0, 0.6); color: var(--accent); background: rgba(230,81,0,0.1); }
+
+  /* Banners (WPF docked above workspace, never floating on WebView2) */
+  .banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 7px 12px; border-bottom: 1px solid var(--border);
+    flex-shrink: 0; font-size: 12px;
+  }
+  .banner.warning { background: rgba(194, 162, 106, 0.12); border-left: 3px solid var(--warning); }
+  .banner.error { background: rgba(211, 123, 117, 0.12); border-left: 3px solid var(--error); }
+  .banner.info { background: rgba(230, 81, 0, 0.10); border-left: 3px solid var(--accent); }
+  .banner-msg { display: flex; align-items: center; gap: 8px; color: var(--text-primary); }
+  .banner-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+  /* Form controls & Buttons per Theme Spec */
+  input[type="text"], input[type="number"], select {
+    background: var(--bg-control); color: var(--text-primary);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 5px 8px; font-family: var(--font-body); font-size: 12.5px;
+    outline: none; width: 100%;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus {
+    border-color: var(--accent);
+  }
+  select.compact { width: auto; padding: 3px 7px; font-size: 12px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 5px 10px; border-radius: var(--radius);
+    font-family: var(--font-body); font-size: 12px; font-weight: 600;
+    cursor: pointer; border: 1px solid var(--border);
+    background: var(--bg-control); color: var(--text-primary);
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { border-color: #555351; background: #373634; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--accent); color: var(--accent-text); border-color: var(--accent);
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-neutral {
+    background: transparent; border-color: transparent; color: var(--text-secondary);
+  }
+  .btn-neutral:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-control); }
+  .btn-danger {
+    background: transparent; border-color: rgba(211,123,117,0.45); color: var(--error);
+  }
+  .btn-danger:hover:not(:disabled) { background: rgba(211,123,117,0.14); }
+  .btn-sm { padding: 3px 8px; font-size: 11.5px; }
+  .btn-icon { width: 26px; height: 26px; padding: 0; }
+
+  /* Custom Synthetic Checkbox */
+  .syn-check {
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+    font-size: 12.5px; color: var(--text-primary);
+  }
+  .syn-check input { display: none; }
+  .syn-check-box {
+    width: 15px; height: 15px; border-radius: 3px;
+    background: var(--bg-control); border: 1px solid var(--border);
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .syn-check input:checked + .syn-check-box {
+    background: var(--accent); border-color: var(--accent);
+  }
+  .syn-check input:checked + .syn-check-box::after {
+    content: ""; width: 8px; height: 5px;
+    border-left: 2px solid #121111; border-bottom: 2px solid #121111;
+    transform: rotate(-45deg) translate(1px, -1px);
+  }
+
+  /* Range slider */
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 4px; background: var(--border); border-radius: 2px; outline: none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 13px; height: 13px; border-radius: 2px;
+    background: var(--accent); cursor: pointer; border: 1px solid #121111;
+  }
+
+  /* Segmented Tabs */
+  .seg-tabs {
+    display: flex; background: var(--bg-base); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 2px; gap: 2px;
+  }
+  .seg-tab {
+    flex: 1; padding: 5px 8px; border: none; border-radius: 3px;
+    background: transparent; color: var(--text-secondary);
+    font-family: var(--font-body); font-size: 12px; font-weight: 600;
+    cursor: pointer; text-align: center;
+  }
+  .seg-tab.active { background: var(--accent); color: var(--accent-text); }
+  .seg-tab:not(.active):hover { color: var(--text-primary); background: var(--bg-control); }
+
+  /* Main Workspace Container */
+  .workspace {
+    flex: 1; min-height: 0; display: flex; position: relative;
+  }
+  .workspace.col { flex-direction: column; }
+
+  /* Docked WPF Panels */
+  .wpf-panel {
+    background: var(--bg-surface); display: flex; flex-direction: column;
+    min-height: 0; min-width: 0;
+  }
+  .wpf-panel.right { width: 372px; border-left: 1px solid var(--border); flex-shrink: 0; }
+  .wpf-panel.left { width: 248px; border-right: 1px solid var(--border); flex-shrink: 0; }
+  .wpf-panel.right-narrow { width: 344px; border-left: 1px solid var(--border); flex-shrink: 0; }
+  .wpf-panel.bottom { height: 268px; border-top: 1px solid var(--border); flex-shrink: 0; }
+
+  .panel-header {
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    flex-shrink: 0;
+  }
+  .panel-title {
+    font-family: var(--font-title); font-size: 13px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-primary);
+  }
+  .panel-scroll {
+    flex: 1; overflow-y: auto; padding: 12px 12px 56px 12px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .panel-action-bar {
+    padding: 9px 12px; border-bottom: 1px solid var(--border);
+    background: var(--bg-surface);
+    display: flex; flex-direction: column; gap: 7px; flex-shrink: 0;
+  }
+  .panel-footer {
+    padding: 10px 12px; border-top: 1px solid var(--border); background: var(--bg-base);
+    display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+  }
+
+  /* Section Cards inside WPF Panel */
+  .section {
+    background: var(--bg-base); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 10px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--text-secondary);
+  }
+  .callout-note {
+    background: rgba(230, 81, 0, 0.08);
+    border: 1px solid rgba(230, 81, 0, 0.28);
+    border-radius: var(--radius);
+    padding: 6px 8px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    line-height: 1.3;
+  }
+  .callout-note strong { color: var(--text-primary); }
+  .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 11px; color: var(--text-secondary); }
+  .row { display: flex; align-items: center; gap: 6px; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .muted { color: var(--text-secondary); font-size: 11.5px; }
+
+  /* Compass Slider */
+  .compass-ticks {
+    display: flex; justify-content: space-between;
+    font-size: 10px; color: var(--text-secondary); margin-top: 2px;
+  }
+
+  /* Search & Disambiguation */
+  .search-wrap { position: relative; }
+  .disambig-list {
+    margin-top: 4px; background: var(--bg-surface); border: 1px solid var(--accent);
+    border-radius: var(--radius); overflow: hidden;
+  }
+  .disambig-item {
+    padding: 6px 8px; border-bottom: 1px solid var(--border); cursor: pointer;
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    font-size: 12px;
+  }
+  .disambig-item:last-child { border-bottom: none; }
+  .disambig-item:hover { background: var(--bg-control); }
+
+  /* List rows (Lot Polygons, Saved Views) */
+  .flat-list {
+    border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-surface);
+  }
+  .flat-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 9px; border-bottom: 1px solid var(--border); cursor: pointer;
+  }
+  .flat-row:last-child { border-bottom: none; }
+  .flat-row:hover { background: rgba(46, 45, 44, 0.65); }
+  .flat-row.selected { background: rgba(230, 81, 0, 0.14); border-left: 2px solid var(--accent); }
+
+  /* WebView2 HwndHost Viewport Region */
+  .webview-host {
+    flex: 1; min-width: 0; min-height: 0; position: relative;
+    background: var(--bg-canvas); overflow: hidden;
+  }
+  .viewport-svg { width: 100%; height: 100%; display: block; }
+  .webview-host.pick-grade { cursor: crosshair; }
+  .webview-host.draw-poly { cursor: cell; }
+
+  /* In-WebView2 HTML/CSS HUDs (strictly inside WebView2 bounds per ADR 0033) */
+  .wv-hud-top-left {
+    position: absolute; top: 10px; left: 10px; pointer-events: none;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .wv-hud-top-right {
+    position: absolute; top: 10px; right: 10px; pointer-events: auto;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .wv-nav-btn {
+    background: rgba(28, 27, 26, 0.88); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 4px 9px; font-size: 11.5px;
+    color: var(--text-primary); display: inline-flex; align-items: center; gap: 5px;
+    cursor: pointer; font-family: var(--font-body); font-weight: 600;
+  }
+  .wv-nav-btn:hover { border-color: var(--accent); background: rgba(46, 45, 44, 0.94); }
+  .wv-nav-btn.active { background: var(--accent); border-color: var(--accent); color: #121111; }
+  .wv-pill {
+    background: rgba(28, 27, 26, 0.86); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 4px 9px; font-size: 11.5px;
+    color: var(--text-primary); display: inline-flex; align-items: center; gap: 6px;
+    pointer-events: auto;
+  }
+  .wv-pill.active-tool { border-color: var(--accent); color: #FFD1B3; }
+  .wv-attribution {
+    position: absolute; bottom: 8px; left: 10px; right: 10px;
+    display: flex; align-items: center; justify-content: space-between;
+    pointer-events: none; font-size: 11px; color: rgba(241, 241, 241, 0.85);
+  }
+  .gmaps-logo {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: rgba(20, 20, 19, 0.72); padding: 2px 7px; border-radius: 3px;
+    font-weight: 700; letter-spacing: 0.02em; font-size: 12px;
+  }
+  .gmaps-copy {
+    background: rgba(20, 20, 19, 0.72); padding: 2px 7px; border-radius: 3px;
+    color: var(--text-secondary);
+  }
+
+  /* Safe Frame Overlay inside WebView2 */
+  .safe-frame-overlay {
+    position: absolute; inset: 0; pointer-events: none;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .safe-frame-box {
+    border: 1.5px dashed var(--accent);
+    box-shadow: 0 0 0 2000px rgba(10, 10, 9, 0.58);
+    position: relative;
+  }
+  .safe-frame-label {
+    position: absolute; top: -20px; left: 0;
+    background: var(--accent); color: #121111; font-size: 10.5px; font-weight: 700;
+    padding: 1px 6px; border-radius: 2px;
+  }
+
+  /* Variant C horizontal 3-column tray */
+  .tray-grid {
+    display: grid; grid-template-columns: 1.05fr 1.15fr 1fr; gap: 10px;
+    padding: 10px 12px 52px 12px; height: 100%; overflow-y: auto;
+  }
+  .tray-col {
+    background: var(--bg-base); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 9px; display: flex; flex-direction: column; gap: 7px; min-height: 0; overflow-y: auto;
+  }
+
+  /* Overflow Menu */
+  .menu-wrap { position: relative; }
+  .dropdown-menu {
+    position: absolute; top: 100%; right: 0; margin-top: 4px; z-index: 40;
+    min-width: 195px; background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 4px;
+  }
+  .dropdown-menu.drop-up {
+    top: auto; bottom: 100%; margin-top: 0; margin-bottom: 4px;
+  }
+  .dropdown-item {
+    width: 100%; text-align: left; background: transparent; border: none;
+    color: var(--text-primary); padding: 6px 8px; border-radius: 3px;
+    cursor: pointer; font-size: 12px; font-family: var(--font-body);
+  }
+  .dropdown-item:hover { background: var(--bg-control); }
+  .dropdown-item.danger { color: var(--error); }
+
+  /* Modals (Pre-Flight Sync, Copy Location, Unsaved Prompt) */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(12, 12, 11, 0.72);
+    display: flex; align-items: center; justify-content: center; z-index: 80;
+  }
+  .modal {
+    width: 450px; max-width: 92vw; background: var(--bg-surface);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    display: flex; flex-direction: column;
+  }
+  .modal-head {
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+    font-family: var(--font-title); font-size: 14px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.05em;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .modal-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; }
+  .modal-foot {
+    padding: 10px 14px; border-top: 1px solid var(--border); background: var(--bg-base);
+    display: flex; justify-content: flex-end; gap: 8px;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed; top: 44px; right: 16px; z-index: 90;
+    background: var(--bg-surface); border: 1px solid var(--success);
+    color: var(--text-primary); padding: 8px 12px; border-radius: var(--radius);
+    font-size: 12px; display: flex; align-items: center; gap: 8px;
+  }
+
+  /* Floating Bottom Prototype Switcher Bar (distinct high-contrast pill) */
+  .proto-bar {
+    position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+    z-index: 100; display: flex; align-items: center; gap: 6px;
+    background: #121111; border: 1px solid var(--accent);
+    border-radius: 999px; padding: 4px 10px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    font-size: 12px;
+  }
+  .proto-btn {
+    background: #252423; border: 1px solid #3A3938; color: var(--text-primary);
+    border-radius: 999px; padding: 3px 9px; cursor: pointer; font-size: 11.5px;
+    font-family: var(--font-body);
+  }
+  .proto-btn:hover { border-color: var(--accent); }
+  .proto-btn.active { background: var(--accent); color: #121111; border-color: var(--accent); font-weight: 700; }
+  .proto-label { font-weight: 700; color: var(--text-primary); padding: 0 4px; white-space: nowrap; }
+  .proto-select {
+    background: #252423; color: var(--text-primary); border: 1px solid #3A3938;
+    border-radius: 999px; padding: 2px 8px; font-size: 11.5px; width: auto;
+  }
+
+  /* Live State Drawer (Surfaced for prototype review) */
+  .state-drawer {
+    position: fixed; bottom: 54px; left: 50%; transform: translateX(-50%);
+    width: 680px; max-width: 94vw; max-height: 46vh; z-index: 95;
+    background: #121111; border: 1px solid var(--accent); border-radius: var(--radius);
+    display: flex; flex-direction: column;
+  }
+  .state-drawer pre {
+    margin: 0; padding: 10px 12px; overflow: auto;
+    font-family: var(--font-mono); font-size: 11px; color: #D4D4D8;
+  }
+</style>
+</head>
+<body>
+<div id="app" class="app-shell"></div>
+
+<!-- Floating Bottom Prototype Switcher -->
+<div class="proto-bar" role="region" aria-label="Prototype Switcher">
+  <button class="proto-btn" id="prev-variant" title="Previous Variant (Left Arrow)">&#8592;</button>
+  <span class="proto-label" id="variant-label">A (Right Inspector Rail)</span>
+  <button class="proto-btn" id="next-variant" title="Next Variant (Right Arrow)">&#8594;</button>
+  <span style="color:#3A3938">|</span>
+  <select id="scenario-select" class="proto-select" title="Load Re-Entry Scenario">
+    <option value="un-geolocated">Scenario: Not Yet Located</option>
+    <option value="synced">Scenario: Located</option>
+    <option value="needs-refinement">Scenario: Needs Review</option>
+    <option value="native-drifted">Scenario: Revit Location Changed</option>
+    <option value="dirty-mismatch">Scenario: Model Changed + Doc Switched</option>
+  </select>
+  <button class="proto-btn" id="toggle-state-btn">State</button>
+</div>
+
+<div id="state-drawer" class="state-drawer" style="display:none;">
+  <div class="panel-header" style="padding:7px 10px;">
+    <span class="panel-title">Live Prototype State (In-Memory)</span>
+    <span class="muted" id="last-action-label">Ready</span>
+  </div>
+  <pre id="state-json"></pre>
+</div>
+
+<script>
+(() => {
+  const VARIANTS = [
+    { id: "A", name: "Right Inspector Rail" },
+    { id: "B", name: "Dual-Dock Studio Split" },
+    { id: "C", name: "Top Command Bar + Bottom Workbench Tray" }
+  ];
+
+  const MODELS_FOR_ACQUIRE = [
+    { name: "Site_Master_Campus.rvt (Loaded Link)", lat: 47.6097, lon: -122.3331, north: 14.5, mode: "LocalReference", asl: 28.4, lotCount: 1 },
+    { name: "Phase1_Tower_A.rvt (Open Project)", lat: 47.6102, lon: -122.3324, north: 14.5, mode: "SurveyedAsl", asl: 27.9, lotCount: 0 }
+  ];
+
+  const SEARCH_HITS = {
+    "400": [
+      { label: "400 Broad St, Seattle, WA 98109", lat: 47.6205, lon: -122.3493, asl: 39.2 },
+      { label: "400 Pike St, Seattle, WA 98101", lat: 47.6108, lon: -122.3363, asl: 32.6 },
+      { label: "400 Pine St, Seattle, WA 98101", lat: 47.6119, lon: -122.3374, asl: 34.1 }
+    ],
+    "default": [
+      { label: "1201 3rd Ave, Seattle, WA 98101", lat: 47.6074, lon: -122.3358, asl: 26.8 },
+      { label: "1201 3rd Ave S, Seattle, WA 98134", lat: 47.5921, lon: -122.3302, asl: 6.4 }
+    ]
+  };
+
+  function getInitialVariant() {
+    const p = new URLSearchParams(window.location.search).get("variant");
+    return ["A", "B", "C"].includes(p) ? p : "A";
+  }
+
+  function makeScenarioState(scenario) {
+    const base = {
+      variant: getInitialVariant(),
+      scenario,
+      lastAction: `Loaded scenario: ${scenario}`,
+      pinAboveRevit: false,
+      displayUnits: "arch-ft-in", // arch-ft-in | decimal-ft | meters
+      cameraHeadingDeg: 24.0,
+      cameraPitchDeg: -35.0,
+      isPlanView: false,
+      projectName: "Seattle_MixedUse_Tower.rvt",
+      activeSite: "Shared Site: Internal",
+      view3DSource: "{3D - Exterior Shell}",
+      availableView3Ds: ["{3D - Exterior Shell}", "3D - Massing & Context", "Perspective - NW Corner", "Perspective - Street Entry"],
+      isModelDirty: false,
+      documentMismatch: false,
+      mode: "locate", // locate | views | export
+      locateSubTab: "seed", // seed | transform | lot (Variant B)
+      trayOpen: true, // Variant C
+      drawerOpen: true, // Variant B
+      lotExpanded: true,
+      overflowOpen: false,
+      activeTool: "none", // none | move-model | pick-grade | draw-poly
+      hoverSampleAsl: 31.8,
+      searchQuery: "400 Pike",
+      searchHits: [],
+      showAcquireModal: false,
+      showSyncModal: false,
+      pendingModeSwitch: null,
+      toast: null,
+      reEntryStatus: "UnGeolocated", // UnGeolocated | Synced | NeedsRefinement | NativeDrifted
+      driftDismissed: false,
+      refinementDismissed: false,
+      savedAnchor: null,
+      draft: {
+        provenance: "Suggested from Project Address",
+        lat: 47.6108,
+        lon: -122.3363,
+        trueNorthDeg: 12.0,
+        verticalMode: "LocalReference",
+        referenceDatumLevel: "Level 1 (0'-0\")",
+        groundElevationAslMeters: 32.6,
+        verticalNudgeMeters: 0.0,
+        lotClipEnabled: true,
+        lotPolygons: [
+          { id: "p1", name: "Main Parcel", enabled: true, points: [[190, 125], [375, 118], [385, 255], [198, 262]] }
+        ]
+      },
+      isDraftDirty: true,
+      buildingCanvasPos: { x: 285, y: 190 },
+      drawingPoints: [],
+      savedViews: [
+        { id: "v1", name: "Perspective - NW Corner", hfov: 70, revitProjection: "3-Point", projectionOverride: null, syncRevitFov: false, timeOverride: null, revitSun: "Jun 21 14:30", clipOverride: null },
+        { id: "v2", name: "Perspective - Street Entry", hfov: 62, revitProjection: "3-Point", projectionOverride: "2-Point", syncRevitFov: false, timeOverride: "17:45", revitSun: "Sep 22 10:00", clipOverride: true },
+        { id: "v3", name: "Aerial - South Plaza", hfov: 75, revitProjection: "Orthographic", projectionOverride: null, syncRevitFov: true, timeOverride: null, revitSun: "Dec 21 12:00", clipOverride: false }
+      ],
+      selectedViewId: "v1",
+      exportSettings: {
+        preset: "Full HD (1920x1080)",
+        width: 1920,
+        height: 1080,
+        lockAspect: true,
+        showSafeFrame: false,
+        format: "PNG",
+        outputFolder: "C:\\Users\\amcgoey\\Pictures\\Synthetic Renders"
+      }
+    };
+
+    if (scenario === "synced") {
+      base.mode = "views";
+      base.reEntryStatus = "Synced";
+      base.isDraftDirty = false;
+      base.draft.provenance = "Saved Location";
+      base.savedAnchor = JSON.parse(JSON.stringify(base.draft));
+    } else if (scenario === "needs-refinement") {
+      base.mode = "views";
+      base.reEntryStatus = "NeedsRefinement";
+      base.isDraftDirty = false;
+      base.draft.provenance = "Copied from Unshared Link";
+      base.savedAnchor = JSON.parse(JSON.stringify(base.draft));
+    } else if (scenario === "native-drifted") {
+      base.mode = "views";
+      base.reEntryStatus = "NativeDrifted";
+      base.isDraftDirty = false;
+      base.draft.provenance = "Saved Location";
+      base.savedAnchor = JSON.parse(JSON.stringify(base.draft));
+    } else if (scenario === "dirty-mismatch") {
+      base.mode = "views";
+      base.reEntryStatus = "Synced";
+      base.isModelDirty = true;
+      base.documentMismatch = true;
+      base.isDraftDirty = false;
+      base.savedAnchor = JSON.parse(JSON.stringify(base.draft));
+    }
+    return base;
+  }
+
+  let state = makeScenarioState("un-geolocated");
+  let dragState = null;
+
+  function formatLength(meters, units = state.displayUnits, includeUnit = true) {
+    if (units === "meters") {
+      const val = meters.toFixed(2);
+      return includeUnit ? `${val} m` : val;
+    }
+    const totalFeet = meters / 0.3048;
+    if (units === "decimal-ft") {
+      const val = totalFeet.toFixed(2);
+      return includeUnit ? `${val} ft` : val;
+    }
+    // Architectural feet & inches (nearest 1/2")
+    const sign = totalFeet < 0 ? "-" : "";
+    const absInches = Math.round(Math.abs(totalFeet) * 12 * 2) / 2;
+    const feet = Math.floor(absInches / 12);
+    const remIn = absInches - feet * 12;
+    const wholeIn = Math.floor(remIn);
+    const frac = remIn - wholeIn;
+    const fracStr = frac >= 0.25 ? " 1/2" : "";
+    return `${sign}${feet}'-${wholeIn}${fracStr}"`;
+  }
+
+  function parseLengthToMeters(raw, units = state.displayUnits) {
+    const s = String(raw || "").trim();
+    if (!s) return null;
+    if (units === "meters") {
+      const n = parseFloat(s);
+      return Number.isNaN(n) ? null : n;
+    }
+    if (units === "decimal-ft") {
+      const n = parseFloat(s);
+      return Number.isNaN(n) ? null : n * 0.3048;
+    }
+    // Architectural feet & inches parser (supports 106'-11 1/2", -1'-6", 106.5, etc.)
+    const archMatch = s.match(/^(-?)\s*(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?)(?:\s+(\d+)\/(\d+))?\s*"?$/);
+    if (archMatch) {
+      const sign = archMatch[1] === "-" ? -1 : 1;
+      const ft = parseFloat(archMatch[2]);
+      const inch = parseFloat(archMatch[3]);
+      const frac = archMatch[4] && archMatch[5] ? parseFloat(archMatch[4]) / parseFloat(archMatch[5]) : 0;
+      return sign * ((ft + (inch + frac) / 12) * 0.3048);
+    }
+    const ftOnly = s.match(/^(-?\d+(?:\.\d+)?)\s*'?$/);
+    if (ftOnly) {
+      return parseFloat(ftOnly[1]) * 0.3048;
+    }
+    return null;
+  }
+
+  function unitSuffix(units = state.displayUnits) {
+    if (units === "meters") return "m";
+    if (units === "decimal-ft") return "ft";
+    return "ft-in";
+  }
+
+  function setVariant(v) {
+    state.variant = v;
+    const url = new URL(window.location.href);
+    url.searchParams.set("variant", v);
+    window.history.replaceState({}, "", url.toString());
+    recordAction(`Switched to Variant ${v}`);
+    render();
+  }
+
+  function recordAction(msg) {
+    state.lastAction = msg;
+    const label = document.getElementById("last-action-label");
+    if (label) label.textContent = msg;
+    const pre = document.getElementById("state-json");
+    if (pre) {
+      const snapshot = {
+        variant: state.variant,
+        mode: state.mode,
+        reEntryStatus: state.reEntryStatus,
+        isDraftDirty: state.isDraftDirty,
+        activeTool: state.activeTool,
+        pinAboveRevit: state.pinAboveRevit,
+        isModelDirty: state.isModelDirty,
+        documentMismatch: state.documentMismatch,
+        draft: state.draft,
+        selectedView: state.savedViews.find(v => v.id === state.selectedViewId),
+        exportSettings: state.exportSettings
+      };
+      pre.textContent = JSON.stringify(snapshot, null, 2);
+    }
+  }
+
+  function showToast(msg) {
+    state.toast = msg;
+    render();
+    setTimeout(() => {
+      if (state.toast === msg) { state.toast = null; render(); }
+    }, 3200);
+  }
+
+  function requestModeChange(nextMode) {
+    if (state.mode === "locate" && nextMode !== "locate" && state.isDraftDirty) {
+      state.pendingModeSwitch = nextMode;
+      recordAction(`Unsaved changes prompt shown before switching to ${nextMode}`);
+      render();
+      return;
+    }
+    state.mode = nextMode;
+    state.activeTool = "none";
+    if (state.variant === "B") state.drawerOpen = true;
+    if (state.variant === "C") state.trayOpen = true;
+    recordAction(`Switched mode to ${nextMode}`);
+    render();
+  }
+
+  function saveAnchor() {
+    state.savedAnchor = JSON.parse(JSON.stringify(state.draft));
+    state.isDraftDirty = false;
+    state.reEntryStatus = "Synced";
+    state.activeTool = "none";
+    recordAction("Saved Geolocation Anchor to project");
+    showToast("Saved project location.");
+  }
+
+  function resetDraft() {
+    if (state.savedAnchor) {
+      state.draft = JSON.parse(JSON.stringify(state.savedAnchor));
+      state.isDraftDirty = false;
+      recordAction("Reset uncommitted edits to last saved location");
+    } else {
+      state = makeScenarioState("un-geolocated");
+      state.variant = getInitialVariant();
+      recordAction("Reset uncommitted edits to initial suggestion");
+    }
+    render();
+  }
+
+  function markDirty(reason) {
+    state.isDraftDirty = true;
+    recordAction(reason);
+  }
+
+  /* ---------- Shared Sub-Renderers ---------- */
+  function renderProvenanceBadge(prov) {
+    if (prov.includes("Copied")) return `<span class="badge success">${prov}</span>`;
+    if (prov.includes("Revit")) return `<span class="badge accent">${prov}</span>`;
+    if (prov.includes("Suggested")) return `<span class="badge warning">${prov}</span>`;
+    return `<span class="badge">${prov}</span>`;
+  }
+
+  function renderBanners() {
+    let html = "";
+    if (state.documentMismatch) {
+      html += `
+        <div class="banner error">
+          <div class="banner-msg">
+            <strong>Active Revit project changed</strong>
+            <span class="muted">This window is linked to ${state.projectName}. Close and reopen to switch projects.</span>
+          </div>
+          <div class="banner-actions">
+            <button class="btn btn-sm" data-action="dismiss-mismatch">Dismiss</button>
+          </div>
+        </div>`;
+    }
+    if (state.reEntryStatus === "NativeDrifted" && !state.driftDismissed) {
+      html += `
+        <div class="banner warning">
+          <div class="banner-msg">
+            <strong>Revit Shared Site location changed</strong>
+            <span class="muted">Revit's built-in coordinates no longer match your saved map location.</span>
+          </div>
+          <div class="banner-actions">
+            <button class="btn btn-sm" data-action="drift-keep">Keep Map Location</button>
+            <button class="btn btn-sm" data-action="drift-adopt">Use Revit Location</button>
+            <button class="btn btn-primary btn-sm" data-action="open-sync">Update Revit Site</button>
+          </div>
+        </div>`;
+    }
+    if (state.reEntryStatus === "NeedsRefinement" && !state.refinementDismissed) {
+      html += `
+        <div class="banner info">
+          <div class="banner-msg">
+            <strong>Location Needs Review</strong>
+            <span class="muted">Coordinates were copied from an unshared link. Confirm placement in Locate mode.</span>
+          </div>
+          <div class="banner-actions">
+            <button class="btn btn-primary btn-sm" data-action="go-locate">Review Location</button>
+            <button class="btn btn-neutral btn-sm" data-action="dismiss-refinement">Dismiss</button>
+          </div>
+        </div>`;
+    }
+    return html;
+  }
+
+  function renderStatusBar(extraRightHtml = "") {
+    const syncBadge = state.reEntryStatus === "Synced"
+      ? `<span class="badge success">Located</span>`
+      : state.reEntryStatus === "NativeDrifted"
+      ? `<span class="badge warning">Revit Location Changed</span>`
+      : state.reEntryStatus === "NeedsRefinement"
+      ? `<span class="badge warning">Needs Review</span>`
+      : `<span class="badge">Not Yet Located</span>`;
+
+    const dirtyBtn = state.isModelDirty
+      ? `<button class="btn btn-sm" style="border-color:var(--warning);color:var(--warning);" data-action="refresh-model">&#8635; Model Changed — Refresh</button>`
+      : `<button class="btn btn-sm" data-action="refresh-model" title="Reload latest 3D view geometry">&#8635; Up to Date</button>`;
+
+    return `
+      <div class="status-bar">
+        <div class="status-group">
+          <span class="badge" title="Active Revit Shared Coordinate Site">${state.activeSite}</span>
+          ${syncBadge}
+          <label class="muted" style="margin-left:4px;">3D View:</label>
+          <select class="compact" id="view3d-source-select">
+            ${state.availableView3Ds.map(v => `<option value="${v}" ${v === state.view3DSource ? "selected" : ""}>${v}</option>`).join("")}
+          </select>
+          ${dirtyBtn}
+          <label class="muted" style="margin-left:4px;">Units:</label>
+          <select class="compact" id="units-select" title="Display Units">
+            <option value="arch-ft-in" ${state.displayUnits === "arch-ft-in" ? "selected" : ""}>Architectural (ft-in)</option>
+            <option value="decimal-ft" ${state.displayUnits === "decimal-ft" ? "selected" : ""}>Decimal Feet (ft)</option>
+            <option value="meters" ${state.displayUnits === "meters" ? "selected" : ""}>Metric (m)</option>
+          </select>
+        </div>
+        <div class="status-group">
+          ${extraRightHtml}
+        </div>
+      </div>`;
+  }
+
+  function renderViewport() {
+    const { x, y } = state.buildingCanvasPos;
+    const rot = state.draft.trueNorthDeg;
+    const clipOn = state.draft.lotClipEnabled && state.draft.lotPolygons.some(p => p.enabled);
+    const canDrag = state.activeTool === "move-model";
+
+    const hostClass = state.activeTool === "pick-grade"
+      ? "webview-host pick-grade"
+      : state.activeTool === "draw-poly"
+      ? "webview-host draw-poly"
+      : "webview-host";
+
+    const contextBlocks = [
+      { id: "b1", x: 75, y: 70, w: 92, h: 68, inside: false },
+      { id: "b2", x: 420, y: 72, w: 108, h: 74, inside: false },
+      { id: "b3", x: 82, y: 270, w: 96, h: 72, inside: false },
+      { id: "b4", x: 418, y: 268, w: 112, h: 78, inside: false },
+      { id: "b-parcel-existing", x: 240, y: 155, w: 86, h: 66, inside: true }
+    ];
+
+    const polySvg = state.draft.lotPolygons.map(p => {
+      if (!p.enabled) return "";
+      const pts = p.points.map(pt => pt.join(",")).join(" ");
+      return `<polygon points="${pts}" fill="rgba(230,81,0,0.12)" stroke="#E65100" stroke-width="2" stroke-dasharray="5,3" />`;
+    }).join("");
+
+    const drawSvg = state.drawingPoints.length > 0
+      ? `<polyline points="${state.drawingPoints.map(pt => pt.join(",")).join(" ")}" fill="none" stroke="#FF6D1F" stroke-width="2" />` +
+        state.drawingPoints.map(pt => `<circle cx="${pt[0]}" cy="${pt[1]}" r="4" fill="#E65100" />`).join("")
+      : "";
+
+    const curView = state.savedViews.find(v => v.id === state.selectedViewId);
+    const sunLabel = curView ? (curView.timeOverride ? `Manual ${curView.timeOverride}` : curView.revitSun) : "Jun 21 14:30";
+    const projLabel = curView ? (curView.projectionOverride || curView.revitProjection) : "3-Point";
+
+    const safeFrameHtml = state.exportSettings.showSafeFrame ? (() => {
+      const ratio = state.exportSettings.width / Math.max(1, state.exportSettings.height);
+      const boxW = Math.min(82, 58 * ratio);
+      return `
+        <div class="safe-frame-overlay">
+          <div class="safe-frame-box" style="width:${boxW}%; aspect-ratio:${state.exportSettings.width} / ${state.exportSettings.height}; max-height:84%;">
+            <span class="safe-frame-label">CROP FRAME ${state.exportSettings.width}×${state.exportSettings.height} (FOV ${curView ? curView.hfov : 70}°)</span>
+          </div>
+        </div>`;
+    })() : "";
+
+    return `
+      <div class="${hostClass}" id="webview-host">
+        <svg class="viewport-svg" id="tiles-svg" viewBox="0 0 600 400" preserveAspectRatio="xMidYMid slice">
+          <defs>
+            <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
+              <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#232321" stroke-width="1"/>
+            </pattern>
+          </defs>
+          <rect width="600" height="400" fill="#161715"/>
+          <rect width="600" height="400" fill="url(#grid)"/>
+
+          <!-- Simulated 3D Tiles Roads -->
+          <path d="M 0 112 L 600 105 M 0 265 L 600 260 M 180 0 L 188 400 M 400 0 L 406 400"
+                stroke="#2C2D2A" stroke-width="18" fill="none" />
+          <path d="M 0 112 L 600 105 M 0 265 L 600 260" stroke="#45443F" stroke-width="1" stroke-dasharray="8,8" fill="none" />
+
+          <!-- Surrounding 3D Tiles Context Buildings -->
+          ${contextBlocks.map(b => {
+            if (b.inside && clipOn) return "";
+            const fill = b.inside ? "#36332E" : "#2B2B28";
+            return `<g>
+              <rect x="${b.x + 6}" y="${b.y + 6}" width="${b.w}" height="${b.h}" fill="#0E0E0D" opacity="0.5"/>
+              <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${fill}" stroke="#444340" stroke-width="1"/>
+              <text x="${b.x + 6}" y="${b.y + 15}" fill="#71717A" font-size="9">${b.inside ? "Existing Context" : "3D Tiles Context"}</text>
+            </g>`;
+          }).join("")}
+
+          <!-- Lot Boundary Polygons -->
+          ${polySvg}
+          ${drawSvg}
+
+          <!-- Revit Building Massing -->
+          <g id="revit-building" transform="translate(${x}, ${y}) rotate(${rot})" style="cursor:${canDrag ? "grab" : "default"};">
+            <rect x="-52" y="-34" width="104" height="68"
+                  fill="${canDrag ? "rgba(230, 81, 0, 0.34)" : "rgba(230, 81, 0, 0.22)"}"
+                  stroke="#E65100" stroke-width="${canDrag ? "2.5" : "2"}"
+                  ${canDrag ? 'stroke-dasharray="6,3"' : ""}/>
+            <rect x="-32" y="-20" width="64" height="40" fill="rgba(241, 241, 241, 0.14)" stroke="#F1F1F1" stroke-width="1"/>
+            <!-- True North Arrow -->
+            <line x1="0" y1="0" x2="0" y2="-48" stroke="#7A8F75" stroke-width="2" />
+            <polygon points="0,-54 -5,-44 5,-44" fill="#7A8F75" />
+            <text id="tn-svg-label" x="6" y="-44" fill="#7A8F75" font-size="10" font-weight="bold">TN ${rot.toFixed(1)}°</text>
+            <circle cx="0" cy="0" r="4" fill="#E65100" />
+            <text x="-46" y="46" fill="#F1F1F1" font-size="9.5">${canDrag ? "Drag building to move" : "Revit Model"}</text>
+          </g>
+        </svg>
+
+        <!-- In-Viewport HTML/CSS HUDs (WebView2 layer) -->
+        <div class="wv-hud-top-left">
+          <div class="wv-pill">
+            <span>Google 3D Tiles</span>
+            <span style="color:#52504E">|</span>
+            <span>${projLabel}</span>
+            <span style="color:#52504E">|</span>
+            <span>${state.isPlanView ? "Plan View (-90°)" : `Orbit (${state.cameraHeadingDeg.toFixed(0)}°)`}</span>
+            <span style="color:#52504E">|</span>
+            <span>Sun: ${sunLabel}</span>
+            ${clipOn ? `<span style="color:var(--accent)">· Lot Clipped</span>` : ""}
+          </div>
+          ${state.activeTool === "move-model" ? `
+            <div class="wv-pill active-tool">
+              <strong>Move Model Mode:</strong> Drag the building on the map to reposition
+              <button class="btn btn-primary btn-sm" data-action="cancel-tool" style="margin-left:4px;">Done</button>
+            </div>` : ""}
+          ${state.activeTool === "pick-grade" ? `
+            <div class="wv-pill active-tool">
+              <strong>Pick Street Grade:</strong> Click roadway or sidewalk · Sampled: <span id="hud-asl">${formatLength(state.hoverSampleAsl)} ASL</span>
+              <button class="btn btn-sm" data-action="cancel-tool" style="margin-left:4px;">Cancel</button>
+            </div>` : ""}
+          ${state.activeTool === "draw-poly" ? `
+            <div class="wv-pill active-tool">
+              <strong>Draw Lot Boundary:</strong> Click corners (${state.drawingPoints.length} pts)
+              <button class="btn btn-primary btn-sm" data-action="finish-poly" ${state.drawingPoints.length < 3 ? "disabled" : ""}>Finish</button>
+              <button class="btn btn-sm" data-action="cancel-tool">Cancel</button>
+            </div>` : ""}
+        </div>
+
+        <div class="wv-hud-top-right">
+          <button class="wv-nav-btn" data-action="reset-camera-north" title="Reset camera heading to True North (0°)">
+            <span style="display:inline-block; transform:rotate(${-state.cameraHeadingDeg}deg); color:var(--success);">&#9650;</span>
+            <span>Reset North</span>
+          </button>
+          <button class="wv-nav-btn ${state.isPlanView ? "active" : ""}" data-action="toggle-plan-view" title="Toggle top-down Plan View vs 3D Orbit">
+            ${state.isPlanView ? "3D Orbit" : "Plan View"}
+          </button>
+        </div>
+
+        ${safeFrameHtml}
+
+        <!-- Compliant Google Maps Attribution HUD -->
+        <div class="wv-attribution">
+          <span class="gmaps-logo"><span style="color:#4285F4">G</span><span style="color:#EA4335">o</span><span style="color:#FBBC05">o</span><span style="color:#4285F4">g</span><span style="color:#34A853">l</span><span style="color:#EA4335">e</span> <span style="color:#F1F1F1;font-weight:500;">Maps</span></span>
+          <span class="gmaps-copy">3D Tiles ©2026 Google · Airbus · Maxar Technologies</span>
+        </div>
+      </div>`;
+  }
+
+  function renderLocateActionBar(dropDown = true) {
+    return `
+      <div class="panel-action-bar">
+        <div class="row-between">
+          <span class="muted">${state.isDraftDirty ? "<strong style='color:var(--warning)'>● Unsaved location changes</strong>" : "<span style='color:var(--success)'>✓ Saved to project</span>"}</span>
+          <div class="row">
+            <button class="btn btn-neutral btn-sm" data-action="reset-draft" ${!state.isDraftDirty ? "disabled" : ""}>Reset</button>
+            <div class="menu-wrap">
+              <button class="btn btn-sm btn-icon" data-action="toggle-overflow" title="More location actions">⋯</button>
+              ${state.overflowOpen ? `
+                <div class="dropdown-menu ${dropDown ? "" : "drop-up"}">
+                  <button class="dropdown-item" data-action="rerun-autoseed">Re-detect Location</button>
+                  <button class="dropdown-item danger" data-action="clear-anchor">Clear Saved Location</button>
+                </div>` : ""}
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" style="flex:1;" data-action="save-anchor">Save Location</button>
+          <button class="btn" style="flex:1;" data-action="open-sync">Sync to Revit Site…</button>
+        </div>
+      </div>`;
+  }
+
+  function renderLocateSeedSection() {
+    return `
+      <div class="section">
+        <div class="section-head">
+          <span>Find Project Location</span>
+          ${renderProvenanceBadge(state.draft.provenance)}
+        </div>
+        <div class="search-wrap">
+          <div class="row">
+            <input type="text" id="address-search-input" value="${state.searchQuery}" placeholder="Search street address or coordinates…" />
+            <button class="btn btn-sm" data-action="run-search">Find</button>
+          </div>
+          ${state.searchHits.length > 0 ? `
+            <div class="disambig-list">
+              ${state.searchHits.map((h, i) => `
+                <div class="disambig-item" data-action="pick-hit" data-idx="${i}">
+                  <span>${h.label}</span>
+                  <span class="muted">${formatLength(h.asl)} ASL</span>
+                </div>`).join("")}
+            </div>` : ""}
+        </div>
+        <button class="btn btn-sm" data-action="open-acquire">Copy Location from Linked or Open Model…</button>
+      </div>`;
+  }
+
+  function renderLocateTransformSection() {
+    const d = state.draft;
+    const isMoving = state.activeTool === "move-model";
+    return `
+      <div class="section">
+        <div class="section-head">
+          <span>Position &amp; Orientation</span>
+        </div>
+        <div class="callout-note">
+          <strong>Shared Coordinates:</strong> Anchor binds to Revit's Shared Coordinate System (<strong>${state.activeSite}</strong>). Adjusting it updates map placement without moving Revit model geometry.
+        </div>
+        <button class="btn btn-sm ${isMoving ? "btn-primary" : ""}" data-action="toggle-move-model">
+          ${isMoving ? "Done Moving Model" : "Move Model on Map"}
+        </button>
+        <div class="field-grid">
+          <div class="field">
+            <label>Latitude (°)</label>
+            <input type="number" step="0.0001" id="input-lat" value="${d.lat.toFixed(5)}" />
+          </div>
+          <div class="field">
+            <label>Longitude (°)</label>
+            <input type="number" step="0.0001" id="input-lon" value="${d.lon.toFixed(5)}" />
+          </div>
+        </div>
+        <div class="field">
+          <div class="row-between">
+            <label>True North Angle (°)</label>
+            <input type="number" min="0" max="360" step="0.1" id="input-north" value="${d.trueNorthDeg.toFixed(1)}" style="width:76px; text-align:right; padding:3px 6px;" />
+          </div>
+          <input type="range" min="0" max="360" step="0.5" id="slider-north" value="${d.trueNorthDeg}" />
+          <div class="compass-ticks">
+            <span>0° N</span><span>90° E</span><span>180° S</span><span>270° W</span><span>360°</span>
+          </div>
+        </div>
+        <div class="section-head" style="margin-top:4px;">
+          <span>Height &amp; Elevation</span>
+        </div>
+        <div class="seg-tabs">
+          <button class="seg-tab ${d.verticalMode === "LocalReference" ? "active" : ""}" data-action="set-vmode" data-val="LocalReference">Ground Level</button>
+          <button class="seg-tab ${d.verticalMode === "SurveyedAsl" ? "active" : ""}" data-action="set-vmode" data-val="SurveyedAsl">Surveyed Elevation</button>
+        </div>
+        ${d.verticalMode === "LocalReference" ? `
+          <div class="muted">Places a chosen Revit level onto the sampled street elevation.</div>
+          <div class="field">
+            <label>Ground Reference Level</label>
+            <select id="select-datum-level">
+              ${["Level 1 (0'-0\")", "Ground Floor (-1'-6\")", "P1 Parking (-12'-0\")"].map(lv =>
+                `<option value="${lv}" ${lv === d.referenceDatumLevel ? "selected" : ""}>${lv}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label>Street Elevation (${unitSuffix()} ASL)</label>
+              <input type="${state.displayUnits === "arch-ft-in" ? "text" : "number"}" step="0.1" id="input-asl" value="${formatLength(d.groundElevationAslMeters, state.displayUnits, false)}" />
+            </div>
+            <div class="field">
+              <label>Fine Height Offset (${unitSuffix()})</label>
+              <input type="${state.displayUnits === "arch-ft-in" ? "text" : "number"}" step="0.1" id="input-vnudge" value="${formatLength(d.verticalNudgeMeters, state.displayUnits, false)}" />
+            </div>
+          </div>
+          <button class="btn btn-sm ${state.activeTool === "pick-grade" ? "btn-primary" : ""}" data-action="toggle-pick-grade">
+            ${state.activeTool === "pick-grade" ? "Click Street on Map…" : "Pick Street Grade on Map"}
+          </button>
+        ` : `
+          <div class="muted">Uses your Revit Survey Point and level elevations above sea level directly.</div>
+          <div class="field">
+            <label>Fine Height Offset (${unitSuffix()})</label>
+            <input type="${state.displayUnits === "arch-ft-in" ? "text" : "number"}" step="0.1" id="input-vnudge" value="${formatLength(d.verticalNudgeMeters, state.displayUnits, false)}" />
+          </div>
+          <div class="muted">Adjusts for minor differences between survey elevation data and Google 3D Tiles terrain.</div>
+        `}
+      </div>`;
+  }
+
+  function renderLocateLotSection(forceOpen = false) {
+    const d = state.draft;
+    const isOpen = forceOpen || state.lotExpanded;
+    return `
+      <div class="section">
+        <div class="section-head" style="cursor:pointer;" data-action="toggle-lot-section">
+          <span>Site Lot Boundary (Optional) · ${d.lotPolygons.length}</span>
+          <span>${isOpen ? "▾" : "▸"}</span>
+        </div>
+        ${isOpen ? `
+          <div class="muted">Hide existing 3D Tiles buildings inside your property lines.</div>
+          <label class="syn-check">
+            <input type="checkbox" id="lot-clip-check" ${d.lotClipEnabled ? "checked" : ""} />
+            <span class="syn-check-box"></span>
+            <span>Hide existing buildings inside lot</span>
+          </label>
+          <div class="flat-list">
+            ${d.lotPolygons.length === 0 ? `<div class="flat-row muted">No property boundaries defined.</div>` :
+              d.lotPolygons.map(p => `
+                <div class="flat-row">
+                  <label class="syn-check" style="flex:1;">
+                    <input type="checkbox" data-action="toggle-poly" data-id="${p.id}" ${p.enabled ? "checked" : ""} />
+                    <span class="syn-check-box"></span>
+                    <span>${p.name} (${p.points.length} pts)</span>
+                  </label>
+                  <button class="btn btn-neutral btn-sm" data-action="delete-poly" data-id="${p.id}" title="Remove boundary">✕</button>
+                </div>`).join("")}
+          </div>
+          <div class="row">
+            <button class="btn btn-sm ${state.activeTool === "draw-poly" ? "btn-primary" : ""}" style="flex:1;" data-action="toggle-draw-poly">
+              ${state.activeTool === "draw-poly" ? "Drawing on Map…" : "Draw Boundary on Map"}
+            </button>
+            <button class="btn btn-sm" style="flex:1;" data-action="import-revit-curves">Import Revit Property Lines</button>
+          </div>
+        ` : ""}
+      </div>`;
+  }
+
+  function renderLocateFooter() {
+    return `
+      <div class="panel-footer">
+        <div class="row-between">
+          <span class="muted">${state.isDraftDirty ? "<strong style='color:var(--warning)'>● Unsaved location changes</strong>" : "All changes saved"}</span>
+          <div class="row">
+            <button class="btn btn-neutral btn-sm" data-action="reset-draft" ${!state.isDraftDirty ? "disabled" : ""}>Reset</button>
+            <div class="menu-wrap">
+              <button class="btn btn-sm btn-icon" data-action="toggle-overflow" title="More location actions">⋯</button>
+              ${state.overflowOpen ? `
+                <div class="dropdown-menu drop-up">
+                  <button class="dropdown-item" data-action="rerun-autoseed">Re-detect Location</button>
+                  <button class="dropdown-item danger" data-action="clear-anchor">Clear Saved Location</button>
+                </div>` : ""}
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" style="flex:1;" data-action="save-anchor">Save Location</button>
+          <button class="btn" style="flex:1;" data-action="open-sync">Sync to Revit Site…</button>
+        </div>
+      </div>`;
+  }
+
+  function renderViewsBody() {
+    const cur = state.savedViews.find(v => v.id === state.selectedViewId) || state.savedViews[0];
+    const activeProj = cur.projectionOverride || cur.revitProjection;
+    const isProjOverridden = cur.projectionOverride !== null && cur.projectionOverride !== cur.revitProjection;
+    return `
+      <div class="section">
+        <div class="section-head">
+          <span>Saved Revit 3D Views</span>
+          <button class="btn btn-sm" data-action="save-new-view">+ Save As New</button>
+        </div>
+        <div class="flat-list">
+          ${state.savedViews.map(v => `
+            <div class="flat-row ${v.id === cur.id ? "selected" : ""}" data-action="select-view" data-id="${v.id}">
+              <span>${v.name}</span>
+              <span class="muted">${v.projectionOverride || v.revitProjection} · ${v.hfov}°</span>
+            </div>`).join("")}
+        </div>
+        <div class="row">
+          <button class="btn btn-primary btn-sm" style="flex:1;" data-action="update-revit-view">Update Revit View</button>
+          <button class="btn btn-sm" style="flex:1;" data-action="reset-revit-view">Reset to Revit View</button>
+        </div>
+      </div>
+      <div class="section">
+        <div class="section-head">
+          <span>Camera &amp; Sun (${cur.name})</span>
+        </div>
+        <div class="field">
+          <div class="row-between">
+            <label>Camera Projection</label>
+            ${isProjOverridden
+              ? `<span class="row" style="gap:4px;"><span class="badge accent" style="padding:1px 5px;">Override · Revit: ${cur.revitProjection}</span><button class="btn btn-neutral btn-sm" data-action="reset-projection">Match Revit</button></span>`
+              : `<span class="muted">Matches Revit (${cur.revitProjection})</span>`}
+          </div>
+          <div class="seg-tabs">
+            <button class="seg-tab ${activeProj === "3-Point" ? "active" : ""}" data-action="set-projection" data-val="3-Point">3-Point</button>
+            <button class="seg-tab ${activeProj === "2-Point" ? "active" : ""}" data-action="set-projection" data-val="2-Point">2-Point</button>
+            <button class="seg-tab ${activeProj === "Orthographic" ? "active" : ""}" data-action="set-projection" data-val="Orthographic">Orthographic</button>
+          </div>
+          <div class="muted">
+            ${activeProj === "3-Point"
+              ? "Standard 3-point perspective camera."
+              : activeProj === "2-Point"
+              ? "Saved per-view override — keeps vertical building edges parallel (Revit does not support 2-point natively)."
+              : "Parallel axonometric / plan projection with zero perspective convergence."}
+          </div>
+        </div>
+        <div class="field">
+          <div class="row-between">
+            <label>${activeProj === "Orthographic" ? "Orthographic View Width" : "Field of View (Horizontal)"}</label>
+            <span>${activeProj === "Orthographic" ? "Parallel" : `${cur.hfov}°`}</span>
+          </div>
+          <input type="range" min="10" max="140" value="${cur.hfov}" id="hfov-slider" ${activeProj === "Orthographic" ? "disabled" : ""} />
+        </div>
+        <label class="syn-check">
+          <input type="checkbox" id="sync-vfov-check" ${cur.syncRevitFov ? "checked" : ""} />
+          <span class="syn-check-box"></span>
+          <span>Match Revit View Angle</span>
+        </label>
+        <div class="field">
+          <div class="row-between">
+            <label>Time of Day Override (Revit: ${cur.revitSun})</label>
+            <button class="btn btn-neutral btn-sm" data-action="reset-sun">Use Revit Sun</button>
+          </div>
+          <input type="text" id="sun-override-input" value="${cur.timeOverride || ""}" placeholder="Using Revit Sun Settings" />
+        </div>
+      </div>`;
+  }
+
+  function renderExportBody() {
+    const ex = state.exportSettings;
+    return `
+      <div class="section">
+        <div class="section-head"><span>Image Size &amp; Framing</span></div>
+        <div class="field">
+          <label>Preset</label>
+          <select id="export-preset-select">
+            ${["Viewport", "Full HD (1920x1080)", "Ultra HD (3840x2160)", "Custom"].map(p =>
+              `<option value="${p}" ${p === ex.preset ? "selected" : ""}>${p}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label>Width (px)</label>
+            <input type="number" id="export-width" value="${ex.width}" max="4096" />
+          </div>
+          <div class="field">
+            <label>Height (px)</label>
+            <input type="number" id="export-height" value="${ex.height}" max="4096" />
+          </div>
+        </div>
+        <label class="syn-check">
+          <input type="checkbox" id="lock-aspect-check" ${ex.lockAspect ? "checked" : ""} />
+          <span class="syn-check-box"></span>
+          <span>Lock Viewport Aspect Ratio</span>
+        </label>
+        <label class="syn-check">
+          <input type="checkbox" id="safe-frame-check" ${ex.showSafeFrame ? "checked" : ""} />
+          <span class="syn-check-box"></span>
+          <span>Show Export Crop Frame</span>
+        </label>
+      </div>
+      <div class="section">
+        <div class="section-head"><span>Output Folder</span></div>
+        <div class="field">
+          <label>Save Images To</label>
+          <input type="text" id="export-folder-input" value="${ex.outputFolder}" />
+        </div>
+        <button class="btn btn-primary" data-action="run-export">Export Image</button>
+      </div>`;
+  }
+
+  /* ---------- 3 Structurally Different Layout Variants ---------- */
+  function renderVariantA() {
+    return `
+      ${renderStatusBar(`
+        <span class="muted">Variant A · Right Inspector Rail</span>
+      `)}
+      ${renderBanners()}
+      <div class="workspace">
+        ${renderViewport()}
+        <aside class="wpf-panel right">
+          <div class="panel-header">
+            <div class="seg-tabs" style="width:100%;">
+              <button class="seg-tab ${state.mode === "locate" ? "active" : ""}" data-action="set-mode" data-mode="locate">Locate</button>
+              <button class="seg-tab ${state.mode === "views" ? "active" : ""}" data-action="set-mode" data-mode="views">Views</button>
+              <button class="seg-tab ${state.mode === "export" ? "active" : ""}" data-action="set-mode" data-mode="export">Export</button>
+            </div>
+          </div>
+          ${state.mode === "locate" ? renderLocateActionBar(true) : ""}
+          <div class="panel-scroll">
+            ${state.mode === "locate" ? renderLocateSeedSection() + renderLocateTransformSection() + renderLocateLotSection() : ""}
+            ${state.mode === "views" ? renderViewsBody() : ""}
+            ${state.mode === "export" ? renderExportBody() : ""}
+          </div>
+        </aside>
+      </div>`;
+  }
+
+  function renderVariantB() {
+    return `
+      ${renderStatusBar(`
+        <button class="btn btn-sm ${state.mode === "locate" ? "btn-primary" : ""}" data-action="set-mode" data-mode="locate">Edit Location</button>
+        <button class="btn btn-sm ${state.mode === "export" ? "btn-primary" : ""}" data-action="set-mode" data-mode="export">Export</button>
+        <button class="btn btn-sm" data-action="toggle-drawer">${state.drawerOpen ? "Hide Drawer" : "Show Drawer"}</button>
+      `)}
+      ${renderBanners()}
+      <div class="workspace">
+        <aside class="wpf-panel left">
+          <div class="panel-header">
+            <span class="panel-title">Views &amp; Scene</span>
+            <button class="btn btn-sm" data-action="save-new-view">+</button>
+          </div>
+          <div class="panel-scroll">
+            ${renderViewsBody()}
+          </div>
+        </aside>
+        ${renderViewport()}
+        ${state.drawerOpen ? `
+          <aside class="wpf-panel right-narrow">
+            <div class="panel-header">
+              <span class="panel-title">${state.mode === "export" ? "Image Export" : "Locate Project"}</span>
+              <div class="row">
+                ${state.mode !== "locate" ? `<button class="btn btn-sm" data-action="set-mode" data-mode="locate">Locate</button>` : ""}
+                <button class="btn btn-neutral btn-sm" data-action="toggle-drawer">✕</button>
+              </div>
+            </div>
+            ${state.mode === "locate" ? `
+              <div style="padding:8px 12px 0;">
+                <div class="seg-tabs">
+                  <button class="seg-tab ${state.locateSubTab === "seed" ? "active" : ""}" data-action="set-subtab" data-tab="seed">Find</button>
+                  <button class="seg-tab ${state.locateSubTab === "transform" ? "active" : ""}" data-action="set-subtab" data-tab="transform">Position</button>
+                  <button class="seg-tab ${state.locateSubTab === "lot" ? "active" : ""}" data-action="set-subtab" data-tab="lot">Lot (${state.draft.lotPolygons.length})</button>
+                </div>
+              </div>
+              <div class="panel-scroll">
+                ${state.locateSubTab === "seed" ? renderLocateSeedSection() : ""}
+                ${state.locateSubTab === "transform" ? renderLocateTransformSection() : ""}
+                ${state.locateSubTab === "lot" ? renderLocateLotSection(true) : ""}
+              </div>
+              ${renderLocateFooter()}
+            ` : `
+              <div class="panel-scroll">${renderExportBody()}</div>
+            `}
+          </aside>
+        ` : ""}
+      </div>`;
+  }
+
+  function renderVariantC() {
+    return `
+      ${renderStatusBar(`
+        <div class="seg-tabs" style="width:260px;">
+          <button class="seg-tab ${state.mode === "locate" ? "active" : ""}" data-action="set-mode" data-mode="locate">Locate</button>
+          <button class="seg-tab ${state.mode === "views" ? "active" : ""}" data-action="set-mode" data-mode="views">Views &amp; Camera</button>
+          <button class="seg-tab ${state.mode === "export" ? "active" : ""}" data-action="set-mode" data-mode="export">Export</button>
+        </div>
+        <button class="btn btn-sm" data-action="toggle-tray">${state.trayOpen ? "▾ Collapse Tray" : "▴ Expand Tray"}</button>
+      `)}
+      ${renderBanners()}
+      <div class="workspace col">
+        ${renderViewport()}
+        ${state.trayOpen ? `
+          <section class="wpf-panel bottom">
+            ${state.mode === "locate" ? `
+              <div class="tray-grid">
+                <div class="tray-col">${renderLocateSeedSection()}</div>
+                <div class="tray-col">${renderLocateTransformSection()}</div>
+                <div class="tray-col" style="justify-content:space-between;">
+                  <div style="overflow-y:auto;">${renderLocateLotSection(true)}</div>
+                  ${renderLocateFooter()}
+                </div>
+              </div>
+            ` : state.mode === "views" ? `
+              <div class="tray-grid" style="grid-template-columns:1fr 1fr;">
+                <div class="tray-col">${renderViewsBody()}</div>
+                <div class="tray-col">${renderExportBody()}</div>
+              </div>
+            ` : `
+              <div class="tray-grid" style="grid-template-columns:1.2fr 1fr;">
+                <div class="tray-col">${renderExportBody()}</div>
+                <div class="tray-col">${renderViewsBody()}</div>
+              </div>
+            `}
+          </section>
+        ` : ""}
+      </div>`;
+  }
+
+  function renderModals() {
+    let html = "";
+    if (state.showAcquireModal) {
+      html += `
+        <div class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-head">
+              <span>Copy Location from Linked or Open Model</span>
+              <button class="btn btn-neutral btn-sm" data-action="close-modals">✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="muted">Select a linked or open Revit model that already has a saved map location:</div>
+              <div class="flat-list">
+                ${MODELS_FOR_ACQUIRE.map((m, i) => `
+                  <div class="flat-row" data-action="acquire-model" data-idx="${i}">
+                    <div>
+                      <div>${m.name}</div>
+                      <div class="muted">${m.lat.toFixed(4)}, ${m.lon.toFixed(4)} · ${m.mode === "LocalReference" ? "Ground Level" : "Surveyed Elevation"} · ${formatLength(m.asl)} ASL</div>
+                    </div>
+                    <button class="btn btn-primary btn-sm">Copy</button>
+                  </div>`).join("")}
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button class="btn" data-action="close-modals">Cancel</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    if (state.showSyncModal) {
+      html += `
+        <div class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-head">
+              <span>Sync to Revit Shared Coordinate System</span>
+              <button class="btn btn-neutral btn-sm" data-action="close-modals">✕</button>
+            </div>
+            <div class="modal-body">
+              <div>Update Revit's native Shared Coordinates (<strong>${state.activeSite}</strong>) with these values:</div>
+              <div class="section" style="font-size:12px;">
+                <div>• Project Site Coordinates: <strong>${state.draft.lat.toFixed(5)}°, ${state.draft.lon.toFixed(5)}°</strong></div>
+                <div>• True North Angle: <strong>${state.draft.trueNorthDeg.toFixed(1)}°</strong></div>
+                <div>• Preserves existing City/Place Name, Time Zone, and GIS Coordinate System ID</div>
+                <div>• Preserves elevation offsets on 3 sibling Level-Based Shared Sites</div>
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button class="btn" data-action="close-modals">Cancel</button>
+              <button class="btn btn-primary" data-action="confirm-sync">Update Revit Site</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    if (state.pendingModeSwitch) {
+      html += `
+        <div class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-head">
+              <span>Unsaved Location Changes</span>
+              <button class="btn btn-neutral btn-sm" data-action="cancel-mode-switch">✕</button>
+            </div>
+            <div class="modal-body">
+              <div>You have unsaved changes to your project location. Save before switching to <strong>${state.pendingModeSwitch}</strong>?</div>
+            </div>
+            <div class="modal-foot">
+              <button class="btn btn-neutral" data-action="cancel-mode-switch">Cancel</button>
+              <button class="btn btn-danger" data-action="discard-mode-switch">Discard</button>
+              <button class="btn btn-primary" data-action="save-mode-switch">Save Location</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    return html;
+  }
+
+  function render() {
+    const app = document.getElementById("app");
+    const chrome = `
+      <header class="win-chrome">
+        <div class="win-title-group">
+          <div class="win-brand"><span class="win-brand-dot"></span> SYNTHETIC · 3D TILES VIEWER</div>
+          <span class="win-doc-name">${state.projectName}</span>
+        </div>
+        <div class="win-controls">
+          <button class="pin-btn ${state.pinAboveRevit ? "active" : ""}" data-action="toggle-pin">
+            ${state.pinAboveRevit ? "Pinned above Revit" : "Pin above Revit"}
+          </button>
+          <button class="chrome-btn" title="Minimize">—</button>
+          <button class="chrome-btn" title="Maximize">□</button>
+          <button class="chrome-btn close" title="Close">✕</button>
+        </div>
+      </header>`;
+
+    let body = "";
+    if (state.variant === "A") body = renderVariantA();
+    else if (state.variant === "B") body = renderVariantB();
+    else body = renderVariantC();
+
+    const toastHtml = state.toast ? `<div class="toast">✓ ${state.toast}</div>` : "";
+    app.innerHTML = chrome + body + renderModals() + toastHtml;
+
+    const vObj = VARIANTS.find(v => v.id === state.variant);
+    document.getElementById("variant-label").textContent = `${vObj.id} (${vObj.name})`;
+    recordAction(state.lastAction);
+    wireDynamicHandlers();
+  }
+
+  function applyLiveBuildingRotation(deg) {
+    const bldg = document.getElementById("revit-building");
+    if (bldg) {
+      bldg.setAttribute("transform", `translate(${state.buildingCanvasPos.x}, ${state.buildingCanvasPos.y}) rotate(${deg})`);
+    }
+    const tnLabel = document.getElementById("tn-svg-label");
+    if (tnLabel) tnLabel.textContent = `TN ${deg.toFixed(1)}°`;
+  }
+
+  function wireDynamicHandlers() {
+    const svg = document.getElementById("tiles-svg");
+    const bldg = document.getElementById("revit-building");
+    if (bldg && svg) {
+      bldg.addEventListener("mousedown", (e) => {
+        if (state.activeTool !== "move-model") return;
+        e.stopPropagation();
+        const pt = svgPoint(svg, e);
+        dragState = {
+          startX: pt.x, startY: pt.y,
+          origX: state.buildingCanvasPos.x, origY: state.buildingCanvasPos.y,
+          origLat: state.draft.lat, origLon: state.draft.lon
+        };
+      });
+    }
+    if (svg) {
+      svg.addEventListener("mousemove", (e) => {
+        const pt = svgPoint(svg, e);
+        if (state.activeTool === "pick-grade") {
+          state.hoverSampleAsl = 28.0 + (pt.x / 600) * 9.5 + (pt.y / 400) * 2.1;
+          const hud = document.getElementById("hud-asl");
+          if (hud) hud.textContent = `${formatLength(state.hoverSampleAsl)} ASL`;
+        }
+        if (dragState) {
+          const dx = pt.x - dragState.startX;
+          const dy = pt.y - dragState.startY;
+          state.buildingCanvasPos.x = Math.max(60, Math.min(540, dragState.origX + dx));
+          state.buildingCanvasPos.y = Math.max(50, Math.min(350, dragState.origY + dy));
+          state.draft.lat = +(dragState.origLat - dy * 0.000015).toFixed(5);
+          state.draft.lon = +(dragState.origLon + dx * 0.00002).toFixed(5);
+          state.draft.provenance = "Custom Placement";
+          if (bldg) {
+            bldg.setAttribute("transform", `translate(${state.buildingCanvasPos.x}, ${state.buildingCanvasPos.y}) rotate(${state.draft.trueNorthDeg})`);
+          }
+          const latInput = document.getElementById("input-lat");
+          const lonInput = document.getElementById("input-lon");
+          if (latInput) latInput.value = state.draft.lat.toFixed(5);
+          if (lonInput) lonInput.value = state.draft.lon.toFixed(5);
+        }
+      });
+      svg.addEventListener("click", (e) => {
+        const pt = svgPoint(svg, e);
+        if (state.activeTool === "pick-grade") {
+          state.draft.groundElevationAslMeters = +state.hoverSampleAsl.toFixed(2);
+          state.activeTool = "none";
+          markDirty(`Picked street elevation: ${formatLength(state.draft.groundElevationAslMeters)} ASL`);
+          showToast(`Street elevation set to ${formatLength(state.draft.groundElevationAslMeters)} ASL`);
+        } else if (state.activeTool === "draw-poly") {
+          state.drawingPoints.push([Math.round(pt.x), Math.round(pt.y)]);
+          recordAction(`Added lot corner (${state.drawingPoints.length})`);
+          render();
+        }
+      });
+    }
+
+    const northSlider = document.getElementById("slider-north");
+    const northInput = document.getElementById("input-north");
+    if (northSlider) {
+      northSlider.addEventListener("input", (e) => {
+        const val = parseFloat(e.target.value) || 0;
+        state.draft.trueNorthDeg = val;
+        if (northInput) northInput.value = val.toFixed(1);
+        applyLiveBuildingRotation(val);
+      });
+      northSlider.addEventListener("change", () => {
+        markDirty(`Adjusted True North to ${state.draft.trueNorthDeg.toFixed(1)}°`);
+        render();
+      });
+    }
+    if (northInput) {
+      northInput.addEventListener("input", (e) => {
+        const raw = parseFloat(e.target.value);
+        if (!Number.isNaN(raw)) {
+          const clamped = ((raw % 360) + 360) % 360;
+          state.draft.trueNorthDeg = clamped;
+          if (northSlider) northSlider.value = clamped;
+          applyLiveBuildingRotation(clamped);
+        }
+      });
+      northInput.addEventListener("change", () => {
+        markDirty(`Set True North to ${state.draft.trueNorthDeg.toFixed(1)}°`);
+        render();
+      });
+    }
+
+    const bindInput = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", (e) => fn(e.target));
+    };
+    bindInput("view3d-source-select", (el) => { state.view3DSource = el.value; state.isModelDirty = false; recordAction(`Switched 3D View to ${el.value}`); render(); });
+    bindInput("units-select", (el) => { state.displayUnits = el.value; recordAction(`Switched Display Units to ${el.value}`); render(); });
+    bindInput("address-search-input", (el) => { state.searchQuery = el.value; });
+    bindInput("input-lat", (el) => { state.draft.lat = parseFloat(el.value) || state.draft.lat; state.draft.provenance = "Custom Placement"; markDirty("Edited Latitude"); render(); });
+    bindInput("input-lon", (el) => { state.draft.lon = parseFloat(el.value) || state.draft.lon; state.draft.provenance = "Custom Placement"; markDirty("Edited Longitude"); render(); });
+    bindInput("select-datum-level", (el) => { state.draft.referenceDatumLevel = el.value; markDirty("Changed Ground Reference Level"); render(); });
+    bindInput("input-asl", (el) => {
+      const m = parseLengthToMeters(el.value);
+      if (m !== null) { state.draft.groundElevationAslMeters = m; markDirty(`Edited Street Elevation (${formatLength(m)})`); }
+      render();
+    });
+    bindInput("input-vnudge", (el) => {
+      const m = parseLengthToMeters(el.value);
+      if (m !== null) { state.draft.verticalNudgeMeters = m; markDirty(`Edited Fine Height Offset (${formatLength(m)})`); }
+      render();
+    });
+    bindInput("lot-clip-check", (el) => { state.draft.lotClipEnabled = el.checked; markDirty("Toggled lot clipping"); render(); });
+    bindInput("hfov-slider", (el) => {
+      const v = state.savedViews.find(x => x.id === state.selectedViewId);
+      if (v) { v.hfov = parseInt(el.value, 10); recordAction(`Adjusted Field of View to ${v.hfov}°`); render(); }
+    });
+    bindInput("sync-vfov-check", (el) => {
+      const v = state.savedViews.find(x => x.id === state.selectedViewId);
+      if (v) { v.syncRevitFov = el.checked; recordAction(`Match Revit View Angle = ${el.checked}`); render(); }
+    });
+    bindInput("sun-override-input", (el) => {
+      const v = state.savedViews.find(x => x.id === state.selectedViewId);
+      if (v) { v.timeOverride = el.value || null; recordAction("Updated Time of Day override"); render(); }
+    });
+    bindInput("export-preset-select", (el) => {
+      state.exportSettings.preset = el.value;
+      if (el.value.includes("1920")) { state.exportSettings.width = 1920; state.exportSettings.height = 1080; }
+      else if (el.value.includes("3840")) { state.exportSettings.width = 3840; state.exportSettings.height = 2160; }
+      else if (el.value === "Viewport") { state.exportSettings.width = 1280; state.exportSettings.height = 800; }
+      recordAction(`Selected export preset ${el.value}`);
+      render();
+    });
+    bindInput("export-width", (el) => { state.exportSettings.width = Math.min(4096, Math.max(320, parseInt(el.value, 10) || 1920)); state.exportSettings.preset = "Custom"; render(); });
+    bindInput("export-height", (el) => { state.exportSettings.height = Math.min(4096, Math.max(240, parseInt(el.value, 10) || 1080)); state.exportSettings.preset = "Custom"; render(); });
+    bindInput("lock-aspect-check", (el) => { state.exportSettings.lockAspect = el.checked; render(); });
+    bindInput("safe-frame-check", (el) => { state.exportSettings.showSafeFrame = el.checked; recordAction(`Export Crop Frame = ${el.checked}`); render(); });
+    bindInput("export-folder-input", (el) => { state.exportSettings.outputFolder = el.value; });
+  }
+
+  function svgPoint(svg, e) {
+    const rect = svg.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * 600,
+      y: ((e.clientY - rect.top) / rect.height) * 400
+    };
+  }
+
+  window.addEventListener("mouseup", () => {
+    if (dragState) {
+      dragState = null;
+      markDirty("Repositioned Revit model on map");
+      render();
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    const target = e.target.closest("[data-action]");
+    if (!target) return;
+    const act = target.dataset.action;
+
+    if (act === "toggle-pin") { state.pinAboveRevit = !state.pinAboveRevit; recordAction(`Pin above Revit = ${state.pinAboveRevit}`); render(); }
+    else if (act === "set-mode") { requestModeChange(target.dataset.mode); }
+    else if (act === "go-locate") { requestModeChange("locate"); }
+    else if (act === "set-subtab") { state.locateSubTab = target.dataset.tab; render(); }
+    else if (act === "toggle-drawer") { state.drawerOpen = !state.drawerOpen; render(); }
+    else if (act === "toggle-tray") { state.trayOpen = !state.trayOpen; render(); }
+    else if (act === "refresh-model") { state.isModelDirty = false; showToast("Reloaded 3D view geometry."); }
+    else if (act === "dismiss-mismatch") { state.documentMismatch = false; render(); }
+    else if (act === "dismiss-refinement") { state.refinementDismissed = true; render(); }
+    else if (act === "drift-keep") { state.driftDismissed = true; state.reEntryStatus = "Synced"; showToast("Kept saved map location (Revit unchanged)."); }
+    else if (act === "drift-adopt") { state.driftDismissed = true; state.mode = "locate"; state.draft.provenance = "From Revit Project Location"; state.draft.lat += 0.0012; markDirty("Loaded Revit Shared Site location into draft"); render(); }
+    else if (act === "run-search") {
+      const q = (document.getElementById("address-search-input")?.value || "").trim();
+      state.searchQuery = q;
+      state.searchHits = q.includes("400") ? SEARCH_HITS["400"] : SEARCH_HITS["default"];
+      recordAction(`Found ${state.searchHits.length} address matches for "${q}"`);
+      render();
+    }
+    else if (act === "pick-hit") {
+      const hit = state.searchHits[parseInt(target.dataset.idx, 10)];
+      if (hit) {
+        state.draft.lat = hit.lat; state.draft.lon = hit.lon;
+        state.draft.groundElevationAslMeters = hit.asl;
+        state.draft.provenance = "Address Search";
+        state.searchHits = [];
+        markDirty(`Selected address: ${hit.label}`);
+        render();
+      }
+    }
+    else if (act === "open-acquire") { state.showAcquireModal = true; render(); }
+    else if (act === "acquire-model") {
+      const m = MODELS_FOR_ACQUIRE[parseInt(target.dataset.idx, 10)];
+      if (m) {
+        state.draft.lat = m.lat; state.draft.lon = m.lon;
+        state.draft.trueNorthDeg = m.north; state.draft.verticalMode = m.mode;
+        state.draft.groundElevationAslMeters = m.asl;
+        state.draft.provenance = "Copied from Linked Model";
+        state.showAcquireModal = false;
+        markDirty(`Copied location from ${m.name}`);
+        render();
+      }
+    }
+    else if (act === "toggle-move-model") { state.activeTool = state.activeTool === "move-model" ? "none" : "move-model"; render(); }
+    else if (act === "reset-camera-north") { state.cameraHeadingDeg = 0; showToast("Camera reset to True North (0°)."); }
+    else if (act === "toggle-plan-view") {
+      state.isPlanView = !state.isPlanView;
+      state.cameraPitchDeg = state.isPlanView ? -90 : -35;
+      recordAction(state.isPlanView ? "Switched to Plan View (-90°)" : "Returned to 3D Orbit");
+      render();
+    }
+    else if (act === "set-projection") {
+      const v = state.savedViews.find(x => x.id === state.selectedViewId);
+      if (v) {
+        const val = target.dataset.val;
+        v.projectionOverride = (val === v.revitProjection) ? null : val;
+        recordAction(`Set Camera Projection for ${v.name} to ${val}${v.projectionOverride ? " (saved per-view override)" : " (matches Revit)"}`);
+        render();
+      }
+    }
+    else if (act === "reset-projection") {
+      const v = state.savedViews.find(x => x.id === state.selectedViewId);
+      if (v) {
+        v.projectionOverride = null;
+        recordAction(`Reset Camera Projection for ${v.name} to match Revit (${v.revitProjection})`);
+        render();
+      }
+    }
+    else if (act === "set-vmode") { state.draft.verticalMode = target.dataset.val; markDirty(`Height mode = ${target.dataset.val}`); render(); }
+    else if (act === "toggle-pick-grade") { state.activeTool = state.activeTool === "pick-grade" ? "none" : "pick-grade"; render(); }
+    else if (act === "toggle-draw-poly") { state.activeTool = state.activeTool === "draw-poly" ? "none" : "draw-poly"; state.drawingPoints = []; render(); }
+    else if (act === "cancel-tool") { state.activeTool = "none"; state.drawingPoints = []; render(); }
+    else if (act === "finish-poly") {
+      if (state.drawingPoints.length >= 3) {
+        const n = state.draft.lotPolygons.length + 1;
+        state.draft.lotPolygons.push({ id: "p" + Date.now(), name: `Drawn Parcel ${n}`, enabled: true, points: [...state.drawingPoints] });
+        state.drawingPoints = []; state.activeTool = "none";
+        markDirty("Added drawn Site Lot Boundary");
+        render();
+      }
+    }
+    else if (act === "import-revit-curves") {
+      const n = state.draft.lotPolygons.length + 1;
+      state.draft.lotPolygons.push({ id: "p" + Date.now(), name: `Revit Property Line ${n}`, enabled: true, points: [[155, 105], [415, 105], [415, 275], [155, 275]] });
+      markDirty("Imported closed Revit Property Lines");
+      showToast("Imported Revit Property Lines into Site Lot Boundary.");
+    }
+    else if (act === "toggle-lot-section") { state.lotExpanded = !state.lotExpanded; render(); }
+    else if (act === "toggle-poly") {
+      const p = state.draft.lotPolygons.find(x => x.id === target.dataset.id);
+      if (p) { p.enabled = target.checked; markDirty(`Toggled ${p.name}`); render(); }
+    }
+    else if (act === "delete-poly") {
+      state.draft.lotPolygons = state.draft.lotPolygons.filter(x => x.id !== target.dataset.id);
+      markDirty("Removed Site Lot Boundary");
+      render();
+    }
+    else if (act === "toggle-overflow") { state.overflowOpen = !state.overflowOpen; render(); }
+    else if (act === "rerun-autoseed") {
+      state.overflowOpen = false;
+      state.draft.provenance = "Suggested from Project Address";
+      markDirty("Re-detected project location");
+      render();
+    }
+    else if (act === "clear-anchor") {
+      state.overflowOpen = false;
+      state.savedAnchor = null;
+      state.reEntryStatus = "UnGeolocated";
+      state.isDraftDirty = true;
+      showToast("Cleared saved project location.");
+    }
+    else if (act === "reset-draft") { resetDraft(); }
+    else if (act === "save-anchor") { saveAnchor(); }
+    else if (act === "open-sync") { state.showSyncModal = true; render(); }
+    else if (act === "confirm-sync") {
+      state.showSyncModal = false;
+      state.driftDismissed = true;
+      saveAnchor();
+      showToast("Updated Revit Shared Coordinate System.");
+    }
+    else if (act === "close-modals") { state.showAcquireModal = false; state.showSyncModal = false; render(); }
+    else if (act === "cancel-mode-switch") { state.pendingModeSwitch = null; render(); }
+    else if (act === "discard-mode-switch") {
+      const next = state.pendingModeSwitch;
+      state.pendingModeSwitch = null;
+      resetDraft();
+      state.mode = next;
+      render();
+    }
+    else if (act === "save-mode-switch") {
+      const next = state.pendingModeSwitch;
+      state.pendingModeSwitch = null;
+      saveAnchor();
+      state.mode = next;
+      render();
+    }
+    else if (act === "select-view") { state.selectedViewId = target.dataset.id; recordAction(`Selected view ${target.dataset.id}`); render(); }
+    else if (act === "update-revit-view") { showToast("Updated Revit 3D View camera."); }
+    else if (act === "reset-revit-view") { showToast("Reset camera to Revit 3D View."); }
+    else if (act === "save-new-view") {
+      const id = "v" + Date.now();
+      state.savedViews.push({ id, name: `Perspective - Copy ${state.savedViews.length + 1}`, hfov: 70, revitProjection: "3-Point", projectionOverride: null, syncRevitFov: false, timeOverride: null, revitSun: "Jun 21 14:30", clipOverride: null });
+      state.selectedViewId = id;
+      showToast("Created new Revit 3D View.");
+    }
+    else if (act === "reset-sun") {
+      const v = state.savedViews.find(x => x.id === state.selectedViewId);
+      if (v) { v.timeOverride = null; showToast("Using Revit Sun Settings."); }
+    }
+    else if (act === "run-export") {
+      showToast(`Exported ${state.exportSettings.width}×${state.exportSettings.height} PNG with Google Maps attribution.`);
+    }
+  });
+
+  // Floating Prototype Switcher Controls
+  document.getElementById("prev-variant").addEventListener("click", () => {
+    const idx = VARIANTS.findIndex(v => v.id === state.variant);
+    setVariant(VARIANTS[(idx + VARIANTS.length - 1) % VARIANTS.length].id);
+  });
+  document.getElementById("next-variant").addEventListener("click", () => {
+    const idx = VARIANTS.findIndex(v => v.id === state.variant);
+    setVariant(VARIANTS[(idx + 1) % VARIANTS.length].id);
+  });
+  document.getElementById("scenario-select").addEventListener("change", (e) => {
+    const v = state.variant;
+    state = makeScenarioState(e.target.value);
+    state.variant = v;
+    render();
+  });
+  document.getElementById("toggle-state-btn").addEventListener("click", (e) => {
+    const drawer = document.getElementById("state-drawer");
+    const open = drawer.style.display === "none";
+    drawer.style.display = open ? "flex" : "none";
+    e.target.classList.toggle("active", open);
+    recordAction(state.lastAction);
+  });
+
+  window.addEventListener("keydown", (e) => {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
+    if (e.key === "ArrowLeft") document.getElementById("prev-variant").click();
+    else if (e.key === "ArrowRight") document.getElementById("next-variant").click();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
