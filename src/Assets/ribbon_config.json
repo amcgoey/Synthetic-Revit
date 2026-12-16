@@ -291,6 +291,16 @@
         },
         {
           "type": "PushButton",
+          "name": "Synthetic.Features.TilesViewer.Commands.CmdTilesViewer",
+          "text": " 3D Tiles\nViewer ",
+          "class": "Synthetic.Features.TilesViewer.Commands.CmdTilesViewer",
+          "availability_class": "Synthetic.Features.TilesViewer.Commands.TilesViewerCommandAvailability",
+          "tooltip": "Open the modeless Google Maps Photorealistic 3D Tiles Viewer for the active Revit project.",
+          "large_image": "geolocation_32.png",
+          "image": "geolocation_16.png"
+        },
+        {
+          "type": "PushButton",
           "name": "Synthetic.Features.ShadowStudy.Commands.CmdShadowStudy",
           "text": " Shadow\nStudy ",
           "class": "Synthetic.Features.ShadowStudy.Commands.CmdShadowStudy",

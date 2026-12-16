@@ -1,0 +1,503 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Threading;
+using System.Windows.Input;
+using Synthetic.Features.TilesViewer.Adapters;
+using Synthetic.Features.TilesViewer.Contracts;
+using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Features.TilesViewer.Services;
+using Synthetic.Platform.GoogleMaps;
+using Synthetic.Platform.UI;
+
+namespace Synthetic.Features.TilesViewer.ViewModels
+{
+    /// <summary>
+    /// Headless <c>Core/</c> coordinator for the modeless 3D Tiles Viewer session.
+    /// Orchestrates <see cref="IRevitTilesViewerAdapter"/> over <see cref="ICoalescedRevitDispatcher{TAdapter}"/>
+    /// and <see cref="I3DTilesViewerHost"/> over locked v1 JSON IPC.
+    /// </summary>
+    public sealed class TilesViewerCoordinator : ViewModelBase, IDisposable
+    {
+        private const int MaxReloadsPerWindow = 2;
+        private static readonly TimeSpan CrashRetryWindow = TimeSpan.FromSeconds(60);
+
+        private readonly ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> _dispatcher;
+        private readonly I3DTilesViewerHost _host;
+        private readonly IGoogleMapsConfigProvider _configProvider;
+        private readonly Func<DateTimeOffset> _utcNow;
+        private readonly Queue<DateTimeOffset> _crashTimestamps = new Queue<DateTimeOffset>();
+
+        private bool _disposed;
+        private bool _isReady;
+        private bool _isInitialized;
+        private bool _isExporting;
+        private bool _hasLoadedModel;
+        private bool _isModelDirty;
+        private bool _pinAboveRevit;
+        private bool _suppressSelectionExport;
+        private int _modelRevision;
+        private string _documentTitle = string.Empty;
+        private string _statusMessage = "Initializing 3D Tiles Viewer...";
+        private string _diagnosticMessage = string.Empty;
+        private TilesViewerViewOption? _selectedView;
+        private LoadModelPayload? _pendingLoadModel;
+        private byte[]? _pendingGlbBytes;
+        private LoadModelPayload? _lastSentLoadModel;
+        private byte[]? _lastSentGlbBytes;
+
+        public TilesViewerCoordinator(
+            ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
+            I3DTilesViewerHost host,
+            IGoogleMapsConfigProvider configProvider,
+            Func<DateTimeOffset>? utcNow = null)
+        {
+            _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+            _host = host ?? throw new ArgumentNullException(nameof(host));
+            _configProvider = configProvider ?? throw new ArgumentNullException(nameof(configProvider));
+            _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+
+            EligibleViews = new ObservableCollection<TilesViewerViewOption>();
+
+            FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
+            RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
+            SetPlanViewCommand = new RelayCommand(_ => _host.SendSetPlanView(), _ => _isInitialized);
+            ResetNorthCommand = new RelayCommand(_ => _host.SendResetNorth(), _ => _isInitialized);
+
+            _host.ReadyReceived += OnHostReady;
+            _host.InitializedReceived += OnHostInitialized;
+            _host.TilesStatusReceived += OnHostTilesStatus;
+            _host.ErrorReceived += OnHostError;
+            _host.LogReceived += OnHostLog;
+            _host.ProcessFailed += OnHostProcessFailed;
+        }
+
+        public ObservableCollection<TilesViewerViewOption> EligibleViews { get; }
+
+        public ICommand FlyToModelCommand { get; }
+        public ICommand RefreshCommand { get; }
+        public ICommand SetPlanViewCommand { get; }
+        public ICommand ResetNorthCommand { get; }
+
+        public event Action<bool>? PinAboveRevitChanged;
+
+        public string DocumentTitle
+        {
+            get => _documentTitle;
+            private set => SetProperty(ref _documentTitle, value);
+        }
+
+        public TilesViewerViewOption? SelectedView
+        {
+            get => _selectedView;
+            set
+            {
+                if (SetProperty(ref _selectedView, value) && !_suppressSelectionExport)
+                {
+                    if (value != null)
+                    {
+                        ExportAndLoadView(value);
+                    }
+                    else
+                    {
+                        StatusMessage = "Select a 3D View to load";
+                    }
+                }
+            }
+        }
+
+        public string StatusMessage
+        {
+            get => _statusMessage;
+            private set => SetProperty(ref _statusMessage, value);
+        }
+
+        public string DiagnosticMessage
+        {
+            get => _diagnosticMessage;
+            private set
+            {
+                if (SetProperty(ref _diagnosticMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasDiagnostic));
+                }
+            }
+        }
+
+        public bool HasDiagnostic => !string.IsNullOrEmpty(DiagnosticMessage);
+
+        public bool IsExporting
+        {
+            get => _isExporting;
+            private set
+            {
+                if (SetProperty(ref _isExporting, value))
+                {
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        public bool HasLoadedModel
+        {
+            get => _hasLoadedModel;
+            private set
+            {
+                if (SetProperty(ref _hasLoadedModel, value))
+                {
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        public bool IsModelDirty
+        {
+            get => _isModelDirty;
+            private set => SetProperty(ref _isModelDirty, value);
+        }
+
+        public bool PinAboveRevit
+        {
+            get => _pinAboveRevit;
+            set
+            {
+                if (SetProperty(ref _pinAboveRevit, value))
+                {
+                    PinAboveRevitChanged?.Invoke(value);
+                }
+            }
+        }
+
+        public async void InitializeSession()
+        {
+            _host.Start();
+
+            RevitDispatchOutcome<TilesViewerDocumentContext> outcome = await _dispatcher.DispatchAsync<object?, TilesViewerDocumentContext>(
+                null,
+                (adapter, _, __, ___) => adapter.HarvestViewerContext(),
+                RevitDispatchMode.CoalesceLatest);
+
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (!outcome.IsSuccess || outcome.Value == null)
+            {
+                DiagnosticMessage = Scrub(outcome.ErrorMessage ?? "Unable to read Revit document context.");
+                StatusMessage = "Failed to load Revit context.";
+                return;
+            }
+
+            ApplyHarvestedContext(outcome.Value);
+        }
+
+        public void MarkDocumentDirty()
+        {
+            if (HasLoadedModel)
+            {
+                IsModelDirty = true;
+            }
+        }
+
+        public void RefreshSelectedView()
+        {
+            if (SelectedView != null)
+            {
+                ExportAndLoadView(SelectedView);
+            }
+        }
+
+        public void FlyToModel()
+        {
+            if (HasLoadedModel && _isInitialized)
+            {
+                _host.SendFlyToModel();
+            }
+        }
+
+        private void ApplyHarvestedContext(TilesViewerDocumentContext context)
+        {
+            DocumentTitle = context.DocumentTitle;
+
+            _suppressSelectionExport = true;
+            try
+            {
+                EligibleViews.Clear();
+                TilesViewerViewOption? autoSelect = null;
+                foreach (TilesViewerViewOption view in context.EligibleViews)
+                {
+                    EligibleViews.Add(view);
+                    if (view.IsActive && !view.IsDefault3D)
+                    {
+                        autoSelect = view;
+                    }
+                }
+
+                SelectedView = autoSelect;
+            }
+            finally
+            {
+                _suppressSelectionExport = false;
+            }
+
+            if (SelectedView != null)
+            {
+                ExportAndLoadView(SelectedView);
+            }
+            else if (EligibleViews.Count == 0)
+            {
+                StatusMessage = "No eligible 3D Views found in this project.";
+            }
+            else
+            {
+                StatusMessage = "Select a 3D View to load";
+            }
+        }
+
+        private async void ExportAndLoadView(TilesViewerViewOption view)
+        {
+            IsExporting = true;
+            StatusMessage = $"Exporting '{view.Name}'...";
+            DiagnosticMessage = string.Empty;
+
+            RevitDispatchOutcome<(TilesViewerDocumentContext Context, GlbExportResult Glb)> outcome =
+                await _dispatcher.DispatchAsync<string, (TilesViewerDocumentContext Context, GlbExportResult Glb)>(
+                    view.UniqueId,
+                    (adapter, viewId, ct, _) =>
+                    {
+                        TilesViewerDocumentContext ctx = adapter.HarvestViewerContext();
+                        GlbExportResult glb = adapter.ExportViewToGlb(viewId, ct);
+                        return (ctx, glb);
+                    },
+                    RevitDispatchMode.RejectIfBusy);
+
+            IsExporting = false;
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (!outcome.IsSuccess)
+            {
+                if (outcome.Status == DispatchStatus.BusyRejected)
+                {
+                    StatusMessage = "Revit is busy; try Refresh again.";
+                }
+                else
+                {
+                    DiagnosticMessage = Scrub(outcome.ErrorMessage ?? "Failed to export 3D view.");
+                    StatusMessage = "Export failed.";
+                }
+
+                return;
+            }
+
+            TilesViewerDocumentContext harvestedCtx = outcome.Value.Context;
+            GlbExportResult exportedGlb = outcome.Value.Glb;
+            if (exportedGlb.Status == GlbExportStatus.EmptyGeometry)
+            {
+                DiagnosticMessage = $"View '{view.Name}' contains no visible geometry to export.";
+                StatusMessage = "No geometry exported.";
+                return;
+            }
+
+            if (exportedGlb.Status != GlbExportStatus.Success || exportedGlb.GlbBytes.Length == 0)
+            {
+                DiagnosticMessage = $"Export of '{view.Name}' did not succeed ({exportedGlb.Status}).";
+                StatusMessage = "Export failed.";
+                return;
+            }
+
+            TilesViewerPlacementOutcome placement = TilesViewerPlacementBuilder.Build(harvestedCtx.GeolocationContext);
+            if (!placement.CanLoadModel || placement.Placement == null)
+            {
+                DiagnosticMessage = Scrub(placement.DiagnosticMessage ?? "Unable to determine geolocation placement.");
+                StatusMessage = "Geolocation required.";
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(placement.DiagnosticMessage))
+            {
+                DiagnosticMessage = Scrub(placement.DiagnosticMessage);
+            }
+
+            _modelRevision++;
+            var loadPayload = new LoadModelPayload
+            {
+                Revision = _modelRevision,
+                ModelUrl = $"https://synthetic-viewer.local/models/model-{_modelRevision}.glb",
+                Placement = placement.Placement
+            };
+
+            _pendingLoadModel = loadPayload;
+            _pendingGlbBytes = exportedGlb.GlbBytes;
+            IsModelDirty = false;
+            StatusMessage = $"Prepared '{view.Name}' ({exportedGlb.TriangleCount:N0} triangles).";
+
+            TryFlushPendingLoadModel();
+        }
+
+        private void OnHostReady()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _isReady = true;
+            GoogleMapsRuntimeConfig config = _configProvider.GetConfig();
+            if (!config.IsConfigured)
+            {
+                DiagnosticMessage = "Google Maps API key is not configured on this workstation.";
+                StatusMessage = "Configuration required.";
+                return;
+            }
+
+            _host.SendInit(new InitPayload
+            {
+                ApiKey = config.ApiKey,
+                CacheBytes = config.Guardrails.TileCacheMaxMb * 1024L * 1024L,
+                CacheOverflowBytes = config.Guardrails.TileCacheOverflowMb * 1024L * 1024L
+            });
+        }
+
+        private void OnHostInitialized(string cesiumVersion)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _isInitialized = true;
+            CommandManager.InvalidateRequerySuggested();
+
+            if (_pendingLoadModel != null && _pendingGlbBytes != null)
+            {
+                TryFlushPendingLoadModel();
+            }
+            else if (_lastSentLoadModel != null && _lastSentGlbBytes != null)
+            {
+                _host.SendLoadModel(_lastSentLoadModel, _lastSentGlbBytes);
+                HasLoadedModel = true;
+                StatusMessage = $"Reloaded model (CesiumJS {cesiumVersion}).";
+            }
+        }
+
+        private void TryFlushPendingLoadModel()
+        {
+            if (!_isReady || !_isInitialized || _pendingLoadModel == null || _pendingGlbBytes == null)
+            {
+                return;
+            }
+
+            LoadModelPayload payload = _pendingLoadModel;
+            byte[] bytes = _pendingGlbBytes;
+            _pendingLoadModel = null;
+            _pendingGlbBytes = null;
+
+            _lastSentLoadModel = payload;
+            _lastSentGlbBytes = bytes;
+
+            _host.SendLoadModel(payload, bytes);
+            HasLoadedModel = true;
+            StatusMessage = $"Loaded '{SelectedView?.Name ?? "Model"}' (rev {payload.Revision}).";
+        }
+
+        private void OnHostTilesStatus(string status, string? message)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            string scrubbed = Scrub(message);
+            if (string.Equals(status, "error", StringComparison.OrdinalIgnoreCase))
+            {
+                DiagnosticMessage = string.IsNullOrEmpty(scrubbed)
+                    ? "Google Maps 3D Tiles reported a loading error."
+                    : scrubbed;
+            }
+            else if (string.Equals(status, "loaded", StringComparison.OrdinalIgnoreCase))
+            {
+                StatusMessage = "3D Tiles loaded.";
+            }
+        }
+
+        private void OnHostError(string code, string message)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            string scrubbed = Scrub(message);
+            DiagnosticMessage = $"Viewer error ({code}): {scrubbed}";
+        }
+
+        private void OnHostLog(string level, string message)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (string.Equals(level, "error", StringComparison.OrdinalIgnoreCase))
+            {
+                DiagnosticMessage = Scrub(message);
+            }
+        }
+
+        private void OnHostProcessFailed(string reason)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _isReady = false;
+            _isInitialized = false;
+            CommandManager.InvalidateRequerySuggested();
+
+            DateTimeOffset now = _utcNow();
+            while (_crashTimestamps.Count > 0 && (now - _crashTimestamps.Peek()) > CrashRetryWindow)
+            {
+                _crashTimestamps.Dequeue();
+            }
+
+            if (_crashTimestamps.Count >= MaxReloadsPerWindow)
+            {
+                DiagnosticMessage = "WebView2 render process crashed repeatedly. Click Refresh or reopen the viewer.";
+                StatusMessage = "Viewer stopped.";
+                return;
+            }
+
+            _crashTimestamps.Enqueue(now);
+            StatusMessage = $"Recovering viewer ({Scrub(reason)})...";
+            _host.Reload();
+        }
+
+        private string Scrub(string? text)
+        {
+            string activeKey = _configProvider.GetConfig().ApiKey;
+            return SecretRedactor.Redact(text, activeKey);
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _host.ReadyReceived -= OnHostReady;
+            _host.InitializedReceived -= OnHostInitialized;
+            _host.TilesStatusReceived -= OnHostTilesStatus;
+            _host.ErrorReceived -= OnHostError;
+            _host.LogReceived -= OnHostLog;
+            _host.ProcessFailed -= OnHostProcessFailed;
+            _host.Dispose();
+        }
+    }
+}

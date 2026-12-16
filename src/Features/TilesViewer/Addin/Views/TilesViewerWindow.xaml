@@ -1,0 +1,122 @@
+<Window x:Class="Synthetic.Features.TilesViewer.Views.TilesViewerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Synthetic.Platform.UI;assembly=Synthetic.Core"
+        xmlns:theme="clr-namespace:Synthetic.Platform.UI"
+        Title="3D Tiles Viewer"
+        Height="760" Width="1200" MinHeight="520" MinWidth="820"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="True"
+        AllowsTransparency="False"
+        Style="{DynamicResource SyntheticWindowStyle}"
+        local:WindowChromeBehavior.EnableWindowCommands="True">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <theme:SyntheticThemeDictionary />
+            </ResourceDictionary.MergedDictionaries>
+            <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Top Toolbar -->
+        <Border Grid.Row="0"
+                Padding="12,8"
+                BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource Synthetic.Brushes.Border}"
+                Background="{DynamicResource Synthetic.Brushes.Surface}">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="3D View:"
+                               VerticalAlignment="Center"
+                               Margin="0,0,8,0"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                    <ComboBox Width="240"
+                              Margin="0,0,10,0"
+                              ItemsSource="{Binding EligibleViews}"
+                              SelectedItem="{Binding SelectedView, Mode=TwoWay}"
+                              DisplayMemberPath="Name"/>
+                    <Button Content="Refresh"
+                            Padding="10,4"
+                            Margin="0,0,6,0"
+                            Command="{Binding RefreshCommand}"/>
+                    <Border Padding="6,2"
+                            Margin="0,0,10,0"
+                            CornerRadius="3"
+                            VerticalAlignment="Center"
+                            Background="{DynamicResource Synthetic.Brushes.WarningBackground}"
+                            Visibility="{Binding IsModelDirty, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <TextBlock Text="Model Changed"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                    </Border>
+                    <Button Content="Fly to Model"
+                            Padding="10,4"
+                            Margin="0,0,6,0"
+                            Command="{Binding FlyToModelCommand}"/>
+                    <Button Content="Plan View"
+                            Padding="10,4"
+                            Margin="0,0,6,0"
+                            Command="{Binding SetPlanViewCommand}"/>
+                    <Button Content="Reset North"
+                            Padding="10,4"
+                            Command="{Binding ResetNorthCommand}"/>
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <CheckBox Content="Pin above Revit"
+                              IsChecked="{Binding PinAboveRevit, Mode=TwoWay}"
+                              VerticalAlignment="Center"
+                              Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Diagnostic Banner -->
+        <Border Grid.Row="1"
+                Padding="12,6"
+                BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource Synthetic.Brushes.Border}"
+                Background="{DynamicResource Synthetic.Brushes.SurfaceAlt}"
+                Visibility="{Binding HasDiagnostic, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <TextBlock Text="{Binding DiagnosticMessage}"
+                       TextWrapping="Wrap"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+        </Border>
+
+        <!-- WebView2 Host Container -->
+        <Border x:Name="ViewerHostContainer"
+                Grid.Row="2"
+                Background="{DynamicResource Synthetic.Brushes.Background}"/>
+
+        <!-- Status Bar -->
+        <Border Grid.Row="3"
+                Padding="12,4"
+                BorderThickness="0,1,0,0"
+                BorderBrush="{DynamicResource Synthetic.Brushes.Border}"
+                Background="{DynamicResource Synthetic.Brushes.Surface}">
+            <DockPanel LastChildFill="False">
+                <TextBlock DockPanel.Dock="Left"
+                           Text="{Binding StatusMessage}"
+                           FontSize="12"
+                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                <TextBlock DockPanel.Dock="Right"
+                           Text="{Binding DocumentTitle}"
+                           FontSize="12"
+                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

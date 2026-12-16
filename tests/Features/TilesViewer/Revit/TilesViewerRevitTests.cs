@@ -1,0 +1,182 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Windows.Interop;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using Microsoft.Web.WebView2.Core;
+using NUnit.Framework;
+using Synthetic.Features.TilesViewer;
+using Synthetic.Features.TilesViewer.Adapters;
+using Synthetic.Features.TilesViewer.Commands;
+using Synthetic.Features.TilesViewer.Contracts;
+using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Features.TilesViewer.ViewModels;
+using Synthetic.Features.TilesViewer.Views;
+using Synthetic.Platform.GoogleMaps;
+using Synthetic.Platform.Revit;
+using Synthetic.Platform.UI;
+using SyntheticTests.Fixtures;
+using SyntheticTests.Helpers;
+
+namespace SyntheticTests.Features.TilesViewer
+{
+    [TestFixture]
+    [RevitIsolatedDocTest]
+    public class TilesViewerRevitTests : RevitIsolatedDocumentFixture
+    {
+        private sealed class FakeConfigProvider : IGoogleMapsConfigProvider
+        {
+            public GoogleMapsRuntimeConfig Config { get; set; } = new GoogleMapsRuntimeConfig(null, GoogleMapsConfigSource.None);
+            public GoogleMapsRuntimeConfig GetConfig() => Config;
+            public void InvalidateCache() { }
+        }
+
+        private sealed class NoOpHost : I3DTilesViewerHost
+        {
+            public event Action? ReadyReceived { add { } remove { } }
+            public event Action<string>? InitializedReceived { add { } remove { } }
+            public event Action<string, string?>? TilesStatusReceived { add { } remove { } }
+            public event Action<string, string>? ErrorReceived { add { } remove { } }
+            public event Action<string, string>? LogReceived { add { } remove { } }
+            public event Action<string>? ProcessFailed { add { } remove { } }
+
+            public void Start() { }
+            public void SendInit(InitPayload payload) { }
+            public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) { }
+            public void SendFlyToModel() { }
+            public void SendSetPlanView() { }
+            public void SendResetNorth() { }
+            public void Reload() { }
+            public void Dispose() { }
+        }
+
+        [Test]
+        public void WebView2_GetAvailableBrowserVersionString_SucceedsWithoutSpawningProcess()
+        {
+            int beforeCount = Process.GetProcessesByName("msedgewebview2").Length;
+            string version = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            int afterCount = Process.GetProcessesByName("msedgewebview2").Length;
+
+            Assert.IsFalse(string.IsNullOrWhiteSpace(version), "Expected WebView2 Evergreen Runtime to be installed.");
+            Assert.AreEqual(beforeCount, afterCount, "GetAvailableBrowserVersionString must not spawn msedgewebview2.exe.");
+        }
+
+        [Test]
+        public void TilesViewerCommandAvailability_GatesOnOpenProjectAndConfiguredKey(UIApplication uiapp)
+        {
+            var fakeConfig = new FakeConfigProvider();
+            var availability = new TilesViewerCommandAvailability(fakeConfig);
+
+            // Null active doc -> false
+            if (uiapp.ActiveUIDocument == null)
+            {
+                Assert.IsFalse(availability.IsCommandAvailable(uiapp, new CategorySet()));
+            }
+            Assert.IsFalse(availability.IsAvailableForDocument(null));
+
+            // Open project doc (headless tracked), unconfigured -> false
+            Document projDoc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            Assert.IsFalse(availability.IsAvailableForDocument(projDoc));
+
+            // Configured project doc -> true
+            fakeConfig.Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable);
+            Assert.IsTrue(availability.IsAvailableForDocument(projDoc));
+
+            // Parameterless default constructor uses WorkstationGoogleMapsConfigProvider.Shared
+            var sharedAvailability = new TilesViewerCommandAvailability();
+            bool expectedShared = WorkstationGoogleMapsConfigProvider.Shared.GetConfig().IsConfigured;
+            Assert.AreEqual(expectedShared, sharedAvailability.IsAvailableForDocument(projDoc));
+        }
+
+        [Test]
+        public void TilesViewerWindow_WpfBindingSmokeHarness_AndPinAboveRevit_ZeroBindingErrors(UIApplication uiapp)
+        {
+            int beforeProcesses = Process.GetProcessesByName("msedgewebview2").Length;
+            bool priorSuppress = ProgressCoordinator.SuppressUI;
+            ProgressCoordinator.SuppressUI = true;
+            try
+            {
+                var adapter = new FakeTilesViewerAdapter();
+                var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+                var config = new FakeConfigProvider
+                {
+                    Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+                };
+
+                using var coordinator = new TilesViewerCoordinator(dispatcher, new NoOpHost(), config);
+                using var harness = new WpfBindingSmokeHarness();
+
+                var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+                {
+                    DataContext = coordinator
+                };
+
+                window.Loaded += (_, __) =>
+                {
+                    coordinator.PinAboveRevit = true;
+                    if (uiapp.MainWindowHandle != IntPtr.Zero)
+                    {
+                        Assert.AreEqual(uiapp.MainWindowHandle, new WindowInteropHelper(window).Owner);
+                        Assert.IsFalse(window.ShowInTaskbar);
+                    }
+
+                    coordinator.PinAboveRevit = false;
+                    Assert.AreEqual(IntPtr.Zero, new WindowInteropHelper(window).Owner);
+                    Assert.IsTrue(window.ShowInTaskbar);
+                };
+
+                WpfBindingSmokeHarness.ExerciseWindow(window, clearDataContextOnClose: true);
+                harness.AssertNoBindingErrors("TilesViewerWindow");
+            }
+            finally
+            {
+                ProgressCoordinator.SuppressUI = priorSuppress;
+            }
+
+            int afterProcesses = Process.GetProcessesByName("msedgewebview2").Length;
+            Assert.AreEqual(beforeProcesses, afterProcesses, "No-op host smoke test must not spawn msedgewebview2.exe.");
+        }
+
+        [Test]
+        public void RevitTilesViewerAdapter_IsolatedDoc_HarvestsViewsAndExportsGlb()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D? view3d = null;
+
+            doc.ExecuteTransaction("Create Wall and View3D", FailurePipelines.ObserveOnly(), () =>
+            {
+                Level? level = new FilteredElementCollector(doc)
+                    .OfClass(typeof(Level))
+                    .Cast<Level>()
+                    .FirstOrDefault();
+                Assert.IsNotNull(level);
+
+                Wall.Create(
+                    doc,
+                    Line.CreateBound(new XYZ(0, 0, 0), new XYZ(15, 0, 0)),
+                    level!.Id,
+                    structural: false);
+
+                ViewFamilyType? vft = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .FirstOrDefault(v => v.ViewFamily == ViewFamily.ThreeDimensional);
+                Assert.IsNotNull(vft);
+
+                view3d = View3D.CreateIsometric(doc, vft!.Id);
+                view3d.Name = "TilesViewer Test 3D";
+            });
+
+            var adapter = new RevitTilesViewerAdapter(doc);
+            TilesViewerDocumentContext context = adapter.HarvestViewerContext();
+
+            Assert.IsTrue(context.EligibleViews.Any(v => v.UniqueId == view3d!.UniqueId));
+
+            GlbExportResult export = adapter.ExportViewToGlb(view3d!.UniqueId, CancellationToken.None);
+            Assert.AreEqual(GlbExportStatus.Success, export.Status);
+            Assert.Greater(export.TriangleCount, 0);
+        }
+    }
+}
