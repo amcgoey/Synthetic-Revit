@@ -47,42 +47,11 @@ namespace Synthetic.Platform.Geolocation
                 .Select(l => new RevitLevelInfo(l.Name, l.Elevation))
                 .ToList();
 
-            SiteLocation? siteLocation = _document.SiteLocation;
-            double nativeLatDeg = siteLocation != null ? siteLocation.Latitude * RadToDeg : 0.0;
-            double nativeLonDeg = siteLocation != null ? siteLocation.Longitude * RadToDeg : 0.0;
-            string? geoCoordSystemId = siteLocation?.GeoCoordinateSystemId;
-            string? placeName = siteLocation?.PlaceName;
-            string? projectAddress = _document.ProjectInformation?.Address;
-
-            double trueNorthDeg = 0.0;
-            double activeEastWestFeet = 0.0;
-            double activeNorthSouthFeet = 0.0;
-            double activeElevationFeet = 0.0;
-            GeolocationTransform3D sharedToInternal = GeolocationTransform3D.Identity;
-
-            ProjectLocation? activeLocation = _document.ActiveProjectLocation;
-            if (activeLocation != null)
-            {
-                ProjectPosition pos = activeLocation.GetProjectPosition(XYZ.Zero);
-                trueNorthDeg = pos.Angle * RadToDeg;
-                activeEastWestFeet = pos.EastWest;
-                activeNorthSouthFeet = pos.NorthSouth;
-                activeElevationFeet = pos.Elevation;
-
-                Transform total = activeLocation.GetTotalTransform();
-                sharedToInternal = new GeolocationTransform3D(
-                    new GeolocationVector3D(total.Origin.X, total.Origin.Y, total.Origin.Z),
-                    new GeolocationVector3D(total.BasisX.X, total.BasisX.Y, total.BasisX.Z),
-                    new GeolocationVector3D(total.BasisY.X, total.BasisY.Y, total.BasisY.Z),
-                    new GeolocationVector3D(total.BasisZ.X, total.BasisZ.Y, total.BasisZ.Z));
-            }
-
-            int siblingSiteCount = _document.ProjectLocations != null
-                ? Math.Max(0, _document.ProjectLocations.Size - 1)
-                : 0;
-
-            BasePoint? surveyPoint = BasePoint.GetSurveyPoint(_document);
-            XYZ surveyShared = surveyPoint != null ? surveyPoint.SharedPosition : XYZ.Zero;
+            NativeRevitBaseline baseline = CaptureNativeBaseline(
+                out GeolocationTransform3D sharedToInternal,
+                out string? placeName,
+                out string? projectAddress,
+                out int siblingSiteCount);
 
             var outcome = new GeolocationReadContextOutcome
             {
@@ -93,17 +62,18 @@ namespace Synthetic.Platform.Geolocation
                 IsWorkshared = _document.IsWorkshared,
                 StorageState = GeolocationStorageState.None,
                 Levels = levels,
-                NativeLatitudeDegrees = nativeLatDeg,
-                NativeLongitudeDegrees = nativeLonDeg,
-                NativeTrueNorthDegrees = trueNorthDeg,
-                ActiveLocationEastWestFeet = activeEastWestFeet,
-                ActiveLocationNorthSouthFeet = activeNorthSouthFeet,
-                ActiveLocationElevationFeet = activeElevationFeet,
+                NativeLatitudeDegrees = baseline.LatitudeDegrees,
+                NativeLongitudeDegrees = baseline.LongitudeDegrees,
+                NativeTrueNorthDegrees = baseline.TrueNorthAngleDegrees,
+                ActiveLocationEastWestFeet = baseline.InternalOriginSharedEastFeet,
+                ActiveLocationNorthSouthFeet = baseline.InternalOriginSharedNorthFeet,
+                ActiveLocationElevationFeet = baseline.InternalOriginSharedElevationFeet,
                 SharedToInternalTransform = sharedToInternal,
-                SurveyPointSharedEastFeet = surveyShared.X,
-                SurveyPointSharedNorthFeet = surveyShared.Y,
-                SurveyPointSharedElevationFeet = surveyShared.Z,
-                GeoCoordinateSystemId = geoCoordSystemId,
+                SurveyPointSharedEastFeet = baseline.SurveyPointSharedEastFeet,
+                SurveyPointSharedNorthFeet = baseline.SurveyPointSharedNorthFeet,
+                SurveyPointSharedElevationFeet = baseline.SurveyPointSharedElevationFeet,
+                ActiveSiteName = baseline.ActiveSiteName,
+                GeoCoordinateSystemId = baseline.GeoCoordinateSystemId,
                 PlaceName = placeName,
                 ProjectAddress = projectAddress,
                 SiblingSiteCount = siblingSiteCount
@@ -166,6 +136,7 @@ namespace Synthetic.Platform.Geolocation
                 };
             }
 
+            anchor.NativeBaseline = CaptureNativeBaseline(out _, out _, out _, out _);
             string json = GeolocationAnchorSerializer.Serialize(anchor);
             FailureProcessingReport? failureReport = null;
 
@@ -274,6 +245,67 @@ namespace Synthetic.Platform.Geolocation
             {
                 return BuildErrorOutcome("clear", ex, failureReport: null);
             }
+        }
+
+        private NativeRevitBaseline CaptureNativeBaseline(
+            out GeolocationTransform3D sharedToInternal,
+            out string? placeName,
+            out string? projectAddress,
+            out int siblingSiteCount)
+        {
+            SiteLocation? siteLocation = _document.SiteLocation;
+            double nativeLatDeg = siteLocation != null ? siteLocation.Latitude * RadToDeg : 0.0;
+            double nativeLonDeg = siteLocation != null ? siteLocation.Longitude * RadToDeg : 0.0;
+            string? geoCoordSystemId = siteLocation?.GeoCoordinateSystemId;
+            placeName = siteLocation?.PlaceName;
+            projectAddress = _document.ProjectInformation?.Address;
+
+            double trueNorthDeg = 0.0;
+            double activeEastWestFeet = 0.0;
+            double activeNorthSouthFeet = 0.0;
+            double activeElevationFeet = 0.0;
+            string? activeSiteName = null;
+            sharedToInternal = GeolocationTransform3D.Identity;
+
+            ProjectLocation? activeLocation = _document.ActiveProjectLocation;
+            if (activeLocation != null)
+            {
+                activeSiteName = activeLocation.Name;
+                ProjectPosition pos = activeLocation.GetProjectPosition(XYZ.Zero);
+                trueNorthDeg = pos.Angle * RadToDeg;
+                activeEastWestFeet = pos.EastWest;
+                activeNorthSouthFeet = pos.NorthSouth;
+                activeElevationFeet = pos.Elevation;
+
+                Transform total = activeLocation.GetTotalTransform();
+                sharedToInternal = new GeolocationTransform3D(
+                    new GeolocationVector3D(total.Origin.X, total.Origin.Y, total.Origin.Z),
+                    new GeolocationVector3D(total.BasisX.X, total.BasisX.Y, total.BasisX.Z),
+                    new GeolocationVector3D(total.BasisY.X, total.BasisY.Y, total.BasisY.Z),
+                    new GeolocationVector3D(total.BasisZ.X, total.BasisZ.Y, total.BasisZ.Z));
+            }
+
+            siblingSiteCount = _document.ProjectLocations != null
+                ? Math.Max(0, _document.ProjectLocations.Size - 1)
+                : 0;
+
+            BasePoint? surveyPoint = BasePoint.GetSurveyPoint(_document);
+            XYZ surveyShared = surveyPoint != null ? surveyPoint.SharedPosition : XYZ.Zero;
+
+            return new NativeRevitBaseline
+            {
+                LatitudeDegrees = nativeLatDeg,
+                LongitudeDegrees = nativeLonDeg,
+                TrueNorthAngleDegrees = trueNorthDeg,
+                SurveyPointSharedEastFeet = surveyShared.X,
+                SurveyPointSharedNorthFeet = surveyShared.Y,
+                SurveyPointSharedElevationFeet = surveyShared.Z,
+                InternalOriginSharedEastFeet = activeEastWestFeet,
+                InternalOriginSharedNorthFeet = activeNorthSouthFeet,
+                InternalOriginSharedElevationFeet = activeElevationFeet,
+                ActiveSiteName = activeSiteName,
+                GeoCoordinateSystemId = geoCoordSystemId
+            };
         }
 
         private List<DataStorage> FindStorageElements(Schema schema)

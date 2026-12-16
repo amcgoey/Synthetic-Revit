@@ -49,6 +49,7 @@ namespace Synthetic.Platform.Geolocation
         public double SurveyPointSharedEastFeet { get; set; }
         public double SurveyPointSharedNorthFeet { get; set; }
         public double SurveyPointSharedElevationFeet { get; set; }
+        public string? ActiveSiteName { get; set; }
         public string? GeoCoordinateSystemId { get; set; }
         public string? PlaceName { get; set; }
         public string? ProjectAddress { get; set; }

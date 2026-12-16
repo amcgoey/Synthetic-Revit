@@ -17,6 +17,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private readonly IRevitGeolocationAdapter _adapter;
         private readonly IUserPromptService _promptService;
 
+        private GeolocationReadContextOutcome _latestContext = new GeolocationReadContextOutcome();
         private GeolocationAnchor _baselineDraft = new GeolocationAnchor();
         private IReadOnlyList<LotBoundaryPolygon> _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
         private NativeRevitBaseline? _preservedNativeBaseline;
@@ -33,6 +34,8 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private bool _hasSavedAnchor;
         private bool _isDirty;
         private AutoSeedProvenance? _autoSeedProvenance;
+        private bool _nativeDrifted;
+        private string _driftBannerMessage = string.Empty;
         private string _statusMessage = string.Empty;
 
         private double _latitudeDegrees;
@@ -48,6 +51,8 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private readonly RelayCommand _saveAnchorCommand;
         private readonly RelayCommand _resetCommand;
         private readonly RelayCommand _clearAnchorCommand;
+        private readonly RelayCommand _keepSyntheticCommand;
+        private readonly RelayCommand _adoptRevitChangesCommand;
         private readonly RelayCommand _closeCommand;
 
         /// <summary>
@@ -69,6 +74,8 @@ namespace Synthetic.Features.Geolocation.ViewModels
             _saveAnchorCommand = new RelayCommand(_ => ExecuteSaveAnchor(), _ => CanExecuteSaveAnchor());
             _resetCommand = new RelayCommand(_ => ExecuteReset(), _ => CanExecuteReset());
             _clearAnchorCommand = new RelayCommand(_ => ExecuteClearAnchor(), _ => CanExecuteClearAnchor());
+            _keepSyntheticCommand = new RelayCommand(_ => ExecuteKeepSynthetic(), _ => CanExecuteDriftAction());
+            _adoptRevitChangesCommand = new RelayCommand(_ => ExecuteAdoptRevitChanges(), _ => CanExecuteDriftAction());
             _closeCommand = new RelayCommand(_ => RequestClose?.Invoke(false));
 
             LoadFromAdapter();
@@ -80,6 +87,8 @@ namespace Synthetic.Features.Geolocation.ViewModels
         public ICommand SaveAnchorCommand => _saveAnchorCommand;
         public ICommand ResetCommand => _resetCommand;
         public ICommand ClearAnchorCommand => _clearAnchorCommand;
+        public ICommand KeepSyntheticCommand => _keepSyntheticCommand;
+        public ICommand AdoptRevitChangesCommand => _adoptRevitChangesCommand;
         public ICommand CloseCommand => _closeCommand;
 
         public string DocumentTitle
@@ -219,6 +228,24 @@ namespace Synthetic.Features.Geolocation.ViewModels
         }
 
         public string DirtyIndicatorText => IsDirty ? "Unsaved changes" : string.Empty;
+
+        public bool NativeDrifted
+        {
+            get => _nativeDrifted;
+            private set
+            {
+                if (SetProperty(ref _nativeDrifted, value))
+                {
+                    RefreshCommandStates();
+                }
+            }
+        }
+
+        public string DriftBannerMessage
+        {
+            get => _driftBannerMessage;
+            private set => SetProperty(ref _driftBannerMessage, value);
+        }
 
         public string StatusMessage
         {
@@ -400,6 +427,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private void LoadFromAdapter()
         {
             GeolocationReadContextOutcome context = _adapter.ReadContext();
+            _latestContext = context;
             DocumentTitle = context.DocumentTitle;
 
             AvailableLevels.Clear();
@@ -433,6 +461,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 _preservedNeedsRefinement = context.StoredAnchor.NeedsRefinement;
                 _baselineDraft = CloneAnchor(context.StoredAnchor);
                 ApplyAnchorToFields(_baselineDraft);
+                GeolocationDriftReport drift = GeolocationDriftDetector.DetectRevitDrift(context);
+                NativeDrifted = drift.NativeDrifted;
+                DriftBannerMessage = drift.NativeDrifted ? drift.Summary : string.Empty;
                 StatusMessage = "Loaded saved Geolocation Anchor.";
             }
             else if (context.StorageState == GeolocationStorageState.CorruptAnchor)
@@ -442,6 +473,8 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 IsNewerSchemaVersion = false;
                 AutoSeedProvenance = null;
                 StoredSchemaVersion = 0;
+                NativeDrifted = false;
+                DriftBannerMessage = string.Empty;
                 _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
                 _preservedNativeBaseline = null;
                 _baselineDraft = GeolocationAutoSeeder.SeedFromNativeContext(context).DraftAnchor;
@@ -455,6 +488,8 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 IsNewerSchemaVersion = true;
                 AutoSeedProvenance = null;
                 StoredSchemaVersion = context.StoredSchemaVersion;
+                NativeDrifted = false;
+                DriftBannerMessage = string.Empty;
                 _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
                 _preservedNativeBaseline = null;
                 _baselineDraft = GeolocationAutoSeeder.SeedFromNativeContext(context).DraftAnchor;
@@ -467,6 +502,8 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 IsCorruptAnchor = false;
                 IsNewerSchemaVersion = false;
                 StoredSchemaVersion = 0;
+                NativeDrifted = false;
+                DriftBannerMessage = string.Empty;
                 _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
                 _preservedNativeBaseline = null;
                 GeolocationAutoSeedResult seedResult = GeolocationAutoSeeder.SeedFromNativeContext(context);
@@ -601,6 +638,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private bool CanExecuteSaveAnchor() => IsEditable;
         private bool CanExecuteReset() => IsEditable && IsDirty;
         private bool CanExecuteClearAnchor() => !IsUnsupportedDocument && (HasSavedAnchor || IsCorruptAnchor || IsNewerSchemaVersion);
+        private bool CanExecuteDriftAction() => !IsUnsupportedDocument && !IsNewerSchemaVersion && NativeDrifted;
 
         private void ExecuteSaveAnchor()
         {
@@ -609,6 +647,10 @@ namespace Synthetic.Features.Geolocation.ViewModels
 
         private bool TrySaveAnchorInternal()
         {
+            _preservedNativeBaseline = _latestContext.Succeeded && !_latestContext.IsUnsupportedDocument
+                ? GeolocationDriftDetector.CreateBaseline(_latestContext)
+                : _preservedNativeBaseline;
+
             GeolocationAnchor draft = BuildCurrentDraftAnchor();
             GeolocationMutationOutcome outcome = _adapter.SaveAnchor(draft);
             if (!outcome.Succeeded)
@@ -623,9 +665,38 @@ namespace Synthetic.Features.Geolocation.ViewModels
             IsNewerSchemaVersion = false;
             AutoSeedProvenance = null;
             StoredSchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
+            NativeDrifted = false;
+            DriftBannerMessage = string.Empty;
             IsDirty = false;
             StatusMessage = "Geolocation Anchor saved.";
             return true;
+        }
+
+        private void ExecuteKeepSynthetic()
+        {
+            GeolocationAnchor updated = CloneAnchor(_baselineDraft);
+            updated.NativeBaseline = GeolocationDriftDetector.CreateBaseline(_latestContext);
+            updated.SavedUtc = DateTime.UtcNow;
+
+            GeolocationMutationOutcome outcome = _adapter.SaveAnchor(updated);
+            if (!outcome.Succeeded)
+            {
+                StatusMessage = outcome.ErrorMessage ?? "Failed to update native Revit baseline.";
+                return;
+            }
+
+            LoadFromAdapter();
+            StatusMessage = "Kept Synthetic anchor and updated native Revit baseline.";
+        }
+
+        private void ExecuteAdoptRevitChanges()
+        {
+            LatitudeDegrees = _latestContext.NativeLatitudeDegrees;
+            LongitudeDegrees = _latestContext.NativeLongitudeDegrees;
+            TrueNorthAngleDegrees = _latestContext.NativeTrueNorthDegrees;
+            AnchorSharedEastFeet = _latestContext.SurveyPointSharedEastFeet;
+            AnchorSharedNorthFeet = _latestContext.SurveyPointSharedNorthFeet;
+            StatusMessage = "Adopted live Revit values into unsaved draft. Click Save Anchor to persist.";
         }
 
         private void ExecuteReset()
@@ -669,6 +740,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
             StoredSchemaVersion = 0;
 
             GeolocationReadContextOutcome refreshed = _adapter.ReadContext();
+            _latestContext = refreshed;
+            NativeDrifted = false;
+            DriftBannerMessage = string.Empty;
             GeolocationAutoSeedResult seedResult = GeolocationAutoSeeder.SeedFromNativeContext(refreshed);
             AutoSeedProvenance = seedResult.Provenance;
             _baselineDraft = seedResult.DraftAnchor;

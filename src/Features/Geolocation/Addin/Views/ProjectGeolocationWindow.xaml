@@ -23,6 +23,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -71,8 +72,36 @@
                        Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
         </Border>
 
+        <!-- Non-Blocking Native Revit Drift Banner -->
+        <Border Grid.Row="2"
+                Visibility="{Binding NativeDrifted, Converter={StaticResource BooleanToVisibilityConverter}}"
+                Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                BorderBrush="{DynamicResource Synthetic.Brushes.Accent}"
+                BorderThickness="1.5" CornerRadius="4"
+                Padding="10" Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="Native Revit Drift Detected"
+                           FontSize="12" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"
+                           Margin="0,0,0,4"/>
+                <TextBlock Text="{Binding DriftBannerMessage}"
+                           TextWrapping="Wrap"
+                           FontSize="12"
+                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                           Margin="0,0,0,8"/>
+                <StackPanel Orientation="Horizontal">
+                    <Button Content="Keep Synthetic"
+                            Command="{Binding KeepSyntheticCommand}"
+                            Padding="10,4" Margin="0,0,8,0"/>
+                    <Button Content="Adopt Revit Changes"
+                            Command="{Binding AdoptRevitChangesCommand}"
+                            Padding="10,4"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
         <!-- Main Editable Form -->
-        <ScrollViewer Grid.Row="2"
+        <ScrollViewer Grid.Row="3"
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled"
                       IsEnabled="{Binding IsEditable}">
@@ -220,7 +249,7 @@
         </ScrollViewer>
 
         <!-- Footer Actions -->
-        <DockPanel Grid.Row="3" Margin="0,12,0,0" LastChildFill="False">
+        <DockPanel Grid.Row="4" Margin="0,12,0,0" LastChildFill="False">
             <Button DockPanel.Dock="Left"
                     Content="Clear Anchor"
                     Command="{Binding ClearAnchorCommand}"

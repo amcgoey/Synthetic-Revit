@@ -86,6 +86,7 @@ namespace Synthetic.Platform.Geolocation
         public double InternalOriginSharedEastFeet { get; set; }
         public double InternalOriginSharedNorthFeet { get; set; }
         public double InternalOriginSharedElevationFeet { get; set; }
+        public string? ActiveSiteName { get; set; }
         public string? GeoCoordinateSystemId { get; set; }
     }
 
