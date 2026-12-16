@@ -1,0 +1,221 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://synthetic-viewer.local/contracts/3d-tiles-viewer-v1.schema.json",
+  "title": "Synthetic 3D Tiles Viewer IPC Contract v1",
+  "description": "Locked v1 JSON message envelope between the Revit/WebView2 host and the isolated web/3d-tiles-viewer app.",
+  "oneOf": [
+    { "$ref": "#/definitions/InitMessage" },
+    { "$ref": "#/definitions/LoadModelMessage" },
+    { "$ref": "#/definitions/FlyToModelMessage" },
+    { "$ref": "#/definitions/SetPlanViewMessage" },
+    { "$ref": "#/definitions/ResetNorthMessage" },
+    { "$ref": "#/definitions/ReadyMessage" },
+    { "$ref": "#/definitions/InitializedMessage" },
+    { "$ref": "#/definitions/TilesStatusMessage" },
+    { "$ref": "#/definitions/ErrorMessage" },
+    { "$ref": "#/definitions/LogMessage" }
+  ],
+  "definitions": {
+    "SchemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "RequestId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "EmptyPayload": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "GeoOrigin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["latDeg", "lonDeg", "ellipsoidHeightMeters"],
+      "properties": {
+        "latDeg": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lonDeg": { "type": "number", "minimum": -180, "maximum": 180 },
+        "ellipsoidHeightMeters": { "type": "number" }
+      }
+    },
+    "EnuOffsetMeters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["east", "north", "up"],
+      "properties": {
+        "east": { "type": "number" },
+        "north": { "type": "number" },
+        "up": { "type": "number" }
+      }
+    },
+    "ModelPlacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "internalToEnuYawRad", "originOffsetEnuMeters"],
+      "properties": {
+        "origin": { "$ref": "#/definitions/GeoOrigin" },
+        "internalToEnuYawRad": { "type": "number" },
+        "originOffsetEnuMeters": { "$ref": "#/definitions/EnuOffsetMeters" }
+      }
+    },
+    "InitMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "init" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["apiKey", "cacheBytes", "cacheOverflowBytes"],
+          "properties": {
+            "apiKey": { "type": "string", "minLength": 1 },
+            "cacheBytes": { "type": "integer", "exclusiveMinimum": 0 },
+            "cacheOverflowBytes": { "type": "integer", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    },
+    "LoadModelMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "loadModel" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision", "modelUrl", "placement"],
+          "properties": {
+            "revision": { "type": "integer", "minimum": 1 },
+            "modelUrl": { "type": "string", "minLength": 1 },
+            "placement": { "$ref": "#/definitions/ModelPlacement" }
+          }
+        }
+      }
+    },
+    "FlyToModelMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "flyToModel" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "SetPlanViewMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setPlanView" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "ResetNorthMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "resetNorth" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "ReadyMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "ready" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "InitializedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "initialized" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cesiumVersion"],
+          "properties": {
+            "cesiumVersion": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "TilesStatusMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "tilesStatus" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": { "enum": ["loading", "loaded", "error"] },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    },
+    "ErrorMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "error" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string", "minLength": 1 },
+            "message": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "LogMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "log" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["level", "message"],
+          "properties": {
+            "level": { "enum": ["info", "warn", "error"] },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

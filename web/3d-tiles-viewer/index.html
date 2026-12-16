@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Synthetic 3D Tiles Viewer</title>
+  <script>
+    window.CESIUM_BASE_URL = './Cesium/';
+  </script>
+  <script src="./Cesium/Cesium.js"></script>
+  <link href="./Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <style>
+    html, body, #cesiumContainer {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #141923;
+      font-family: "Segoe UI", system-ui, sans-serif;
+    }
+
+    .cesium-viewer-bottom {
+      display: none !important;
+    }
+
+    #tilesBanner {
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(168, 48, 48, 0.92);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      z-index: 30;
+      display: none;
+      pointer-events: none;
+    }
+
+    #hudControls {
+      position: fixed;
+      top: 10px;
+      right: 10px;
+      display: flex;
+      gap: 6px;
+      z-index: 25;
+    }
+
+    .hud-btn {
+      background: rgba(20, 26, 38, 0.85);
+      color: #f0f4ff;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 4px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .hud-btn:hover {
+      background: rgba(45, 58, 82, 0.95);
+    }
+
+    #attributionHud {
+      position: fixed;
+      left: 10px;
+      bottom: 8px;
+      right: 10px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      pointer-events: none;
+      z-index: 25;
+    }
+
+    #googleLogoBadge {
+      height: 18px;
+      width: auto;
+      display: block;
+      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+      flex-shrink: 0;
+    }
+
+    #copyrightText {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.92);
+      background: rgba(0, 0, 0, 0.45);
+      padding: 2px 7px;
+      border-radius: 4px;
+      max-width: calc(100% - 140px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+  <div id="tilesBanner"></div>
+
+  <div id="hudControls">
+    <button id="btnPlanView" class="hud-btn" type="button">Plan View</button>
+    <button id="btnResetNorth" class="hud-btn" type="button">Reset North</button>
+  </div>
+
+  <div id="attributionHud">
+    <img id="googleLogoBadge" src="./assets/google-maps-logo.svg" alt="Google Maps" />
+    <div id="copyrightText">Map data © Google</div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

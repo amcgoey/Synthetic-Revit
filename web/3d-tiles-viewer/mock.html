@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Synthetic 3D Tiles Viewer — Browser Mock Host</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #0f131a;
+      color: #e6ecf5;
+      display: flex;
+    }
+    #sidebar {
+      width: 320px;
+      padding: 12px;
+      border-right: 1px solid #2b3446;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-sizing: border-box;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+    }
+    input {
+      background: #1b2230;
+      color: #ffffff;
+      border: 1px solid #354157;
+      border-radius: 4px;
+      padding: 6px;
+      font-size: 12px;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    button {
+      background: #2b5be0;
+      color: #ffffff;
+      border: none;
+      border-radius: 4px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #3a6cf2;
+    }
+    #logOutput {
+      flex: 1;
+      margin: 0;
+      padding: 8px;
+      background: #151a24;
+      border: 1px solid #2b3446;
+      border-radius: 4px;
+      font-size: 11px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    #viewerFrame {
+      flex: 1;
+      border: none;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="sidebar">
+    <strong>Mock WebView2 Host (v1)</strong>
+    <label>
+      Google Maps API Key
+      <input id="apiKeyInput" type="password" placeholder="Enter API key for live tiles" />
+    </label>
+    <label>
+      glTF / glb URL
+      <input id="modelUrlInput" type="text" value="https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Box/glTF-Binary/Box.glb" />
+    </label>
+    <div class="btn-row">
+      <button id="btnInit" type="button">init</button>
+      <button id="btnLoadModel" type="button">loadModel</button>
+      <button id="btnFlyToModel" type="button">flyToModel</button>
+      <button id="btnMockPlan" type="button">setPlanView</button>
+      <button id="btnMockNorth" type="button">resetNorth</button>
+    </div>
+    <pre id="logOutput"></pre>
+  </div>
+  <iframe id="viewerFrame" src="./index.html"></iframe>
+  <script type="module" src="/src/mock/mockHost.ts"></script>
+</body>
+</html>
