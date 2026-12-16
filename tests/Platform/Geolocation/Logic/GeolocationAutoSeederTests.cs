@@ -155,5 +155,138 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(-2.5, result.DraftAnchor.ReferenceLevelInternalZFeet, 1e-9);
             Assert.AreEqual(0.0, result.DraftAnchor.GroundElevationAslMeters, 1e-9);
         }
+
+        [Test]
+        public void SeedFromNativeContext_LoadedSharedLinkWithAnchor_PrioritizesLinkedModelOverNativeSiteLocation()
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                NativeLatitudeDegrees = 40.7128,
+                NativeLongitudeDegrees = -74.0060,
+                AcquireCandidates = new[]
+                {
+                    new GeolocationAcquireCandidate
+                    {
+                        SourceKind = GeolocationSourceKind.LinkedModel,
+                        DocumentTitle = "Site.rvt",
+                        DocumentUniqueId = "site-1",
+                        IsSharedCoordinates = true,
+                        StorageState = GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new GeolocationAnchor
+                        {
+                            LatitudeDegrees = 37.7749,
+                            LongitudeDegrees = -122.4194,
+                            AnchorSharedEastFeet = 250.0,
+                            AnchorSharedNorthFeet = 500.0
+                        }
+                    }
+                }
+            };
+
+            GeolocationAutoSeedResult result = GeolocationAutoSeeder.SeedFromNativeContext(context);
+
+            Assert.AreEqual(AutoSeedProvenance.LinkedModelAnchor, result.Provenance);
+            Assert.AreEqual(37.7749, result.DraftAnchor.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(-122.4194, result.DraftAnchor.LongitudeDegrees, 1e-9);
+            Assert.IsFalse(result.DraftAnchor.NeedsRefinement);
+            Assert.AreEqual("Site.rvt", result.DraftAnchor.SourceModelTitle);
+        }
+
+        [Test]
+        public void SeedFromNativeContext_MultipleCandidates_UsesDeterministicMultiLinkPrecedence()
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                AcquireCandidates = new[]
+                {
+                    new GeolocationAcquireCandidate
+                    {
+                        SourceKind = GeolocationSourceKind.OpenUnlinkedDocument,
+                        DocumentTitle = "A_Open.rvt",
+                        StorageState = GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new GeolocationAnchor { LatitudeDegrees = 10.0, LongitudeDegrees = 10.0 }
+                    },
+                    new GeolocationAcquireCandidate
+                    {
+                        SourceKind = GeolocationSourceKind.LinkedModel,
+                        DocumentTitle = "A_Mirrored.rvt",
+                        IsSharedCoordinates = true,
+                        HasReflection = true,
+                        StorageState = GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new GeolocationAnchor { LatitudeDegrees = 20.0, LongitudeDegrees = 20.0 }
+                    },
+                    new GeolocationAcquireCandidate
+                    {
+                        SourceKind = GeolocationSourceKind.LinkedModel,
+                        DocumentTitle = "A_Unshared.rvt",
+                        IsSharedCoordinates = false,
+                        StorageState = GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new GeolocationAnchor { LatitudeDegrees = 30.0, LongitudeDegrees = 30.0 }
+                    },
+                    new GeolocationAcquireCandidate
+                    {
+                        SourceKind = GeolocationSourceKind.LinkedModel,
+                        DocumentTitle = "Z_Site.rvt",
+                        IsSharedCoordinates = true,
+                        StorageState = GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new GeolocationAnchor { LatitudeDegrees = 40.0, LongitudeDegrees = 40.0 }
+                    },
+                    new GeolocationAcquireCandidate
+                    {
+                        SourceKind = GeolocationSourceKind.LinkedModel,
+                        DocumentTitle = "B_Site.rvt",
+                        IsSharedCoordinates = true,
+                        StorageState = GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new GeolocationAnchor { LatitudeDegrees = 50.0, LongitudeDegrees = 50.0 }
+                    }
+                }
+            };
+
+            GeolocationAutoSeedResult result = GeolocationAutoSeeder.SeedFromNativeContext(context);
+
+            Assert.AreEqual(AutoSeedProvenance.LinkedModelAnchor, result.Provenance);
+            Assert.AreEqual("B_Site.rvt", result.DraftAnchor.SourceModelTitle);
+            Assert.AreEqual(50.0, result.DraftAnchor.LatitudeDegrees, 1e-9);
+            Assert.IsFalse(result.DraftAnchor.NeedsRefinement);
+        }
+
+        [Test]
+        public void SeedFromNativeContext_OnlyUnsharedLinkWithAnchor_SeedsWithNeedsRefinementTrue()
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                AcquireCandidates = new[]
+                {
+                    new GeolocationAcquireCandidate
+                    {
+                        SourceKind = GeolocationSourceKind.LinkedModel,
+                        DocumentTitle = "Unshared.rvt",
+                        IsSharedCoordinates = false,
+                        StorageState = GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new GeolocationAnchor
+                        {
+                            LatitudeDegrees = 34.0522,
+                            LongitudeDegrees = -118.2437
+                        }
+                    }
+                }
+            };
+
+            GeolocationAutoSeedResult result = GeolocationAutoSeeder.SeedFromNativeContext(context);
+
+            Assert.AreEqual(AutoSeedProvenance.LinkedModelAnchor, result.Provenance);
+            Assert.IsTrue(result.DraftAnchor.NeedsRefinement);
+            Assert.AreEqual("Unshared.rvt", result.DraftAnchor.SourceModelTitle);
+        }
     }
 }

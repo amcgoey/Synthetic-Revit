@@ -48,15 +48,27 @@
                        FontSize="12" FontWeight="SemiBold"
                        Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"
                        Margin="0,2,0,0"/>
-            <Border Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
-                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
-                    BorderThickness="1" CornerRadius="4"
-                    Padding="8,3" Margin="0,6,0,0"
-                    HorizontalAlignment="Left">
-                <TextBlock Text="{Binding ProvenanceBadgeText}"
-                           FontSize="11" FontWeight="SemiBold"
-                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
-            </Border>
+            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                <Border Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                        BorderThickness="1" CornerRadius="4"
+                        Padding="8,3"
+                        HorizontalAlignment="Left">
+                    <TextBlock Text="{Binding ProvenanceBadgeText}"
+                               FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                </Border>
+                <Border Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                        BorderThickness="1" CornerRadius="4"
+                        Padding="8,3" Margin="6,0,0,0"
+                        HorizontalAlignment="Left"
+                        Visibility="{Binding NeedsRefinement, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <TextBlock Text="Partially Geolocated"
+                               FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                </Border>
+            </StackPanel>
         </StackPanel>
 
         <!-- Recovery / Unsupported / Newer-Schema Banner -->
@@ -228,6 +240,10 @@
             <Button DockPanel.Dock="Left"
                     Content="Reset"
                     Command="{Binding ResetCommand}"
+                    Padding="12,6" Margin="0,0,8,0"/>
+            <Button DockPanel.Dock="Left"
+                    Content="Acquire from Linked/Open Model..."
+                    Command="{Binding AcquireFromModelCommand}"
                     Padding="12,6"/>
 
             <Button DockPanel.Dock="Right"

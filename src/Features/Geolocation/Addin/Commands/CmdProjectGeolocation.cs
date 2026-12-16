@@ -2,6 +2,7 @@ using System;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
+using Synthetic.Features.Geolocation.Services;
 using Synthetic.Features.Geolocation.ViewModels;
 using Synthetic.Features.Geolocation.Views;
 using Synthetic.Platform.Geolocation;
@@ -49,7 +50,9 @@ namespace Synthetic.Features.Geolocation.Commands
                     () => ProgressCoordinator.SuppressUI,
                     new WindowsUserPromptService());
 
-                var vm = new ProjectGeolocationViewModel(adapter, promptService);
+                var acquirePicker = new WindowsGeolocationAcquirePicker(uiapp.MainWindowHandle);
+
+                var vm = new ProjectGeolocationViewModel(adapter, promptService, acquirePicker);
                 var window = new ProjectGeolocationWindow(uiapp.MainWindowHandle)
                 {
                     DataContext = vm

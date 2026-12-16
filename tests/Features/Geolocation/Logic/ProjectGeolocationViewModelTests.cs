@@ -376,5 +376,183 @@ namespace SyntheticTests.Features.Geolocation
             Assert.AreEqual(0.0, vm.PreviewOrthometricAslMeters, 1e-9);
             Assert.AreEqual(londonUndulation + 1.5, vm.PreviewWgs84EllipsoidHeightMeters, 1e-6);
         }
+
+        [Test]
+        public void AcquireFromModelCommand_DisabledWhenNewerSchemaVersion()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.NewerSchemaVersion,
+                    StoredSchemaVersion = 2
+                }
+            };
+
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService(), new FakeAcquirePicker());
+
+            Assert.IsFalse(vm.AcquireFromModelCommand.CanExecute(null));
+        }
+
+        [Test]
+        public void AcquireFromModel_SharedLink_LoadsDraftWithNeedsRefinementFalseAndPreservesCustomLevelZ()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    Levels = new[] { new RevitLevelInfo("Level 1", 0.0) },
+                    AcquireCandidates = new[]
+                    {
+                        new GeolocationAcquireCandidate
+                        {
+                            SourceKind = GeolocationSourceKind.LinkedModel,
+                            DocumentTitle = "Site.rvt",
+                            DocumentUniqueId = "site-uid",
+                            IsSharedCoordinates = true,
+                            StorageState = GeolocationStorageState.Valid,
+                            StoredSchemaVersion = 1,
+                            LinkInstanceTransform = new GeolocationTransform3D(
+                                new GeolocationVector3D(0.0, 0.0, -15.0),
+                                GeolocationVector3D.UnitX,
+                                GeolocationVector3D.UnitY,
+                                GeolocationVector3D.UnitZ),
+                            StoredAnchor = new GeolocationAnchor
+                            {
+                                LatitudeDegrees = 40.7128,
+                                LongitudeDegrees = -74.0060,
+                                AnchorSharedEastFeet = 100.0,
+                                AnchorSharedNorthFeet = 200.0,
+                                TrueNorthAngleDegrees = 12.0,
+                                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                                ReferenceLevelName = "Missing Link Level",
+                                ReferenceLevelInternalZFeet = 5.0,
+                                GroundElevationAslMeters = 18.0
+                            }
+                        }
+                    }
+                }
+            };
+
+            var picker = new FakeAcquirePicker { CandidateIndexToReturn = 0 };
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService(), picker);
+
+            // Auto-seeded from the shared link on load; now test explicit Acquire command as well
+            vm.LatitudeDegrees = 0.0;
+            vm.AcquireFromModelCommand.Execute(null);
+
+            Assert.IsFalse(vm.NeedsRefinement);
+            Assert.IsTrue(vm.IsDirty);
+            Assert.AreEqual(40.7128, vm.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(-10.0, vm.SelectedLevel!.InternalElevationFeet, 1e-9);
+
+            vm.SaveAnchorCommand.Execute(null);
+            Assert.IsNotNull(adapter.LastSavedAnchor);
+            Assert.AreEqual(-10.0, adapter.LastSavedAnchor!.ReferenceLevelInternalZFeet, 1e-9);
+            Assert.IsFalse(adapter.LastSavedAnchor.NeedsRefinement);
+        }
+
+        [Test]
+        public void AcquireFromModel_OpenUnlinkedDocument_RequiresConfirmationAndSetsNeedsRefinementTrue()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    Levels = new[] { new RevitLevelInfo("Level 1", 0.0) },
+                    AcquireCandidates = new[]
+                    {
+                        new GeolocationAcquireCandidate
+                        {
+                            SourceKind = GeolocationSourceKind.OpenUnlinkedDocument,
+                            DocumentTitle = "OpenOther.rvt",
+                            DocumentUniqueId = "open-uid",
+                            StorageState = GeolocationStorageState.Valid,
+                            StoredSchemaVersion = 1,
+                            StoredAnchor = new GeolocationAnchor
+                            {
+                                LatitudeDegrees = 51.5074,
+                                LongitudeDegrees = -0.1278
+                            }
+                        }
+                    }
+                }
+            };
+
+            var prompt = new FakeUserPromptService { ConfirmationResult = false };
+            var picker = new FakeAcquirePicker { CandidateIndexToReturn = 0 };
+            var vm = new ProjectGeolocationViewModel(adapter, prompt, picker);
+
+            // Cancel confirmation -> does not apply
+            vm.AcquireFromModelCommand.Execute(null);
+            Assert.AreEqual(1, prompt.ConfirmedPrompts.Count);
+            StringAssert.Contains("Unlinked model — Shared Coordinates assumed identical", prompt.ConfirmedPrompts[0]);
+            Assert.AreEqual(0.0, vm.LatitudeDegrees, 1e-9);
+            Assert.IsFalse(vm.NeedsRefinement);
+
+            // Confirm -> applies draft with NeedsRefinement = true
+            prompt.ConfirmationResult = true;
+            vm.AcquireFromModelCommand.Execute(null);
+            Assert.AreEqual(51.5074, vm.LatitudeDegrees, 1e-9);
+            Assert.IsTrue(vm.NeedsRefinement);
+            Assert.IsTrue(vm.IsDirty);
+        }
+
+        [Test]
+        public void AcquireFromModel_MirroredLink_ShowsWarningAndDoesNotMutateDraft()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    Levels = new[] { new RevitLevelInfo("Level 1", 0.0) },
+                    AcquireCandidates = new[]
+                    {
+                        new GeolocationAcquireCandidate
+                        {
+                            SourceKind = GeolocationSourceKind.LinkedModel,
+                            DocumentTitle = "Mirrored.rvt",
+                            StorageState = GeolocationStorageState.Valid,
+                            StoredSchemaVersion = 1,
+                            HasReflection = true,
+                            StoredAnchor = new GeolocationAnchor { LatitudeDegrees = 35.0, LongitudeDegrees = 139.0 }
+                        }
+                    }
+                }
+            };
+
+            var prompt = new FakeUserPromptService();
+            var picker = new FakeAcquirePicker { CandidateIndexToReturn = 0 };
+            var vm = new ProjectGeolocationViewModel(adapter, prompt, picker);
+
+            vm.AcquireFromModelCommand.Execute(null);
+
+            Assert.AreEqual(0.0, vm.LatitudeDegrees, 1e-9);
+            Assert.IsFalse(vm.IsDirty);
+            Assert.AreEqual(1, prompt.ShownMessages.Count);
+            StringAssert.Contains("mirror", prompt.ShownMessages[0].ToLowerInvariant());
+        }
+
+        private sealed class FakeAcquirePicker : IGeolocationAcquirePicker
+        {
+            public int? CandidateIndexToReturn { get; set; }
+
+            public GeolocationAcquireCandidate? PickCandidate(System.Collections.Generic.IReadOnlyList<GeolocationAcquireCandidate> candidates)
+            {
+                if (CandidateIndexToReturn.HasValue && CandidateIndexToReturn.Value >= 0 && CandidateIndexToReturn.Value < candidates.Count)
+                {
+                    return candidates[CandidateIndexToReturn.Value];
+                }
+
+                return null;
+            }
+        }
     }
 }

@@ -11,7 +11,8 @@ namespace Synthetic.Platform.Geolocation
     {
         Unlocated = 0,
         BostonDefaultFiltered = 1,
-        NativeSiteLocation = 2
+        NativeSiteLocation = 2,
+        LinkedModelAnchor = 3
     }
 
     /// <summary>
@@ -43,6 +44,23 @@ namespace Synthetic.Platform.Geolocation
         public static GeolocationAutoSeedResult SeedFromNativeContext(GeolocationReadContextOutcome context)
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
+
+            GeolocationAcquireCandidate? preferredLink = FindPreferredLinkedCandidate(context.AcquireCandidates);
+            if (preferredLink != null)
+            {
+                GeolocationAcquireOutcome acquired = GeolocationAcquireEngine.AcquireFromCandidate(context, preferredLink);
+                if (acquired.Succeeded && acquired.AcquiredAnchor != null)
+                {
+                    string linkKind = preferredLink.IsSharedCoordinates ? "shared link" : "unshared link";
+                    return new GeolocationAutoSeedResult
+                    {
+                        DraftAnchor = acquired.AcquiredAnchor,
+                        Provenance = AutoSeedProvenance.LinkedModelAnchor,
+                        WasBostonDefaultFiltered = false,
+                        ProvenanceSummary = $"Seeded from {linkKind} '{preferredLink.DocumentTitle}'"
+                    };
+                }
+            }
 
             bool hasGcs = !string.IsNullOrWhiteSpace(context.GeoCoordinateSystemId);
             bool hasNonZeroShared = HasNonZeroSharedCoordinates(context);
@@ -129,6 +147,27 @@ namespace Synthetic.Platform.Geolocation
             return levels
                 .OrderBy(l => Math.Abs(l.InternalElevationFeet))
                 .ThenBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+        }
+
+        private static GeolocationAcquireCandidate? FindPreferredLinkedCandidate(
+            IReadOnlyList<GeolocationAcquireCandidate>? candidates)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return null;
+            }
+
+            return candidates
+                .Where(c => c != null &&
+                            c.SourceKind == GeolocationSourceKind.LinkedModel &&
+                            c.HasValidAnchor &&
+                            !c.HasReflection &&
+                            !c.LinkInstanceTransform.HasReflection)
+                .OrderByDescending(c => c.IsSharedCoordinates)
+                .ThenBy(c => c.DocumentTitle, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.LinkInstanceName ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.DocumentUniqueId ?? string.Empty, StringComparer.Ordinal)
                 .FirstOrDefault();
         }
 

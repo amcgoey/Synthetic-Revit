@@ -25,6 +25,12 @@ namespace Synthetic.Platform.Geolocation
 
         public double Dot(GeolocationVector3D other) => (X * other.X) + (Y * other.Y) + (Z * other.Z);
 
+        public GeolocationVector3D Cross(GeolocationVector3D other)
+            => new GeolocationVector3D(
+                (Y * other.Z) - (Z * other.Y),
+                (Z * other.X) - (X * other.Z),
+                (X * other.Y) - (Y * other.X));
+
         public static GeolocationVector3D operator +(GeolocationVector3D a, GeolocationVector3D b)
             => new GeolocationVector3D(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
 
@@ -81,6 +87,45 @@ namespace Synthetic.Platform.Geolocation
 
         public GeolocationVector3D OfVector(GeolocationVector3D vector)
             => (BasisX * vector.X) + (BasisY * vector.Y) + (BasisZ * vector.Z);
+
+        /// <summary>
+        /// Gets the determinant of the 3x3 basis matrix.
+        /// </summary>
+        public double Determinant => BasisX.Dot(BasisY.Cross(BasisZ));
+
+        /// <summary>
+        /// Gets whether this transform contains a reflection (negative determinant).
+        /// </summary>
+        public bool HasReflection => Determinant < 0.0;
+
+        /// <summary>
+        /// Gets the rigid-body inverse transform assuming orthonormal basis axes.
+        /// </summary>
+        public GeolocationTransform3D Inverse
+        {
+            get
+            {
+                var invBasisX = new GeolocationVector3D(BasisX.X, BasisY.X, BasisZ.X);
+                var invBasisY = new GeolocationVector3D(BasisX.Y, BasisY.Y, BasisZ.Y);
+                var invBasisZ = new GeolocationVector3D(BasisX.Z, BasisY.Z, BasisZ.Z);
+                var invOrigin = new GeolocationVector3D(
+                    -BasisX.Dot(Origin),
+                    -BasisY.Dot(Origin),
+                    -BasisZ.Dot(Origin));
+
+                return new GeolocationTransform3D(invOrigin, invBasisX, invBasisY, invBasisZ);
+            }
+        }
+
+        /// <summary>
+        /// Composes <c>this * right</c> so that <c>(this.Multiply(right)).OfPoint(p) == this.OfPoint(right.OfPoint(p))</c>.
+        /// </summary>
+        public GeolocationTransform3D Multiply(GeolocationTransform3D right)
+            => new GeolocationTransform3D(
+                OfPoint(right.Origin),
+                OfVector(right.BasisX),
+                OfVector(right.BasisY),
+                OfVector(right.BasisZ));
 
         public bool Equals(GeolocationTransform3D other)
             => Origin.Equals(other.Origin) &&

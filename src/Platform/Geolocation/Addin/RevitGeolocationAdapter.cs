@@ -110,33 +110,21 @@ namespace Synthetic.Platform.Geolocation
             };
 
             Schema? schema = SyntheticGeolocationStorage.LookupSchema();
-            if (schema == null || !schema.IsValidObject)
-            {
-                return outcome;
-            }
+            ReadStoredAnchor(
+                _document,
+                schema,
+                out GeolocationStorageState storageState,
+                out GeolocationAnchor? storedAnchor,
+                out int storedSchemaVersion,
+                out string? rawJson,
+                out string? parseError);
 
-            List<DataStorage> storages = FindStorageElements(schema);
-            if (storages.Count == 0)
-            {
-                return outcome;
-            }
-
-            DataStorage storage = storages[0];
-            Entity entity = storage.GetEntity(schema);
-            if (!entity.IsValid())
-            {
-                return outcome;
-            }
-
-            Field? jsonField = schema.GetField(SyntheticGeolocationStorage.JsonDataFieldName);
-            string? rawJson = jsonField != null ? entity.Get<string>(jsonField) : null;
+            outcome.StorageState = storageState;
+            outcome.StoredAnchor = storedAnchor;
+            outcome.StoredSchemaVersion = storedSchemaVersion;
             outcome.RawStoredJson = rawJson;
-
-            GeolocationAnchorParseResult parsed = GeolocationAnchorSerializer.Deserialize(rawJson);
-            outcome.StorageState = parsed.State;
-            outcome.StoredAnchor = parsed.Anchor;
-            outcome.StoredSchemaVersion = parsed.SchemaVersion;
-            outcome.ErrorMessage = parsed.ErrorMessage;
+            outcome.ErrorMessage = parseError;
+            outcome.AcquireCandidates = EnumerateAcquireCandidates(schema);
 
             return outcome;
         }
@@ -278,11 +266,226 @@ namespace Synthetic.Platform.Geolocation
 
         private List<DataStorage> FindStorageElements(Schema schema)
         {
-            return new FilteredElementCollector(_document)
+            return FindStorageElements(_document, schema);
+        }
+
+        private static List<DataStorage> FindStorageElements(Document doc, Schema schema)
+        {
+            return new FilteredElementCollector(doc)
                 .OfClass(typeof(DataStorage))
                 .WherePasses(new ExtensibleStorageFilter(schema.GUID))
                 .Cast<DataStorage>()
                 .ToList();
+        }
+
+        private static void ReadStoredAnchor(
+            Document doc,
+            Schema? schema,
+            out GeolocationStorageState storageState,
+            out GeolocationAnchor? storedAnchor,
+            out int storedSchemaVersion,
+            out string? rawJson,
+            out string? errorMessage)
+        {
+            storageState = GeolocationStorageState.None;
+            storedAnchor = null;
+            storedSchemaVersion = 0;
+            rawJson = null;
+            errorMessage = null;
+
+            if (schema == null || !schema.IsValidObject)
+            {
+                return;
+            }
+
+            List<DataStorage> storages = FindStorageElements(doc, schema);
+            if (storages.Count == 0)
+            {
+                return;
+            }
+
+            Entity entity = storages[0].GetEntity(schema);
+            if (!entity.IsValid())
+            {
+                return;
+            }
+
+            Field? jsonField = schema.GetField(SyntheticGeolocationStorage.JsonDataFieldName);
+            rawJson = jsonField != null ? entity.Get<string>(jsonField) : null;
+
+            GeolocationAnchorParseResult parsed = GeolocationAnchorSerializer.Deserialize(rawJson);
+            storageState = parsed.State;
+            storedAnchor = parsed.Anchor;
+            storedSchemaVersion = parsed.SchemaVersion;
+            errorMessage = parsed.ErrorMessage;
+        }
+
+        private IReadOnlyList<GeolocationAcquireCandidate> EnumerateAcquireCandidates(Schema? schema)
+        {
+            var candidates = new List<GeolocationAcquireCandidate>();
+
+            // 1. Per-instance loaded linked models
+            List<RevitLinkInstance> linkInstances = new FilteredElementCollector(_document)
+                .OfClass(typeof(RevitLinkInstance))
+                .Cast<RevitLinkInstance>()
+                .ToList();
+
+            foreach (RevitLinkInstance linkInstance in linkInstances)
+            {
+                Document? linkDoc = linkInstance.GetLinkDocument();
+                if (linkDoc == null || !linkDoc.IsValidObject || linkDoc.IsFamilyDocument)
+                {
+                    continue;
+                }
+
+                bool isShared = TryGetSharedSiteFromGeoLocationParam(linkInstance, linkDoc, out string? sharedSiteName);
+
+                Transform linkInstTransform = linkInstance.GetTransform();
+                ProjectLocation? linkActiveLoc = linkDoc.ActiveProjectLocation;
+                Transform linkTotalTransform = linkActiveLoc != null ? linkActiveLoc.GetTotalTransform() : Transform.Identity;
+                double linkNativeTrueNorth = linkActiveLoc != null
+                    ? linkActiveLoc.GetProjectPosition(XYZ.Zero).Angle * RadToDeg
+                    : 0.0;
+
+                ReadStoredAnchor(
+                    linkDoc,
+                    schema,
+                    out GeolocationStorageState linkStorageState,
+                    out GeolocationAnchor? linkAnchor,
+                    out int linkSchemaVersion,
+                    out _,
+                    out _);
+
+                candidates.Add(new GeolocationAcquireCandidate
+                {
+                    SourceKind = GeolocationSourceKind.LinkedModel,
+                    DocumentTitle = linkDoc.Title,
+                    DocumentUniqueId = linkDoc.ProjectInformation?.UniqueId ?? linkDoc.CreationGUID.ToString(),
+                    LinkInstanceName = linkInstance.Name,
+                    IsSharedCoordinates = isShared,
+                    SharedSiteName = sharedSiteName,
+                    StorageState = linkStorageState,
+                    StoredSchemaVersion = linkSchemaVersion,
+                    StoredAnchor = linkAnchor,
+                    NativeTrueNorthDegrees = linkNativeTrueNorth,
+                    LinkInstanceTransform = ToGeolocationTransform(linkInstTransform),
+                    SharedToInternalTransform = ToGeolocationTransform(linkTotalTransform),
+                    HasReflection = linkInstTransform.HasReflection
+                });
+            }
+
+            // 2. Open unlinked project documents
+            foreach (Document openDoc in _document.Application.Documents)
+            {
+                if (openDoc == null ||
+                    !openDoc.IsValidObject ||
+                    openDoc.IsLinked ||
+                    openDoc.IsFamilyDocument ||
+                    ReferenceEquals(openDoc, _document) ||
+                    openDoc.Equals(_document))
+                {
+                    continue;
+                }
+
+                ReadStoredAnchor(
+                    openDoc,
+                    schema,
+                    out GeolocationStorageState openStorageState,
+                    out GeolocationAnchor? openAnchor,
+                    out int openSchemaVersion,
+                    out _,
+                    out _);
+
+                candidates.Add(new GeolocationAcquireCandidate
+                {
+                    SourceKind = GeolocationSourceKind.OpenUnlinkedDocument,
+                    DocumentTitle = openDoc.Title,
+                    DocumentUniqueId = openDoc.ProjectInformation?.UniqueId ?? openDoc.CreationGUID.ToString(),
+                    StorageState = openStorageState,
+                    StoredSchemaVersion = openSchemaVersion,
+                    StoredAnchor = openAnchor
+                });
+            }
+
+            return candidates;
+        }
+
+        private bool TryGetSharedSiteFromGeoLocationParam(
+            RevitLinkInstance linkInstance,
+            Document linkDoc,
+            out string? sharedSiteName)
+        {
+            sharedSiteName = null;
+            Parameter? geoParam = linkInstance.get_Parameter(BuiltInParameter.GEO_LOCATION);
+            if (geoParam != null)
+            {
+                ElementId siteElemId = geoParam.StorageType == StorageType.ElementId
+                    ? geoParam.AsElementId()
+                    : ElementId.InvalidElementId;
+                if (siteElemId == null || siteElemId == ElementId.InvalidElementId)
+                {
+                    return false;
+                }
+
+                string? valString = geoParam.AsValueString();
+                if (!string.IsNullOrWhiteSpace(valString) &&
+                    valString!.IndexOf("<Not Shared>", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return false;
+                }
+
+                Element? siteElem = linkDoc.GetElement(siteElemId) ?? _document.GetElement(siteElemId);
+                string? resolvedName = !string.IsNullOrWhiteSpace(siteElem?.Name)
+                    ? siteElem!.Name.Trim()
+                    : (!string.IsNullOrWhiteSpace(valString) ? valString!.Trim() : null);
+
+                if (string.Equals(resolvedName, "<Not Shared>", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                sharedSiteName = resolvedName;
+                return true;
+            }
+
+            // When BuiltInParameter.GEO_LOCATION is unavailable (null) on the link instance,
+            // inspect Revit's ": location <SiteName>" suffix against the link's ProjectLocations.
+            string instanceName = linkInstance.Name ?? string.Empty;
+            const string locationToken = ": location ";
+            int idx = instanceName.LastIndexOf(locationToken, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+            {
+                return false;
+            }
+
+            string candidateSite = instanceName.Substring(idx + locationToken.Length).Trim();
+            if (string.IsNullOrWhiteSpace(candidateSite) ||
+                candidateSite.IndexOf("<Not Shared>", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return false;
+            }
+
+            bool matchesLinkSite = new FilteredElementCollector(linkDoc)
+                .OfClass(typeof(ProjectLocation))
+                .Cast<ProjectLocation>()
+                .Any(loc => string.Equals(loc.Name?.Trim(), candidateSite, StringComparison.OrdinalIgnoreCase));
+
+            if (!matchesLinkSite)
+            {
+                return false;
+            }
+
+            sharedSiteName = candidateSite;
+            return true;
+        }
+
+        private static GeolocationTransform3D ToGeolocationTransform(Transform transform)
+        {
+            return new GeolocationTransform3D(
+                new GeolocationVector3D(transform.Origin.X, transform.Origin.Y, transform.Origin.Z),
+                new GeolocationVector3D(transform.BasisX.X, transform.BasisX.Y, transform.BasisX.Z),
+                new GeolocationVector3D(transform.BasisY.X, transform.BasisY.Y, transform.BasisY.Z),
+                new GeolocationVector3D(transform.BasisZ.X, transform.BasisZ.Y, transform.BasisZ.Z));
         }
 
         private GeolocationMutationOutcome BuildErrorOutcome(
