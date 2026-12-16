@@ -5,7 +5,9 @@ param(
     [string]$SyntheticVersion = "",
     [switch]$SkipVerify,
     [switch]$Sign,
-    [string]$SignCommand = ""
+    [string]$SignCommand = "",
+    [switch]$BuildWebViewer,
+    [string]$WebViewerDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,6 +19,7 @@ Remove-Item Env:MSBuildExtensionsPath -ErrorAction SilentlyContinue
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $installerProj = Join-Path $PSScriptRoot "Synthetic.Installer\Synthetic.Installer.wixproj"
 $verifyScript = Join-Path $PSScriptRoot "Verify-SyntheticMsi.ps1"
+$buildWebViewerScript = Join-Path $repoRoot "build\Build-WebViewer.ps1"
 
 if ([string]::IsNullOrWhiteSpace($StagingRoot)) {
     $StagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) "SyntheticInstallerStaging"
@@ -130,6 +133,49 @@ foreach ($year in $years) {
             New-Item -ItemType Directory -Path $destDir -Force | Out-Null
         }
         Copy-Item -LiteralPath $_.FullName -Destination $destPath -Force
+    }
+}
+
+$sharedViewerProgramDataHarvestDir = Join-Path $harvestRoot "SharedProgramData\3DTilesViewer"
+$sharedViewerProgramFilesHarvestDir = Join-Path $harvestRoot "SharedProgramFiles\3DTilesViewer"
+if ($BuildWebViewer) {
+    if (-not (Test-Path -LiteralPath $buildWebViewerScript)) {
+        throw "Build-WebViewer.ps1 not found at '$buildWebViewerScript'."
+    }
+    Write-Host "Building and staging 3D Tiles web viewer via Build-WebViewer.ps1..." -ForegroundColor Cyan
+    & $buildWebViewerScript -OutputDir $sharedViewerProgramDataHarvestDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "Build-WebViewer.ps1 failed with exit code $LASTEXITCODE."
+    }
+    New-Item -ItemType Directory -Path $sharedViewerProgramFilesHarvestDir -Force | Out-Null
+    Copy-Item -Path (Join-Path $sharedViewerProgramDataHarvestDir "*") -Destination $sharedViewerProgramFilesHarvestDir -Recurse -Force
+}
+else {
+    $candidateViewerDirs = @()
+    if (-not [string]::IsNullOrWhiteSpace($WebViewerDir)) {
+        $candidateViewerDirs += $WebViewerDir
+    }
+    else {
+        $candidateViewerDirs += (Join-Path $repoRoot "output\Synthetic\Payload\Shared\3DTilesViewer")
+        $candidateViewerDirs += (Join-Path $repoRoot "web\3d-tiles-viewer\dist")
+    }
+
+    $resolvedViewerDir = $null
+    foreach ($candidate in $candidateViewerDirs) {
+        if ((Test-Path -LiteralPath (Join-Path $candidate "index.html")) -and (Test-Path -LiteralPath (Join-Path $candidate "Cesium\Cesium.js"))) {
+            $resolvedViewerDir = $candidate
+            break
+        }
+    }
+
+    if ($null -eq $resolvedViewerDir) {
+        throw "3D Tiles viewer assets (index.html and Cesium\Cesium.js) not found in: $($candidateViewerDirs -join ', '). Run build\Build-WebViewer.ps1 first or pass -BuildWebViewer."
+    }
+
+    Write-Host "Copying pre-built 3D Tiles web viewer from '$resolvedViewerDir'..." -ForegroundColor Cyan
+    foreach ($targetViewerDir in @($sharedViewerProgramDataHarvestDir, $sharedViewerProgramFilesHarvestDir)) {
+        New-Item -ItemType Directory -Path $targetViewerDir -Force | Out-Null
+        Copy-Item -Path (Join-Path $resolvedViewerDir "*") -Destination $targetViewerDir -Recurse -Force
     }
 }
 

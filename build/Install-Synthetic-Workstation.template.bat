@@ -32,9 +32,23 @@ if exist "%LEGACY_SYNTHETIC_ROOT%\" (
 )
 
 REM 2. Stage Bootstrap/v1, Payload/<Year>, and .addin manifests for installed Revit versions
+set "STAGED_PROGRAMDATA="
+set "STAGED_PROGRAMFILES="
 for /d %%D in ("%UNC_SERVER_PATH%\Synthetic\Payload\*") do (
     call :install_year "%%~nxD"
     if errorlevel 8 goto :fail
+)
+
+REM 3. Stage Payload/Shared/3DTilesViewer under each active installation root (<2027 ProgramData, 2027+ Program Files)
+if exist "%UNC_SERVER_PATH%\Synthetic\Payload\Shared\3DTilesViewer\" (
+    if defined STAGED_PROGRAMDATA (
+        robocopy "%UNC_SERVER_PATH%\Synthetic\Payload\Shared\3DTilesViewer" "%PROGRAMDATA_ROOT%\Autodesk\Revit\Addins\Synthetic\Payload\Shared\3DTilesViewer" /MIR /R:3 /W:2 /NP
+        if errorlevel 8 goto :fail
+    )
+    if defined STAGED_PROGRAMFILES (
+        robocopy "%UNC_SERVER_PATH%\Synthetic\Payload\Shared\3DTilesViewer" "%PROGRAMFILES_ROOT%\Autodesk\Revit\Addins\Synthetic\Payload\Shared\3DTilesViewer" /MIR /R:3 /W:2 /NP
+        if errorlevel 8 goto :fail
+    )
 )
 
 if not defined NO_PAUSE pause
@@ -49,8 +63,10 @@ if not exist "%REVIT_INSTALL_ROOT%\Revit %YEAR%\" exit /b 0
 
 if %YEAR% LSS 2027 (
     set "TARGET_ADDINS_ROOT=%PROGRAMDATA_ROOT%\Autodesk\Revit\Addins"
+    set "STAGED_PROGRAMDATA=1"
 ) else (
     set "TARGET_ADDINS_ROOT=%PROGRAMFILES_ROOT%\Autodesk\Revit\Addins"
+    set "STAGED_PROGRAMFILES=1"
 )
 
 REM Copy Release .addin manifest

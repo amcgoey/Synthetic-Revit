@@ -134,6 +134,22 @@ if ($directories.ContainsKey("SyntheticDataDir")) {
     Assert-True ($chain -contains "CommonAppDataFolder") "SyntheticDataDir must root under CommonAppDataFolder (ProgramData), chain: $($chain -join ' -> ')."
 }
 
+foreach ($viewerRootSpec in @(
+    @{ DirId = "ProgramDataPayload3DTilesViewerDir"; ExpectedRoot = "CommonAppDataFolder"; Label = "ProgramData" },
+    @{ DirId = "ProgramFilesPayload3DTilesViewerDir"; ExpectedRoot = "ProgramFiles64Folder"; Label = "Program Files" }
+)) {
+    $vDirId = $viewerRootSpec.DirId
+    Assert-True ($directories.ContainsKey($vDirId)) "Directory table must define '$vDirId' ($($viewerRootSpec.Label) Payload\Shared\3DTilesViewer)."
+    if ($directories.ContainsKey($vDirId)) {
+        $vChain = Get-DirectoryChain -DirId $vDirId
+        Assert-True ($vChain -contains $viewerRootSpec.ExpectedRoot) "$vDirId must root under $($viewerRootSpec.ExpectedRoot), chain: $($vChain -join ' -> ')."
+        $parentDir = $directories[$vDirId].Directory_Parent
+        $parentName = if ($directories.ContainsKey($parentDir)) { ($directories[$parentDir].DefaultDir -split '\|')[-1] } else { "" }
+        $selfName = ($directories[$vDirId].DefaultDir -split '\|')[-1]
+        Assert-True ($selfName -eq "3DTilesViewer" -and $parentName -eq "Shared") "$vDirId must resolve to Shared\3DTilesViewer, got '$parentName\$selfName'."
+    }
+}
+
 # 3. Inspect Feature table
 $features = @{}
 foreach ($r in (Get-MsiTableRows -Db $database -TableName "Feature")) {
@@ -166,10 +182,18 @@ foreach ($r in (Get-MsiTableRows -Db $database -TableName "Component")) {
 $featureComponents = Get-MsiTableRows -Db $database -TableName "FeatureComponents"
 $files = Get-MsiTableRows -Db $database -TableName "File"
 
+$isViewerComponent = @{}
+foreach ($cid in $components.Keys) {
+    $chain = Get-DirectoryChain -DirId $components[$cid].Directory_
+    $isViewerComponent[$cid] = ($chain -contains "ProgramDataPayload3DTilesViewerDir") -or ($chain -contains "ProgramFilesPayload3DTilesViewerDir")
+}
+
 foreach ($f in $files) {
     $fileName = ($f.FileName -split '\|')[-1]
     Assert-True ($fileName -notlike "*.pdb") "File table must not contain PDB '$fileName'."
-    Assert-True ($fileName -notlike "*.xml") "File table must not contain XML doc '$fileName'."
+    if (-not $isViewerComponent[$f.Component_]) {
+        Assert-True ($fileName -notlike "*.xml") "File table must not contain XML doc '$fileName'."
+    }
 }
 
 foreach ($yr in $revitYears) {
@@ -197,6 +221,52 @@ foreach ($yr in $revitYears) {
         if ($otherYr -eq $yr) { continue }
         $leaks = $featFiles | Where-Object { $_ -like "*$otherYr*" }
         Assert-True ($leaks.Count -eq 0) "Feature '$featId' leaked sibling-year files for $otherYr`: $($leaks -join ', ')."
+    }
+}
+
+# 4b. Inspect dual-root Payload/Shared/3DTilesViewer/ assets under ProgramData (<2027) and Program Files (2027+)
+foreach ($viewerCheck in @(
+    @{
+        RootDirId = "ProgramDataPayload3DTilesViewerDir"
+        ExpectedRoot = "CommonAppDataFolder"
+        Features = @("Revit2023", "Revit2024", "Revit2025", "Revit2026")
+        Label = "ProgramData"
+    },
+    @{
+        RootDirId = "ProgramFilesPayload3DTilesViewerDir"
+        ExpectedRoot = "ProgramFiles64Folder"
+        Features = @("Revit2027")
+        Label = "Program Files"
+    }
+)) {
+    $vRootId = $viewerCheck.RootDirId
+    $viewerCompIds = @(
+        $components.Keys | Where-Object {
+            $chain = Get-DirectoryChain -DirId $components[$_].Directory_
+            $chain -contains $vRootId
+        }
+    )
+    Assert-True ($viewerCompIds.Count -gt 0) "No components found under $vRootId ($($viewerCheck.Label))."
+
+    $viewerFiles = @($files | Where-Object { $viewerCompIds -contains $_.Component_ })
+    $viewerFileNames = @($viewerFiles | ForEach-Object { ($_.FileName -split '\|')[-1] })
+    Assert-True ($viewerFileNames -contains "index.html") "$($viewerCheck.Label) Payload/Shared/3DTilesViewer/ must contain 'index.html'."
+    Assert-True ($viewerFileNames -contains "Cesium.js") "$($viewerCheck.Label) Payload/Shared/3DTilesViewer/ must contain Cesium static asset 'Cesium.js'."
+
+    $viewerSubdirNames = @(
+        $viewerCompIds | ForEach-Object {
+            $dirRow = $directories[$components[$_].Directory_]
+            ($dirRow.DefaultDir -split '\|')[-1]
+        }
+    )
+    foreach ($cesiumDir in @("Cesium", "Workers", "Assets", "Widgets")) {
+        Assert-True ($viewerSubdirNames -contains $cesiumDir) "$($viewerCheck.Label) Payload/Shared/3DTilesViewer/ must contain Cesium static asset directory '$cesiumDir'."
+    }
+
+    foreach ($featId in $viewerCheck.Features) {
+        $featCompIds = @($featureComponents | Where-Object { $_.Feature_ -eq $featId } | ForEach-Object { $_.Component_ })
+        $missingViewerComps = @($viewerCompIds | Where-Object { $featCompIds -notcontains $_ })
+        Assert-True ($missingViewerComps.Count -eq 0) "Feature '$featId' is missing $($viewerCheck.Label) Payload/Shared/3DTilesViewer/ components (missing $($missingViewerComps.Count) of $($viewerCompIds.Count))."
     }
 }
 

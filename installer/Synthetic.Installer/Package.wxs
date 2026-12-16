@@ -71,6 +71,9 @@
                 <Directory Id="Payload2024Dir" Name="2024" />
                 <Directory Id="Payload2025Dir" Name="2025" />
                 <Directory Id="Payload2026Dir" Name="2026" />
+                <Directory Id="ProgramDataPayloadSharedDir" Name="Shared">
+                  <Directory Id="ProgramDataPayload3DTilesViewerDir" Name="3DTilesViewer" />
+                </Directory>
               </Directory>
             </Directory>
           </Directory>
@@ -89,6 +92,9 @@
               </Directory>
               <Directory Id="ProgramFilesPayloadRootDir" Name="Payload">
                 <Directory Id="Payload2027Dir" Name="2027" />
+                <Directory Id="ProgramFilesPayloadSharedDir" Name="Shared">
+                  <Directory Id="ProgramFilesPayload3DTilesViewerDir" Name="3DTilesViewer" />
+                </Directory>
               </Directory>
             </Directory>
           </Directory>
@@ -166,6 +172,15 @@
       <Files Directory="Payload2027Dir" Include="$(var.SyntheticHarvestRoot)\2027\Payload\**" />
     </ComponentGroup>
 
+    <!-- Shared 3D Tiles viewer component groups (dual-root: ProgramData <2027, Program Files 2027+) -->
+    <ComponentGroup Id="ProgramDataShared3DTilesViewerComponents">
+      <Files Directory="ProgramDataPayload3DTilesViewerDir" Include="$(var.SyntheticHarvestRoot)\SharedProgramData\3DTilesViewer\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="ProgramFilesShared3DTilesViewerComponents">
+      <Files Directory="ProgramFilesPayload3DTilesViewerDir" Include="$(var.SyntheticHarvestRoot)\SharedProgramFiles\3DTilesViewer\**" />
+    </ComponentGroup>
+
     <!-- Feature tree -->
     <Feature Id="Core"
              Title="Synthetic Core"
@@ -178,26 +193,31 @@
     <Feature Id="Revit2023" Title="Revit 2023" Level="1000">
       <Level Value="1" Condition="REVIT_2023_EXE" />
       <ComponentGroupRef Id="Revit2023Components" />
+      <ComponentGroupRef Id="ProgramDataShared3DTilesViewerComponents" />
     </Feature>
 
     <Feature Id="Revit2024" Title="Revit 2024" Level="1000">
       <Level Value="1" Condition="REVIT_2024_EXE" />
       <ComponentGroupRef Id="Revit2024Components" />
+      <ComponentGroupRef Id="ProgramDataShared3DTilesViewerComponents" />
     </Feature>
 
     <Feature Id="Revit2025" Title="Revit 2025" Level="1000">
       <Level Value="1" Condition="REVIT_2025_EXE" />
       <ComponentGroupRef Id="Revit2025Components" />
+      <ComponentGroupRef Id="ProgramDataShared3DTilesViewerComponents" />
     </Feature>
 
     <Feature Id="Revit2026" Title="Revit 2026" Level="1000">
       <Level Value="1" Condition="REVIT_2026_EXE" />
       <ComponentGroupRef Id="Revit2026Components" />
+      <ComponentGroupRef Id="ProgramDataShared3DTilesViewerComponents" />
     </Feature>
 
     <Feature Id="Revit2027" Title="Revit 2027" Level="1000">
       <Level Value="1" Condition="REVIT_2027_EXE" />
       <ComponentGroupRef Id="Revit2027Components" />
+      <ComponentGroupRef Id="ProgramFilesShared3DTilesViewerComponents" />
     </Feature>
 
     <!-- Custom actions: Firmwide Settings lifecycle + zero-feature install guard -->
