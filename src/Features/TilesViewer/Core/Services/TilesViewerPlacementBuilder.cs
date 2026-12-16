@@ -6,14 +6,29 @@ using Synthetic.Platform.Revit;
 namespace Synthetic.Features.TilesViewer.Services
 {
     /// <summary>
+    /// Classifies how a model's placement was resolved for viewer banner messaging.
+    /// </summary>
+    public enum TilesViewerPlacementSource
+    {
+        None = 0,
+        SavedAnchor = 1,
+        AutoSeeded = 2,
+        BostonDefaultFiltered = 3,
+        UnlocatedBostonPreview = 4
+    }
+
+    /// <summary>
     /// Typed outcome of resolving a <see cref="ModelPlacementPayload"/> from Revit geolocation context.
     /// </summary>
     public sealed class TilesViewerPlacementOutcome
     {
         public bool CanLoadModel { get; set; }
         public bool IsUnsavedTransientPlacement { get; set; }
+        public TilesViewerPlacementSource PlacementSource { get; set; }
         public ModelPlacementPayload? Placement { get; set; }
         public string? DiagnosticMessage { get; set; }
+        public string? UnsavedBannerMessage { get; set; }
+        public string? DefaultPreviewBannerMessage { get; set; }
     }
 
     /// <summary>
@@ -25,6 +40,9 @@ namespace Synthetic.Features.TilesViewer.Services
     {
         private const double BostonFallbackLatitudeDegrees = 42.36;
         private const double BostonFallbackLongitudeDegrees = -71.06;
+        private const string UnsavedAutoSeedBannerText = "Unsaved auto-seeded location — save in Project Geolocation";
+        private const string UnlocatedBostonPreviewBannerText =
+            "Model has no site coordinates (0, 0) — Boston (42.36, -71.06) is shown as a default preview. Set site coordinates in Project Geolocation.";
 
         public static TilesViewerPlacementOutcome Build(GeolocationReadContextOutcome? context)
         {
@@ -33,6 +51,7 @@ namespace Synthetic.Features.TilesViewer.Services
                 return new TilesViewerPlacementOutcome
                 {
                     CanLoadModel = false,
+                    PlacementSource = TilesViewerPlacementSource.None,
                     DiagnosticMessage = context?.ErrorMessage ?? "Unable to read project geolocation context."
                 };
             }
@@ -42,6 +61,7 @@ namespace Synthetic.Features.TilesViewer.Services
                 return new TilesViewerPlacementOutcome
                 {
                     CanLoadModel = false,
+                    PlacementSource = TilesViewerPlacementSource.None,
                     DiagnosticMessage = "Saved Geolocation Anchor is corrupt. Open Project Geolocation to repair or reset it."
                 };
             }
@@ -51,34 +71,52 @@ namespace Synthetic.Features.TilesViewer.Services
                 return new TilesViewerPlacementOutcome
                 {
                     CanLoadModel = false,
+                    PlacementSource = TilesViewerPlacementSource.None,
                     DiagnosticMessage = "Saved Geolocation Anchor uses a newer schema version. Update Synthetic or open Project Geolocation."
                 };
             }
 
             GeolocationAnchor anchor;
             bool isTransient = false;
+            TilesViewerPlacementSource placementSource;
             string? diagnostic = null;
+            string? unsavedBanner = null;
+            string? defaultPreviewBanner = null;
 
             if (context.StorageState == GeolocationStorageState.Valid &&
                 context.StoredAnchor != null &&
                 context.StoredAnchor.SchemaVersion <= 1)
             {
                 anchor = context.StoredAnchor;
+                placementSource = TilesViewerPlacementSource.SavedAnchor;
             }
             else
             {
                 isTransient = true;
+                unsavedBanner = UnsavedAutoSeedBannerText;
+
                 GeolocationAutoSeedResult seed = GeolocationAutoSeeder.SeedFromNativeContext(context);
-                anchor = seed.DraftAnchor;
-                if (Math.Abs(anchor.LatitudeDegrees) < 1e-6 && Math.Abs(anchor.LongitudeDegrees) < 1e-6)
+                anchor = seed.DraftAnchor.Clone();
+
+                if (seed.Provenance == AutoSeedProvenance.BostonDefaultFiltered)
+                {
+                    bool hasNativeLatLon = Math.Abs(context.NativeLatitudeDegrees) > 1e-6 ||
+                                           Math.Abs(context.NativeLongitudeDegrees) > 1e-6;
+                    anchor.LatitudeDegrees = hasNativeLatLon ? context.NativeLatitudeDegrees : BostonFallbackLatitudeDegrees;
+                    anchor.LongitudeDegrees = hasNativeLatLon ? context.NativeLongitudeDegrees : BostonFallbackLongitudeDegrees;
+                    placementSource = TilesViewerPlacementSource.BostonDefaultFiltered;
+                }
+                else if (seed.Provenance == AutoSeedProvenance.Unlocated ||
+                         (Math.Abs(anchor.LatitudeDegrees) < 1e-6 && Math.Abs(anchor.LongitudeDegrees) < 1e-6))
                 {
                     anchor.LatitudeDegrees = BostonFallbackLatitudeDegrees;
                     anchor.LongitudeDegrees = BostonFallbackLongitudeDegrees;
-                    diagnostic = "No saved Geolocation Anchor; placed transiently at Boston (42.36, -71.06). Open Project Geolocation to set site coordinates.";
+                    placementSource = TilesViewerPlacementSource.UnlocatedBostonPreview;
+                    defaultPreviewBanner = UnlocatedBostonPreviewBannerText;
                 }
                 else
                 {
-                    diagnostic = $"No saved Geolocation Anchor; placed transiently via {seed.ProvenanceSummary}. Open Project Geolocation to save.";
+                    placementSource = TilesViewerPlacementSource.AutoSeeded;
                 }
             }
 
@@ -99,7 +137,10 @@ namespace Synthetic.Features.TilesViewer.Services
             {
                 CanLoadModel = true,
                 IsUnsavedTransientPlacement = isTransient,
+                PlacementSource = placementSource,
                 DiagnosticMessage = diagnostic,
+                UnsavedBannerMessage = unsavedBanner,
+                DefaultPreviewBannerMessage = defaultPreviewBanner,
                 Placement = new ModelPlacementPayload
                 {
                     Origin = new GeoOriginPayload

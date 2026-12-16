@@ -98,7 +98,23 @@ namespace SyntheticTests.Features.TilesViewer
             ProgressCoordinator.SuppressUI = true;
             try
             {
-                var adapter = new FakeTilesViewerAdapter();
+                var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = new TilesViewerDocumentContext
+                    {
+                        DocumentTitle = "SmokeProject.rvt",
+                        ActiveViewUniqueId = "view-1",
+                        EligibleViews = new[] { view },
+                        GeolocationContext = new Synthetic.Platform.Geolocation.GeolocationReadContextOutcome
+                        {
+                            Succeeded = true,
+                            StorageState = Synthetic.Platform.Geolocation.GeolocationStorageState.None,
+                            NativeLatitudeDegrees = 0.0,
+                            NativeLongitudeDegrees = 0.0
+                        }
+                    }
+                };
                 var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
                 var config = new FakeConfigProvider
                 {
@@ -106,6 +122,9 @@ namespace SyntheticTests.Features.TilesViewer
                 };
 
                 using var coordinator = new TilesViewerCoordinator(dispatcher, new NoOpHost(), config);
+                coordinator.InitializeSession();
+                Assert.IsTrue(coordinator.HasUnsavedLocationBanner);
+                Assert.IsTrue(coordinator.HasDefaultPreviewBanner);
                 using var harness = new WpfBindingSmokeHarness();
 
                 var window = new TilesViewerWindow(uiapp.MainWindowHandle)

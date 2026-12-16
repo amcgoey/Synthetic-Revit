@@ -186,5 +186,108 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(2, host.ReloadCount);
             StringAssert.Contains("Refresh", coordinator.DiagnosticMessage);
         }
+
+        [TestCase(GeolocationStorageState.CorruptAnchor, 1)]
+        [TestCase(GeolocationStorageState.NewerSchemaVersion, 2)]
+        [TestCase(GeolocationStorageState.Valid, 2)]
+        public void GeolocationBlocked_CorruptOrNewerSchema_BlocksModelLoadWithProjectGeolocationGuidance(
+            GeolocationStorageState state,
+            int schemaVersion)
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view);
+            ctx.GeolocationContext = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                StorageState = state,
+                StoredSchemaVersion = schemaVersion,
+                StoredAnchor = state == GeolocationStorageState.Valid ? new GeolocationAnchor { SchemaVersion = schemaVersion } : null
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsEmpty(host.SentLoadModels);
+            Assert.IsFalse(coordinator.HasLoadedModel);
+            Assert.IsTrue(coordinator.HasDiagnostic);
+            StringAssert.Contains("Project Geolocation", coordinator.DiagnosticMessage);
+            Assert.IsFalse(coordinator.HasUnsavedLocationBanner);
+            Assert.IsFalse(coordinator.HasDefaultPreviewBanner);
+        }
+
+        [Test]
+        public void GeolocationTransient_SmartAutoSeed_ShowsUnsavedBannerWithoutDefaultPreviewWarning()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view);
+            ctx.GeolocationContext = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                StorageState = GeolocationStorageState.None,
+                NativeLatitudeDegrees = 37.7749,
+                NativeLongitudeDegrees = -122.4194
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.IsTrue(coordinator.HasLoadedModel);
+            Assert.IsFalse(coordinator.HasDiagnostic);
+            Assert.IsTrue(coordinator.HasUnsavedLocationBanner);
+            Assert.AreEqual("Unsaved auto-seeded location — save in Project Geolocation", coordinator.UnsavedLocationBannerMessage);
+            Assert.IsFalse(coordinator.HasDefaultPreviewBanner);
+        }
+
+        [Test]
+        public void GeolocationTransient_UnlocatedZeroZero_ShowsBothUnsavedAndDefaultPreviewBanners_AndClearsOnSavedRefresh()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view);
+            ctx.GeolocationContext = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                StorageState = GeolocationStorageState.None,
+                NativeLatitudeDegrees = 0.0,
+                NativeLongitudeDegrees = 0.0
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.AreEqual(42.36, host.SentLoadModels[0].Payload.Placement.Origin.LatDeg, 1e-3);
+            Assert.AreEqual(-71.06, host.SentLoadModels[0].Payload.Placement.Origin.LonDeg, 1e-3);
+            Assert.IsTrue(coordinator.HasUnsavedLocationBanner);
+            Assert.IsTrue(coordinator.HasDefaultPreviewBanner);
+            StringAssert.Contains("Boston", coordinator.DefaultPreviewBannerMessage);
+
+            // Simulate user saving anchor in Project Geolocation and clicking Refresh
+            adapter.ContextToReturn = BuildContext("view-1", view);
+            coordinator.RefreshSelectedView();
+
+            Assert.AreEqual(2, host.SentLoadModels.Count);
+            Assert.IsFalse(coordinator.HasUnsavedLocationBanner);
+            Assert.IsFalse(coordinator.HasDefaultPreviewBanner);
+            Assert.IsFalse(coordinator.HasDiagnostic);
+        }
     }
 }
