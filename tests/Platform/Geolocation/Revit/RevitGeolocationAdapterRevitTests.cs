@@ -134,6 +134,10 @@ namespace SyntheticTests.Platform.Geolocation
             GeolocationMutationOutcome delete = adapter.DeleteAnchor();
             Assert.IsFalse(delete.Succeeded);
             Assert.IsTrue(delete.IsUnsupportedDocument);
+
+            GeolocationSyncOutcome sync = adapter.SyncToRevit(new GeolocationAnchor { LatitudeDegrees = 1.0, LongitudeDegrees = 2.0 });
+            Assert.IsFalse(sync.Succeeded);
+            Assert.IsTrue(sync.IsUnsupportedDocument);
         }
 
         [Test]
@@ -183,6 +187,139 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.IsTrue(unclippedDrift.NativeDrifted);
             Assert.IsTrue(unclippedDrift.SurveyPointSharedDrifted);
             Assert.IsFalse(unclippedDrift.InternalOriginSharedDrifted);
+        }
+
+        [Test]
+        public void SyncToRevit_PreservesPlaceNameAndTimeZone_AndUpdatesNativeLatLon()
+        {
+            Document doc = NewTrackedProjectDocument();
+            doc.ExecuteTransaction("Set Custom PlaceName and TimeZone", FailurePipelines.ObserveOnly(), () =>
+            {
+                doc.SiteLocation.PlaceName = "Custom Studio Site";
+                doc.SiteLocation.TimeZone = -8.0;
+            });
+
+            var adapter = new RevitGeolocationAdapter(doc);
+            var anchor = new GeolocationAnchor
+            {
+                LatitudeDegrees = 37.7749,
+                LongitudeDegrees = -122.4194,
+                TrueNorthAngleDegrees = 12.5,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                ReferenceLevelName = "Level 1",
+                GroundElevationAslMeters = 10.0
+            };
+
+            Assert.IsTrue(adapter.SaveAnchor(anchor).Succeeded);
+
+            GeolocationSyncOutcome syncOutcome = adapter.SyncToRevit(anchor);
+            Assert.IsTrue(syncOutcome.Succeeded, syncOutcome.ErrorMessage);
+            Assert.IsNotNull(syncOutcome.UpdatedAnchor);
+            Assert.IsNotNull(syncOutcome.UpdatedAnchor!.NativeBaseline);
+
+            const double radToDeg = 180.0 / Math.PI;
+            Assert.AreEqual(37.7749, doc.SiteLocation.Latitude * radToDeg, 1e-5);
+            Assert.AreEqual(-122.4194, doc.SiteLocation.Longitude * radToDeg, 1e-5);
+            Assert.AreEqual("Custom Studio Site", doc.SiteLocation.PlaceName);
+            Assert.AreEqual(-8.0, doc.SiteLocation.TimeZone, 1e-6);
+
+            GeolocationReadContextOutcome afterSync = adapter.ReadContext();
+            Assert.IsFalse(GeolocationDriftDetector.DetectRevitDrift(afterSync).NativeDrifted);
+        }
+
+        [Test]
+        public void SyncToRevit_UpdatesTrueNorthAtInternalOrigin_WithNonZeroSurveyPoint_AndPreservesSiblingSites()
+        {
+            Document doc = NewTrackedProjectDocument();
+
+            doc.ExecuteTransaction("Setup NonZero SurveyPoint and Sibling Site", FailurePipelines.ObserveOnly(), () =>
+            {
+                BasePoint sp = BasePoint.GetSurveyPoint(doc);
+                sp.Clipped = false;
+                ElementTransformUtils.MoveElement(doc, sp.Id, new XYZ(10.0, 20.0, 0.0));
+
+                ProjectLocation sibling = doc.ActiveProjectLocation.Duplicate("Sibling Site");
+                sibling.SetProjectPosition(XYZ.Zero, new ProjectPosition(50.0, 60.0, 0.0, 0.5));
+            });
+
+            BasePoint surveyBefore = BasePoint.GetSurveyPoint(doc);
+            Assert.Greater(surveyBefore.Position.GetLength(), 1.0);
+
+            ProjectPosition activePosBefore = doc.ActiveProjectLocation.GetProjectPosition(XYZ.Zero);
+
+            var adapter = new RevitGeolocationAdapter(doc);
+            var anchor = new GeolocationAnchor
+            {
+                LatitudeDegrees = 40.7128,
+                LongitudeDegrees = -74.0060,
+                TrueNorthAngleDegrees = 25.0
+            };
+
+            Assert.IsTrue(adapter.SaveAnchor(anchor).Succeeded);
+
+            GeolocationSyncOutcome syncOutcome = adapter.SyncToRevit(anchor);
+            Assert.IsTrue(syncOutcome.Succeeded, syncOutcome.ErrorMessage);
+            Assert.IsNotNull(syncOutcome.UpdatedAnchor);
+
+            ProjectPosition activePosAfter = doc.ActiveProjectLocation.GetProjectPosition(XYZ.Zero);
+            const double radToDeg = 180.0 / Math.PI;
+            Assert.AreEqual(25.0, activePosAfter.Angle * radToDeg, 1e-4);
+            Assert.AreEqual(activePosBefore.EastWest, activePosAfter.EastWest, 1e-6);
+            Assert.AreEqual(activePosBefore.NorthSouth, activePosAfter.NorthSouth, 1e-6);
+            Assert.AreEqual(activePosBefore.Elevation, activePosAfter.Elevation, 1e-6);
+
+            XYZ surveySharedAfter = BasePoint.GetSurveyPoint(doc).SharedPosition;
+            Assert.AreEqual(surveySharedAfter.X, syncOutcome.UpdatedAnchor!.AnchorSharedEastFeet, 1e-6);
+            Assert.AreEqual(surveySharedAfter.Y, syncOutcome.UpdatedAnchor.AnchorSharedNorthFeet, 1e-6);
+
+            ProjectLocation? siblingAfter = doc.ProjectLocations
+                .Cast<ProjectLocation>()
+                .FirstOrDefault(l => string.Equals(l.Name, "Sibling Site", StringComparison.Ordinal));
+            Assert.IsNotNull(siblingAfter);
+            ProjectPosition siblingPos = siblingAfter!.GetProjectPosition(XYZ.Zero);
+            Assert.AreEqual(50.0, siblingPos.EastWest, 1e-6);
+            Assert.AreEqual(60.0, siblingPos.NorthSouth, 1e-6);
+            Assert.AreEqual(0.5, siblingPos.Angle, 1e-6);
+
+            GeolocationReadContextOutcome afterSync = adapter.ReadContext();
+            Assert.AreEqual(1, afterSync.SiblingSiteCount);
+            Assert.IsFalse(GeolocationDriftDetector.DetectRevitDrift(afterSync).NativeDrifted);
+        }
+
+        [Test]
+        public void SyncToRevit_Preflight_ReportsGeoCoordinateSystemIdAndSiblingSiteCount()
+        {
+            Document doc = NewTrackedProjectDocument();
+            doc.ExecuteTransaction("Set GeoCoordinateSystemId and Sibling Site", FailurePipelines.ObserveOnly(), () =>
+            {
+                doc.SiteLocation.SetGeoCoordinateSystem("LL84");
+                doc.ActiveProjectLocation.Duplicate("Sibling Site B");
+            });
+
+            var adapter = new RevitGeolocationAdapter(doc);
+            var anchor = new GeolocationAnchor
+            {
+                LatitudeDegrees = 51.5074,
+                LongitudeDegrees = -0.1278,
+                TrueNorthAngleDegrees = 5.0
+            };
+
+            Assert.IsTrue(adapter.SaveAnchor(anchor).Succeeded);
+
+            GeolocationReadContextOutcome context = adapter.ReadContext();
+            GeolocationSyncPreflight preflight = GeolocationSyncGuard.EvaluatePreflight(
+                context.StoredAnchor,
+                context,
+                hasSavedAnchor: true,
+                isDirty: false,
+                storedSchemaVersion: context.StoredSchemaVersion);
+
+            Assert.IsTrue(preflight.CanSync);
+            Assert.AreEqual(1, preflight.SiblingSiteCount);
+            Assert.IsTrue(preflight.HasGeoCoordinateSystemWarning);
+            Assert.AreEqual("LL84", preflight.GeoCoordinateSystemId);
+            StringAssert.Contains("LL84", preflight.GeoCoordinateSystemWarning);
+            StringAssert.Contains("Sibling Shared Sites: 1", preflight.ConfirmationMessage);
         }
 
         private string FindFamilyTemplatePath()

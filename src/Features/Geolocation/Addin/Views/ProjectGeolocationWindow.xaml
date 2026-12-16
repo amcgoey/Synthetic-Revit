@@ -102,6 +102,11 @@
                            Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
                            Margin="0,0,0,8"/>
                 <StackPanel Orientation="Horizontal">
+                    <Button Content="Re-sync to Revit"
+                            Command="{Binding SyncToRevitCommand}"
+                            ToolTip="{Binding SyncToRevitToolTip}"
+                            ToolTipService.ShowOnDisabled="True"
+                            Padding="10,4" Margin="0,0,8,0"/>
                     <Button Content="Keep Synthetic"
                             Command="{Binding KeepSyntheticCommand}"
                             Padding="10,4" Margin="0,0,8,0"/>
@@ -278,6 +283,12 @@
             <Button DockPanel.Dock="Right"
                     Content="Close"
                     Command="{Binding CloseCommand}"
+                    Padding="14,6" Margin="8,0,0,0"/>
+            <Button DockPanel.Dock="Right"
+                    Content="Sync to Revit"
+                    Command="{Binding SyncToRevitCommand}"
+                    ToolTip="{Binding SyncToRevitToolTip}"
+                    ToolTipService.ShowOnDisabled="True"
                     Padding="14,6" Margin="8,0,0,0"/>
             <Button DockPanel.Dock="Right"
                     Content="Save Anchor"

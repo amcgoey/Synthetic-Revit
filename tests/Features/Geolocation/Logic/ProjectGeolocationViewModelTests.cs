@@ -512,6 +512,112 @@ namespace SyntheticTests.Features.Geolocation
         }
 
         [Test]
+        public void SyncToRevitCommand_IsDisabledWithTooltip_WhenUnsavedOrDirtyOrNewerSchema()
+        {
+            var adapter = new FakeGeolocationAdapter();
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+
+            // Unsaved draft
+            Assert.IsFalse(vm.HasSavedAnchor);
+            Assert.IsFalse(vm.SyncToRevitCommand.CanExecute(null));
+            Assert.AreEqual("Save Anchor before syncing to Revit", vm.SyncToRevitToolTip);
+
+            // Save makes it clean & saved -> enabled
+            vm.LatitudeDegrees = 37.7749;
+            vm.LongitudeDegrees = -122.4194;
+            vm.SaveAnchorCommand.Execute(null);
+            Assert.IsTrue(vm.HasSavedAnchor);
+            Assert.IsFalse(vm.IsDirty);
+            Assert.IsTrue(vm.SyncToRevitCommand.CanExecute(null));
+            Assert.AreNotEqual("Save Anchor before syncing to Revit", vm.SyncToRevitToolTip);
+
+            // Dirty -> disabled with tooltip
+            vm.TrueNorthAngleDegrees = 15.0;
+            Assert.IsTrue(vm.IsDirty);
+            Assert.IsFalse(vm.SyncToRevitCommand.CanExecute(null));
+            Assert.AreEqual("Save Anchor before syncing to Revit", vm.SyncToRevitToolTip);
+
+            // Reset -> clean again -> enabled
+            vm.ResetCommand.Execute(null);
+            Assert.IsFalse(vm.IsDirty);
+            Assert.IsTrue(vm.SyncToRevitCommand.CanExecute(null));
+
+            // Newer schema (> 1) -> disabled
+            var newerSchemaAdapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.NewerSchemaVersion,
+                    StoredSchemaVersion = 2
+                }
+            };
+
+            var newerVm = new ProjectGeolocationViewModel(newerSchemaAdapter, new FakeUserPromptService());
+            Assert.IsFalse(newerVm.SyncToRevitCommand.CanExecute(null));
+        }
+
+        [Test]
+        public void SyncToRevitCommand_ShowsPreflightSummary_AndCancellingDoesNotCallAdapter()
+        {
+            FakeGeolocationAdapter adapter = CreateDriftedAdapter();
+            adapter.ContextToReturn.SiblingSiteCount = 2;
+            var prompt = new FakeUserPromptService { ConfirmationResult = false };
+            var vm = new ProjectGeolocationViewModel(adapter, prompt);
+
+            Assert.IsTrue(vm.NativeDrifted);
+            Assert.IsTrue(vm.SyncToRevitCommand.CanExecute(null));
+
+            vm.SyncToRevitCommand.Execute(null);
+
+            Assert.AreEqual(1, prompt.ConfirmedPrompts.Count);
+            StringAssert.Contains("Sibling Shared Sites: 2", prompt.ConfirmedPrompts[0]);
+            StringAssert.Contains("EPSG:2227", prompt.ConfirmedPrompts[0]);
+            Assert.AreEqual(0, adapter.SyncCallCount);
+            Assert.IsTrue(vm.NativeDrifted);
+        }
+
+        [Test]
+        public void SyncToRevitCommand_WhenConfirmed_CallsSyncToRevit_RefreshesContext_AndClearsDrift()
+        {
+            FakeGeolocationAdapter adapter = CreateDriftedAdapter();
+            var prompt = new FakeUserPromptService { ConfirmationResult = true };
+            var vm = new ProjectGeolocationViewModel(adapter, prompt);
+
+            Assert.IsTrue(vm.NativeDrifted);
+
+            vm.SyncToRevitCommand.Execute(null);
+
+            Assert.AreEqual(1, adapter.SyncCallCount);
+            Assert.IsNotNull(adapter.LastSyncedAnchor);
+            Assert.IsFalse(vm.NativeDrifted);
+            Assert.AreEqual(string.Empty, vm.DriftBannerMessage);
+            Assert.IsFalse(vm.IsDirty);
+            Assert.IsTrue(vm.HasSavedAnchor);
+            StringAssert.Contains("Synced", vm.StatusMessage);
+        }
+
+        [Test]
+        public void SyncToRevitCommand_WhenAdapterFails_PreservesDriftAndSurfacesError()
+        {
+            FakeGeolocationAdapter adapter = CreateDriftedAdapter();
+            adapter.NextSyncOutcome = new GeolocationSyncOutcome
+            {
+                Succeeded = false,
+                IsReadOnlyError = true,
+                ErrorMessage = "Document is read-only."
+            };
+            var prompt = new FakeUserPromptService { ConfirmationResult = true };
+            var vm = new ProjectGeolocationViewModel(adapter, prompt);
+
+            vm.SyncToRevitCommand.Execute(null);
+
+            Assert.AreEqual(1, adapter.SyncCallCount);
+            Assert.IsTrue(vm.NativeDrifted);
+            Assert.AreEqual("Document is read-only.", vm.StatusMessage);
+        }
+
+        [Test]
         public void AcquireFromModel_SharedLink_LoadsDraftWithNeedsRefinementFalseAndPreservesCustomLevelZ()
         {
             var adapter = new FakeGeolocationAdapter

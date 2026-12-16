@@ -37,7 +37,7 @@ namespace Synthetic.Features.Geolocation.Commands
                 {
                     if (!ProgressCoordinator.SuppressUI)
                     {
-                        TaskDialog.Show(
+                        Autodesk.Revit.UI.TaskDialog.Show(
                             "Project Geolocation",
                             "Project Geolocation is only supported in Revit project documents (.rvt), not family documents (.rfa).");
                     }

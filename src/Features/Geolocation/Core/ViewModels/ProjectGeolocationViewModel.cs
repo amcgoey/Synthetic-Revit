@@ -54,6 +54,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private readonly RelayCommand _acquireFromModelCommand;
         private readonly RelayCommand _resetCommand;
         private readonly RelayCommand _clearAnchorCommand;
+        private readonly RelayCommand _syncToRevitCommand;
         private readonly RelayCommand _keepSyntheticCommand;
         private readonly RelayCommand _adoptRevitChangesCommand;
         private readonly RelayCommand _closeCommand;
@@ -82,6 +83,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
             _acquireFromModelCommand = new RelayCommand(_ => ExecuteAcquireFromModel(), _ => CanExecuteAcquireFromModel());
             _resetCommand = new RelayCommand(_ => ExecuteReset(), _ => CanExecuteReset());
             _clearAnchorCommand = new RelayCommand(_ => ExecuteClearAnchor(), _ => CanExecuteClearAnchor());
+            _syncToRevitCommand = new RelayCommand(_ => ExecuteSyncToRevit(), _ => CanExecuteSyncToRevit());
             _keepSyntheticCommand = new RelayCommand(_ => ExecuteKeepSynthetic(), _ => CanExecuteDriftAction());
             _adoptRevitChangesCommand = new RelayCommand(_ => ExecuteAdoptRevitChanges(), _ => CanExecuteDriftAction());
             _closeCommand = new RelayCommand(_ => RequestClose?.Invoke(false));
@@ -96,9 +98,28 @@ namespace Synthetic.Features.Geolocation.ViewModels
         public ICommand AcquireFromModelCommand => _acquireFromModelCommand;
         public ICommand ResetCommand => _resetCommand;
         public ICommand ClearAnchorCommand => _clearAnchorCommand;
+        public ICommand SyncToRevitCommand => _syncToRevitCommand;
         public ICommand KeepSyntheticCommand => _keepSyntheticCommand;
         public ICommand AdoptRevitChangesCommand => _adoptRevitChangesCommand;
         public ICommand CloseCommand => _closeCommand;
+
+        public string SyncToRevitToolTip
+        {
+            get
+            {
+                if (IsNewerSchemaVersion)
+                {
+                    return $"Cannot sync a newer-schema Geolocation Anchor (Schema v{StoredSchemaVersion} > v{GeolocationAnchor.CurrentSchemaVersion}).";
+                }
+
+                if (IsDirty || !HasSavedAnchor)
+                {
+                    return "Save Anchor before syncing to Revit";
+                }
+
+                return "Push saved Geolocation Anchor to native Revit SiteLocation and ActiveProjectLocation";
+            }
+        }
 
         public string DocumentTitle
         {
@@ -695,6 +716,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private bool CanExecuteAcquireFromModel() => IsEditable;
         private bool CanExecuteReset() => IsEditable && IsDirty;
         private bool CanExecuteClearAnchor() => !IsUnsupportedDocument && (HasSavedAnchor || IsCorruptAnchor || IsNewerSchemaVersion);
+        private bool CanExecuteSyncToRevit() => !IsUnsupportedDocument && !IsNewerSchemaVersion && !IsCorruptAnchor && HasSavedAnchor && !IsDirty;
         private bool CanExecuteDriftAction() => !IsUnsupportedDocument && !IsNewerSchemaVersion && NativeDrifted;
 
         private void ExecuteAcquireFromModel()
@@ -873,8 +895,41 @@ namespace Synthetic.Features.Geolocation.ViewModels
             StatusMessage = $"Geolocation Anchor cleared ({seedResult.ProvenanceSummary}).";
         }
 
+        private void ExecuteSyncToRevit()
+        {
+            GeolocationAnchor anchor = CloneAnchor(_baselineDraft);
+            GeolocationSyncPreflight preflight = GeolocationSyncGuard.EvaluatePreflight(
+                anchor,
+                _latestContext,
+                HasSavedAnchor,
+                IsDirty,
+                StoredSchemaVersion);
+
+            if (!preflight.CanSync)
+            {
+                StatusMessage = preflight.BlockReason ?? "Cannot sync Geolocation Anchor to Revit.";
+                return;
+            }
+
+            if (!_promptService.ConfirmAction(preflight.ConfirmationMessage, "Sync Geolocation to Revit"))
+            {
+                return;
+            }
+
+            GeolocationSyncOutcome outcome = _adapter.SyncToRevit(anchor);
+            if (!outcome.Succeeded)
+            {
+                StatusMessage = outcome.ErrorMessage ?? "Failed to sync Geolocation Anchor to Revit.";
+                return;
+            }
+
+            LoadFromAdapter();
+            StatusMessage = "Synced Geolocation Anchor to native Revit SiteLocation and ActiveProjectLocation.";
+        }
+
         private void RefreshCommandStates()
         {
+            OnPropertyChanged(nameof(SyncToRevitToolTip));
             CommandManager.InvalidateRequerySuggested();
         }
     }

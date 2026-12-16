@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.ExtensibleStorage;
 using Synthetic.Platform.Revit;
@@ -13,6 +15,7 @@ namespace Synthetic.Platform.Geolocation
     public sealed class RevitGeolocationAdapter : IRevitGeolocationAdapter
     {
         private const double RadToDeg = 180.0 / Math.PI;
+        private const double DegToRad = Math.PI / 180.0;
         private readonly Document _document;
 
         /// <summary>
@@ -135,30 +138,7 @@ namespace Synthetic.Platform.Geolocation
                     failureReport = _document.ExecuteTransaction(
                         "Save Geolocation Anchor",
                         FailurePipelines.ObserveOnly(),
-                        () =>
-                        {
-                            Schema schema = SyntheticGeolocationStorage.GetOrCreateSchema();
-                            List<DataStorage> existing = FindStorageElements(schema);
-
-                            DataStorage target;
-                            if (existing.Count > 0)
-                            {
-                                target = existing[0];
-                                for (int i = 1; i < existing.Count; i++)
-                                {
-                                    _document.Delete(existing[i].Id);
-                                }
-                            }
-                            else
-                            {
-                                target = DataStorage.Create(_document);
-                                target.Name = SyntheticGeolocationStorage.DataStorageName;
-                            }
-
-                            var entity = new Entity(schema);
-                            entity.Set(schema.GetField(SyntheticGeolocationStorage.JsonDataFieldName), json);
-                            target.SetEntity(entity);
-                        });
+                        () => WriteAnchorToDataStorage(json));
                 });
 
                 return new GeolocationMutationOutcome
@@ -170,6 +150,135 @@ namespace Synthetic.Platform.Geolocation
             catch (Exception ex)
             {
                 return BuildErrorOutcome("save", ex, failureReport);
+            }
+        }
+
+        /// <inheritdoc />
+        public GeolocationSyncOutcome SyncToRevit(GeolocationAnchor anchor)
+        {
+            if (anchor == null) throw new ArgumentNullException(nameof(anchor));
+
+            if (_document.IsFamilyDocument)
+            {
+                return new GeolocationSyncOutcome
+                {
+                    Succeeded = false,
+                    IsUnsupportedDocument = true,
+                    ErrorMessage = "Project Geolocation is only supported in Revit project documents (.rvt), not family documents (.rfa)."
+                };
+            }
+
+            if (_document.IsReadOnly)
+            {
+                return new GeolocationSyncOutcome
+                {
+                    Succeeded = false,
+                    IsReadOnlyError = true,
+                    ErrorMessage = $"Document '{_document.Title}' is read-only and cannot sync Geolocation to Revit."
+                };
+            }
+
+            if (anchor.SchemaVersion > GeolocationAnchor.CurrentSchemaVersion)
+            {
+                return new GeolocationSyncOutcome
+                {
+                    Succeeded = false,
+                    ErrorMessage = $"Cannot sync a newer-schema Geolocation Anchor (Schema v{anchor.SchemaVersion} > v{GeolocationAnchor.CurrentSchemaVersion})."
+                };
+            }
+
+            FailureProcessingReport? failureReport = null;
+            GeolocationAnchor? updatedAnchor = null;
+            bool usedNativePreserveApi = false;
+            string? crsId = null;
+            int siblingSiteCount = 0;
+
+            try
+            {
+                _document.ExecuteCommittedBatchGroup("Sync Geolocation to Revit", () =>
+                {
+                    failureReport = _document.ExecuteTransaction(
+                        "Sync Geolocation to Revit",
+                        FailurePipelines.ObserveOnly(),
+                        () =>
+                        {
+                            double latRad = anchor.LatitudeDegrees * DegToRad;
+                            double lonRad = anchor.LongitudeDegrees * DegToRad;
+                            double trueNorthRad = anchor.TrueNorthAngleDegrees * DegToRad;
+
+                            SiteLocation? siteLocation = _document.SiteLocation;
+                            if (siteLocation != null)
+                            {
+                                usedNativePreserveApi = UpdateSiteLocationLatLonPreservingMetadata(siteLocation, latRad, lonRad);
+                            }
+
+                            ProjectLocation? activeLocation = _document.ActiveProjectLocation;
+                            if (activeLocation != null)
+                            {
+                                ProjectPosition currentPos = activeLocation.GetProjectPosition(XYZ.Zero);
+                                var updatedPos = new ProjectPosition(
+                                    currentPos.EastWest,
+                                    currentPos.NorthSouth,
+                                    currentPos.Elevation,
+                                    trueNorthRad);
+                                activeLocation.SetProjectPosition(XYZ.Zero, updatedPos);
+                            }
+
+                            _document.Regenerate();
+
+                            NativeRevitBaseline postBaseline = CaptureNativeBaseline(
+                                out _,
+                                out _,
+                                out _,
+                                out siblingSiteCount);
+                            crsId = postBaseline.GeoCoordinateSystemId;
+
+                            updatedAnchor = new GeolocationAnchor
+                            {
+                                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
+                                LatitudeDegrees = anchor.LatitudeDegrees,
+                                LongitudeDegrees = anchor.LongitudeDegrees,
+                                AnchorSharedEastFeet = postBaseline.SurveyPointSharedEastFeet,
+                                AnchorSharedNorthFeet = postBaseline.SurveyPointSharedNorthFeet,
+                                TrueNorthAngleDegrees = anchor.TrueNorthAngleDegrees,
+                                VerticalDatumMode = anchor.VerticalDatumMode,
+                                ReferenceLevelName = anchor.ReferenceLevelName,
+                                ReferenceLevelInternalZFeet = anchor.ReferenceLevelInternalZFeet,
+                                GroundElevationAslMeters = anchor.GroundElevationAslMeters,
+                                VerticalNudgeMeters = anchor.VerticalNudgeMeters,
+                                LotBoundaries = anchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>(),
+                                NeedsRefinement = anchor.NeedsRefinement,
+                                SourceModelTitle = anchor.SourceModelTitle,
+                                SourceDocumentUniqueId = anchor.SourceDocumentUniqueId,
+                                SavedUtc = DateTime.UtcNow,
+                                NativeBaseline = postBaseline
+                            };
+
+                            WriteAnchorToDataStorage(GeolocationAnchorSerializer.Serialize(updatedAnchor));
+                        });
+                });
+
+                return new GeolocationSyncOutcome
+                {
+                    Succeeded = true,
+                    FailureReport = failureReport,
+                    UpdatedAnchor = updatedAnchor,
+                    UsedNativePreserveApi = usedNativePreserveApi,
+                    GeoCoordinateSystemId = crsId,
+                    SiblingSiteCount = siblingSiteCount
+                };
+            }
+            catch (Exception ex)
+            {
+                GeolocationMutationOutcome err = BuildErrorOutcome("sync", ex, failureReport);
+                return new GeolocationSyncOutcome
+                {
+                    Succeeded = false,
+                    ErrorMessage = err.ErrorMessage,
+                    IsReadOnlyError = err.IsReadOnlyError,
+                    IsWorksharingError = err.IsWorksharingError,
+                    FailureReport = err.FailureReport
+                };
             }
         }
 
@@ -295,6 +404,89 @@ namespace Synthetic.Platform.Geolocation
                 GeoCoordinateSystemId = geoCoordSystemId
             };
         }
+
+        private void WriteAnchorToDataStorage(string json)
+        {
+            Schema schema = SyntheticGeolocationStorage.GetOrCreateSchema();
+            List<DataStorage> existing = FindStorageElements(schema);
+
+            DataStorage target;
+            if (existing.Count > 0)
+            {
+                target = existing[0];
+                for (int i = 1; i < existing.Count; i++)
+                {
+                    _document.Delete(existing[i].Id);
+                }
+            }
+            else
+            {
+                target = DataStorage.Create(_document);
+                target.Name = SyntheticGeolocationStorage.DataStorageName;
+            }
+
+            var entity = new Entity(schema);
+            entity.Set(schema.GetField(SyntheticGeolocationStorage.JsonDataFieldName), json);
+            target.SetEntity(entity);
+        }
+
+        private static bool UpdateSiteLocationLatLonPreservingMetadata(
+            SiteLocation siteLocation,
+            double latitudeRadians,
+            double longitudeRadians)
+        {
+#if REVIT2023 || REVIT2024 || REVIT2025 || REVIT2026
+            UpdateSiteLocationWithSnapshotFallback(siteLocation, latitudeRadians, longitudeRadians);
+            return false;
+#else
+            if (HasNativeSetLatitudeAndLongitude())
+            {
+                InvokeNativeSetLatitudeAndLongitude(siteLocation, latitudeRadians, longitudeRadians);
+                return true;
+            }
+
+            UpdateSiteLocationWithSnapshotFallback(siteLocation, latitudeRadians, longitudeRadians);
+            return false;
+#endif
+        }
+
+        private static void UpdateSiteLocationWithSnapshotFallback(
+            SiteLocation siteLocation,
+            double latitudeRadians,
+            double longitudeRadians)
+        {
+            string? placeName = siteLocation.PlaceName;
+            double timeZone = siteLocation.TimeZone;
+
+            siteLocation.Latitude = latitudeRadians;
+            siteLocation.Longitude = longitudeRadians;
+
+            if (placeName != null)
+            {
+                siteLocation.PlaceName = placeName;
+            }
+
+            siteLocation.TimeZone = timeZone;
+        }
+
+#if !(REVIT2023 || REVIT2024 || REVIT2025 || REVIT2026)
+        private static bool HasNativeSetLatitudeAndLongitude()
+        {
+            MethodInfo? method = typeof(SiteLocation).GetMethod(
+                "SetLatitudeAndLongitude",
+                new[] { typeof(double), typeof(double), typeof(bool) });
+            return method != null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void InvokeNativeSetLatitudeAndLongitude(
+            SiteLocation siteLocation,
+            double latitudeRadians,
+            double longitudeRadians)
+        {
+            siteLocation.SetLatitudeAndLongitude(latitudeRadians, longitudeRadians, false);
+        }
+#endif
 
         private List<DataStorage> FindStorageElements(Schema schema)
         {
