@@ -152,7 +152,7 @@ namespace Synthetic.Features.TilesViewer
 #else
             long materialId = node.MaterialId.Value;
 #endif
-            Color color = node.Color;
+            Autodesk.Revit.DB.Color color = node.Color;
             bool hasValidColor = color != null && color.IsValid;
             var sample = new RevitMaterialSample(
                 materialId,
