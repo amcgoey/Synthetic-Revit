@@ -1,4 +1,7 @@
 using System;
+using System.Diagnostics;
+using System.IO;
+using System.Security;
 using Microsoft.Win32;
 
 namespace Synthetic.Platform.GoogleMaps
@@ -173,10 +176,29 @@ namespace Synthetic.Platform.GoogleMaps
                     maxElev,
                     minInterval);
             }
-            catch (Exception)
+            catch (SecurityException ex)
             {
+                TraceRegistryReadFailure(ex);
                 return new WorkstationRegistrySnapshot(null);
             }
+            catch (UnauthorizedAccessException ex)
+            {
+                TraceRegistryReadFailure(ex);
+                return new WorkstationRegistrySnapshot(null);
+            }
+            catch (IOException ex)
+            {
+                TraceRegistryReadFailure(ex);
+                return new WorkstationRegistrySnapshot(null);
+            }
+        }
+
+        private static void TraceRegistryReadFailure(Exception ex)
+        {
+            Trace.TraceWarning(
+                "WorkstationGoogleMapsConfigProvider failed to read machine registry ({0}): {1}",
+                ex.GetType().Name,
+                ex.Message);
         }
 
         private static int ReadDword(RegistryKey subKey, string valueName, int fallback)

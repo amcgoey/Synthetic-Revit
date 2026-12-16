@@ -221,26 +221,37 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public async void InitializeSession()
         {
-            _host.Start();
-
-            RevitDispatchOutcome<TilesViewerDocumentContext> outcome = await _dispatcher.DispatchAsync<object?, TilesViewerDocumentContext>(
-                null,
-                (adapter, _, __, ___) => adapter.HarvestViewerContext(),
-                RevitDispatchMode.CoalesceLatest);
-
-            if (_disposed)
+            try
             {
-                return;
-            }
+                _host.Start();
 
-            if (!outcome.IsSuccess || outcome.Value == null)
+                RevitDispatchOutcome<TilesViewerDocumentContext> outcome = await _dispatcher.DispatchAsync<object?, TilesViewerDocumentContext>(
+                    null,
+                    (adapter, _, __, ___) => adapter.HarvestViewerContext(),
+                    RevitDispatchMode.CoalesceLatest);
+
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (!outcome.IsSuccess || outcome.Value == null)
+                {
+                    DiagnosticMessage = Scrub(outcome.ErrorMessage ?? "Unable to read Revit document context.");
+                    StatusMessage = "Failed to load Revit context.";
+                    return;
+                }
+
+                ApplyHarvestedContext(outcome.Value);
+            }
+            catch (Exception ex)
             {
-                DiagnosticMessage = Scrub(outcome.ErrorMessage ?? "Unable to read Revit document context.");
-                StatusMessage = "Failed to load Revit context.";
-                return;
+                if (!_disposed)
+                {
+                    DiagnosticMessage = Scrub(ex.Message);
+                    StatusMessage = "Failed to load Revit context.";
+                }
             }
-
-            ApplyHarvestedContext(outcome.Value);
         }
 
         public void NotifyDocumentChanged()
@@ -405,97 +416,108 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private async void ExportAndLoadView(TilesViewerViewOption view)
         {
-            IsExporting = true;
-            StatusMessage = $"Exporting '{view.Name}'...";
-            DiagnosticMessage = string.Empty;
-            UnsavedLocationBannerMessage = string.Empty;
-            DefaultPreviewBannerMessage = string.Empty;
-
-            RevitDispatchOutcome<(TilesViewerDocumentContext Context, GlbExportResult Glb)> outcome =
-                await _dispatcher.DispatchAsync<string, (TilesViewerDocumentContext Context, GlbExportResult Glb)>(
-                    view.UniqueId,
-                    (adapter, viewId, ct, _) =>
-                    {
-                        TilesViewerDocumentContext ctx = adapter.HarvestViewerContext();
-                        GlbExportResult glb = adapter.ExportViewToGlb(viewId, ct);
-                        return (ctx, glb);
-                    },
-                    RevitDispatchMode.RejectIfBusy);
-
-            if (_disposed)
+            try
             {
-                return;
-            }
+                IsExporting = true;
+                StatusMessage = $"Exporting '{view.Name}'...";
+                DiagnosticMessage = string.Empty;
 
-            IsExporting = false;
+                RevitDispatchOutcome<(TilesViewerDocumentContext Context, GlbExportResult Glb)> outcome =
+                    await _dispatcher.DispatchAsync<string, (TilesViewerDocumentContext Context, GlbExportResult Glb)>(
+                        view.UniqueId,
+                        (adapter, viewId, ct, _) =>
+                        {
+                            TilesViewerDocumentContext ctx = adapter.HarvestViewerContext();
+                            GlbExportResult glb = adapter.ExportViewToGlb(viewId, ct);
+                            return (ctx, glb);
+                        },
+                        RevitDispatchMode.RejectIfBusy);
 
-            if (!outcome.IsSuccess)
-            {
-                RevertSelectedViewOnRejection();
-                StatusMessage = FormatDispatchRejectionStatus(outcome.Status);
-                if (outcome.Status == DispatchStatus.Faulted || outcome.Status == DispatchStatus.NoActiveDocument)
+                if (_disposed)
                 {
-                    DiagnosticMessage = Scrub(outcome.ErrorMessage ?? StatusMessage);
+                    return;
                 }
 
-                return;
+                IsExporting = false;
+
+                if (!outcome.IsSuccess)
+                {
+                    RevertSelectedViewOnRejection();
+                    StatusMessage = FormatDispatchRejectionStatus(outcome.Status);
+                    if (outcome.Status == DispatchStatus.Faulted || outcome.Status == DispatchStatus.NoActiveDocument)
+                    {
+                        DiagnosticMessage = Scrub(outcome.ErrorMessage ?? StatusMessage);
+                    }
+
+                    return;
+                }
+
+                TilesViewerDocumentContext harvestedCtx = outcome.Value.Context;
+                GlbExportResult exportedGlb = outcome.Value.Glb;
+                if (exportedGlb.Status == GlbExportStatus.ViewNotFound)
+                {
+                    ResetToEmptyViewPicker(harvestedCtx, view.Name);
+                    return;
+                }
+
+                if (exportedGlb.Status == GlbExportStatus.EmptyGeometry)
+                {
+                    RevertSelectedViewOnRejection();
+                    DiagnosticMessage = $"View '{view.Name}' contains no visible geometry to export.";
+                    StatusMessage = "No geometry exported.";
+                    return;
+                }
+
+                if (exportedGlb.Status != GlbExportStatus.Success || exportedGlb.GlbBytes.Length == 0)
+                {
+                    DiagnosticMessage = $"Export of '{view.Name}' did not succeed ({exportedGlb.Status}).";
+                    StatusMessage = "Export failed.";
+                    return;
+                }
+
+                TilesViewerPlacementOutcome placement = TilesViewerPlacementBuilder.Build(harvestedCtx.GeolocationContext);
+                if (!placement.CanLoadModel || placement.Placement == null)
+                {
+                    DiagnosticMessage = Scrub(placement.DiagnosticMessage ?? "Unable to determine geolocation placement.");
+                    UnsavedLocationBannerMessage = string.Empty;
+                    DefaultPreviewBannerMessage = string.Empty;
+                    StatusMessage = "Geolocation required.";
+                    return;
+                }
+
+                UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
+                DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
+                if (!string.IsNullOrEmpty(placement.DiagnosticMessage))
+                {
+                    DiagnosticMessage = Scrub(placement.DiagnosticMessage);
+                }
+
+                _modelRevision++;
+                var loadPayload = new LoadModelPayload
+                {
+                    Revision = _modelRevision,
+                    ModelUrl = $"https://synthetic-viewer.local/models/model-{_modelRevision}.glb",
+                    Placement = placement.Placement
+                };
+
+                _pendingLoadModel = loadPayload;
+                _pendingGlbBytes = exportedGlb.GlbBytes;
+                _lastLoadedView = view;
+                IsModelDirty = false;
+                StatusMessage = $"Prepared '{view.Name}' ({exportedGlb.TriangleCount:N0} triangles).";
+
+                TryFlushPendingLoadModel();
             }
-
-            TilesViewerDocumentContext harvestedCtx = outcome.Value.Context;
-            GlbExportResult exportedGlb = outcome.Value.Glb;
-            if (exportedGlb.Status == GlbExportStatus.ViewNotFound)
+            catch (Exception ex)
             {
-                ResetToEmptyViewPicker(harvestedCtx, view.Name);
-                return;
+                if (!_disposed)
+                {
+                    IsExporting = false;
+                    RevertSelectedViewOnRejection();
+                    DiagnosticMessage = Scrub(ex.Message);
+                    StatusMessage = "Export failed.";
+                }
             }
-
-            if (exportedGlb.Status == GlbExportStatus.EmptyGeometry)
-            {
-                RevertSelectedViewOnRejection();
-                DiagnosticMessage = $"View '{view.Name}' contains no visible geometry to export.";
-                StatusMessage = "No geometry exported.";
-                return;
-            }
-
-            if (exportedGlb.Status != GlbExportStatus.Success || exportedGlb.GlbBytes.Length == 0)
-            {
-                DiagnosticMessage = $"Export of '{view.Name}' did not succeed ({exportedGlb.Status}).";
-                StatusMessage = "Export failed.";
-                return;
-            }
-
-            TilesViewerPlacementOutcome placement = TilesViewerPlacementBuilder.Build(harvestedCtx.GeolocationContext);
-            if (!placement.CanLoadModel || placement.Placement == null)
-            {
-                DiagnosticMessage = Scrub(placement.DiagnosticMessage ?? "Unable to determine geolocation placement.");
-                UnsavedLocationBannerMessage = string.Empty;
-                DefaultPreviewBannerMessage = string.Empty;
-                StatusMessage = "Geolocation required.";
-                return;
-            }
-
-            UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
-            DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
-            if (!string.IsNullOrEmpty(placement.DiagnosticMessage))
-            {
-                DiagnosticMessage = Scrub(placement.DiagnosticMessage);
-            }
-
-            _modelRevision++;
-            var loadPayload = new LoadModelPayload
-            {
-                Revision = _modelRevision,
-                ModelUrl = $"https://synthetic-viewer.local/models/model-{_modelRevision}.glb",
-                Placement = placement.Placement
-            };
-
-            _pendingLoadModel = loadPayload;
-            _pendingGlbBytes = exportedGlb.GlbBytes;
-            _lastLoadedView = view;
-            IsModelDirty = false;
-            StatusMessage = $"Prepared '{view.Name}' ({exportedGlb.TriangleCount:N0} triangles).";
-
-            TryFlushPendingLoadModel();
         }
 
         private void OnHostReady()

@@ -682,5 +682,150 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(1, host.RecreateCount, $"{errorCode} retry must trigger Recreate().");
             Assert.IsFalse(coordinator.CanRetryViewer, "RetryViewerCommand must clear pending recovery action after execution.");
         }
+
+        private sealed class FaultingRevitDispatcher : Synthetic.Platform.UI.ICoalescedRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>
+        {
+            private readonly SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter> _inner;
+
+            public FaultingRevitDispatcher(Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter adapter)
+            {
+                _inner = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            }
+
+            public Exception? ExceptionToThrow { get; set; }
+            public bool IsBusy => _inner.IsBusy;
+            public event EventHandler? IsBusyChanged
+            {
+                add => _inner.IsBusyChanged += value;
+                remove => _inner.IsBusyChanged -= value;
+            }
+            public void CancelCurrent() => _inner.CancelCurrent();
+
+            public System.Threading.Tasks.Task<Synthetic.Platform.UI.RevitDispatchOutcome<TOutcome>> DispatchAsync<TRequest, TOutcome>(
+                TRequest request,
+                Func<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter, TRequest, System.Threading.CancellationToken, IProgress<Synthetic.Platform.UI.ProgressState>, TOutcome> operation,
+                Synthetic.Platform.UI.RevitDispatchMode mode = Synthetic.Platform.UI.RevitDispatchMode.RejectIfBusy,
+                IProgress<Synthetic.Platform.UI.ProgressState>? progress = null)
+            {
+                if (ExceptionToThrow != null)
+                {
+                    return System.Threading.Tasks.Task.FromException<Synthetic.Platform.UI.RevitDispatchOutcome<TOutcome>>(ExceptionToThrow);
+                }
+
+                return _inner.DispatchAsync(request, operation, mode, progress);
+            }
+        }
+
+        [Test]
+        public void ExportAndLoadView_WhenDispatchRejected_PreservesActiveBanners()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var view2 = new TilesViewerViewOption("view-2", "Perspective 2", isDefault3D: false, isPerspective: true, isActive: false);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view1, view2);
+            ctx.GeolocationContext = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                StorageState = GeolocationStorageState.None,
+                NativeLatitudeDegrees = 0.0,
+                NativeLongitudeDegrees = 0.0
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            string expectedUnsaved = coordinator.UnsavedLocationBannerMessage;
+            string expectedDefaultPreview = coordinator.DefaultPreviewBannerMessage;
+            Assert.IsNotEmpty(expectedUnsaved);
+            Assert.IsNotEmpty(expectedDefaultPreview);
+
+            dispatcher.SimulatedStatus = Synthetic.Platform.UI.DispatchStatus.BusyRejected;
+            coordinator.SelectedView = view2;
+
+            Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId);
+            Assert.AreEqual(expectedUnsaved, coordinator.UnsavedLocationBannerMessage);
+            Assert.AreEqual(expectedDefaultPreview, coordinator.DefaultPreviewBannerMessage);
+        }
+
+        [Test]
+        public void ExportAndLoadView_WhenEmptyGeometry_PreservesActiveBanners()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var view2 = new TilesViewerViewOption("view-2", "Empty 3D View", isDefault3D: false, isPerspective: true, isActive: false);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view1, view2);
+            ctx.GeolocationContext = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                StorageState = GeolocationStorageState.None,
+                NativeLatitudeDegrees = 0.0,
+                NativeLongitudeDegrees = 0.0
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            adapter.ExportResultsByViewId["view-2"] = GlbExportResult.EmptyGeometry();
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            string expectedUnsaved = coordinator.UnsavedLocationBannerMessage;
+            string expectedDefaultPreview = coordinator.DefaultPreviewBannerMessage;
+            Assert.IsNotEmpty(expectedUnsaved);
+            Assert.IsNotEmpty(expectedDefaultPreview);
+
+            coordinator.SelectedView = view2;
+
+            Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId);
+            Assert.AreEqual(expectedUnsaved, coordinator.UnsavedLocationBannerMessage);
+            Assert.AreEqual(expectedDefaultPreview, coordinator.DefaultPreviewBannerMessage);
+        }
+
+        [Test]
+        public void InitializeSession_WhenDispatcherThrowsUnexpectedException_CatchesSafelyAndSetsDiagnostics()
+        {
+            var adapter = new FakeTilesViewerAdapter();
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new FaultingRevitDispatcher(adapter)
+            {
+                ExceptionToThrow = new InvalidOperationException("Simulated init fault")
+            };
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            Assert.DoesNotThrow(() => coordinator.InitializeSession());
+
+            Assert.AreEqual("Failed to load Revit context.", coordinator.StatusMessage);
+            StringAssert.Contains("Simulated init fault", coordinator.DiagnosticMessage);
+        }
+
+        [Test]
+        public void ExportAndLoadView_WhenDispatcherThrowsUnexpectedException_CatchesSafelyResetsIsExportingAndSetsDiagnostics()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var view2 = new TilesViewerViewOption("view-2", "Perspective 2", isDefault3D: false, isPerspective: true, isActive: false);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view1, view2) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new FaultingRevitDispatcher(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            dispatcher.ExceptionToThrow = new InvalidOperationException("Simulated export fault");
+            Assert.DoesNotThrow(() => coordinator.SelectedView = view2);
+
+            Assert.IsFalse(coordinator.IsExporting);
+            Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId);
+            Assert.AreEqual("Export failed.", coordinator.StatusMessage);
+            StringAssert.Contains("Simulated export fault", coordinator.DiagnosticMessage);
+        }
     }
 }
