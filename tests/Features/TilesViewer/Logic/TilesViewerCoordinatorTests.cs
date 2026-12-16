@@ -412,5 +412,218 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsFalse(coordinator.HasDefaultPreviewBanner);
             Assert.IsFalse(coordinator.HasDiagnostic);
         }
+
+        private sealed class FakeDebounceHandle : IDisposable
+        {
+            public bool Disposed { get; private set; }
+            public Action Callback { get; }
+            public TimeSpan Delay { get; }
+
+            public FakeDebounceHandle(TimeSpan delay, Action callback)
+            {
+                Delay = delay;
+                Callback = callback;
+            }
+
+            public void Fire()
+            {
+                if (!Disposed)
+                {
+                    Callback();
+                }
+            }
+
+            public void Dispose() => Disposed = true;
+        }
+
+        [Test]
+        public void NotifyDocumentChanged_Debounces1500MsAndMarksModelDirtyOnlyAfterTimerFires()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            var scheduledTimers = new System.Collections.Generic.List<FakeDebounceHandle>();
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                scheduleDebounce: (delay, callback) =>
+                {
+                    var handle = new FakeDebounceHandle(delay, callback);
+                    scheduledTimers.Add(handle);
+                    return handle;
+                });
+
+            // Before a model is loaded, document changes are ignored.
+            coordinator.NotifyDocumentChanged();
+            Assert.AreEqual(0, scheduledTimers.Count);
+            Assert.IsFalse(coordinator.IsModelDirty);
+
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+            Assert.IsTrue(coordinator.HasLoadedModel);
+
+            // Rapid edits reset the 1500 ms timer and keep IsModelDirty false until the latest timer fires.
+            coordinator.NotifyDocumentChanged();
+            Assert.AreEqual(1, scheduledTimers.Count);
+            Assert.AreEqual(TimeSpan.FromMilliseconds(1500), scheduledTimers[0].Delay);
+            Assert.IsFalse(coordinator.IsModelDirty);
+
+            coordinator.NotifyDocumentChanged();
+            Assert.AreEqual(2, scheduledTimers.Count);
+            Assert.IsTrue(scheduledTimers[0].Disposed, "Prior debounce timer must be cancelled on subsequent edit.");
+            scheduledTimers[0].Fire();
+            Assert.IsFalse(coordinator.IsModelDirty);
+
+            scheduledTimers[1].Fire();
+            Assert.IsTrue(coordinator.IsModelDirty);
+        }
+
+        [Test]
+        public void RefreshSelectedView_SendsOnlyLoadModelWithZeroExtraInits_AndClearsDirtyFlag()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(1, host.SentInits.Count);
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.AreEqual(1, host.SentLoadModels[0].Payload.Revision);
+
+            coordinator.MarkDocumentDirty();
+            Assert.IsTrue(coordinator.IsModelDirty);
+
+            byte[] updatedGlb = new byte[] { 0x67, 0x6C, 0x54, 0x46, 0x02, 0x00 };
+            adapter.ExportResultsByViewId["view-1"] = GlbExportResult.Succeeded(updatedGlb, 4, 8, 1);
+
+            coordinator.RefreshCommand.Execute(null);
+
+            Assert.AreEqual(1, host.SentInits.Count, "Manual Refresh must send 0 extra init messages.");
+            Assert.AreEqual(2, host.SentLoadModels.Count);
+            Assert.AreEqual(2, host.SentLoadModels[1].Payload.Revision);
+            Assert.AreEqual("https://synthetic-viewer.local/models/model-2.glb", host.SentLoadModels[1].Payload.ModelUrl);
+            Assert.AreSame(updatedGlb, host.SentLoadModels[1].Bytes);
+            Assert.IsFalse(coordinator.IsModelDirty);
+        }
+
+        [Test]
+        public void RefreshSelectedView_WhenViewNotFound_RefreshesViewsAndResetsToEmptyViewPickerPrompt()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var view2 = new TilesViewerViewOption("view-2", "Perspective 2", isDefault3D: false, isPerspective: true, isActive: false);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view1, view2) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId);
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+
+            // Simulate view-1 deleted in Revit before Refresh
+            adapter.ContextToReturn = BuildContext("view-2", view2);
+            adapter.ExportResultsByViewId["view-1"] = GlbExportResult.ViewNotFound();
+
+            coordinator.RefreshCommand.Execute(null);
+
+            Assert.IsNull(coordinator.SelectedView);
+            Assert.AreEqual(1, coordinator.EligibleViews.Count);
+            Assert.AreEqual("view-2", coordinator.EligibleViews[0].UniqueId);
+            StringAssert.Contains("Select a 3D View to load", coordinator.StatusMessage);
+            Assert.AreEqual(1, host.SentLoadModels.Count, "ViewNotFound must not send a new loadModel.");
+        }
+
+        [TestCase(Synthetic.Platform.UI.DispatchStatus.DocumentMismatch)]
+        [TestCase(Synthetic.Platform.UI.DispatchStatus.DocumentClosed)]
+        [TestCase(Synthetic.Platform.UI.DispatchStatus.BusyRejected)]
+        [TestCase(Synthetic.Platform.UI.DispatchStatus.RaiseDenied)]
+        public void ExportAndLoadView_WhenDispatchRejected_PreservesLoadedGlbRevertsPickerAndShowsStatus(
+            Synthetic.Platform.UI.DispatchStatus rejectedStatus)
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var view2 = new TilesViewerViewOption("view-2", "Perspective 2", isDefault3D: false, isPerspective: true, isActive: false);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view1, view2) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId);
+            Assert.IsTrue(coordinator.HasLoadedModel);
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+
+            dispatcher.SimulatedStatus = rejectedStatus;
+            coordinator.SelectedView = view2;
+
+            Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId, "View picker must revert on rejection.");
+            Assert.IsTrue(coordinator.HasLoadedModel, "Currently loaded .glb must be preserved.");
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.IsNotEmpty(coordinator.StatusMessage);
+        }
+
+        private sealed class DeferredRevitDispatcher : Synthetic.Platform.UI.ICoalescedRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>
+        {
+            private readonly System.Threading.Tasks.TaskCompletionSource<object?> _tcs = new System.Threading.Tasks.TaskCompletionSource<object?>();
+            public bool IsBusy => false;
+            public event EventHandler? IsBusyChanged { add { } remove { } }
+            public void CancelCurrent() { }
+
+            public async System.Threading.Tasks.Task<Synthetic.Platform.UI.RevitDispatchOutcome<TOutcome>> DispatchAsync<TRequest, TOutcome>(
+                TRequest request,
+                Func<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter, TRequest, System.Threading.CancellationToken, IProgress<Synthetic.Platform.UI.ProgressState>, TOutcome> operation,
+                Synthetic.Platform.UI.RevitDispatchMode mode = Synthetic.Platform.UI.RevitDispatchMode.RejectIfBusy,
+                IProgress<Synthetic.Platform.UI.ProgressState>? progress = null)
+            {
+                object? result = await _tcs.Task;
+                return Synthetic.Platform.UI.RevitDispatchOutcome<TOutcome>.Succeeded((TOutcome)result!);
+            }
+
+            public void Complete<TOutcome>(TOutcome value) => _tcs.SetResult(value);
+        }
+
+        [Test]
+        public void Dispose_AbortsInFlightExportContinuation_AndStopsDebounceTimer()
+        {
+            var deferred = new DeferredRevitDispatcher();
+            var host = new Fake3DTilesViewerHost();
+            FakeDebounceHandle? timerHandle = null;
+
+            var coordinator = new TilesViewerCoordinator(
+                deferred,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                scheduleDebounce: (delay, callback) =>
+                {
+                    timerHandle = new FakeDebounceHandle(delay, callback);
+                    return timerHandle;
+                });
+
+            coordinator.InitializeSession();
+            coordinator.Dispose();
+
+            Assert.IsTrue(host.Disposed);
+
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            deferred.Complete(BuildContext("view-1", view));
+
+            Assert.IsNull(coordinator.SelectedView, "In-flight InitializeSession continuation must abort when disposed.");
+            Assert.IsEmpty(host.SentLoadModels);
+            Assert.IsNull(timerHandle);
+        }
     }
 }

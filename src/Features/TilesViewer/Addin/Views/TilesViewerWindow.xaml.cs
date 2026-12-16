@@ -61,10 +61,11 @@ namespace Synthetic.Features.TilesViewer.Views
 
         private void OnWindowClosed(object? sender, EventArgs e)
         {
-            if (_boundCoordinator != null)
+            TilesViewerCoordinator? coordinatorToDispose = _boundCoordinator ?? (DataContext as TilesViewerCoordinator);
+            if (coordinatorToDispose != null)
             {
-                _boundCoordinator.PinAboveRevitChanged -= OnPinAboveRevitChanged;
-                _boundCoordinator.Dispose();
+                coordinatorToDispose.PinAboveRevitChanged -= OnPinAboveRevitChanged;
+                coordinatorToDispose.Dispose();
                 _boundCoordinator = null;
             }
 

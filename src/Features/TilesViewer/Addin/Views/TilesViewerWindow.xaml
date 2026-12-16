@@ -57,7 +57,7 @@
                             VerticalAlignment="Center"
                             Background="{DynamicResource Synthetic.Brushes.WarningBackground}"
                             Visibility="{Binding IsModelDirty, Converter={StaticResource BooleanToVisibilityConverter}}">
-                        <TextBlock Text="Model Changed"
+                        <TextBlock Text="Model changed — Refresh"
                                    FontSize="11"
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
