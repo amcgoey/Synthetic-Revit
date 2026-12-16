@@ -91,9 +91,19 @@
                 BorderBrush="{DynamicResource Synthetic.Brushes.Border}"
                 Background="{DynamicResource Synthetic.Brushes.SurfaceAlt}"
                 Visibility="{Binding HasDiagnostic, Converter={StaticResource BooleanToVisibilityConverter}}">
-            <TextBlock Text="{Binding DiagnosticMessage}"
-                       TextWrapping="Wrap"
-                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+            <DockPanel LastChildFill="True">
+                <Button DockPanel.Dock="Right"
+                        Content="Retry"
+                        Padding="10,2"
+                        Margin="10,0,0,0"
+                        VerticalAlignment="Center"
+                        Command="{Binding RetryViewerCommand}"
+                        Visibility="{Binding CanRetryViewer, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                <TextBlock Text="{Binding DiagnosticMessage}"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+            </DockPanel>
         </Border>
 
         <!-- WebView2 Host Container -->

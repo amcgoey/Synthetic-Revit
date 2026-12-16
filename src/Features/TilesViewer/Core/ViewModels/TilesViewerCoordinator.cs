@@ -28,6 +28,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly Func<DateTimeOffset> _utcNow;
         private readonly Queue<DateTimeOffset> _crashTimestamps = new Queue<DateTimeOffset>();
 
+        private enum ViewerRecoveryAction
+        {
+            None = 0,
+            Reload = 1,
+            Recreate = 2
+        }
+
         private bool _disposed;
         private bool _isReady;
         private bool _isInitialized;
@@ -37,9 +44,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _pinAboveRevit;
         private bool _suppressSelectionExport;
         private int _modelRevision;
+        private ViewerRecoveryAction _pendingRecoveryAction = ViewerRecoveryAction.None;
         private string _documentTitle = string.Empty;
         private string _statusMessage = "Initializing 3D Tiles Viewer...";
         private string _diagnosticMessage = string.Empty;
+        private string _lastLogMessage = string.Empty;
         private TilesViewerViewOption? _selectedView;
         private LoadModelPayload? _pendingLoadModel;
         private byte[]? _pendingGlbBytes;
@@ -63,6 +72,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
             SetPlanViewCommand = new RelayCommand(_ => _host.SendSetPlanView(), _ => _isInitialized);
             ResetNorthCommand = new RelayCommand(_ => _host.SendResetNorth(), _ => _isInitialized);
+            RetryViewerCommand = new RelayCommand(_ => RetryViewer(), _ => CanRetryViewer);
 
             _host.ReadyReceived += OnHostReady;
             _host.InitializedReceived += OnHostInitialized;
@@ -78,6 +88,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand RefreshCommand { get; }
         public ICommand SetPlanViewCommand { get; }
         public ICommand ResetNorthCommand { get; }
+        public ICommand RetryViewerCommand { get; }
 
         public event Action<bool>? PinAboveRevitChanged;
 
@@ -125,6 +136,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         public bool HasDiagnostic => !string.IsNullOrEmpty(DiagnosticMessage);
+
+        public bool CanRetryViewer => _pendingRecoveryAction != ViewerRecoveryAction.None;
+
+        public string LastLogMessage
+        {
+            get => _lastLogMessage;
+            private set => SetProperty(ref _lastLogMessage, value);
+        }
 
         public bool IsExporting
         {
@@ -213,6 +232,44 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (HasLoadedModel && _isInitialized)
             {
                 _host.SendFlyToModel();
+            }
+        }
+
+        public void RetryViewer()
+        {
+            if (_disposed || _pendingRecoveryAction == ViewerRecoveryAction.None)
+            {
+                return;
+            }
+
+            ViewerRecoveryAction action = _pendingRecoveryAction;
+            SetRecoveryAction(ViewerRecoveryAction.None);
+            DiagnosticMessage = string.Empty;
+            _crashTimestamps.Clear();
+            _isReady = false;
+            _isInitialized = false;
+            HasLoadedModel = false;
+            StatusMessage = action == ViewerRecoveryAction.Recreate
+                ? "Recreating 3D Tiles Viewer..."
+                : "Reloading 3D Tiles Viewer...";
+
+            if (action == ViewerRecoveryAction.Recreate)
+            {
+                _host.Recreate();
+            }
+            else
+            {
+                _host.Reload();
+            }
+        }
+
+        private void SetRecoveryAction(ViewerRecoveryAction action)
+        {
+            if (_pendingRecoveryAction != action)
+            {
+                _pendingRecoveryAction = action;
+                OnPropertyChanged(nameof(CanRetryViewer));
+                CommandManager.InvalidateRequerySuggested();
             }
         }
 
@@ -431,8 +488,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return;
             }
 
-            string scrubbed = Scrub(message);
-            DiagnosticMessage = $"Viewer error ({code}): {scrubbed}";
+            string scrubbedCode = Scrub(code);
+            string scrubbedMessage = Scrub(message);
+            DiagnosticMessage = $"Viewer error ({scrubbedCode}): {scrubbedMessage}";
+            if (string.Equals(code, "WEBVIEW2_INIT_FAILED", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(code, "WEBVIEW2_UDF_CONTENTION", StringComparison.OrdinalIgnoreCase))
+            {
+                SetRecoveryAction(ViewerRecoveryAction.Recreate);
+            }
         }
 
         private void OnHostLog(string level, string message)
@@ -442,9 +505,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return;
             }
 
+            string scrubbed = Scrub(message);
+            LastLogMessage = scrubbed;
             if (string.Equals(level, "error", StringComparison.OrdinalIgnoreCase))
             {
-                DiagnosticMessage = Scrub(message);
+                DiagnosticMessage = scrubbed;
             }
         }
 
@@ -455,9 +520,26 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return;
             }
 
+            if (string.Equals(reason, "RenderProcessUnresponsive", StringComparison.OrdinalIgnoreCase))
+            {
+                DiagnosticMessage = "WebView2 render process is unresponsive. Wait for it to recover or click Retry to reload.";
+                StatusMessage = "Viewer unresponsive.";
+                SetRecoveryAction(ViewerRecoveryAction.Reload);
+                return;
+            }
+
             _isReady = false;
             _isInitialized = false;
+            HasLoadedModel = false;
             CommandManager.InvalidateRequerySuggested();
+
+            if (string.Equals(reason, "BrowserProcessExited", StringComparison.OrdinalIgnoreCase))
+            {
+                DiagnosticMessage = "WebView2 browser process exited unexpectedly. Click Retry to recreate the viewer.";
+                StatusMessage = "Viewer browser process exited.";
+                SetRecoveryAction(ViewerRecoveryAction.Recreate);
+                return;
+            }
 
             DateTimeOffset now = _utcNow();
             while (_crashTimestamps.Count > 0 && (now - _crashTimestamps.Peek()) > CrashRetryWindow)
@@ -467,12 +549,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             if (_crashTimestamps.Count >= MaxReloadsPerWindow)
             {
-                DiagnosticMessage = "WebView2 render process crashed repeatedly. Click Refresh or reopen the viewer.";
+                DiagnosticMessage = "WebView2 render process crashed repeatedly. Click Retry, Refresh, or reopen the viewer.";
                 StatusMessage = "Viewer stopped.";
+                SetRecoveryAction(ViewerRecoveryAction.Reload);
                 return;
             }
 
             _crashTimestamps.Enqueue(now);
+            SetRecoveryAction(ViewerRecoveryAction.None);
             StatusMessage = $"Recovering viewer ({Scrub(reason)})...";
             _host.Reload();
         }

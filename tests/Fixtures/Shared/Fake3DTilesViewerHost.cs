@@ -16,6 +16,7 @@ namespace SyntheticTests.Fixtures
 
         public int StartCount { get; private set; }
         public int ReloadCount { get; private set; }
+        public int RecreateCount { get; private set; }
         public int FlyToModelCount { get; private set; }
         public int SetPlanViewCount { get; private set; }
         public int ResetNorthCount { get; private set; }
@@ -31,6 +32,7 @@ namespace SyntheticTests.Fixtures
         public void SendSetPlanView() => SetPlanViewCount++;
         public void SendResetNorth() => ResetNorthCount++;
         public void Reload() => ReloadCount++;
+        public void Recreate() => RecreateCount++;
         public void Dispose() => Disposed = true;
 
         public void RaiseReady() => ReadyReceived?.Invoke();
