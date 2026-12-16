@@ -516,7 +516,7 @@ namespace Synthetic.Platform.Geolocation
                 {
                     SourceKind = GeolocationSourceKind.LinkedModel,
                     DocumentTitle = linkDoc.Title,
-                    DocumentUniqueId = linkDoc.ProjectInformation?.UniqueId ?? linkDoc.CreationGUID.ToString(),
+                    DocumentUniqueId = GetDocumentUniqueId(linkDoc),
                     LinkInstanceName = linkInstance.Name,
                     IsSharedCoordinates = isShared,
                     SharedSiteName = sharedSiteName,
@@ -556,7 +556,7 @@ namespace Synthetic.Platform.Geolocation
                 {
                     SourceKind = GeolocationSourceKind.OpenUnlinkedDocument,
                     DocumentTitle = openDoc.Title,
-                    DocumentUniqueId = openDoc.ProjectInformation?.UniqueId ?? openDoc.CreationGUID.ToString(),
+                    DocumentUniqueId = GetDocumentUniqueId(openDoc),
                     StorageState = openStorageState,
                     StoredSchemaVersion = openSchemaVersion,
                     StoredAnchor = openAnchor
@@ -681,6 +681,21 @@ namespace Synthetic.Platform.Geolocation
                 IsWorksharingError = failure.IsWorksharingError,
                 FailureReport = failure.FailureReport
             };
+        }
+
+        private static string GetDocumentUniqueId(Document doc)
+        {
+            string? projectUniqueId = doc.ProjectInformation?.UniqueId;
+            if (!string.IsNullOrWhiteSpace(projectUniqueId))
+            {
+                return projectUniqueId!;
+            }
+
+#if REVIT2023
+            return !string.IsNullOrWhiteSpace(doc.PathName) ? doc.PathName : doc.Title;
+#else
+            return doc.CreationGUID.ToString();
+#endif
         }
 
         private static GeolocationTransform3D ToGeolocationTransform(Transform transform)
