@@ -225,5 +225,106 @@ namespace SyntheticTests.Features.Geolocation
             Assert.IsFalse(vm.IsNewerSchemaVersion);
             Assert.IsFalse(vm.IsReadOnlyMode);
         }
+
+        [Test]
+        public void UnlocatedBostonDefaultContext_PopulatesFilteredAutoSeedDraftWithProvenanceBadge()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    NativeLatitudeDegrees = 42.3583333,
+                    NativeLongitudeDegrees = -71.0616667,
+                    Levels = new[]
+                    {
+                        new RevitLevelInfo("Basement", -10.0),
+                        new RevitLevelInfo("Level 1", 0.5),
+                        new RevitLevelInfo("Level 2", 12.0)
+                    }
+                }
+            };
+
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+
+            Assert.IsFalse(vm.HasSavedAnchor);
+            Assert.IsTrue(vm.IsAutoSeededDraft);
+            Assert.AreEqual(AutoSeedProvenance.BostonDefaultFiltered, vm.AutoSeedProvenance);
+            StringAssert.Contains("Boston", vm.ProvenanceBadgeText);
+            Assert.AreEqual(0.0, vm.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(0.0, vm.LongitudeDegrees, 1e-9);
+            Assert.AreEqual(VerticalDatumMode.LocalReference, vm.VerticalDatumMode);
+            Assert.AreEqual("Level 1", vm.SelectedLevel?.Name);
+            Assert.AreEqual(0.0, vm.GroundElevationAslMeters, 1e-9);
+            Assert.IsFalse(vm.IsDirty);
+        }
+
+        [Test]
+        public void NonBostonSurveyedContext_PopulatesSurveyedAslAutoSeedDraftAndUpdatesBadgeOnSave()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    NativeLatitudeDegrees = 37.7749,
+                    NativeLongitudeDegrees = -122.4194,
+                    SurveyPointSharedElevationFeet = 45.0,
+                    Levels = new[]
+                    {
+                        new RevitLevelInfo("Level 1", 0.0),
+                        new RevitLevelInfo("Level 2", 12.0)
+                    }
+                }
+            };
+
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+
+            Assert.IsTrue(vm.IsAutoSeededDraft);
+            Assert.AreEqual(AutoSeedProvenance.NativeSiteLocation, vm.AutoSeedProvenance);
+            StringAssert.Contains("Native SiteLocation", vm.ProvenanceBadgeText);
+            Assert.AreEqual(37.7749, vm.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(-122.4194, vm.LongitudeDegrees, 1e-9);
+            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, vm.VerticalDatumMode);
+
+            vm.SaveAnchorCommand.Execute(null);
+
+            Assert.IsTrue(vm.HasSavedAnchor);
+            Assert.IsFalse(vm.IsAutoSeededDraft);
+            Assert.IsNull(vm.AutoSeedProvenance);
+            Assert.AreEqual("Saved Anchor", vm.ProvenanceBadgeText);
+        }
+
+        [Test]
+        public void LocalReferenceAutoSeed_AllowsUserToPickAnyProjectLevelAndPersistsSelection()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    Levels = new[]
+                    {
+                        new RevitLevelInfo("Level 1", 0.0),
+                        new RevitLevelInfo("Level 2", 14.5)
+                    }
+                }
+            };
+
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+            Assert.AreEqual("Level 1", vm.SelectedLevel?.Name);
+
+            vm.SelectedLevel = vm.AvailableLevels[1];
+
+            Assert.IsTrue(vm.IsDirty);
+            vm.SaveAnchorCommand.Execute(null);
+
+            Assert.IsNotNull(adapter.LastSavedAnchor);
+            Assert.AreEqual("Level 2", adapter.LastSavedAnchor!.ReferenceLevelName);
+            Assert.AreEqual(14.5, adapter.LastSavedAnchor.ReferenceLevelInternalZFeet, 1e-9);
+        }
     }
 }

@@ -31,6 +31,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private int _storedSchemaVersion;
         private bool _hasSavedAnchor;
         private bool _isDirty;
+        private AutoSeedProvenance? _autoSeedProvenance;
         private string _statusMessage = string.Empty;
 
         private double _latitudeDegrees;
@@ -150,13 +151,46 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 if (SetProperty(ref _hasSavedAnchor, value))
                 {
                     OnPropertyChanged(nameof(IsGeolocated));
+                    OnPropertyChanged(nameof(IsAutoSeededDraft));
                     OnPropertyChanged(nameof(GeolocationStatusText));
+                    OnPropertyChanged(nameof(ProvenanceBadgeText));
                     RefreshCommandStates();
                 }
             }
         }
 
         public bool IsGeolocated => HasSavedAnchor && !IsCorruptAnchor && !IsNewerSchemaVersion;
+        public bool IsAutoSeededDraft => !HasSavedAnchor && !IsUnsupportedDocument && !IsCorruptAnchor && !IsNewerSchemaVersion;
+
+        public AutoSeedProvenance? AutoSeedProvenance
+        {
+            get => _autoSeedProvenance;
+            private set
+            {
+                if (SetProperty(ref _autoSeedProvenance, value))
+                {
+                    OnPropertyChanged(nameof(ProvenanceBadgeText));
+                }
+            }
+        }
+
+        public string ProvenanceBadgeText
+        {
+            get
+            {
+                if (IsUnsupportedDocument) return "Unsupported Document";
+                if (IsNewerSchemaVersion) return "Newer Schema (Read-Only)";
+                if (IsCorruptAnchor) return "Corrupt Anchor (Recovery)";
+                if (HasSavedAnchor) return "Saved Anchor";
+
+                return AutoSeedProvenance switch
+                {
+                    Platform.Geolocation.AutoSeedProvenance.BostonDefaultFiltered => "Unsaved Draft • Default Boston Filtered",
+                    Platform.Geolocation.AutoSeedProvenance.NativeSiteLocation => "Unsaved Draft • Native SiteLocation",
+                    _ => "Unsaved Draft • Unlocated"
+                };
+            }
+        }
 
         public string GeolocationStatusText
         {
@@ -359,6 +393,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 HasSavedAnchor = true;
                 IsCorruptAnchor = false;
                 IsNewerSchemaVersion = false;
+                AutoSeedProvenance = null;
                 StoredSchemaVersion = context.StoredAnchor.SchemaVersion;
                 _preservedLotBoundaries = context.StoredAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
                 _preservedNativeBaseline = context.StoredAnchor.NativeBaseline;
@@ -374,10 +409,11 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 HasSavedAnchor = false;
                 IsCorruptAnchor = true;
                 IsNewerSchemaVersion = false;
+                AutoSeedProvenance = null;
                 StoredSchemaVersion = 0;
                 _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
                 _preservedNativeBaseline = null;
-                _baselineDraft = BuildDraftFromNativeContext(context);
+                _baselineDraft = GeolocationAutoSeeder.SeedFromNativeContext(context).DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
                 StatusMessage = context.ErrorMessage ?? "Stored Geolocation Anchor JSON is corrupt. You can Clear Anchor or Save Anchor to overwrite.";
             }
@@ -386,10 +422,11 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 HasSavedAnchor = true;
                 IsCorruptAnchor = false;
                 IsNewerSchemaVersion = true;
+                AutoSeedProvenance = null;
                 StoredSchemaVersion = context.StoredSchemaVersion;
                 _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
                 _preservedNativeBaseline = null;
-                _baselineDraft = BuildDraftFromNativeContext(context);
+                _baselineDraft = GeolocationAutoSeeder.SeedFromNativeContext(context).DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
                 StatusMessage = $"This project stores a newer Geolocation Anchor (Schema v{context.StoredSchemaVersion}). Upgrade Synthetic to edit, or Clear Anchor to remove it.";
             }
@@ -401,34 +438,14 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 StoredSchemaVersion = 0;
                 _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
                 _preservedNativeBaseline = null;
-                _baselineDraft = BuildDraftFromNativeContext(context);
+                GeolocationAutoSeedResult seedResult = GeolocationAutoSeeder.SeedFromNativeContext(context);
+                AutoSeedProvenance = seedResult.Provenance;
+                _baselineDraft = seedResult.DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
-                StatusMessage = "No Geolocation Anchor saved yet.";
+                StatusMessage = $"No Geolocation Anchor saved yet ({seedResult.ProvenanceSummary}).";
             }
 
             IsDirty = false;
-        }
-
-        private GeolocationAnchor BuildDraftFromNativeContext(GeolocationReadContextOutcome context)
-        {
-            RevitLevelInfo? defaultLevel = AvailableLevels
-                .OrderBy(l => Math.Abs(l.InternalElevationFeet))
-                .FirstOrDefault();
-
-            return new GeolocationAnchor
-            {
-                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
-                LatitudeDegrees = context.NativeLatitudeDegrees,
-                LongitudeDegrees = context.NativeLongitudeDegrees,
-                AnchorSharedEastFeet = context.SurveyPointSharedEastFeet,
-                AnchorSharedNorthFeet = context.SurveyPointSharedNorthFeet,
-                TrueNorthAngleDegrees = context.NativeTrueNorthDegrees,
-                VerticalDatumMode = VerticalDatumMode.LocalReference,
-                ReferenceLevelName = defaultLevel?.Name,
-                ReferenceLevelInternalZFeet = defaultLevel?.InternalElevationFeet ?? 0.0,
-                GroundElevationAslMeters = 0.0,
-                VerticalNudgeMeters = 0.0
-            };
         }
 
         private void ApplyAnchorToFields(GeolocationAnchor anchor)
@@ -547,6 +564,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
             HasSavedAnchor = true;
             IsCorruptAnchor = false;
             IsNewerSchemaVersion = false;
+            AutoSeedProvenance = null;
             StoredSchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
             IsDirty = false;
             StatusMessage = "Geolocation Anchor saved.";
@@ -594,10 +612,12 @@ namespace Synthetic.Features.Geolocation.ViewModels
             StoredSchemaVersion = 0;
 
             GeolocationReadContextOutcome refreshed = _adapter.ReadContext();
-            _baselineDraft = BuildDraftFromNativeContext(refreshed);
+            GeolocationAutoSeedResult seedResult = GeolocationAutoSeeder.SeedFromNativeContext(refreshed);
+            AutoSeedProvenance = seedResult.Provenance;
+            _baselineDraft = seedResult.DraftAnchor;
             ApplyAnchorToFields(_baselineDraft);
             IsDirty = false;
-            StatusMessage = "Geolocation Anchor cleared.";
+            StatusMessage = $"Geolocation Anchor cleared ({seedResult.ProvenanceSummary}).";
         }
 
         private void RefreshCommandStates()

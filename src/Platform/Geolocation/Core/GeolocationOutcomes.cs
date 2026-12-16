@@ -42,11 +42,17 @@ namespace Synthetic.Platform.Geolocation
         public double NativeLatitudeDegrees { get; set; }
         public double NativeLongitudeDegrees { get; set; }
         public double NativeTrueNorthDegrees { get; set; }
+        public double ActiveLocationEastWestFeet { get; set; }
+        public double ActiveLocationNorthSouthFeet { get; set; }
+        public double ActiveLocationElevationFeet { get; set; }
+        public GeolocationTransform3D SharedToInternalTransform { get; set; } = GeolocationTransform3D.Identity;
         public double SurveyPointSharedEastFeet { get; set; }
         public double SurveyPointSharedNorthFeet { get; set; }
         public double SurveyPointSharedElevationFeet { get; set; }
         public string? GeoCoordinateSystemId { get; set; }
         public string? PlaceName { get; set; }
+        public string? ProjectAddress { get; set; }
+        public int SiblingSiteCount { get; set; }
     }
 
     /// <summary>

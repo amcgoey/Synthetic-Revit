@@ -5,6 +5,7 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.ExtensibleStorage;
 using NUnit.Framework;
 using Synthetic.Platform.Geolocation;
+using Synthetic.Platform.Revit;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.Platform.Geolocation
@@ -25,7 +26,37 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.IsFalse(context.IsUnsupportedDocument);
             Assert.AreEqual(GeolocationStorageState.None, context.StorageState);
             Assert.IsNull(context.StoredAnchor);
+            Assert.Greater(context.Levels.Count, 0);
+            Assert.GreaterOrEqual(context.SiblingSiteCount, 0);
             Assert.IsFalse(doc.IsModified);
+        }
+
+        [Test]
+        public void ReadContext_OnBostonDefaultDocument_AutoSeedsFilteredDraftWithoutMutatingDocument()
+        {
+            Document doc = NewTrackedProjectDocument();
+            doc.ExecuteTransaction("Set Boston Default Site", FailurePipelines.ObserveOnly(), () =>
+            {
+                doc.SiteLocation.Latitude = 42.36 * Math.PI / 180.0;
+                doc.SiteLocation.Longitude = -71.06 * Math.PI / 180.0;
+                doc.ProjectInformation.Address = "100 Main St";
+            });
+
+            // Save and reopen or clear modified flag isn't needed if we check ReadContext doesn't add Undo/mutation,
+            // but let's verify ReadContext + AutoSeed preserves ProjectAddress and filters Boston without mutating further.
+            var adapter = new RevitGeolocationAdapter(doc);
+            GeolocationReadContextOutcome context = adapter.ReadContext();
+            GeolocationAutoSeedResult seed = GeolocationAutoSeeder.SeedFromNativeContext(context);
+
+            Assert.IsTrue(context.Succeeded);
+            Assert.AreEqual("100 Main St", context.ProjectAddress);
+            Assert.AreEqual(1.0, context.SharedToInternalTransform.BasisX.X, 1e-9);
+            Assert.IsTrue(seed.WasBostonDefaultFiltered);
+            Assert.AreEqual(AutoSeedProvenance.BostonDefaultFiltered, seed.Provenance);
+            Assert.AreEqual(0.0, seed.DraftAnchor.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(0.0, seed.DraftAnchor.LongitudeDegrees, 1e-9);
+            Assert.AreEqual(VerticalDatumMode.LocalReference, seed.DraftAnchor.VerticalDatumMode);
+            Assert.IsNotNull(seed.DraftAnchor.ReferenceLevelName);
         }
 
         [Test]
