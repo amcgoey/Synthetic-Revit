@@ -90,16 +90,6 @@ namespace Synthetic.Features.TilesViewer.Adapters
             PostEnvelope(new FlyToModelMessage { RequestId = Guid.NewGuid().ToString("N") });
         }
 
-        public void SendSetPlanView()
-        {
-            PostEnvelope(new SetPlanViewMessage { RequestId = Guid.NewGuid().ToString("N") });
-        }
-
-        public void SendResetNorth()
-        {
-            PostEnvelope(new ResetNorthMessage { RequestId = Guid.NewGuid().ToString("N") });
-        }
-
         public void Reload()
         {
             if (_disposed || _webView?.CoreWebView2 == null)
@@ -194,14 +184,14 @@ namespace Synthetic.Features.TilesViewer.Adapters
             if (parent != null)
             {
                 string sharedCandidate = Path.Combine(parent.FullName, "Shared", "3DTilesViewer");
-                if (Directory.Exists(sharedCandidate) && File.Exists(Path.Combine(sharedCandidate, "index.html")))
+                if (HasViewerIndexHtml(sharedCandidate))
                 {
                     return sharedCandidate;
                 }
             }
 
             string directCandidate = Path.Combine(payloadDir, "Shared", "3DTilesViewer");
-            if (Directory.Exists(directCandidate) && File.Exists(Path.Combine(directCandidate, "index.html")))
+            if (HasViewerIndexHtml(directCandidate))
             {
                 return directCandidate;
             }
@@ -220,13 +210,13 @@ namespace Synthetic.Features.TilesViewer.Adapters
             while (dir != null)
             {
                 string staged = Path.Combine(dir.FullName, "output", "Synthetic", "Payload", "Shared", "3DTilesViewer");
-                if (Directory.Exists(staged) && File.Exists(Path.Combine(staged, "index.html")))
+                if (HasViewerIndexHtml(staged))
                 {
                     return staged;
                 }
 
                 string dist = Path.Combine(dir.FullName, "web", "3d-tiles-viewer", "dist");
-                if (Directory.Exists(dist) && File.Exists(Path.Combine(dist, "index.html")))
+                if (HasViewerIndexHtml(dist))
                 {
                     return dist;
                 }
@@ -235,6 +225,11 @@ namespace Synthetic.Features.TilesViewer.Adapters
             }
 
             return null;
+        }
+
+        private static bool HasViewerIndexHtml(string directory)
+        {
+            return Directory.Exists(directory) && File.Exists(Path.Combine(directory, "index.html"));
         }
 
         private async void InitializeWebViewAsync()

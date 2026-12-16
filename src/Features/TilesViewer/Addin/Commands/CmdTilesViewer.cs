@@ -60,13 +60,7 @@ namespace Synthetic.Features.TilesViewer.Commands
                     {
                         if (ReferenceEquals(_pinnedDocument, doc) || _pinnedDocument.Equals(doc))
                         {
-                            if (_windowInstance.WindowState == WindowState.Minimized)
-                            {
-                                _windowInstance.WindowState = WindowState.Normal;
-                            }
-
-                            _windowInstance.Activate();
-                            _windowInstance.Focus();
+                            RestoreAndFocusWindow(_windowInstance);
                             return Result.Succeeded;
                         }
 
@@ -76,13 +70,7 @@ namespace Synthetic.Features.TilesViewer.Commands
 
                         if (!switchDoc)
                         {
-                            if (_windowInstance.WindowState == WindowState.Minimized)
-                            {
-                                _windowInstance.WindowState = WindowState.Normal;
-                            }
-
-                            _windowInstance.Activate();
-                            _windowInstance.Focus();
+                            RestoreAndFocusWindow(_windowInstance);
                             return Result.Succeeded;
                         }
                     }
@@ -137,6 +125,17 @@ namespace Synthetic.Features.TilesViewer.Commands
                 message = ex.Message + "\n" + ex.StackTrace;
                 return Result.Failed;
             }
+        }
+
+        private static void RestoreAndFocusWindow(TilesViewerWindow window)
+        {
+            if (window.WindowState == WindowState.Minimized)
+            {
+                window.WindowState = WindowState.Normal;
+            }
+
+            window.Activate();
+            window.Focus();
         }
     }
 }

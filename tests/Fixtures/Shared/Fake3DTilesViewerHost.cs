@@ -18,8 +18,6 @@ namespace SyntheticTests.Fixtures
         public int ReloadCount { get; private set; }
         public int RecreateCount { get; private set; }
         public int FlyToModelCount { get; private set; }
-        public int SetPlanViewCount { get; private set; }
-        public int ResetNorthCount { get; private set; }
         public bool Disposed { get; private set; }
 
         public List<InitPayload> SentInits { get; } = new List<InitPayload>();
@@ -29,8 +27,6 @@ namespace SyntheticTests.Fixtures
         public void SendInit(InitPayload payload) => SentInits.Add(payload);
         public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) => SentLoadModels.Add((payload, glbBytes));
         public void SendFlyToModel() => FlyToModelCount++;
-        public void SendSetPlanView() => SetPlanViewCount++;
-        public void SendResetNorth() => ResetNorthCount++;
         public void Reload() => ReloadCount++;
         public void Recreate() => RecreateCount++;
         public void Dispose() => Disposed = true;

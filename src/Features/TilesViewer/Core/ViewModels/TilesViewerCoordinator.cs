@@ -79,8 +79,6 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
-            SetPlanViewCommand = new RelayCommand(_ => _host.SendSetPlanView(), _ => _isInitialized);
-            ResetNorthCommand = new RelayCommand(_ => _host.SendResetNorth(), _ => _isInitialized);
             RetryViewerCommand = new RelayCommand(_ => RetryViewer(), _ => CanRetryViewer);
 
             _host.ReadyReceived += OnHostReady;
@@ -95,8 +93,6 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public ICommand FlyToModelCommand { get; }
         public ICommand RefreshCommand { get; }
-        public ICommand SetPlanViewCommand { get; }
-        public ICommand ResetNorthCommand { get; }
         public ICommand RetryViewerCommand { get; }
 
         public event Action<bool>? PinAboveRevitChanged;
@@ -326,30 +322,43 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
-        private void ApplyHarvestedContext(TilesViewerDocumentContext context)
+        private void WithSuppressedSelectionExport(Action action)
         {
-            DocumentTitle = context.DocumentTitle;
-
             _suppressSelectionExport = true;
             try
             {
+                action();
+            }
+            finally
+            {
+                _suppressSelectionExport = false;
+            }
+        }
+
+        private void ReplaceEligibleViews(IReadOnlyList<TilesViewerViewOption> views, Func<TilesViewerViewOption, bool>? shouldSelect = null)
+        {
+            WithSuppressedSelectionExport(() =>
+            {
                 EligibleViews.Clear();
                 TilesViewerViewOption? autoSelect = null;
-                foreach (TilesViewerViewOption view in context.EligibleViews)
+                foreach (TilesViewerViewOption view in views)
                 {
                     EligibleViews.Add(view);
-                    if (view.IsActive && !view.IsDefault3D)
+                    if (shouldSelect != null && shouldSelect(view))
                     {
                         autoSelect = view;
                     }
                 }
 
                 SelectedView = autoSelect;
-            }
-            finally
-            {
-                _suppressSelectionExport = false;
-            }
+            });
+        }
+
+        private void ApplyHarvestedContext(TilesViewerDocumentContext context)
+        {
+            DocumentTitle = context.DocumentTitle;
+
+            ReplaceEligibleViews(context.EligibleViews, view => view.IsActive && !view.IsDefault3D);
 
             if (SelectedView != null)
             {
@@ -369,21 +378,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             DocumentTitle = context.DocumentTitle;
 
-            _suppressSelectionExport = true;
-            try
-            {
-                EligibleViews.Clear();
-                foreach (TilesViewerViewOption option in context.EligibleViews)
-                {
-                    EligibleViews.Add(option);
-                }
-
-                SelectedView = null;
-            }
-            finally
-            {
-                _suppressSelectionExport = false;
-            }
+            ReplaceEligibleViews(context.EligibleViews);
 
             IsModelDirty = false;
             _lastLoadedView = null;
@@ -395,15 +390,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void RevertSelectedViewOnRejection()
         {
-            _suppressSelectionExport = true;
-            try
-            {
-                SelectedView = _lastLoadedView;
-            }
-            finally
-            {
-                _suppressSelectionExport = false;
-            }
+            WithSuppressedSelectionExport(() => SelectedView = _lastLoadedView);
         }
 
         private static string FormatDispatchRejectionStatus(DispatchStatus status) => status switch
@@ -607,7 +594,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             string scrubbedMessage = Scrub(message);
             DiagnosticMessage = $"Viewer error ({scrubbedCode}): {scrubbedMessage}";
             if (string.Equals(code, "WEBVIEW2_INIT_FAILED", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(code, "WEBVIEW2_UDF_CONTENTION", StringComparison.OrdinalIgnoreCase))
+                string.Equals(code, "WEBVIEW2_UDF_CONTENTION", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(code, "WEBVIEW2_RUNTIME_MISSING", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(code, "WEBVIEW_ASSETS_MISSING", StringComparison.OrdinalIgnoreCase))
             {
                 SetRecoveryAction(ViewerRecoveryAction.Recreate);
             }

@@ -46,8 +46,6 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendInit(InitPayload payload) { }
             public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) { }
             public void SendFlyToModel() { }
-            public void SendSetPlanView() { }
-            public void SendResetNorth() { }
             public void Reload() { }
             public void Recreate() { }
             public void Dispose() { }
@@ -85,10 +83,36 @@ namespace SyntheticTests.Features.TilesViewer
             fakeConfig.Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable);
             Assert.IsTrue(availability.IsAvailableForDocument(projDoc));
 
+            // Family doc -> false even when configured
+            string familyTemplate = FindFamilyTemplatePath();
+            Assert.IsFalse(string.IsNullOrEmpty(familyTemplate), "Expected a Revit family template (.rft) to test family document gating.");
+            Document familyDoc = TrackDocument(App.NewFamilyDocument(familyTemplate));
+            Assert.IsTrue(familyDoc.IsFamilyDocument);
+            Assert.IsFalse(availability.IsAvailableForDocument(familyDoc));
+
             // Parameterless default constructor uses WorkstationGoogleMapsConfigProvider.Shared
             var sharedAvailability = new TilesViewerCommandAvailability();
             bool expectedShared = WorkstationGoogleMapsConfigProvider.Shared.GetConfig().IsConfigured;
             Assert.AreEqual(expectedShared, sharedAvailability.IsAvailableForDocument(projDoc));
+            Assert.IsFalse(sharedAvailability.IsAvailableForDocument(familyDoc));
+        }
+
+        private string FindFamilyTemplatePath()
+        {
+            string root = App.FamilyTemplatePath;
+            if (!string.IsNullOrEmpty(root) && System.IO.Directory.Exists(root))
+            {
+                string? template = System.IO.Directory.GetFiles(root, "*.rft", System.IO.SearchOption.AllDirectories)
+                    .FirstOrDefault();
+                if (!string.IsNullOrEmpty(template))
+                {
+                    return template!;
+                }
+            }
+
+            string projectRoot = TestPathHelper.GetProjectRoot();
+            string repoTemplate = System.IO.Path.Combine(projectRoot, "src", "Assets", "Templates", $"Detail Item{App.VersionNumber}.rft");
+            return System.IO.File.Exists(repoTemplate) ? repoTemplate : string.Empty;
         }
 
         [Test]

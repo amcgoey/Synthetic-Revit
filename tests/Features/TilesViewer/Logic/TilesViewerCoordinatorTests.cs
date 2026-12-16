@@ -625,5 +625,35 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsEmpty(host.SentLoadModels);
             Assert.IsNull(timerHandle);
         }
+
+        [TestCase("WEBVIEW2_RUNTIME_MISSING")]
+        [TestCase("WEBVIEW_ASSETS_MISSING")]
+        public void OnHostError_WhenRuntimeOrAssetsMissing_EnablesRetryAndRecreatesHost(string errorCode)
+        {
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(
+                    "view-1",
+                    new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+
+            Assert.IsFalse(coordinator.CanRetryViewer);
+
+            host.RaiseError(errorCode, "Simulated missing WebView2 dependency.");
+
+            Assert.IsTrue(coordinator.CanRetryViewer, $"{errorCode} must enable RetryViewerCommand.");
+            Assert.IsTrue(coordinator.RetryViewerCommand.CanExecute(null));
+            StringAssert.Contains(errorCode, coordinator.DiagnosticMessage);
+
+            coordinator.RetryViewerCommand.Execute(null);
+
+            Assert.AreEqual(1, host.RecreateCount, $"{errorCode} retry must trigger Recreate().");
+            Assert.IsFalse(coordinator.CanRetryViewer, "RetryViewerCommand must clear pending recovery action after execution.");
+        }
     }
 }

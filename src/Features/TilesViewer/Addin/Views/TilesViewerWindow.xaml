@@ -66,13 +66,6 @@
                             Padding="10,4"
                             Margin="0,0,6,0"
                             Command="{Binding FlyToModelCommand}"/>
-                    <Button Content="Plan View"
-                            Padding="10,4"
-                            Margin="0,0,6,0"
-                            Command="{Binding SetPlanViewCommand}"/>
-                    <Button Content="Reset North"
-                            Padding="10,4"
-                            Command="{Binding ResetNorthCommand}"/>
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
