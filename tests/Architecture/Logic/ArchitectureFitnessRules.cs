@@ -9,6 +9,8 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace SyntheticTests.Architecture
 {
@@ -188,6 +190,8 @@ namespace SyntheticTests.Architecture
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Settings", "Addin"), "src/Platform/Settings/Addin");
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Geolocation", "Core"), "src/Platform/Geolocation/Core");
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Geolocation", "Addin"), "src/Platform/Geolocation/Addin");
+            RequireDirectory(Path.Combine(srcRoot, "Platform", "GoogleMaps", "Core"), "src/Platform/GoogleMaps/Core");
+            RequireDirectory(Path.Combine(srcRoot, "Platform", "GoogleMaps", "Addin"), "src/Platform/GoogleMaps/Addin");
             RequireDirectory(Path.Combine(srcRoot, "Features", "Geolocation", "Core"), "src/Features/Geolocation/Core");
             RequireDirectory(Path.Combine(srcRoot, "Features", "DetailItemFactory", "Core"), "src/Features/DetailItemFactory/Core");
             RequireDirectory(Path.Combine(srcRoot, "Features", "DetailItemFactory", "Addin"), "src/Features/DetailItemFactory/Addin");
@@ -221,6 +225,7 @@ namespace SyntheticTests.Architecture
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Settings", "Logic"), "tests/Platform/Settings/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Geolocation", "Logic"), "tests/Platform/Geolocation/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Geolocation", "Revit"), "tests/Platform/Geolocation/Revit");
+            RequireDirectory(Path.Combine(testsRoot, "Platform", "GoogleMaps", "Logic"), "tests/Platform/GoogleMaps/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Features", "Geolocation", "Logic"), "tests/Features/Geolocation/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Features", "Geolocation", "Revit"), "tests/Features/Geolocation/Revit");
             RequireDirectory(Path.Combine(testsRoot, "Features", "DetailItemFactory", "Logic"), "tests/Features/DetailItemFactory/Logic");
@@ -907,6 +912,29 @@ namespace SyntheticTests.Architecture
                                 {
                                     violations.Add(FitnessRule.FourBandDependencyGraph.FormatViolation(
                                         $"{file.RelativeToRepoPath}:{r.LineNumber} violates Platform/Geolocation band boundary by referencing '{name}'."));
+                                }
+                            }
+                        }
+                        else if (string.Equals(file.SliceName, "GoogleMaps", StringComparison.Ordinal))
+                        {
+                            foreach (TypeReferenceRecord r in variant.TypeReferences)
+                            {
+                                string name = r.NormalizedName;
+                                if (MatchesPrefix(name, "Synthetic.Features") ||
+                                    MatchesPrefix(name, "Synthetic.RevitDOM") ||
+                                    MatchesPrefix(name, "Synthetic.Domain") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Host") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Settings") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.UI") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Geolocation") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Revit") ||
+                                    MatchesSymbolName(name, "ProgressCoordinator") ||
+                                    (file.Partition == PartitionKind.Core &&
+                                     (MatchesPrefix(name, "Autodesk.Revit") ||
+                                      MatchesPrefix(name, "System.Windows"))))
+                                {
+                                    violations.Add(FitnessRule.FourBandDependencyGraph.FormatViolation(
+                                        $"{file.RelativeToRepoPath}:{r.LineNumber} violates Platform/GoogleMaps band boundary by referencing '{name}'."));
                                 }
                             }
                         }
@@ -2678,6 +2706,243 @@ namespace SyntheticTests.Architecture
             }
 
             return violations;
+        }
+
+        private static readonly string[] SecretGovernanceDenylist =
+        {
+            "ApiKey",
+            "Secret",
+            "Token",
+            "Password",
+            "Credential",
+            "PrivateKey",
+            "ClientSecret"
+        };
+
+        /// <summary>
+        /// Enforces Rule #13 (<see cref="FitnessRule.WorkstationSecretGovernance"/>):
+        /// prohibits credential/API-key properties on <c>ISettingModule</c> types (including nested POCOs)
+        /// and default settings JSON files.
+        /// </summary>
+        public static IReadOnlyList<string> EvaluateWorkstationSecretGovernance(ArchitectureWorkspaceSnapshot snapshot)
+        {
+            if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
+
+            var violations = new List<string>();
+            var visitedTypes = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<(TypeEntry Entry, bool IsSettingModule)>();
+
+            foreach (TypeEntry entry in snapshot.AllSrcTypes)
+            {
+                if ((entry.File.Partition != PartitionKind.Core && entry.File.Partition != PartitionKind.Addin) ||
+                    !string.Equals(entry.Type.Kind, "class", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (ImplementsOrInherits(
+                        entry,
+                        "Synthetic.Platform.Settings.ISettingModule",
+                        "ISettingModule",
+                        "Synthetic.Platform.Settings",
+                        snapshot.SrcTypesByFullName))
+                {
+                    if (visitedTypes.Add(entry.Type.FullName))
+                    {
+                        queue.Enqueue((entry, true));
+                    }
+                }
+            }
+
+            while (queue.Count > 0)
+            {
+                (TypeEntry current, bool isSettingModule) = queue.Dequeue();
+
+                foreach (PropertyDeclarationRecord prop in current.Type.Properties)
+                {
+                    if (!(isSettingModule && string.Equals(prop.Name, "ModuleKey", StringComparison.Ordinal)) &&
+                        TryMatchSecretDenylist(prop.Name, out string? matchedToken))
+                    {
+                        violations.Add(FitnessRule.WorkstationSecretGovernance.FormatViolation(
+                            $"{current.File.RelativeToRepoPath}:{prop.LineNumber} type '{current.Type.FullName}' declares forbidden secret-like property '{prop.Name}' (matched '{matchedToken}')."));
+                    }
+
+                    EnqueueReferencedSrcTypes(prop.NormalizedTypeName, snapshot, visitedTypes, queue);
+                }
+
+                foreach (FieldDeclarationRecord field in current.Type.Fields)
+                {
+                    if (TryMatchSecretDenylist(field.Name, out string? matchedToken))
+                    {
+                        violations.Add(FitnessRule.WorkstationSecretGovernance.FormatViolation(
+                            $"{current.File.RelativeToRepoPath}:{field.LineNumber} type '{current.Type.FullName}' declares forbidden secret-like field '{field.Name}' (matched '{matchedToken}')."));
+                    }
+
+                    EnqueueReferencedSrcTypes(field.NormalizedTypeName, snapshot, visitedTypes, queue);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(snapshot.SettingsTemplate.RawJson))
+            {
+                string templateLabel = string.IsNullOrEmpty(snapshot.SettingsTemplate.TemplatePath)
+                    ? "SyntheticSettings.template.json"
+                    : MakeRepoRelativeOrName(snapshot.ProjectRoot, snapshot.SettingsTemplate.TemplatePath);
+                InspectSettingsJson(snapshot.SettingsTemplate.RawJson, templateLabel, violations);
+            }
+
+            if (!string.IsNullOrEmpty(snapshot.SrcRoot) && Directory.Exists(snapshot.SrcRoot))
+            {
+                foreach (string jsonPath in Directory.EnumerateFiles(snapshot.SrcRoot, "*.json", SearchOption.AllDirectories))
+                {
+                    if (IsExcludedSettingsJsonPath(jsonPath, snapshot.SettingsTemplate.TemplatePath))
+                    {
+                        continue;
+                    }
+
+                    string fileName = Path.GetFileName(jsonPath);
+                    bool isSettingsJson = fileName.IndexOf("Settings", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                          jsonPath.IndexOf(Path.DirectorySeparatorChar + "Defaults" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!isSettingsJson)
+                    {
+                        continue;
+                    }
+
+                    string rawJson = File.ReadAllText(jsonPath);
+                    string label = MakeRepoRelativeOrName(snapshot.ProjectRoot, jsonPath);
+                    InspectSettingsJson(rawJson, label, violations);
+                }
+            }
+
+            return violations.Distinct(StringComparer.Ordinal).ToList();
+        }
+
+        private static bool TryMatchSecretDenylist(string identifier, out string? matchedToken)
+        {
+            foreach (string token in SecretGovernanceDenylist)
+            {
+                if (identifier.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    matchedToken = token;
+                    return true;
+                }
+            }
+
+            matchedToken = null;
+            return false;
+        }
+
+        private static void EnqueueReferencedSrcTypes(
+            string? normalizedTypeName,
+            ArchitectureWorkspaceSnapshot snapshot,
+            HashSet<string> visitedTypes,
+            Queue<(TypeEntry Entry, bool IsSettingModule)> queue)
+        {
+            if (string.IsNullOrWhiteSpace(normalizedTypeName))
+            {
+                return;
+            }
+
+            string[] tokens = normalizedTypeName!.Split(
+                new[] { '<', '>', ',', '[', ']', '?', ' ', '\t' },
+                StringSplitOptions.RemoveEmptyEntries);
+
+            foreach (string rawToken in tokens)
+            {
+                string token = rawToken.Trim();
+                if (token.Length == 0)
+                {
+                    continue;
+                }
+
+                if (snapshot.SrcTypesByFullName.TryGetValue(token, out List<TypeEntry>? exactMatches))
+                {
+                    foreach (TypeEntry match in exactMatches)
+                    {
+                        if (visitedTypes.Add(match.Type.FullName))
+                        {
+                            queue.Enqueue((match, false));
+                        }
+                    }
+                    continue;
+                }
+
+                foreach (TypeEntry candidate in snapshot.AllSrcTypes)
+                {
+                    if ((string.Equals(candidate.Type.Name, token, StringComparison.Ordinal) ||
+                         string.Equals(candidate.Type.TypeChainName, token, StringComparison.Ordinal)) &&
+                        visitedTypes.Add(candidate.Type.FullName))
+                    {
+                        queue.Enqueue((candidate, false));
+                    }
+                }
+            }
+        }
+
+        private static void InspectSettingsJson(string rawJson, string sourceLabel, List<string> violations)
+        {
+            try
+            {
+                JToken root = JToken.Parse(rawJson);
+                InspectSettingsJsonToken(root, sourceLabel, violations);
+            }
+            catch (JsonException ex)
+            {
+                violations.Add(FitnessRule.WorkstationSecretGovernance.FormatViolation(
+                    $"{sourceLabel} failed JSON parsing during secret governance check: {ex.Message}"));
+            }
+        }
+
+        private static void InspectSettingsJsonToken(JToken token, string sourceLabel, List<string> violations)
+        {
+            if (token is JObject obj)
+            {
+                foreach (JProperty prop in obj.Properties())
+                {
+                    if (TryMatchSecretDenylist(prop.Name, out string? matchedToken))
+                    {
+                        violations.Add(FitnessRule.WorkstationSecretGovernance.FormatViolation(
+                            $"{sourceLabel} contains forbidden secret-like JSON key '{prop.Path}' (matched '{matchedToken}')."));
+                    }
+
+                    InspectSettingsJsonToken(prop.Value, sourceLabel, violations);
+                }
+            }
+            else if (token is JArray array)
+            {
+                foreach (JToken item in array)
+                {
+                    InspectSettingsJsonToken(item, sourceLabel, violations);
+                }
+            }
+        }
+
+        private static bool IsExcludedSettingsJsonPath(string jsonPath, string templateFullPath)
+        {
+            if (!string.IsNullOrEmpty(templateFullPath) &&
+                string.Equals(Path.GetFullPath(jsonPath), Path.GetFullPath(templateFullPath), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string normalized = jsonPath.Replace('\\', '/');
+            return normalized.IndexOf("/bin/", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   normalized.IndexOf("/obj/", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   normalized.IndexOf("/packages/", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   string.Equals(Path.GetFileName(jsonPath), "launchSettings.json", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string MakeRepoRelativeOrName(string repoRoot, string fullPath)
+        {
+            if (!string.IsNullOrEmpty(repoRoot))
+            {
+                string rootWithSep = repoRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (fullPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+                {
+                    return fullPath.Substring(rootWithSep.Length).Replace('\\', '/');
+                }
+            }
+
+            return Path.GetFileName(fullPath);
         }
     }
 }

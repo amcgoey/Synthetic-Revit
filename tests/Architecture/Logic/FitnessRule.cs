@@ -4,7 +4,7 @@ namespace SyntheticTests.Architecture
 {
     /// <summary>
     /// Strongly-typed architectural fitness gates enforced across the Synthetic codebase.
-    /// Rules 1-7 are global 0%-allowlist gates; Rules 8-12 are type-level bi-directionally ratcheted gates.
+    /// Rules 1-7 and 13 are global 0%-allowlist gates; Rules 8-12 are type-level bi-directionally ratcheted gates.
     /// </summary>
     public enum FitnessRule
     {
@@ -74,7 +74,13 @@ namespace SyntheticTests.Architecture
         /// <summary>
         /// Restricts <c>new SchemaBuilder(...)</c> instantiations to <c>Platform/Settings/Addin</c>.
         /// </summary>
-        SingleSchemaExtensibleStorage = 12
+        SingleSchemaExtensibleStorage = 12,
+
+        /// <summary>
+        /// Enforces zero workstation secret/API-key properties on <c>ISettingModule</c> types (including nested POCOs)
+        /// and default settings JSON files.
+        /// </summary>
+        WorkstationSecretGovernance = 13
     }
 
     /// <summary>

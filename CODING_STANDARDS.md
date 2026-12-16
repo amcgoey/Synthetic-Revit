@@ -83,7 +83,7 @@ For 4-category Revit dependency deepening and worked C# seam examples (`Harvest 
 11. **Reflection Assembly Scanning or `CURRENT_LATEST_VERSION` `#if` Guards:** Avoid `Assembly.GetTypes()` discovery, `#if REVIT<CURRENT_LATEST_VERSION>` directives, duplicate cross-assembly static names (`CS0433`), or relative `SyntheticTheme.xaml` URIs—place the latest **Revit Version** in `#else` and merge `<theme:SyntheticThemeDictionary />`.
 12. **Ad-Hoc `SchemaBuilder`, Model-Polluting Prefs, or Mock Expansion:** Avoid `new SchemaBuilder(...)` outside `Platform/Settings/Addin/` (or project-only `SyntheticGeolocationStorage` in `Platform/Geolocation/Addin/`), writing **Local User Preferences** to the model, or recreating retired `RevitAPIMock`/`Synthetic.LegacyMockTests` projects—author **Logic Tests** or **Revit Tests** with typed `[Category]` attributes.
 
-## 3. Architecture Fitness Gates (`12` `FitnessRule`s)
+## 3. Architecture Fitness Gates (`13` `FitnessRule`s)
 
 Enforced in **Logic Tests** (`python .agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py --version Logic`) via single-parse Roslyn + XML/JSON **Architecture Fitness Tests** ([FitnessRule.cs](tests/Architecture/Logic/FitnessRule.cs), [ArchitectureFitnessRules.cs](tests/Architecture/Logic/ArchitectureFitnessRules.cs), [ArchitectureAllowlistRatchet.cs](tests/Architecture/Logic/ArchitectureAllowlistRatchet.cs)).
 
@@ -101,8 +101,9 @@ Enforced in **Logic Tests** (`python .agents/plugins/revit-development/skills/re
 | 10 | `TransactionFailureGuard` | Ratcheted | Every `new Transaction` outside `Platform/Revit/Addin` must attach `FailurePipelines` / `IFailuresPreprocessor` / `SetFailuresPreprocessor`. |
 | 11 | `ExternalEventAndDialogPurity` | Ratcheted | Zero `static ExternalEvent`, zero raw `DeleteAllWarnings()`, zero `ExternalEvent.Create` in `ViewModels/`, zero modal dialogs in restricted scopes. |
 | 12 | `SingleSchemaExtensibleStorage` | Ratcheted | `new SchemaBuilder(...)` permitted only in `Platform/Settings/Addin` (and project-only `SyntheticGeolocationStorage` in `Platform/Geolocation/Addin`). |
+| 13 | `WorkstationSecretGovernance` | Global `0%` | Zero credential/API-key properties (`ApiKey`, `Secret`, `Token`, `Password`, `Credential`, `PrivateKey`, `ClientSecret`, excluding `ISettingModule.ModuleKey`) on `ISettingModule` types (including nested POCOs) or default settings JSON files. |
 
-- **Global vs. Ratcheted Enforcement:** Rules `1–7` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `Diagnostics`, `MaterialManagement`, `MergeDuplicates`, `MultiModelPdfExport`, `SettingsDashboard`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, `StandardsManagement`, `ViewManagement`, `Worksets`, `Platform/Revit`, `Platform/Settings`, and `RevitDOM`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
+- **Global vs. Ratcheted Enforcement:** Rules `1–7` and `13` permit `0` debt repo-wide; rules `8–12` enforce exact `(Slice, FitnessRule, TypeName)` entries in `TransitionalSpecBacklog` and `DormantBoyScoutAllowlist` (`0` entries allowed in `DetailItemFactory`, `Diagnostics`, `MaterialManagement`, `MergeDuplicates`, `MultiModelPdfExport`, `SettingsDashboard`, `ShadowStudy`, `SharedCoordinates`, `SheetIndex`, `StandardsManagement`, `ViewManagement`, `Worksets`, `Platform/GoogleMaps`, `Platform/Revit`, `Platform/Settings`, and `RevitDOM`), failing on both unlisted violations (**ceiling lock**) and stale entries (**one-way ratchet**).
 - **Deterministic Gates Over Prose:** Encode mechanical review or `/retro` findings (banned APIs, file locations, syntactic patterns) as deterministic `FitnessRule` checks in `ArchitectureFitnessTests.cs` rather than prose rules.
 
 ## 4. 3-Tier Boy-Scout Trigger Rule

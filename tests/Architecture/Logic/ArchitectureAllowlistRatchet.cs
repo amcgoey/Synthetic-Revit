@@ -46,7 +46,7 @@ namespace SyntheticTests.Architecture
                 throw new ArgumentException($"Wildcard entries are forbidden in TypeName ('{typeName}').", nameof(typeName));
             }
 
-            if (rule < FitnessRule.InteractiveSliceSeamPurity)
+            if (rule < FitnessRule.InteractiveSliceSeamPurity || rule == FitnessRule.WorkstationSecretGovernance)
             {
                 throw new ArgumentException($"Global 0%-allowlist rule '{rule}' cannot have allowlist entries.", nameof(rule));
             }
@@ -271,6 +271,7 @@ namespace SyntheticTests.Architecture
             "ViewManagement",
             "Worksets",
             "Platform/Geolocation",
+            "Platform/GoogleMaps",
             "Platform/Revit",
             "Platform/Settings",
             "RevitDOM"
