@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Linq;
 using System.Windows.Input;
 using Synthetic.Platform.Geolocation;
@@ -232,6 +233,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
             {
                 if (SetProperty(ref _latitudeDegrees, value))
                 {
+                    NotifyVerticalPreviewChanged();
                     RecomputeDirty();
                 }
             }
@@ -244,6 +246,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
             {
                 if (SetProperty(ref _longitudeDegrees, value))
                 {
+                    NotifyVerticalPreviewChanged();
                     RecomputeDirty();
                 }
             }
@@ -293,6 +296,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 if (SetProperty(ref _verticalDatumMode, value))
                 {
                     OnPropertyChanged(nameof(IsLocalReferenceMode));
+                    NotifyVerticalPreviewChanged();
                     RecomputeDirty();
                 }
             }
@@ -307,6 +311,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
             {
                 if (SetProperty(ref _selectedLevel, value))
                 {
+                    NotifyVerticalPreviewChanged();
                     RecomputeDirty();
                 }
             }
@@ -319,6 +324,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
             {
                 if (SetProperty(ref _groundElevationAslMeters, value))
                 {
+                    NotifyVerticalPreviewChanged();
                     RecomputeDirty();
                 }
             }
@@ -331,10 +337,35 @@ namespace Synthetic.Features.Geolocation.ViewModels
             {
                 if (SetProperty(ref _verticalNudgeMeters, value))
                 {
+                    NotifyVerticalPreviewChanged();
                     RecomputeDirty();
                 }
             }
         }
+
+        public double Egm96UndulationMeters =>
+            Egm96GeoidGrid.GetUndulationMeters(LatitudeDegrees, LongitudeDegrees);
+
+        public double PreviewOrthometricAslMeters =>
+            VerticalDatumMode == VerticalDatumMode.SurveyedAsl ? 0.0 : GroundElevationAslMeters;
+
+        public double PreviewWgs84EllipsoidHeightMeters =>
+            PreviewOrthometricAslMeters + Egm96UndulationMeters + VerticalNudgeMeters;
+
+        public double PreviewInternalOriginWgs84HeightMeters =>
+            BuildPreviewFrame().RevitInternalToWgs84(new GeoPoint3D(0.0, 0.0, 0.0)).EllipsoidHeightMeters;
+
+        public string Egm96UndulationPreviewText =>
+            string.Format(CultureInfo.InvariantCulture, "{0:F3} m", Egm96UndulationMeters);
+
+        public string PreviewOrthometricAslText =>
+            string.Format(CultureInfo.InvariantCulture, "{0:F3} m", PreviewOrthometricAslMeters);
+
+        public string PreviewWgs84EllipsoidHeightText =>
+            string.Format(CultureInfo.InvariantCulture, "{0:F3} m", PreviewWgs84EllipsoidHeightMeters);
+
+        public string PreviewInternalOriginWgs84HeightText =>
+            string.Format(CultureInfo.InvariantCulture, "{0:F3} m", PreviewInternalOriginWgs84HeightMeters);
 
         /// <summary>
         /// Evaluates unsaved changes when the window is closing.
@@ -473,6 +504,32 @@ namespace Synthetic.Features.Geolocation.ViewModels
             OnPropertyChanged(nameof(SelectedLevel));
             OnPropertyChanged(nameof(GroundElevationAslMeters));
             OnPropertyChanged(nameof(VerticalNudgeMeters));
+            NotifyVerticalPreviewChanged();
+        }
+
+        private GeolocationFrame BuildPreviewFrame()
+        {
+            double internalOriginSharedEastFeet = _preservedNativeBaseline?.InternalOriginSharedEastFeet ?? 0.0;
+            double internalOriginSharedNorthFeet = _preservedNativeBaseline?.InternalOriginSharedNorthFeet ?? 0.0;
+            double internalOriginSharedElevFeet = _preservedNativeBaseline?.InternalOriginSharedElevationFeet ?? 0.0;
+
+            return new GeolocationFrame(
+                BuildCurrentDraftAnchor(),
+                internalOriginSharedEastFeet,
+                internalOriginSharedNorthFeet,
+                internalOriginSharedElevFeet);
+        }
+
+        private void NotifyVerticalPreviewChanged()
+        {
+            OnPropertyChanged(nameof(Egm96UndulationMeters));
+            OnPropertyChanged(nameof(PreviewOrthometricAslMeters));
+            OnPropertyChanged(nameof(PreviewWgs84EllipsoidHeightMeters));
+            OnPropertyChanged(nameof(PreviewInternalOriginWgs84HeightMeters));
+            OnPropertyChanged(nameof(Egm96UndulationPreviewText));
+            OnPropertyChanged(nameof(PreviewOrthometricAslText));
+            OnPropertyChanged(nameof(PreviewWgs84EllipsoidHeightText));
+            OnPropertyChanged(nameof(PreviewInternalOriginWgs84HeightText));
         }
 
         private GeolocationAnchor BuildCurrentDraftAnchor()

@@ -326,5 +326,55 @@ namespace SyntheticTests.Features.Geolocation
             Assert.AreEqual("Level 2", adapter.LastSavedAnchor!.ReferenceLevelName);
             Assert.AreEqual(14.5, adapter.LastSavedAnchor.ReferenceLevelInternalZFeet, 1e-9);
         }
+
+        [Test]
+        public void LiveVerticalPreview_UpdatesAutomaticallyOnCoordinateModeLevelAndNudgeChanges()
+        {
+            var level1 = new RevitLevelInfo("Level 1", 0.0);
+            var level2 = new RevitLevelInfo("Level 2", 10.0);
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    Levels = new[] { level1, level2 }
+                }
+            };
+
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+            var changedProperties = new System.Collections.Generic.List<string>();
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.PropertyName))
+                {
+                    changedProperties.Add(e.PropertyName!);
+                }
+            };
+
+            vm.LatitudeDegrees = 51.5074;
+            vm.LongitudeDegrees = -0.1278;
+            double londonUndulation = Egm96GeoidGrid.GetUndulationMeters(51.5074, -0.1278);
+
+            Assert.AreEqual(londonUndulation, vm.Egm96UndulationMeters, 1e-6);
+            Assert.AreEqual(londonUndulation, vm.PreviewWgs84EllipsoidHeightMeters, 1e-6);
+            Assert.Contains(nameof(ProjectGeolocationViewModel.Egm96UndulationMeters), changedProperties);
+            Assert.Contains(nameof(ProjectGeolocationViewModel.PreviewWgs84EllipsoidHeightMeters), changedProperties);
+
+            vm.GroundElevationAslMeters = 25.0;
+            vm.VerticalNudgeMeters = 1.5;
+            Assert.AreEqual(25.0, vm.PreviewOrthometricAslMeters, 1e-9);
+            Assert.AreEqual(25.0 + londonUndulation + 1.5, vm.PreviewWgs84EllipsoidHeightMeters, 1e-6);
+
+            // Switching Reference Level updates Internal Origin WGS84 height in LocalReference mode
+            double beforeLevelSwitch = vm.PreviewInternalOriginWgs84HeightMeters;
+            vm.SelectedLevel = level2;
+            Assert.AreEqual(beforeLevelSwitch - GeolocationFrame.InternationalFeetToMeters(10.0), vm.PreviewInternalOriginWgs84HeightMeters, 1e-4);
+
+            // Switching to SurveyedAsl resets reference ASL to 0.0
+            vm.VerticalDatumMode = VerticalDatumMode.SurveyedAsl;
+            Assert.AreEqual(0.0, vm.PreviewOrthometricAslMeters, 1e-9);
+            Assert.AreEqual(londonUndulation + 1.5, vm.PreviewWgs84EllipsoidHeightMeters, 1e-6);
+        }
     }
 }
