@@ -378,6 +378,122 @@ namespace SyntheticTests.Features.Geolocation
         }
 
         [Test]
+        public void NativeDrifted_WhenLiveRevitDivergesFromSavedBaseline_ActivatesDriftBannerAndEnablesActions()
+        {
+            var adapter = CreateDriftedAdapter();
+
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+
+            Assert.IsTrue(vm.NativeDrifted);
+            Assert.IsNotEmpty(vm.DriftBannerMessage);
+            Assert.IsTrue(vm.KeepSyntheticCommand.CanExecute(null));
+            Assert.IsTrue(vm.AdoptRevitChangesCommand.CanExecute(null));
+        }
+
+        [Test]
+        public void KeepSyntheticCommand_UpdatesStoredBaselineWithoutMutatingAnchorAndClearsDriftAfterRefresh()
+        {
+            var adapter = CreateDriftedAdapter();
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+
+            vm.KeepSyntheticCommand.Execute(null);
+
+            Assert.AreEqual(1, adapter.SaveCallCount);
+            Assert.IsNotNull(adapter.LastSavedAnchor);
+            Assert.AreEqual(37.7749, adapter.LastSavedAnchor!.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(-122.4194, adapter.LastSavedAnchor.LongitudeDegrees, 1e-9);
+            Assert.IsNotNull(adapter.LastSavedAnchor.NativeBaseline);
+            Assert.AreEqual(37.8000, adapter.LastSavedAnchor.NativeBaseline!.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(125.0, adapter.LastSavedAnchor.NativeBaseline.SurveyPointSharedEastFeet, 1e-9);
+            Assert.AreEqual(15.0, adapter.LastSavedAnchor.NativeBaseline.InternalOriginSharedEastFeet, 1e-9);
+            Assert.AreEqual("Site B", adapter.LastSavedAnchor.NativeBaseline.ActiveSiteName);
+            Assert.AreEqual("EPSG:2227", adapter.LastSavedAnchor.NativeBaseline.GeoCoordinateSystemId);
+            Assert.IsFalse(vm.NativeDrifted);
+            Assert.IsEmpty(vm.DriftBannerMessage);
+            Assert.IsFalse(vm.IsDirty);
+        }
+
+        [Test]
+        public void AdoptRevitChangesCommand_LoadsLiveNativeValuesIntoUnsavedDraftAndClearsDriftOnSave()
+        {
+            var adapter = CreateDriftedAdapter();
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+
+            vm.AdoptRevitChangesCommand.Execute(null);
+
+            Assert.AreEqual(0, adapter.SaveCallCount);
+            Assert.IsTrue(vm.IsDirty);
+            Assert.AreEqual(37.8000, vm.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(-122.4500, vm.LongitudeDegrees, 1e-9);
+            Assert.AreEqual(22.5, vm.TrueNorthAngleDegrees, 1e-9);
+            Assert.AreEqual(125.0, vm.AnchorSharedEastFeet, 1e-9);
+            Assert.AreEqual(250.0, vm.AnchorSharedNorthFeet, 1e-9);
+
+            vm.SaveAnchorCommand.Execute(null);
+
+            Assert.AreEqual(1, adapter.SaveCallCount);
+            Assert.IsFalse(vm.IsDirty);
+            Assert.IsFalse(vm.NativeDrifted);
+            Assert.AreEqual(37.8000, adapter.LastSavedAnchor!.NativeBaseline!.LatitudeDegrees, 1e-9);
+        }
+
+        [Test]
+        public void NewerSchemaVersion_DisablesAllDriftBannerActions()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.NewerSchemaVersion,
+                    StoredSchemaVersion = 2
+                }
+            };
+
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+
+            Assert.IsFalse(vm.NativeDrifted);
+            Assert.IsFalse(vm.KeepSyntheticCommand.CanExecute(null));
+            Assert.IsFalse(vm.AdoptRevitChangesCommand.CanExecute(null));
+        }
+
+        [Test]
+        public void SaveAnchor_RecordsNativeRevitBaseline()
+        {
+            var adapter = new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    NativeLatitudeDegrees = 40.7128,
+                    NativeLongitudeDegrees = -74.0060,
+                    NativeTrueNorthDegrees = 8.0,
+                    SurveyPointSharedEastFeet = 10.0,
+                    SurveyPointSharedNorthFeet = 20.0,
+                    SurveyPointSharedElevationFeet = 3.0,
+                    ActiveLocationEastWestFeet = 1.0,
+                    ActiveLocationNorthSouthFeet = 2.0,
+                    ActiveLocationElevationFeet = 0.5,
+                    ActiveSiteName = "Internal",
+                    GeoCoordinateSystemId = "EPSG:2263",
+                    Levels = new[] { new RevitLevelInfo("Level 1", 0.0) }
+                }
+            };
+
+            var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService());
+            vm.SaveAnchorCommand.Execute(null);
+
+            Assert.IsNotNull(adapter.LastSavedAnchor);
+            Assert.IsNotNull(adapter.LastSavedAnchor!.NativeBaseline);
+            Assert.AreEqual(40.7128, adapter.LastSavedAnchor.NativeBaseline!.LatitudeDegrees, 1e-9);
+            Assert.AreEqual(10.0, adapter.LastSavedAnchor.NativeBaseline.SurveyPointSharedEastFeet, 1e-9);
+            Assert.AreEqual(1.0, adapter.LastSavedAnchor.NativeBaseline.InternalOriginSharedEastFeet, 1e-9);
+            Assert.AreEqual("Internal", adapter.LastSavedAnchor.NativeBaseline.ActiveSiteName);
+            Assert.AreEqual("EPSG:2263", adapter.LastSavedAnchor.NativeBaseline.GeoCoordinateSystemId);
+        }
+
+        [Test]
         public void AcquireFromModelCommand_DisabledWhenNewerSchemaVersion()
         {
             var adapter = new FakeGeolocationAdapter
@@ -440,7 +556,6 @@ namespace SyntheticTests.Features.Geolocation
             var picker = new FakeAcquirePicker { CandidateIndexToReturn = 0 };
             var vm = new ProjectGeolocationViewModel(adapter, new FakeUserPromptService(), picker);
 
-            // Auto-seeded from the shared link on load; now test explicit Acquire command as well
             vm.LatitudeDegrees = 0.0;
             vm.AcquireFromModelCommand.Execute(null);
 
@@ -488,14 +603,12 @@ namespace SyntheticTests.Features.Geolocation
             var picker = new FakeAcquirePicker { CandidateIndexToReturn = 0 };
             var vm = new ProjectGeolocationViewModel(adapter, prompt, picker);
 
-            // Cancel confirmation -> does not apply
             vm.AcquireFromModelCommand.Execute(null);
             Assert.AreEqual(1, prompt.ConfirmedPrompts.Count);
             StringAssert.Contains("Unlinked model — Shared Coordinates assumed identical", prompt.ConfirmedPrompts[0]);
             Assert.AreEqual(0.0, vm.LatitudeDegrees, 1e-9);
             Assert.IsFalse(vm.NeedsRefinement);
 
-            // Confirm -> applies draft with NeedsRefinement = true
             prompt.ConfirmationResult = true;
             vm.AcquireFromModelCommand.Execute(null);
             Assert.AreEqual(51.5074, vm.LatitudeDegrees, 1e-9);
@@ -553,6 +666,52 @@ namespace SyntheticTests.Features.Geolocation
 
                 return null;
             }
+        }
+
+        private static FakeGeolocationAdapter CreateDriftedAdapter()
+        {
+            return new FakeGeolocationAdapter
+            {
+                ContextToReturn = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.Valid,
+                    StoredAnchor = new GeolocationAnchor
+                    {
+                        LatitudeDegrees = 37.7749,
+                        LongitudeDegrees = -122.4194,
+                        TrueNorthAngleDegrees = 10.0,
+                        AnchorSharedEastFeet = 100.0,
+                        AnchorSharedNorthFeet = 200.0,
+                        NativeBaseline = new NativeRevitBaseline
+                        {
+                            LatitudeDegrees = 37.7749,
+                            LongitudeDegrees = -122.4194,
+                            TrueNorthAngleDegrees = 10.0,
+                            SurveyPointSharedEastFeet = 100.0,
+                            SurveyPointSharedNorthFeet = 200.0,
+                            SurveyPointSharedElevationFeet = 0.0,
+                            InternalOriginSharedEastFeet = 0.0,
+                            InternalOriginSharedNorthFeet = 0.0,
+                            InternalOriginSharedElevationFeet = 0.0,
+                            ActiveSiteName = "Internal",
+                            GeoCoordinateSystemId = "EPSG:2227"
+                        }
+                    },
+                    NativeLatitudeDegrees = 37.8000,
+                    NativeLongitudeDegrees = -122.4500,
+                    NativeTrueNorthDegrees = 22.5,
+                    SurveyPointSharedEastFeet = 125.0,
+                    SurveyPointSharedNorthFeet = 250.0,
+                    SurveyPointSharedElevationFeet = 0.0,
+                    ActiveLocationEastWestFeet = 15.0,
+                    ActiveLocationNorthSouthFeet = 25.0,
+                    ActiveLocationElevationFeet = 0.0,
+                    ActiveSiteName = "Site B",
+                    GeoCoordinateSystemId = "EPSG:2227",
+                    Levels = new[] { new RevitLevelInfo("Level 1", 0.0) }
+                }
+            };
         }
     }
 }

@@ -136,6 +136,55 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.IsTrue(delete.IsUnsupportedDocument);
         }
 
+        [Test]
+        public void ClippedAndUnclippedSurveyPointMoves_AreDetectedViaInternalOriginAndSurveyPointShared()
+        {
+            Document doc = NewTrackedProjectDocument();
+            var adapter = new RevitGeolocationAdapter(doc);
+
+            GeolocationMutationOutcome initialSave = adapter.SaveAnchor(new GeolocationAnchor
+            {
+                LatitudeDegrees = 37.7749,
+                LongitudeDegrees = -122.4194
+            });
+            Assert.IsTrue(initialSave.Succeeded, initialSave.ErrorMessage);
+
+            GeolocationReadContextOutcome baselineContext = adapter.ReadContext();
+            Assert.IsFalse(GeolocationDriftDetector.DetectRevitDrift(baselineContext).NativeDrifted);
+
+            // 1. Clipped SurveyPoint move shifts InternalOriginShared without changing SurveyPointShared
+            doc.ExecuteTransaction("Move Clipped Survey Point", FailurePipelines.ObserveOnly(), () =>
+            {
+                BasePoint sp = BasePoint.GetSurveyPoint(doc);
+                sp.Clipped = true;
+                ElementTransformUtils.MoveElement(doc, sp.Id, new XYZ(1.0, 0.0, 0.0));
+            });
+
+            GeolocationReadContextOutcome afterClippedMove = adapter.ReadContext();
+            GeolocationDriftReport clippedDrift = GeolocationDriftDetector.DetectRevitDrift(afterClippedMove);
+            Assert.IsTrue(clippedDrift.NativeDrifted);
+            Assert.IsTrue(clippedDrift.InternalOriginSharedDrifted);
+
+            // Re-save baseline ("Keep Synthetic" equivalent) so drift clears
+            GeolocationAnchor updatedAnchor = afterClippedMove.StoredAnchor!;
+            Assert.IsTrue(adapter.SaveAnchor(updatedAnchor).Succeeded);
+            Assert.IsFalse(GeolocationDriftDetector.DetectRevitDrift(adapter.ReadContext()).NativeDrifted);
+
+            // 2. Unclipped SurveyPoint move shifts SurveyPointShared without shifting InternalOriginShared
+            doc.ExecuteTransaction("Move Unclipped Survey Point", FailurePipelines.ObserveOnly(), () =>
+            {
+                BasePoint sp = BasePoint.GetSurveyPoint(doc);
+                sp.Clipped = false;
+                ElementTransformUtils.MoveElement(doc, sp.Id, new XYZ(0.0, 2.0, 0.0));
+            });
+
+            GeolocationReadContextOutcome afterUnclippedMove = adapter.ReadContext();
+            GeolocationDriftReport unclippedDrift = GeolocationDriftDetector.DetectRevitDrift(afterUnclippedMove);
+            Assert.IsTrue(unclippedDrift.NativeDrifted);
+            Assert.IsTrue(unclippedDrift.SurveyPointSharedDrifted);
+            Assert.IsFalse(unclippedDrift.InternalOriginSharedDrifted);
+        }
+
         private string FindFamilyTemplatePath()
         {
             string root = App.FamilyTemplatePath;
