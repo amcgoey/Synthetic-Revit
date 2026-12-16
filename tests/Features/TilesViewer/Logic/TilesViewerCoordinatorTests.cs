@@ -576,6 +576,33 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsNotEmpty(coordinator.StatusMessage);
         }
 
+        [Test]
+        public void ExportAndLoadView_WhenEmptyGeometry_RevertsSelectedViewAndPreservesHasLoadedModel()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var view2 = new TilesViewerViewOption("view-2", "Empty 3D View", isDefault3D: false, isPerspective: true, isActive: false);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view1, view2) };
+            adapter.ExportResultsByViewId["view-2"] = GlbExportResult.EmptyGeometry();
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId);
+            Assert.IsTrue(coordinator.HasLoadedModel);
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+
+            coordinator.SelectedView = view2;
+
+            Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId, "View picker must revert when target view has empty geometry.");
+            Assert.IsTrue(coordinator.HasLoadedModel, "Currently loaded .glb must be preserved.");
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            StringAssert.Contains("no visible geometry", coordinator.DiagnosticMessage);
+        }
+
         private sealed class DeferredRevitDispatcher : Synthetic.Platform.UI.ICoalescedRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>
         {
             private readonly System.Threading.Tasks.TaskCompletionSource<object?> _tcs = new System.Threading.Tasks.TaskCompletionSource<object?>();

@@ -451,6 +451,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             if (exportedGlb.Status == GlbExportStatus.EmptyGeometry)
             {
+                RevertSelectedViewOnRejection();
                 DiagnosticMessage = $"View '{view.Name}' contains no visible geometry to export.";
                 StatusMessage = "No geometry exported.";
                 return;

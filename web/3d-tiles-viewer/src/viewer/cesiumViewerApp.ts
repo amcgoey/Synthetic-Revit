@@ -176,6 +176,8 @@ export class CesiumViewerApp {
         forwardAxis: Cesium.Axis.X
       });
 
+      const hadLoadedModel = this.activeModel !== null;
+
       if (this.activeModel) {
         this.viewer.scene.primitives.remove(this.activeModel);
         this.activeModel.destroy();
@@ -187,9 +189,11 @@ export class CesiumViewerApp {
       this.viewer.scene.primitives.add(nextModel);
       this.revisionState.markModelLoaded(payload.revision);
 
-      nextModel.readyEvent.addEventListener(() => {
-        this.flyToModel();
-      });
+      if (!hadLoadedModel) {
+        nextModel.readyEvent.addEventListener(() => {
+          this.flyToModel();
+        });
+      }
 
       this.bridge.sendLog('info', `Loaded glTF model revision ${payload.revision}.`, requestId);
     } catch (err) {
