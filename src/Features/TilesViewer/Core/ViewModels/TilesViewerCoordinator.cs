@@ -49,6 +49,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private string _statusMessage = "Initializing 3D Tiles Viewer...";
         private string _diagnosticMessage = string.Empty;
         private string _lastLogMessage = string.Empty;
+        private string _unsavedLocationBannerMessage = string.Empty;
+        private string _defaultPreviewBannerMessage = string.Empty;
         private TilesViewerViewOption? _selectedView;
         private LoadModelPayload? _pendingLoadModel;
         private byte[]? _pendingGlbBytes;
@@ -145,6 +147,33 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             private set => SetProperty(ref _lastLogMessage, value);
         }
 
+        public string UnsavedLocationBannerMessage
+        {
+            get => _unsavedLocationBannerMessage;
+            private set
+            {
+                if (SetProperty(ref _unsavedLocationBannerMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasUnsavedLocationBanner));
+                }
+            }
+        }
+
+        public bool HasUnsavedLocationBanner => !string.IsNullOrEmpty(UnsavedLocationBannerMessage);
+
+        public string DefaultPreviewBannerMessage
+        {
+            get => _defaultPreviewBannerMessage;
+            private set
+            {
+                if (SetProperty(ref _defaultPreviewBannerMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasDefaultPreviewBanner));
+                }
+            }
+        }
+
+        public bool HasDefaultPreviewBanner => !string.IsNullOrEmpty(DefaultPreviewBannerMessage);
         public bool IsExporting
         {
             get => _isExporting;
@@ -317,6 +346,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             IsExporting = true;
             StatusMessage = $"Exporting '{view.Name}'...";
             DiagnosticMessage = string.Empty;
+            UnsavedLocationBannerMessage = string.Empty;
+            DefaultPreviewBannerMessage = string.Empty;
 
             RevitDispatchOutcome<(TilesViewerDocumentContext Context, GlbExportResult Glb)> outcome =
                 await _dispatcher.DispatchAsync<string, (TilesViewerDocumentContext Context, GlbExportResult Glb)>(
@@ -370,10 +401,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (!placement.CanLoadModel || placement.Placement == null)
             {
                 DiagnosticMessage = Scrub(placement.DiagnosticMessage ?? "Unable to determine geolocation placement.");
+                UnsavedLocationBannerMessage = string.Empty;
+                DefaultPreviewBannerMessage = string.Empty;
                 StatusMessage = "Geolocation required.";
                 return;
             }
 
+            UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
+            DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
             if (!string.IsNullOrEmpty(placement.DiagnosticMessage))
             {
                 DiagnosticMessage = Scrub(placement.DiagnosticMessage);
