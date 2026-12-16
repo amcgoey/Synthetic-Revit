@@ -241,5 +241,37 @@ namespace SyntheticTests.Platform.UI
 
             Assert.AreEqual(DispatchStatus.Cancelled, postDispose.Status);
         }
+
+        [Test]
+        public void FaultMessageRedactor_IsInvokedBeforeWritingJournalFault()
+        {
+            Document doc = EnsureBaselineDocument();
+            string? capturedInput = null;
+
+            using (var dispatcher = new CoalescedExternalEventDispatcher<IProbeAdapter>(
+                (_, d) => new ProbeAdapter(d),
+                pinnedDocument: doc,
+                bindingMode: DocumentBindingMode.PinnedDocument,
+                uiDispatcher: null,
+                cancelOnDispose: true,
+                handlerName: "RevitTestRedactor",
+                activeDocumentResolver: _ => doc,
+                faultMessageRedactor: msg =>
+                {
+                    capturedInput = msg;
+                    return msg.Replace("Line1", "REDACTED");
+                }))
+            {
+                Task<RevitDispatchOutcome<string>> dispatchTask = dispatcher.DispatchAsync(
+                    (adapter, ct) => adapter.ThrowMultilineFault());
+
+                dispatcher.ExecuteTurnForTest(UiApp);
+
+                RevitDispatchOutcome<string> outcome = dispatchTask.GetAwaiter().GetResult();
+                Assert.AreEqual(DispatchStatus.Faulted, outcome.Status);
+                Assert.IsNotNull(capturedInput);
+                StringAssert.Contains("Line1", capturedInput);
+            }
+        }
     }
 }
