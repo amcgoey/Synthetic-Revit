@@ -48,6 +48,9 @@ namespace SyntheticTests.Features.Geolocation
             {
                 LatitudeDegrees = 40.0,
                 LongitudeDegrees = -75.0,
+                HeadingOverrideDegrees = 4.5,
+                GridConvergenceDegrees = -1.2,
+                Provenance = "LinkedModelAnchor",
                 LotBoundaries = new[]
                 {
                     new LotBoundaryPolygon
@@ -76,6 +79,9 @@ namespace SyntheticTests.Features.Geolocation
 
             Assert.AreEqual(1, adapter.LastSavedAnchor!.LotBoundaries.Count);
             Assert.AreEqual("p1", adapter.LastSavedAnchor.LotBoundaries[0].Id);
+            Assert.AreEqual(4.5, adapter.LastSavedAnchor.HeadingOverrideDegrees);
+            Assert.AreEqual(-1.2, adapter.LastSavedAnchor.GridConvergenceDegrees);
+            Assert.AreEqual("LinkedModelAnchor", adapter.LastSavedAnchor.Provenance);
         }
 
         [Test]

@@ -107,24 +107,10 @@ namespace Synthetic.Platform.Geolocation
         {
             if (anchor == null) throw new ArgumentNullException(nameof(anchor));
 
-            if (_document.IsFamilyDocument)
+            GeolocationMutationOutcome? validationFailure = ValidateWritableProjectDocument("save");
+            if (validationFailure != null)
             {
-                return new GeolocationMutationOutcome
-                {
-                    Succeeded = false,
-                    IsUnsupportedDocument = true,
-                    ErrorMessage = "Project Geolocation is only supported in Revit project documents (.rvt), not family documents (.rfa)."
-                };
-            }
-
-            if (_document.IsReadOnly)
-            {
-                return new GeolocationMutationOutcome
-                {
-                    Succeeded = false,
-                    IsReadOnlyError = true,
-                    ErrorMessage = $"Document '{_document.Title}' is read-only and cannot save the Geolocation Anchor."
-                };
+                return validationFailure;
             }
 
             anchor.NativeBaseline = CaptureNativeBaseline(out _, out _, out _, out _);
@@ -158,24 +144,10 @@ namespace Synthetic.Platform.Geolocation
         {
             if (anchor == null) throw new ArgumentNullException(nameof(anchor));
 
-            if (_document.IsFamilyDocument)
+            GeolocationMutationOutcome? validationFailure = ValidateWritableProjectDocument("sync");
+            if (validationFailure != null)
             {
-                return new GeolocationSyncOutcome
-                {
-                    Succeeded = false,
-                    IsUnsupportedDocument = true,
-                    ErrorMessage = "Project Geolocation is only supported in Revit project documents (.rvt), not family documents (.rfa)."
-                };
-            }
-
-            if (_document.IsReadOnly)
-            {
-                return new GeolocationSyncOutcome
-                {
-                    Succeeded = false,
-                    IsReadOnlyError = true,
-                    ErrorMessage = $"Document '{_document.Title}' is read-only and cannot sync Geolocation to Revit."
-                };
+                return ToSyncFailure(validationFailure);
             }
 
             if (anchor.SchemaVersion > GeolocationAnchor.CurrentSchemaVersion)
@@ -233,26 +205,12 @@ namespace Synthetic.Platform.Geolocation
                                 out siblingSiteCount);
                             crsId = postBaseline.GeoCoordinateSystemId;
 
-                            updatedAnchor = new GeolocationAnchor
-                            {
-                                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
-                                LatitudeDegrees = anchor.LatitudeDegrees,
-                                LongitudeDegrees = anchor.LongitudeDegrees,
-                                AnchorSharedEastFeet = postBaseline.SurveyPointSharedEastFeet,
-                                AnchorSharedNorthFeet = postBaseline.SurveyPointSharedNorthFeet,
-                                TrueNorthAngleDegrees = anchor.TrueNorthAngleDegrees,
-                                VerticalDatumMode = anchor.VerticalDatumMode,
-                                ReferenceLevelName = anchor.ReferenceLevelName,
-                                ReferenceLevelInternalZFeet = anchor.ReferenceLevelInternalZFeet,
-                                GroundElevationAslMeters = anchor.GroundElevationAslMeters,
-                                VerticalNudgeMeters = anchor.VerticalNudgeMeters,
-                                LotBoundaries = anchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>(),
-                                NeedsRefinement = anchor.NeedsRefinement,
-                                SourceModelTitle = anchor.SourceModelTitle,
-                                SourceDocumentUniqueId = anchor.SourceDocumentUniqueId,
-                                SavedUtc = DateTime.UtcNow,
-                                NativeBaseline = postBaseline
-                            };
+                            updatedAnchor = anchor.Clone();
+                            updatedAnchor.SchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
+                            updatedAnchor.AnchorSharedEastFeet = postBaseline.SurveyPointSharedEastFeet;
+                            updatedAnchor.AnchorSharedNorthFeet = postBaseline.SurveyPointSharedNorthFeet;
+                            updatedAnchor.SavedUtc = DateTime.UtcNow;
+                            updatedAnchor.NativeBaseline = postBaseline;
 
                             WriteAnchorToDataStorage(GeolocationAnchorSerializer.Serialize(updatedAnchor));
                         });
@@ -270,39 +228,17 @@ namespace Synthetic.Platform.Geolocation
             }
             catch (Exception ex)
             {
-                GeolocationMutationOutcome err = BuildErrorOutcome("sync", ex, failureReport);
-                return new GeolocationSyncOutcome
-                {
-                    Succeeded = false,
-                    ErrorMessage = err.ErrorMessage,
-                    IsReadOnlyError = err.IsReadOnlyError,
-                    IsWorksharingError = err.IsWorksharingError,
-                    FailureReport = err.FailureReport
-                };
+                return ToSyncFailure(BuildErrorOutcome("sync", ex, failureReport));
             }
         }
 
         /// <inheritdoc />
         public GeolocationMutationOutcome DeleteAnchor()
         {
-            if (_document.IsFamilyDocument)
+            GeolocationMutationOutcome? validationFailure = ValidateWritableProjectDocument("clear");
+            if (validationFailure != null)
             {
-                return new GeolocationMutationOutcome
-                {
-                    Succeeded = false,
-                    IsUnsupportedDocument = true,
-                    ErrorMessage = "Project Geolocation is only supported in Revit project documents (.rvt), not family documents (.rfa)."
-                };
-            }
-
-            if (_document.IsReadOnly)
-            {
-                return new GeolocationMutationOutcome
-                {
-                    Succeeded = false,
-                    IsReadOnlyError = true,
-                    ErrorMessage = $"Document '{_document.Title}' is read-only and cannot clear the Geolocation Anchor."
-                };
+                return validationFailure;
             }
 
             Schema? schema = SyntheticGeolocationStorage.LookupSchema();
@@ -319,7 +255,7 @@ namespace Synthetic.Platform.Geolocation
                 StoragePurgeOutcome purgeOutcome = StorageUtil.PurgeSchema(
                     new[] { schema },
                     _document,
-                    eraseSchemaFromDocument: true);
+                    eraseSchemaFromDocument: false);
 
                 if (purgeOutcome.Errors.Count > 0)
                 {
@@ -375,11 +311,7 @@ namespace Synthetic.Platform.Geolocation
                 activeElevationFeet = pos.Elevation;
 
                 Transform total = activeLocation.GetTotalTransform();
-                sharedToInternal = new GeolocationTransform3D(
-                    new GeolocationVector3D(total.Origin.X, total.Origin.Y, total.Origin.Z),
-                    new GeolocationVector3D(total.BasisX.X, total.BasisX.Y, total.BasisX.Z),
-                    new GeolocationVector3D(total.BasisY.X, total.BasisY.Y, total.BasisY.Z),
-                    new GeolocationVector3D(total.BasisZ.X, total.BasisZ.Y, total.BasisZ.Z));
+                sharedToInternal = ToGeolocationTransform(total);
             }
 
             siblingSiteCount = _document.ProjectLocations != null
@@ -672,8 +604,9 @@ namespace Synthetic.Platform.Geolocation
                 return true;
             }
 
-            // When BuiltInParameter.GEO_LOCATION is unavailable (null) on the link instance,
-            // inspect Revit's ": location <SiteName>" suffix against the link's ProjectLocations.
+            // In Revit 2027, RevitLinkInstance.get_Parameter(BuiltInParameter.GEO_LOCATION) can return null
+            // even after Document.AcquireCoordinates succeeds. Fall back to the ": location <SiteName>"
+            // suffix only when it is not "<Not Shared>" and matches a real ProjectLocation in linkDoc.
             string instanceName = linkInstance.Name ?? string.Empty;
             const string locationToken = ": location ";
             int idx = instanceName.LastIndexOf(locationToken, StringComparison.OrdinalIgnoreCase);
@@ -701,6 +634,53 @@ namespace Synthetic.Platform.Geolocation
 
             sharedSiteName = candidateSite;
             return true;
+        }
+
+        private GeolocationMutationOutcome? ValidateWritableProjectDocument(string operation)
+        {
+            if (!_document.IsValidObject)
+            {
+                return new GeolocationMutationOutcome
+                {
+                    Succeeded = false,
+                    ErrorMessage = "Revit document is no longer valid."
+                };
+            }
+
+            if (_document.IsFamilyDocument)
+            {
+                return new GeolocationMutationOutcome
+                {
+                    Succeeded = false,
+                    IsUnsupportedDocument = true,
+                    ErrorMessage = "Project Geolocation is only supported in Revit project documents (.rvt), not family documents (.rfa)."
+                };
+            }
+
+            if (_document.IsReadOnly)
+            {
+                return new GeolocationMutationOutcome
+                {
+                    Succeeded = false,
+                    IsReadOnlyError = true,
+                    ErrorMessage = $"Document '{_document.Title}' is read-only and cannot {operation} the Geolocation Anchor."
+                };
+            }
+
+            return null;
+        }
+
+        private static GeolocationSyncOutcome ToSyncFailure(GeolocationMutationOutcome failure)
+        {
+            return new GeolocationSyncOutcome
+            {
+                Succeeded = false,
+                ErrorMessage = failure.ErrorMessage,
+                IsUnsupportedDocument = failure.IsUnsupportedDocument,
+                IsReadOnlyError = failure.IsReadOnlyError,
+                IsWorksharingError = failure.IsWorksharingError,
+                FailureReport = failure.FailureReport
+            };
         }
 
         private static GeolocationTransform3D ToGeolocationTransform(Transform transform)

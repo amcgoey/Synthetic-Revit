@@ -201,8 +201,8 @@ namespace Synthetic.Platform.Geolocation
             double internalOriginSharedNorthFeet = 0.0,
             double internalOriginSharedElevationFeet = 0.0,
             double? nativeTrueNorthDegrees = null,
-            double gridConvergenceDegrees = 0.0,
-            double headingOverrideDegrees = 0.0)
+            double? gridConvergenceDegrees = null,
+            double? headingOverrideDegrees = null)
         {
             if (anchor == null)
             {
@@ -223,8 +223,8 @@ namespace Synthetic.Platform.Geolocation
                 ?? anchor.NativeBaseline?.TrueNorthAngleDegrees
                 ?? anchor.TrueNorthAngleDegrees;
             DeltaTrueNorthDegrees = AnchorTrueNorthDegrees - NativeTrueNorthDegrees;
-            GridConvergenceDegrees = gridConvergenceDegrees;
-            HeadingOverrideDegrees = headingOverrideDegrees;
+            GridConvergenceDegrees = gridConvergenceDegrees ?? anchor.GridConvergenceDegrees ?? 0.0;
+            HeadingOverrideDegrees = headingOverrideDegrees ?? anchor.HeadingOverrideDegrees ?? 0.0;
             NetHeadingOffsetDegrees = DeltaTrueNorthDegrees + GridConvergenceDegrees + HeadingOverrideDegrees;
 
             VerticalDatumMode = anchor.VerticalDatumMode;

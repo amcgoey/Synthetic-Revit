@@ -88,6 +88,27 @@ namespace Synthetic.Platform.Geolocation
         public double InternalOriginSharedElevationFeet { get; set; }
         public string? ActiveSiteName { get; set; }
         public string? GeoCoordinateSystemId { get; set; }
+
+        /// <summary>
+        /// Creates a deep copy of this <see cref="NativeRevitBaseline"/>.
+        /// </summary>
+        public NativeRevitBaseline Clone()
+        {
+            return new NativeRevitBaseline
+            {
+                LatitudeDegrees = LatitudeDegrees,
+                LongitudeDegrees = LongitudeDegrees,
+                TrueNorthAngleDegrees = TrueNorthAngleDegrees,
+                SurveyPointSharedEastFeet = SurveyPointSharedEastFeet,
+                SurveyPointSharedNorthFeet = SurveyPointSharedNorthFeet,
+                SurveyPointSharedElevationFeet = SurveyPointSharedElevationFeet,
+                InternalOriginSharedEastFeet = InternalOriginSharedEastFeet,
+                InternalOriginSharedNorthFeet = InternalOriginSharedNorthFeet,
+                InternalOriginSharedElevationFeet = InternalOriginSharedElevationFeet,
+                ActiveSiteName = ActiveSiteName,
+                GeoCoordinateSystemId = GeoCoordinateSystemId
+            };
+        }
     }
 
     /// <summary>
@@ -131,6 +152,16 @@ namespace Synthetic.Platform.Geolocation
         public double TrueNorthAngleDegrees { get; set; }
 
         /// <summary>
+        /// Gets or sets the optional manual heading override in decimal degrees.
+        /// </summary>
+        public double? HeadingOverrideDegrees { get; set; }
+
+        /// <summary>
+        /// Gets or sets the optional CRS grid convergence angle in decimal degrees.
+        /// </summary>
+        public double? GridConvergenceDegrees { get; set; }
+
+        /// <summary>
         /// Gets or sets the vertical datum mode.
         /// </summary>
         public VerticalDatumMode VerticalDatumMode { get; set; } = VerticalDatumMode.LocalReference;
@@ -166,6 +197,11 @@ namespace Synthetic.Platform.Geolocation
         public bool NeedsRefinement { get; set; }
 
         /// <summary>
+        /// Gets or sets the provenance classification describing how this anchor was created or acquired.
+        /// </summary>
+        public string? Provenance { get; set; }
+
+        /// <summary>
         /// Gets or sets the title of the source model when acquired from another model.
         /// </summary>
         public string? SourceModelTitle { get; set; }
@@ -184,5 +220,65 @@ namespace Synthetic.Platform.Geolocation
         /// Gets or sets the native Revit baseline snapshot for drift detection.
         /// </summary>
         public NativeRevitBaseline? NativeBaseline { get; set; }
+
+        /// <summary>
+        /// Creates a deep copy of this <see cref="GeolocationAnchor"/>, including <see cref="LotBoundaries"/> and <see cref="NativeBaseline"/>.
+        /// </summary>
+        public GeolocationAnchor Clone()
+        {
+            LotBoundaryPolygon[] clonedLots;
+            if (LotBoundaries == null || LotBoundaries.Count == 0)
+            {
+                clonedLots = Array.Empty<LotBoundaryPolygon>();
+            }
+            else
+            {
+                var lotList = new List<LotBoundaryPolygon>(LotBoundaries.Count);
+                foreach (LotBoundaryPolygon poly in LotBoundaries)
+                {
+                    if (poly == null) continue;
+                    IReadOnlyList<LotBoundaryVertex> sourceVertices = poly.Vertices ?? Array.Empty<LotBoundaryVertex>();
+                    var vertices = new LotBoundaryVertex[sourceVertices.Count];
+                    for (int i = 0; i < sourceVertices.Count; i++)
+                    {
+                        LotBoundaryVertex v = sourceVertices[i];
+                        vertices[i] = new LotBoundaryVertex(v.EastFeet, v.NorthFeet);
+                    }
+
+                    lotList.Add(new LotBoundaryPolygon
+                    {
+                        Id = poly.Id,
+                        Name = poly.Name,
+                        Vertices = vertices
+                    });
+                }
+
+                clonedLots = lotList.ToArray();
+            }
+
+            return new GeolocationAnchor
+            {
+                SchemaVersion = SchemaVersion,
+                LatitudeDegrees = LatitudeDegrees,
+                LongitudeDegrees = LongitudeDegrees,
+                AnchorSharedEastFeet = AnchorSharedEastFeet,
+                AnchorSharedNorthFeet = AnchorSharedNorthFeet,
+                TrueNorthAngleDegrees = TrueNorthAngleDegrees,
+                HeadingOverrideDegrees = HeadingOverrideDegrees,
+                GridConvergenceDegrees = GridConvergenceDegrees,
+                VerticalDatumMode = VerticalDatumMode,
+                ReferenceLevelName = ReferenceLevelName,
+                ReferenceLevelInternalZFeet = ReferenceLevelInternalZFeet,
+                GroundElevationAslMeters = GroundElevationAslMeters,
+                VerticalNudgeMeters = VerticalNudgeMeters,
+                LotBoundaries = clonedLots,
+                NeedsRefinement = NeedsRefinement,
+                Provenance = Provenance,
+                SourceModelTitle = SourceModelTitle,
+                SourceDocumentUniqueId = SourceDocumentUniqueId,
+                SavedUtc = SavedUtc,
+                NativeBaseline = NativeBaseline?.Clone()
+            };
+        }
     }
 }

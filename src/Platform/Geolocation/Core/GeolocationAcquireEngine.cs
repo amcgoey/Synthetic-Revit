@@ -136,26 +136,19 @@ namespace Synthetic.Platform.Geolocation
 
             IReadOnlyList<LotBoundaryPolygon> projectedLots = ProjectLotBoundaries(source.LotBoundaries, sharedChain);
 
-            GeolocationAnchor unsharedAcquired = new GeolocationAnchor
-            {
-                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
-                LatitudeDegrees = source.LatitudeDegrees,
-                LongitudeDegrees = source.LongitudeDegrees,
-                AnchorSharedEastFeet = projectedAnchorShared.X,
-                AnchorSharedNorthFeet = projectedAnchorShared.Y,
-                TrueNorthAngleDegrees = projectedTrueNorthDegrees,
-                VerticalDatumMode = source.VerticalDatumMode,
-                ReferenceLevelName = source.ReferenceLevelName,
-                ReferenceLevelInternalZFeet = hostRefInternalPt.Z,
-                GroundElevationAslMeters = source.GroundElevationAslMeters,
-                VerticalNudgeMeters = source.VerticalNudgeMeters,
-                LotBoundaries = projectedLots,
-                NeedsRefinement = true,
-                SourceModelTitle = candidate.DocumentTitle,
-                SourceDocumentUniqueId = candidate.DocumentUniqueId,
-                SavedUtc = null,
-                NativeBaseline = null
-            };
+            GeolocationAnchor unsharedAcquired = source.Clone();
+            unsharedAcquired.SchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
+            unsharedAcquired.AnchorSharedEastFeet = projectedAnchorShared.X;
+            unsharedAcquired.AnchorSharedNorthFeet = projectedAnchorShared.Y;
+            unsharedAcquired.TrueNorthAngleDegrees = projectedTrueNorthDegrees;
+            unsharedAcquired.ReferenceLevelInternalZFeet = hostRefInternalPt.Z;
+            unsharedAcquired.LotBoundaries = projectedLots;
+            unsharedAcquired.NeedsRefinement = true;
+            unsharedAcquired.Provenance = string.IsNullOrWhiteSpace(source.Provenance) ? "Acquired" : source.Provenance;
+            unsharedAcquired.SourceModelTitle = candidate.DocumentTitle;
+            unsharedAcquired.SourceDocumentUniqueId = candidate.DocumentUniqueId;
+            unsharedAcquired.SavedUtc = null;
+            unsharedAcquired.NativeBaseline = null;
 
             return new GeolocationAcquireOutcome
             {
@@ -171,63 +164,44 @@ namespace Synthetic.Platform.Geolocation
             string? sourceDocumentUniqueId,
             bool needsRefinement)
         {
-            return new GeolocationAnchor
-            {
-                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
-                LatitudeDegrees = source.LatitudeDegrees,
-                LongitudeDegrees = source.LongitudeDegrees,
-                AnchorSharedEastFeet = source.AnchorSharedEastFeet,
-                AnchorSharedNorthFeet = source.AnchorSharedNorthFeet,
-                TrueNorthAngleDegrees = source.TrueNorthAngleDegrees,
-                VerticalDatumMode = source.VerticalDatumMode,
-                ReferenceLevelName = source.ReferenceLevelName,
-                ReferenceLevelInternalZFeet = source.ReferenceLevelInternalZFeet,
-                GroundElevationAslMeters = source.GroundElevationAslMeters,
-                VerticalNudgeMeters = source.VerticalNudgeMeters,
-                LotBoundaries = CloneLotBoundaries(source.LotBoundaries),
-                NeedsRefinement = needsRefinement,
-                SourceModelTitle = sourceModelTitle,
-                SourceDocumentUniqueId = sourceDocumentUniqueId,
-                SavedUtc = null,
-                NativeBaseline = null
-            };
+            GeolocationAnchor clone = source.Clone();
+            clone.SchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
+            clone.LotBoundaries = CloneLotBoundaries(source.LotBoundaries);
+            clone.NeedsRefinement = needsRefinement;
+            clone.Provenance = string.IsNullOrWhiteSpace(source.Provenance) ? "Acquired" : source.Provenance;
+            clone.SourceModelTitle = sourceModelTitle;
+            clone.SourceDocumentUniqueId = sourceDocumentUniqueId;
+            clone.SavedUtc = null;
+            clone.NativeBaseline = null;
+            return clone;
         }
 
         private static IReadOnlyList<LotBoundaryPolygon> CloneLotBoundaries(IReadOnlyList<LotBoundaryPolygon>? polygons)
         {
-            if (polygons == null || polygons.Count == 0)
-            {
-                return Array.Empty<LotBoundaryPolygon>();
-            }
-
-            var cloned = new List<LotBoundaryPolygon>(polygons.Count);
-            foreach (LotBoundaryPolygon poly in polygons)
-            {
-                if (poly == null) continue;
-                var vertices = (poly.Vertices ?? Array.Empty<LotBoundaryVertex>())
-                    .Select(v => new LotBoundaryVertex(v.EastFeet, v.NorthFeet))
-                    .ToArray();
-                cloned.Add(new LotBoundaryPolygon
-                {
-                    Id = poly.Id,
-                    Name = poly.Name,
-                    Vertices = vertices
-                });
-            }
-
-            return cloned;
+            return TransformLotBoundaries(polygons, v => new LotBoundaryVertex(v.EastFeet, v.NorthFeet));
         }
 
         private static IReadOnlyList<LotBoundaryPolygon> ProjectLotBoundaries(
             IReadOnlyList<LotBoundaryPolygon>? polygons,
             GeolocationTransform3D sharedChain)
         {
+            return TransformLotBoundaries(polygons, v =>
+            {
+                GeolocationVector3D p = sharedChain.OfPoint(new GeolocationVector3D(v.EastFeet, v.NorthFeet, 0.0));
+                return new LotBoundaryVertex(p.X, p.Y);
+            });
+        }
+
+        private static IReadOnlyList<LotBoundaryPolygon> TransformLotBoundaries(
+            IReadOnlyList<LotBoundaryPolygon>? polygons,
+            Func<LotBoundaryVertex, LotBoundaryVertex> mapVertex)
+        {
             if (polygons == null || polygons.Count == 0)
             {
                 return Array.Empty<LotBoundaryPolygon>();
             }
 
-            var projected = new List<LotBoundaryPolygon>(polygons.Count);
+            var transformed = new List<LotBoundaryPolygon>(polygons.Count);
             foreach (LotBoundaryPolygon poly in polygons)
             {
                 if (poly == null) continue;
@@ -235,12 +209,10 @@ namespace Synthetic.Platform.Geolocation
                 var vertices = new LotBoundaryVertex[sourceVertices.Count];
                 for (int i = 0; i < sourceVertices.Count; i++)
                 {
-                    LotBoundaryVertex v = sourceVertices[i];
-                    GeolocationVector3D p = sharedChain.OfPoint(new GeolocationVector3D(v.EastFeet, v.NorthFeet, 0.0));
-                    vertices[i] = new LotBoundaryVertex(p.X, p.Y);
+                    vertices[i] = mapVertex(sourceVertices[i]);
                 }
 
-                projected.Add(new LotBoundaryPolygon
+                transformed.Add(new LotBoundaryPolygon
                 {
                     Id = poly.Id,
                     Name = poly.Name,
@@ -248,7 +220,7 @@ namespace Synthetic.Platform.Geolocation
                 });
             }
 
-            return projected;
+            return transformed;
         }
     }
 }

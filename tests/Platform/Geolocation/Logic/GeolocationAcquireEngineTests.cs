@@ -71,6 +71,9 @@ namespace SyntheticTests.Platform.Geolocation
                 AnchorSharedEastFeet = 500.0,
                 AnchorSharedNorthFeet = 1200.0,
                 TrueNorthAngleDegrees = 18.5,
+                HeadingOverrideDegrees = 1.75,
+                GridConvergenceDegrees = -0.5,
+                Provenance = "NativeSiteLocation",
                 VerticalDatumMode = VerticalDatumMode.LocalReference,
                 ReferenceLevelName = "Site Datum",
                 ReferenceLevelInternalZFeet = 5.0,
@@ -123,6 +126,9 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(500.0, acquired.AnchorSharedEastFeet, 1e-9);
             Assert.AreEqual(1200.0, acquired.AnchorSharedNorthFeet, 1e-9);
             Assert.AreEqual(18.5, acquired.TrueNorthAngleDegrees, 1e-9);
+            Assert.AreEqual(1.75, acquired.HeadingOverrideDegrees);
+            Assert.AreEqual(-0.5, acquired.GridConvergenceDegrees);
+            Assert.AreEqual("NativeSiteLocation", acquired.Provenance);
             Assert.AreEqual(-85.0, acquired.ReferenceLevelInternalZFeet, 1e-9);
             Assert.AreEqual("Site Datum", acquired.ReferenceLevelName);
             Assert.AreEqual(25.0, acquired.GroundElevationAslMeters, 1e-9);
@@ -159,6 +165,8 @@ namespace SyntheticTests.Platform.Geolocation
                 AnchorSharedEastFeet = 100.0,
                 AnchorSharedNorthFeet = 200.0,
                 TrueNorthAngleDegrees = 10.0,
+                HeadingOverrideDegrees = -3.25,
+                GridConvergenceDegrees = 0.85,
                 VerticalDatumMode = VerticalDatumMode.LocalReference,
                 ReferenceLevelName = "Link Ground",
                 ReferenceLevelInternalZFeet = 5.0,
@@ -204,6 +212,9 @@ namespace SyntheticTests.Platform.Geolocation
             GeolocationAnchor acquired = outcome.AcquiredAnchor!;
 
             Assert.IsTrue(acquired.NeedsRefinement);
+            Assert.AreEqual(-3.25, acquired.HeadingOverrideDegrees);
+            Assert.AreEqual(0.85, acquired.GridConvergenceDegrees);
+            Assert.AreEqual("Acquired", acquired.Provenance);
             Assert.AreEqual("UnsharedLink.rvt", acquired.SourceModelTitle);
             Assert.AreEqual("unshared-uid", acquired.SourceDocumentUniqueId);
             Assert.AreEqual(-35.0, acquired.ReferenceLevelInternalZFeet, 1e-6);

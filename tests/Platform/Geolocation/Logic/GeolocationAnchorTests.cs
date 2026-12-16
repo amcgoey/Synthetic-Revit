@@ -20,12 +20,15 @@ namespace SyntheticTests.Platform.Geolocation
                 AnchorSharedEastFeet = 1234.5,
                 AnchorSharedNorthFeet = 6789.25,
                 TrueNorthAngleDegrees = 14.75,
+                HeadingOverrideDegrees = -2.5,
+                GridConvergenceDegrees = 1.25,
                 VerticalDatumMode = VerticalDatumMode.LocalReference,
                 ReferenceLevelName = "Level 1",
                 ReferenceLevelInternalZFeet = 10.5,
                 GroundElevationAslMeters = 42.25,
                 VerticalNudgeMeters = -0.35,
                 NeedsRefinement = true,
+                Provenance = "NativeSiteLocation",
                 SourceModelTitle = "SiteModel.rvt",
                 SourceDocumentUniqueId = "doc-guid-1234",
                 SavedUtc = new DateTime(2026, 12, 16, 1, 30, 0, DateTimeKind.Utc),
@@ -71,12 +74,15 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(1234.5, roundTripped.AnchorSharedEastFeet, 1e-9);
             Assert.AreEqual(6789.25, roundTripped.AnchorSharedNorthFeet, 1e-9);
             Assert.AreEqual(14.75, roundTripped.TrueNorthAngleDegrees, 1e-9);
+            Assert.AreEqual(-2.5, roundTripped.HeadingOverrideDegrees);
+            Assert.AreEqual(1.25, roundTripped.GridConvergenceDegrees);
             Assert.AreEqual(VerticalDatumMode.LocalReference, roundTripped.VerticalDatumMode);
             Assert.AreEqual("Level 1", roundTripped.ReferenceLevelName);
             Assert.AreEqual(10.5, roundTripped.ReferenceLevelInternalZFeet, 1e-9);
             Assert.AreEqual(42.25, roundTripped.GroundElevationAslMeters, 1e-9);
             Assert.AreEqual(-0.35, roundTripped.VerticalNudgeMeters, 1e-9);
             Assert.IsTrue(roundTripped.NeedsRefinement);
+            Assert.AreEqual("NativeSiteLocation", roundTripped.Provenance);
             Assert.AreEqual("SiteModel.rvt", roundTripped.SourceModelTitle);
             Assert.AreEqual("doc-guid-1234", roundTripped.SourceDocumentUniqueId);
             Assert.AreEqual(new DateTime(2026, 12, 16, 1, 30, 0, DateTimeKind.Utc), roundTripped.SavedUtc);
@@ -141,6 +147,42 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.IsNotNull(parsed.Anchor);
             Assert.IsNotNull(parsed.Anchor!.LotBoundaries);
             Assert.AreEqual(0, parsed.Anchor.LotBoundaries.Count);
+            Assert.IsNull(parsed.Anchor.HeadingOverrideDegrees);
+            Assert.IsNull(parsed.Anchor.GridConvergenceDegrees);
+            Assert.IsNull(parsed.Anchor.Provenance);
+        }
+
+        [Test]
+        public void Clone_DeepCopiesAllFieldsLotBoundariesAndNativeBaseline()
+        {
+            var original = new GeolocationAnchor
+            {
+                LatitudeDegrees = 37.7749,
+                LongitudeDegrees = -122.4194,
+                HeadingOverrideDegrees = 3.5,
+                GridConvergenceDegrees = -0.75,
+                Provenance = "Acquired",
+                LotBoundaries = new[]
+                {
+                    new LotBoundaryPolygon
+                    {
+                        Id = "lot-1",
+                        Name = "Parcel",
+                        Vertices = new[] { new LotBoundaryVertex(10.0, 20.0) }
+                    }
+                },
+                NativeBaseline = new NativeRevitBaseline { ActiveSiteName = "Internal" }
+            };
+
+            GeolocationAnchor clone = original.Clone();
+            clone.LotBoundaries[0].Vertices[0].EastFeet = 999.0;
+            clone.NativeBaseline!.ActiveSiteName = "Mutated";
+
+            Assert.AreEqual(3.5, clone.HeadingOverrideDegrees);
+            Assert.AreEqual(-0.75, clone.GridConvergenceDegrees);
+            Assert.AreEqual("Acquired", clone.Provenance);
+            Assert.AreEqual(10.0, original.LotBoundaries[0].Vertices[0].EastFeet, 1e-9);
+            Assert.AreEqual("Internal", original.NativeBaseline!.ActiveSiteName);
         }
     }
 }

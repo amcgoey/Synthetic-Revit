@@ -24,6 +24,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
         private NativeRevitBaseline? _preservedNativeBaseline;
         private string? _preservedSourceModelTitle;
         private string? _preservedSourceDocumentUniqueId;
+        private double? _preservedHeadingOverrideDegrees;
+        private double? _preservedGridConvergenceDegrees;
+        private string? _preservedProvenance;
         private bool _needsRefinement;
         private RevitLevelInfo? _customProjectedLevel;
 
@@ -495,8 +498,11 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 _preservedNativeBaseline = context.StoredAnchor.NativeBaseline;
                 _preservedSourceModelTitle = context.StoredAnchor.SourceModelTitle;
                 _preservedSourceDocumentUniqueId = context.StoredAnchor.SourceDocumentUniqueId;
+                _preservedHeadingOverrideDegrees = context.StoredAnchor.HeadingOverrideDegrees;
+                _preservedGridConvergenceDegrees = context.StoredAnchor.GridConvergenceDegrees;
+                _preservedProvenance = context.StoredAnchor.Provenance;
                 NeedsRefinement = context.StoredAnchor.NeedsRefinement;
-                _baselineDraft = CloneAnchor(context.StoredAnchor);
+                _baselineDraft = context.StoredAnchor.Clone();
                 ApplyAnchorToFields(_baselineDraft);
                 GeolocationDriftReport drift = GeolocationDriftDetector.DetectRevitDrift(context);
                 NativeDrifted = drift.NativeDrifted;
@@ -516,6 +522,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 _preservedNativeBaseline = null;
                 _preservedSourceModelTitle = null;
                 _preservedSourceDocumentUniqueId = null;
+                _preservedHeadingOverrideDegrees = null;
+                _preservedGridConvergenceDegrees = null;
+                _preservedProvenance = null;
                 NeedsRefinement = false;
                 _baselineDraft = GeolocationAutoSeeder.SeedFromNativeContext(context).DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
@@ -534,6 +543,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 _preservedNativeBaseline = null;
                 _preservedSourceModelTitle = null;
                 _preservedSourceDocumentUniqueId = null;
+                _preservedHeadingOverrideDegrees = null;
+                _preservedGridConvergenceDegrees = null;
+                _preservedProvenance = null;
                 NeedsRefinement = false;
                 _baselineDraft = GeolocationAutoSeeder.SeedFromNativeContext(context).DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
@@ -553,6 +565,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 AutoSeedProvenance = seedResult.Provenance;
                 _preservedSourceModelTitle = seedResult.DraftAnchor.SourceModelTitle;
                 _preservedSourceDocumentUniqueId = seedResult.DraftAnchor.SourceDocumentUniqueId;
+                _preservedHeadingOverrideDegrees = seedResult.DraftAnchor.HeadingOverrideDegrees;
+                _preservedGridConvergenceDegrees = seedResult.DraftAnchor.GridConvergenceDegrees;
+                _preservedProvenance = seedResult.DraftAnchor.Provenance;
                 NeedsRefinement = seedResult.DraftAnchor.NeedsRefinement;
                 _baselineDraft = seedResult.DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
@@ -564,6 +579,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
 
         private void ApplyAnchorToFields(GeolocationAnchor anchor)
         {
+            _preservedHeadingOverrideDegrees = anchor.HeadingOverrideDegrees;
+            _preservedGridConvergenceDegrees = anchor.GridConvergenceDegrees;
+            _preservedProvenance = anchor.Provenance;
             _latitudeDegrees = anchor.LatitudeDegrees;
             _longitudeDegrees = anchor.LongitudeDegrees;
             _anchorSharedEastFeet = anchor.AnchorSharedEastFeet;
@@ -646,50 +664,28 @@ namespace Synthetic.Features.Geolocation.ViewModels
 
         private GeolocationAnchor BuildCurrentDraftAnchor()
         {
-            return new GeolocationAnchor
-            {
-                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
-                LatitudeDegrees = LatitudeDegrees,
-                LongitudeDegrees = LongitudeDegrees,
-                AnchorSharedEastFeet = AnchorSharedEastFeet,
-                AnchorSharedNorthFeet = AnchorSharedNorthFeet,
-                TrueNorthAngleDegrees = TrueNorthAngleDegrees,
-                VerticalDatumMode = VerticalDatumMode,
-                ReferenceLevelName = SelectedLevel?.Name,
-                ReferenceLevelInternalZFeet = SelectedLevel?.InternalElevationFeet ?? 0.0,
-                GroundElevationAslMeters = GroundElevationAslMeters,
-                VerticalNudgeMeters = VerticalNudgeMeters,
-                LotBoundaries = _preservedLotBoundaries,
-                NeedsRefinement = NeedsRefinement,
-                SourceModelTitle = _preservedSourceModelTitle,
-                SourceDocumentUniqueId = _preservedSourceDocumentUniqueId,
-                SavedUtc = DateTime.UtcNow,
-                NativeBaseline = _preservedNativeBaseline
-            };
-        }
-
-        private static GeolocationAnchor CloneAnchor(GeolocationAnchor source)
-        {
-            return new GeolocationAnchor
-            {
-                SchemaVersion = source.SchemaVersion,
-                LatitudeDegrees = source.LatitudeDegrees,
-                LongitudeDegrees = source.LongitudeDegrees,
-                AnchorSharedEastFeet = source.AnchorSharedEastFeet,
-                AnchorSharedNorthFeet = source.AnchorSharedNorthFeet,
-                TrueNorthAngleDegrees = source.TrueNorthAngleDegrees,
-                VerticalDatumMode = source.VerticalDatumMode,
-                ReferenceLevelName = source.ReferenceLevelName,
-                ReferenceLevelInternalZFeet = source.ReferenceLevelInternalZFeet,
-                GroundElevationAslMeters = source.GroundElevationAslMeters,
-                VerticalNudgeMeters = source.VerticalNudgeMeters,
-                LotBoundaries = source.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>(),
-                NeedsRefinement = source.NeedsRefinement,
-                SourceModelTitle = source.SourceModelTitle,
-                SourceDocumentUniqueId = source.SourceDocumentUniqueId,
-                SavedUtc = source.SavedUtc,
-                NativeBaseline = source.NativeBaseline
-            };
+            GeolocationAnchor draft = _baselineDraft.Clone();
+            draft.SchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
+            draft.LatitudeDegrees = LatitudeDegrees;
+            draft.LongitudeDegrees = LongitudeDegrees;
+            draft.AnchorSharedEastFeet = AnchorSharedEastFeet;
+            draft.AnchorSharedNorthFeet = AnchorSharedNorthFeet;
+            draft.TrueNorthAngleDegrees = TrueNorthAngleDegrees;
+            draft.HeadingOverrideDegrees = _preservedHeadingOverrideDegrees;
+            draft.GridConvergenceDegrees = _preservedGridConvergenceDegrees;
+            draft.VerticalDatumMode = VerticalDatumMode;
+            draft.ReferenceLevelName = SelectedLevel?.Name;
+            draft.ReferenceLevelInternalZFeet = SelectedLevel?.InternalElevationFeet ?? 0.0;
+            draft.GroundElevationAslMeters = GroundElevationAslMeters;
+            draft.VerticalNudgeMeters = VerticalNudgeMeters;
+            draft.LotBoundaries = _preservedLotBoundaries;
+            draft.NeedsRefinement = NeedsRefinement;
+            draft.Provenance = _preservedProvenance;
+            draft.SourceModelTitle = _preservedSourceModelTitle;
+            draft.SourceDocumentUniqueId = _preservedSourceDocumentUniqueId;
+            draft.SavedUtc = DateTime.UtcNow;
+            draft.NativeBaseline = _preservedNativeBaseline;
+            return draft;
         }
 
         private void RecomputeDirty()
@@ -766,6 +762,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
             _preservedLotBoundaries = acquired.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
             _preservedSourceModelTitle = acquired.SourceModelTitle;
             _preservedSourceDocumentUniqueId = acquired.SourceDocumentUniqueId;
+            _preservedHeadingOverrideDegrees = acquired.HeadingOverrideDegrees;
+            _preservedGridConvergenceDegrees = acquired.GridConvergenceDegrees;
+            _preservedProvenance = acquired.Provenance;
             NeedsRefinement = acquired.NeedsRefinement;
 
             ApplyAnchorToFields(acquired);
@@ -794,7 +793,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 return false;
             }
 
-            _baselineDraft = CloneAnchor(draft);
+            _baselineDraft = draft.Clone();
             HasSavedAnchor = true;
             IsCorruptAnchor = false;
             IsNewerSchemaVersion = false;
@@ -809,7 +808,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
 
         private void ExecuteKeepSynthetic()
         {
-            GeolocationAnchor updated = CloneAnchor(_baselineDraft);
+            GeolocationAnchor updated = _baselineDraft.Clone();
             updated.NativeBaseline = GeolocationDriftDetector.CreateBaseline(_latestContext);
             updated.SavedUtc = DateTime.UtcNow;
 
@@ -840,6 +839,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
             _preservedNativeBaseline = _baselineDraft.NativeBaseline;
             _preservedSourceModelTitle = _baselineDraft.SourceModelTitle;
             _preservedSourceDocumentUniqueId = _baselineDraft.SourceDocumentUniqueId;
+            _preservedHeadingOverrideDegrees = _baselineDraft.HeadingOverrideDegrees;
+            _preservedGridConvergenceDegrees = _baselineDraft.GridConvergenceDegrees;
+            _preservedProvenance = _baselineDraft.Provenance;
             NeedsRefinement = _baselineDraft.NeedsRefinement;
             ApplyAnchorToFields(_baselineDraft);
             IsDirty = false;
@@ -897,7 +899,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
 
         private void ExecuteSyncToRevit()
         {
-            GeolocationAnchor anchor = CloneAnchor(_baselineDraft);
+            GeolocationAnchor anchor = _baselineDraft.Clone();
             GeolocationSyncPreflight preflight = GeolocationSyncGuard.EvaluatePreflight(
                 anchor,
                 _latestContext,

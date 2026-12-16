@@ -51,6 +51,7 @@ namespace Synthetic.Platform.Geolocation
                 GeolocationAcquireOutcome acquired = GeolocationAcquireEngine.AcquireFromCandidate(context, preferredLink);
                 if (acquired.Succeeded && acquired.AcquiredAnchor != null)
                 {
+                    acquired.AcquiredAnchor.Provenance = AutoSeedProvenance.LinkedModelAnchor.ToString();
                     string linkKind = preferredLink.IsSharedCoordinates ? "shared link" : "unshared link";
                     return new GeolocationAutoSeedResult
                     {
@@ -106,7 +107,8 @@ namespace Synthetic.Platform.Geolocation
                 ReferenceLevelName = closestLevel?.Name,
                 ReferenceLevelInternalZFeet = closestLevel?.InternalElevationFeet ?? 0.0,
                 GroundElevationAslMeters = 0.0,
-                VerticalNudgeMeters = 0.0
+                VerticalNudgeMeters = 0.0,
+                Provenance = provenance.ToString()
             };
 
             return new GeolocationAutoSeedResult

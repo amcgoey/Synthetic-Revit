@@ -234,5 +234,32 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(30.48, projected[0].Vertices[2].EastMeters, 1e-9);
             Assert.AreEqual(30.48, projected[0].Vertices[2].NorthMeters, 1e-9);
         }
+
+        [Test]
+        public void HeadingComposition_UsesAnchorGridConvergenceAndHeadingOverrideWhenConstructorArgsOmitted()
+        {
+            var anchor = new GeolocationAnchor
+            {
+                LatitudeDegrees = 40.7128,
+                LongitudeDegrees = -74.0060,
+                TrueNorthAngleDegrees = 40.0,
+                GridConvergenceDegrees = 20.0,
+                HeadingOverrideDegrees = 60.0
+            };
+
+            var fromAnchor = new GeolocationFrame(anchor, nativeTrueNorthDegrees: 30.0);
+            Assert.AreEqual(20.0, fromAnchor.GridConvergenceDegrees, 1e-9);
+            Assert.AreEqual(60.0, fromAnchor.HeadingOverrideDegrees, 1e-9);
+            Assert.AreEqual(90.0, fromAnchor.NetHeadingOffsetDegrees, 1e-9);
+
+            var overridden = new GeolocationFrame(
+                anchor,
+                nativeTrueNorthDegrees: 30.0,
+                gridConvergenceDegrees: 5.0,
+                headingOverrideDegrees: -10.0);
+            Assert.AreEqual(5.0, overridden.GridConvergenceDegrees, 1e-9);
+            Assert.AreEqual(-10.0, overridden.HeadingOverrideDegrees, 1e-9);
+            Assert.AreEqual(5.0, overridden.NetHeadingOffsetDegrees, 1e-9);
+        }
     }
 }
