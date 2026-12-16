@@ -30,9 +30,16 @@ namespace SyntheticTests.Helpers
             Succeeded = true
         };
 
+        public GeolocationSyncOutcome NextSyncOutcome { get; set; } = new GeolocationSyncOutcome
+        {
+            Succeeded = true
+        };
+
         public GeolocationAnchor? LastSavedAnchor { get; private set; }
+        public GeolocationAnchor? LastSyncedAnchor { get; private set; }
         public int SaveCallCount { get; private set; }
         public int DeleteCallCount { get; private set; }
+        public int SyncCallCount { get; private set; }
 
         public GeolocationReadContextOutcome ReadContext()
         {
@@ -64,6 +71,45 @@ namespace SyntheticTests.Helpers
             }
 
             return NextDeleteOutcome;
+        }
+
+        public GeolocationSyncOutcome SyncToRevit(GeolocationAnchor anchor)
+        {
+            SyncCallCount++;
+            LastSyncedAnchor = anchor;
+            if (NextSyncOutcome.Succeeded)
+            {
+                ContextToReturn.NativeLatitudeDegrees = anchor.LatitudeDegrees;
+                ContextToReturn.NativeLongitudeDegrees = anchor.LongitudeDegrees;
+                ContextToReturn.NativeTrueNorthDegrees = anchor.TrueNorthAngleDegrees;
+                ContextToReturn.StorageState = GeolocationStorageState.Valid;
+
+                GeolocationAnchor updated = NextSyncOutcome.UpdatedAnchor ?? new GeolocationAnchor
+                {
+                    SchemaVersion = anchor.SchemaVersion,
+                    LatitudeDegrees = anchor.LatitudeDegrees,
+                    LongitudeDegrees = anchor.LongitudeDegrees,
+                    AnchorSharedEastFeet = ContextToReturn.SurveyPointSharedEastFeet,
+                    AnchorSharedNorthFeet = ContextToReturn.SurveyPointSharedNorthFeet,
+                    TrueNorthAngleDegrees = anchor.TrueNorthAngleDegrees,
+                    VerticalDatumMode = anchor.VerticalDatumMode,
+                    ReferenceLevelName = anchor.ReferenceLevelName,
+                    ReferenceLevelInternalZFeet = anchor.ReferenceLevelInternalZFeet,
+                    GroundElevationAslMeters = anchor.GroundElevationAslMeters,
+                    VerticalNudgeMeters = anchor.VerticalNudgeMeters,
+                    LotBoundaries = anchor.LotBoundaries,
+                    NeedsRefinement = anchor.NeedsRefinement,
+                    SourceModelTitle = anchor.SourceModelTitle,
+                    SourceDocumentUniqueId = anchor.SourceDocumentUniqueId,
+                    SavedUtc = DateTime.UtcNow,
+                    NativeBaseline = GeolocationDriftDetector.CreateBaseline(ContextToReturn)
+                };
+
+                ContextToReturn.StoredAnchor = updated;
+                LastSavedAnchor = updated;
+            }
+
+            return NextSyncOutcome;
         }
     }
 }

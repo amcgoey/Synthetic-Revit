@@ -19,5 +19,11 @@ namespace Synthetic.Platform.Geolocation
         /// Purges the active document's project-only geolocation DataStorage without affecting other open documents.
         /// </summary>
         GeolocationMutationOutcome DeleteAnchor();
+
+        /// <summary>
+        /// Pushes a saved <see cref="GeolocationAnchor"/> to native Revit SiteLocation and ActiveProjectLocation,
+        /// recomputing post-sync shared coordinates and native baseline atomically.
+        /// </summary>
+        GeolocationSyncOutcome SyncToRevit(GeolocationAnchor anchor);
     }
 }

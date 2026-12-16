@@ -68,4 +68,21 @@ namespace Synthetic.Platform.Geolocation
         public bool IsWorksharingError { get; set; }
         public FailureProcessingReport? FailureReport { get; set; }
     }
+
+    /// <summary>
+    /// Typed outcome returned by <see cref="IRevitGeolocationAdapter.SyncToRevit"/>.
+    /// </summary>
+    public sealed class GeolocationSyncOutcome
+    {
+        public bool Succeeded { get; set; }
+        public string? ErrorMessage { get; set; }
+        public bool IsUnsupportedDocument { get; set; }
+        public bool IsReadOnlyError { get; set; }
+        public bool IsWorksharingError { get; set; }
+        public FailureProcessingReport? FailureReport { get; set; }
+        public GeolocationAnchor? UpdatedAnchor { get; set; }
+        public bool UsedNativePreserveApi { get; set; }
+        public string? GeoCoordinateSystemId { get; set; }
+        public int SiblingSiteCount { get; set; }
+    }
 }
