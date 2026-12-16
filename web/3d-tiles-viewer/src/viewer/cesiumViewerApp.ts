@@ -101,9 +101,7 @@ export class CesiumViewerApp {
   private async loadGoogleTileset(payload: InitPayload): Promise<void> {
     if (!this.viewer) return;
 
-    this.revisionState.setTilesStatus('loading');
-    this.bridge.sendTilesStatus('loading');
-    this.ui.tilesBanner.style.display = 'none';
+    this.updateTilesStatus('loading');
 
     try {
       const tilesetUrl = `https://tile.googleapis.com/v1/3dtiles/root.json?key=${encodeURIComponent(payload.apiKey)}`;
@@ -118,31 +116,21 @@ export class CesiumViewerApp {
 
       tileset.allTilesLoaded.addEventListener(() => {
         if (this.revisionState.tilesStatus !== 'loaded') {
-          this.revisionState.setTilesStatus('loaded');
-          this.bridge.sendTilesStatus('loaded');
-          this.ui.tilesBanner.style.display = 'none';
-          this.updateAttribution();
+          this.updateTilesStatus('loaded');
         }
       });
 
       tileset.tileFailed.addEventListener(() => {
         if (this.revisionState.tilesStatus !== 'error') {
-          const msg = 'Google Photorealistic 3D Tiles reported a tile load failure.';
-          this.revisionState.setTilesStatus('error', msg);
-          this.bridge.sendTilesStatus('error', msg);
-          this.showTilesErrorBanner(msg);
+          this.updateTilesStatus('error', 'Google Photorealistic 3D Tiles reported a tile load failure.');
         }
       });
 
-      this.revisionState.setTilesStatus('loaded');
-      this.bridge.sendTilesStatus('loaded');
-      this.updateAttribution();
+      this.updateTilesStatus('loaded');
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const safeMsg = rawMsg.replace(/key=[^&\s]+/gi, 'key=REDACTED');
-      this.revisionState.setTilesStatus('error', safeMsg);
-      this.bridge.sendTilesStatus('error', safeMsg);
-      this.showTilesErrorBanner(safeMsg);
+      this.updateTilesStatus('error', safeMsg);
     }
   }
 
@@ -215,6 +203,21 @@ export class CesiumViewerApp {
     const sphere = this.activeModel.boundingSphere;
     if (sphere && sphere.radius > 0) {
       this.cameraController.flyToBoundingSphere(sphere.center, sphere.radius);
+    }
+  }
+
+  private updateTilesStatus(status: 'loading' | 'loaded' | 'error', message?: string): void {
+    this.revisionState.setTilesStatus(status, message);
+    this.bridge.sendTilesStatus(status, message);
+
+    if (status === 'error') {
+      this.showTilesErrorBanner(message ?? 'Google Photorealistic 3D Tiles error.');
+      return;
+    }
+
+    this.ui.tilesBanner.style.display = 'none';
+    if (status === 'loaded') {
+      this.updateAttribution();
     }
   }
 
