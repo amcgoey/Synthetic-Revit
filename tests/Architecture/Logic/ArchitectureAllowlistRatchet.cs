@@ -268,6 +268,7 @@ namespace SyntheticTests.Architecture
             "SharedCoordinates",
             "SheetIndex",
             "StandardsManagement",
+            "TilesViewer",
             "ViewManagement",
             "Worksets",
             "Platform/Geolocation",

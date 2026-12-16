@@ -1,0 +1,226 @@
+using Newtonsoft.Json;
+
+namespace Synthetic.Features.TilesViewer.Contracts
+{
+    /// <summary>
+    /// Base envelope for locked v1 JSON IPC messages between the Revit host and <c>web/3d-tiles-viewer</c>.
+    /// </summary>
+    public abstract class TilesViewerIpcEnvelope
+    {
+        [JsonProperty("schemaVersion")]
+        public int SchemaVersion { get; set; } = 1;
+
+        [JsonProperty("type")]
+        public string Type { get; set; } = string.Empty;
+
+        [JsonProperty("requestId", NullValueHandling = NullValueHandling.Ignore)]
+        public string? RequestId { get; set; }
+    }
+
+    public sealed class EmptyIpcPayload
+    {
+    }
+
+    public sealed class GeoOriginPayload
+    {
+        [JsonProperty("latDeg")]
+        public double LatDeg { get; set; }
+
+        [JsonProperty("lonDeg")]
+        public double LonDeg { get; set; }
+
+        [JsonProperty("ellipsoidHeightMeters")]
+        public double EllipsoidHeightMeters { get; set; }
+    }
+
+    public sealed class EnuOffsetMetersPayload
+    {
+        [JsonProperty("east")]
+        public double East { get; set; }
+
+        [JsonProperty("north")]
+        public double North { get; set; }
+
+        [JsonProperty("up")]
+        public double Up { get; set; }
+    }
+
+    public sealed class ModelPlacementPayload
+    {
+        [JsonProperty("origin")]
+        public GeoOriginPayload Origin { get; set; } = new GeoOriginPayload();
+
+        [JsonProperty("internalToEnuYawRad")]
+        public double InternalToEnuYawRad { get; set; }
+
+        [JsonProperty("originOffsetEnuMeters")]
+        public EnuOffsetMetersPayload OriginOffsetEnuMeters { get; set; } = new EnuOffsetMetersPayload();
+    }
+
+    public sealed class InitPayload
+    {
+        [JsonProperty("apiKey")]
+        public string ApiKey { get; set; } = string.Empty;
+
+        [JsonProperty("cacheBytes")]
+        public long CacheBytes { get; set; }
+
+        [JsonProperty("cacheOverflowBytes")]
+        public long CacheOverflowBytes { get; set; }
+    }
+
+    public sealed class InitMessage : TilesViewerIpcEnvelope
+    {
+        public InitMessage()
+        {
+            Type = "init";
+        }
+
+        [JsonProperty("payload")]
+        public InitPayload Payload { get; set; } = new InitPayload();
+    }
+
+    public sealed class LoadModelPayload
+    {
+        [JsonProperty("revision")]
+        public int Revision { get; set; }
+
+        [JsonProperty("modelUrl")]
+        public string ModelUrl { get; set; } = string.Empty;
+
+        [JsonProperty("placement")]
+        public ModelPlacementPayload Placement { get; set; } = new ModelPlacementPayload();
+    }
+
+    public sealed class LoadModelMessage : TilesViewerIpcEnvelope
+    {
+        public LoadModelMessage()
+        {
+            Type = "loadModel";
+        }
+
+        [JsonProperty("payload")]
+        public LoadModelPayload Payload { get; set; } = new LoadModelPayload();
+    }
+
+    public sealed class FlyToModelMessage : TilesViewerIpcEnvelope
+    {
+        public FlyToModelMessage()
+        {
+            Type = "flyToModel";
+        }
+
+        [JsonProperty("payload")]
+        public EmptyIpcPayload Payload { get; set; } = new EmptyIpcPayload();
+    }
+
+    public sealed class SetPlanViewMessage : TilesViewerIpcEnvelope
+    {
+        public SetPlanViewMessage()
+        {
+            Type = "setPlanView";
+        }
+
+        [JsonProperty("payload")]
+        public EmptyIpcPayload Payload { get; set; } = new EmptyIpcPayload();
+    }
+
+    public sealed class ResetNorthMessage : TilesViewerIpcEnvelope
+    {
+        public ResetNorthMessage()
+        {
+            Type = "resetNorth";
+        }
+
+        [JsonProperty("payload")]
+        public EmptyIpcPayload Payload { get; set; } = new EmptyIpcPayload();
+    }
+
+    public sealed class ReadyMessage : TilesViewerIpcEnvelope
+    {
+        public ReadyMessage()
+        {
+            Type = "ready";
+        }
+
+        [JsonProperty("payload")]
+        public EmptyIpcPayload Payload { get; set; } = new EmptyIpcPayload();
+    }
+
+    public sealed class InitializedPayload
+    {
+        [JsonProperty("cesiumVersion")]
+        public string CesiumVersion { get; set; } = string.Empty;
+    }
+
+    public sealed class InitializedMessage : TilesViewerIpcEnvelope
+    {
+        public InitializedMessage()
+        {
+            Type = "initialized";
+        }
+
+        [JsonProperty("payload")]
+        public InitializedPayload Payload { get; set; } = new InitializedPayload();
+    }
+
+    public sealed class TilesStatusPayload
+    {
+        [JsonProperty("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonProperty("message", NullValueHandling = NullValueHandling.Ignore)]
+        public string? Message { get; set; }
+    }
+
+    public sealed class TilesStatusMessage : TilesViewerIpcEnvelope
+    {
+        public TilesStatusMessage()
+        {
+            Type = "tilesStatus";
+        }
+
+        [JsonProperty("payload")]
+        public TilesStatusPayload Payload { get; set; } = new TilesStatusPayload();
+    }
+
+    public sealed class ErrorPayload
+    {
+        [JsonProperty("code")]
+        public string Code { get; set; } = string.Empty;
+
+        [JsonProperty("message")]
+        public string Message { get; set; } = string.Empty;
+    }
+
+    public sealed class ErrorMessage : TilesViewerIpcEnvelope
+    {
+        public ErrorMessage()
+        {
+            Type = "error";
+        }
+
+        [JsonProperty("payload")]
+        public ErrorPayload Payload { get; set; } = new ErrorPayload();
+    }
+
+    public sealed class LogPayload
+    {
+        [JsonProperty("level")]
+        public string Level { get; set; } = string.Empty;
+
+        [JsonProperty("message")]
+        public string Message { get; set; } = string.Empty;
+    }
+
+    public sealed class LogMessage : TilesViewerIpcEnvelope
+    {
+        public LogMessage()
+        {
+            Type = "log";
+        }
+
+        [JsonProperty("payload")]
+        public LogPayload Payload { get; set; } = new LogPayload();
+    }
+}

@@ -1,0 +1,77 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Autodesk.Revit.DB;
+using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Platform.Geolocation;
+
+namespace Synthetic.Features.TilesViewer.Adapters
+{
+    /// <summary>
+    /// Thin <c>Addin/</c> implementation of <see cref="IRevitTilesViewerAdapter"/> bound to a pinned Revit <see cref="Document"/>.
+    /// </summary>
+    public sealed class RevitTilesViewerAdapter : IRevitTilesViewerAdapter
+    {
+        private readonly Document _document;
+
+        public RevitTilesViewerAdapter(Document document)
+        {
+            _document = document ?? throw new ArgumentNullException(nameof(document));
+        }
+
+        public TilesViewerDocumentContext HarvestViewerContext()
+        {
+            string? activeViewUniqueId = _document.ActiveView != null && _document.ActiveView.IsValidObject
+                ? _document.ActiveView.UniqueId
+                : null;
+
+            var eligibleViews = new List<TilesViewerViewOption>();
+            using (var collector = new FilteredElementCollector(_document))
+            {
+                foreach (View3D view in collector.OfClass(typeof(View3D)).Cast<View3D>())
+                {
+                    if (!view.IsValidObject || view.IsTemplate)
+                    {
+                        continue;
+                    }
+
+                    bool isDefault3D = string.Equals(view.Name, "{3D}", StringComparison.Ordinal);
+                    bool isActive = activeViewUniqueId != null &&
+                                    string.Equals(view.UniqueId, activeViewUniqueId, StringComparison.Ordinal);
+
+                    eligibleViews.Add(new TilesViewerViewOption(
+                        uniqueId: view.UniqueId,
+                        name: view.Name,
+                        isDefault3D: isDefault3D,
+                        isPerspective: view.IsPerspective,
+                        isActive: isActive));
+                }
+            }
+
+            eligibleViews.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+
+            var geoAdapter = new RevitGeolocationAdapter(_document);
+            GeolocationReadContextOutcome geoContext = geoAdapter.ReadContext();
+
+            return new TilesViewerDocumentContext
+            {
+                DocumentTitle = _document.Title,
+                EligibleViews = eligibleViews,
+                ActiveViewUniqueId = activeViewUniqueId,
+                GeolocationContext = geoContext
+            };
+        }
+
+        public GlbExportResult ExportViewToGlb(string viewUniqueId, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(viewUniqueId))
+            {
+                return GlbExportResult.ViewNotFound();
+            }
+
+            View3D? view = _document.GetElement(viewUniqueId) as View3D;
+            return RevitGlbExportContext.ExportView(_document, view, cancellationToken);
+        }
+    }
+}

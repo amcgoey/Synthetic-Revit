@@ -62,7 +62,7 @@ namespace SyntheticTests.Platform.Host
                 CollectCommandClasses(panel.SlideoutItems, ribbonClasses);
             }
 
-            Assert.AreEqual(30, ribbonClasses.Count, "Expected exactly 30 PushButton command entries in ribbon_config.json.");
+            Assert.AreEqual(31, ribbonClasses.Count, "Expected exactly 31 PushButton command entries in ribbon_config.json.");
 
             var allExpectedCommands = new List<string>(ribbonClasses)
             {

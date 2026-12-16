@@ -1,0 +1,190 @@
+using System;
+using NUnit.Framework;
+using Synthetic.Features.TilesViewer;
+using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Features.TilesViewer.ViewModels;
+using Synthetic.Platform.Geolocation;
+using Synthetic.Platform.GoogleMaps;
+using Synthetic.Platform.Revit;
+using SyntheticTests.Fixtures;
+
+namespace SyntheticTests.Features.TilesViewer
+{
+    [TestFixture]
+    [UnitTest]
+    public class TilesViewerCoordinatorTests
+    {
+        private sealed class FakeGoogleMapsConfigProvider : IGoogleMapsConfigProvider
+        {
+            public GoogleMapsRuntimeConfig Config { get; set; } = new GoogleMapsRuntimeConfig(
+                "AIzaFakeKey1234567890",
+                GoogleMapsConfigSource.EnvironmentVariable);
+
+            public GoogleMapsRuntimeConfig GetConfig() => Config;
+            public void InvalidateCache() { }
+        }
+
+        private static TilesViewerDocumentContext BuildContext(
+            string activeViewId,
+            params TilesViewerViewOption[] views)
+        {
+            return new TilesViewerDocumentContext
+            {
+                DocumentTitle = "TestProject.rvt",
+                ActiveViewUniqueId = activeViewId,
+                EligibleViews = views,
+                GeolocationContext = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.Valid,
+                    StoredSchemaVersion = 1,
+                    StoredAnchor = new GeolocationAnchor
+                    {
+                        SchemaVersion = 1,
+                        LatitudeDegrees = 42.3601,
+                        LongitudeDegrees = -71.0589
+                    }
+                }
+            };
+        }
+
+        [Test]
+        public void InitializeSession_BuffersLoadModelUntilReadyAndInitializedArrive()
+        {
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(
+                    "view-1",
+                    new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+            };
+            var host = new Fake3DTilesViewerHost();
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider);
+            coordinator.InitializeSession();
+
+            Assert.AreEqual(1, host.StartCount);
+            Assert.IsNotNull(coordinator.SelectedView);
+            Assert.AreEqual("view-1", coordinator.SelectedView!.UniqueId);
+            Assert.IsEmpty(host.SentInits);
+            Assert.IsEmpty(host.SentLoadModels);
+
+            host.RaiseReady();
+            Assert.AreEqual(1, host.SentInits.Count);
+            Assert.AreEqual("AIzaFakeKey1234567890", host.SentInits[0].ApiKey);
+            Assert.IsEmpty(host.SentLoadModels, "loadModel must remain buffered until initialized arrives.");
+
+            host.RaiseInitialized("1.148.1");
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.AreEqual(1, host.SentLoadModels[0].Payload.Revision);
+            Assert.AreEqual("https://synthetic-viewer.local/models/model-1.glb", host.SentLoadModels[0].Payload.ModelUrl);
+            Assert.IsTrue(coordinator.HasLoadedModel);
+        }
+
+        [Test]
+        public void InitializeSession_WhenActiveViewIsDefault3D_PromptsSelectionAndAllowsManualDefault3D()
+        {
+            var default3D = new TilesViewerViewOption("view-3d", "{3D}", isDefault3D: true, isPerspective: false, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-3d", default3D)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsNull(coordinator.SelectedView);
+            StringAssert.Contains("Select a 3D View to load", coordinator.StatusMessage);
+            Assert.IsEmpty(host.SentLoadModels);
+
+            coordinator.SelectedView = default3D;
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+        }
+
+        [Test]
+        public void ExportEmptyGeometry_ShowsNonCrashingDiagnosticAndDoesNotSendLoadModel()
+        {
+            var view = new TilesViewerViewOption("view-empty", "Empty 3D", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-empty", view)
+            };
+            adapter.ExportResultsByViewId["view-empty"] = GlbExportResult.EmptyGeometry();
+
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsEmpty(host.SentLoadModels);
+            Assert.IsFalse(coordinator.HasLoadedModel);
+            Assert.IsNotEmpty(coordinator.DiagnosticMessage);
+        }
+
+        [Test]
+        public void ViewerErrorAndTilesStatusError_ScrubsApiKeyAndShowsNonBlockingBanner()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            host.RaiseTilesStatus("error", "Request failed for https://tile.googleapis.com?key=AIzaFakeKey1234567890");
+            StringAssert.DoesNotContain("AIzaFakeKey1234567890", coordinator.DiagnosticMessage);
+            StringAssert.Contains("REDACTED", coordinator.DiagnosticMessage);
+        }
+
+        [Test]
+        public void ProcessFailed_EnforcesTwoPer60sRetryCap_AndReplaysRotatedKeyAndModel()
+        {
+            DateTimeOffset now = new DateTimeOffset(2026, 12, 16, 4, 0, 0, TimeSpan.Zero);
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, () => now);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+
+            // Rotate API key before crash 1
+            configProvider.Config = new GoogleMapsRuntimeConfig("AIzaRotatedKey999", GoogleMapsConfigSource.EnvironmentVariable);
+            host.RaiseProcessFailed("RenderProcessExited");
+            Assert.AreEqual(1, host.ReloadCount);
+
+            host.RaiseReady();
+            host.RaiseInitialized();
+            Assert.AreEqual(2, host.SentInits.Count);
+            Assert.AreEqual("AIzaRotatedKey999", host.SentInits[1].ApiKey);
+            Assert.AreEqual(2, host.SentLoadModels.Count);
+
+            // Crash 2 within 60s -> reloads
+            now = now.AddSeconds(10);
+            host.RaiseProcessFailed("RenderProcessExited");
+            Assert.AreEqual(2, host.ReloadCount);
+
+            // Crash 3 within 60s -> stops auto-reload
+            now = now.AddSeconds(10);
+            host.RaiseProcessFailed("RenderProcessExited");
+            Assert.AreEqual(2, host.ReloadCount);
+            StringAssert.Contains("Refresh", coordinator.DiagnosticMessage);
+        }
+    }
+}

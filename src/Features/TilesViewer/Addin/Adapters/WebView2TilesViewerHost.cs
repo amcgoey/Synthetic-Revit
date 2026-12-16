@@ -1,0 +1,400 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Synthetic.Features.TilesViewer.Contracts;
+
+namespace Synthetic.Features.TilesViewer.Adapters
+{
+    /// <summary>
+    /// Split <c>net48</c> / <c>net8.0+</c> <see cref="I3DTilesViewerHost"/> backed by
+    /// <see cref="WebView2"/> (<c>HwndHost</c>) over <c>https://synthetic-viewer.local</c>
+    /// and in-memory <c>WebResourceRequested</c> <c>.glb</c> streaming.
+    /// All <c>CoreWebView2</c> calls are restricted to the <c>1.0.1264.42</c> API surface.
+    /// </summary>
+    public sealed class WebView2TilesViewerHost : I3DTilesViewerHost
+    {
+        public const string VirtualHostName = "synthetic-viewer.local";
+        public const string VirtualOrigin = "https://synthetic-viewer.local/";
+
+        private readonly Action<UIElement> _attachControl;
+        private readonly ConcurrentDictionary<int, byte[]> _modelsByRevision = new ConcurrentDictionary<int, byte[]>();
+
+        private WebView2? _webView;
+        private CoreWebView2Environment? _environment;
+        private bool _disposed;
+        private bool _starting;
+
+        public WebView2TilesViewerHost(Action<UIElement> attachControl)
+        {
+            _attachControl = attachControl ?? throw new ArgumentNullException(nameof(attachControl));
+        }
+
+        public event Action? ReadyReceived;
+        public event Action<string>? InitializedReceived;
+        public event Action<string, string?>? TilesStatusReceived;
+        public event Action<string, string>? ErrorReceived;
+        public event Action<string, string>? LogReceived;
+        public event Action<string>? ProcessFailed;
+
+        public void Start()
+        {
+            if (_disposed || _starting)
+            {
+                return;
+            }
+
+            _starting = true;
+            InitializeWebViewAsync();
+        }
+
+        public void SendInit(InitPayload payload)
+        {
+            if (payload == null) throw new ArgumentNullException(nameof(payload));
+            PostEnvelope(new InitMessage
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Payload = payload
+            });
+        }
+
+        public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes)
+        {
+            if (payload == null) throw new ArgumentNullException(nameof(payload));
+            if (glbBytes == null) throw new ArgumentNullException(nameof(glbBytes));
+
+            _modelsByRevision[payload.Revision] = glbBytes;
+            PostEnvelope(new LoadModelMessage
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Payload = payload
+            });
+        }
+
+        public void SendFlyToModel()
+        {
+            PostEnvelope(new FlyToModelMessage { RequestId = Guid.NewGuid().ToString("N") });
+        }
+
+        public void SendSetPlanView()
+        {
+            PostEnvelope(new SetPlanViewMessage { RequestId = Guid.NewGuid().ToString("N") });
+        }
+
+        public void SendResetNorth()
+        {
+            PostEnvelope(new ResetNorthMessage { RequestId = Guid.NewGuid().ToString("N") });
+        }
+
+        public void Reload()
+        {
+            if (_disposed || _webView?.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            _webView.CoreWebView2.Reload();
+        }
+
+        public static string GetUserDataFolderPath()
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(localAppData, "Synthetic", "WebView2");
+        }
+
+        public static string? ResolveWebViewerRootDirectory()
+        {
+            string? addinRoot = GetSyntheticAddinRoot();
+            if (!string.IsNullOrWhiteSpace(addinRoot))
+            {
+                string? fromAddinRoot = TryResolveFromPayloadDir(addinRoot!);
+                if (fromAddinRoot != null)
+                {
+                    return fromAddinRoot;
+                }
+            }
+
+            string? assemblyDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            if (!string.IsNullOrWhiteSpace(assemblyDir))
+            {
+                string? fromAssembly = TryResolveFromPayloadDir(assemblyDir!);
+                if (fromAssembly != null)
+                {
+                    return fromAssembly;
+                }
+            }
+
+            return TryWalkUpForDevRoot(assemblyDir ?? AppDomain.CurrentDomain.BaseDirectory);
+        }
+
+        private static string? GetSyntheticAddinRoot()
+        {
+#if NETFRAMEWORK
+            return AppDomain.CurrentDomain.GetData("SYNTHETIC_ADDIN_ROOT") as string;
+#else
+            return AppContext.GetData("SYNTHETIC_ADDIN_ROOT") as string;
+#endif
+        }
+
+        private static string? TryResolveFromPayloadDir(string payloadDir)
+        {
+            DirectoryInfo? parent = Directory.GetParent(payloadDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (parent != null)
+            {
+                string sharedCandidate = Path.Combine(parent.FullName, "Shared", "3DTilesViewer");
+                if (Directory.Exists(sharedCandidate) && File.Exists(Path.Combine(sharedCandidate, "index.html")))
+                {
+                    return sharedCandidate;
+                }
+            }
+
+            string directCandidate = Path.Combine(payloadDir, "Shared", "3DTilesViewer");
+            if (Directory.Exists(directCandidate) && File.Exists(Path.Combine(directCandidate, "index.html")))
+            {
+                return directCandidate;
+            }
+
+            return null;
+        }
+
+        private static string? TryWalkUpForDevRoot(string? startDir)
+        {
+            if (string.IsNullOrWhiteSpace(startDir))
+            {
+                return null;
+            }
+
+            DirectoryInfo? dir = new DirectoryInfo(startDir);
+            while (dir != null)
+            {
+                string staged = Path.Combine(dir.FullName, "output", "Synthetic", "Payload", "Shared", "3DTilesViewer");
+                if (Directory.Exists(staged) && File.Exists(Path.Combine(staged, "index.html")))
+                {
+                    return staged;
+                }
+
+                string dist = Path.Combine(dir.FullName, "web", "3d-tiles-viewer", "dist");
+                if (Directory.Exists(dist) && File.Exists(Path.Combine(dist, "index.html")))
+                {
+                    return dist;
+                }
+
+                dir = dir.Parent;
+            }
+
+            return null;
+        }
+
+        private async void InitializeWebViewAsync()
+        {
+            try
+            {
+                string udfPath = GetUserDataFolderPath();
+                Directory.CreateDirectory(udfPath);
+
+                string? webRoot = ResolveWebViewerRootDirectory();
+                if (string.IsNullOrEmpty(webRoot))
+                {
+                    ErrorReceived?.Invoke(
+                        "WEBVIEW_ASSETS_MISSING",
+                        "3D Tiles Viewer web assets (Payload/Shared/3DTilesViewer) were not found.");
+                    return;
+                }
+
+                _environment = await CoreWebView2Environment.CreateAsync(
+                    browserExecutableFolder: null,
+                    userDataFolder: udfPath);
+
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _webView = new WebView2();
+                _attachControl(_webView);
+
+                await _webView.EnsureCoreWebView2Async(_environment);
+                if (_disposed || _webView.CoreWebView2 == null)
+                {
+                    return;
+                }
+
+                CoreWebView2 core = _webView.CoreWebView2;
+                core.Settings.IsStatusBarEnabled = false;
+#if !DEBUG
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.AreDevToolsEnabled = false;
+#endif
+
+                core.SetVirtualHostNameToFolderMapping(
+                    VirtualHostName,
+                    webRoot!,
+                    CoreWebView2HostResourceAccessKind.Allow);
+
+                core.AddWebResourceRequestedFilter(
+                    VirtualOrigin + "models/*",
+                    CoreWebView2WebResourceContext.All);
+
+                core.WebResourceRequested += OnWebResourceRequested;
+                core.NavigationStarting += OnNavigationStarting;
+                core.NewWindowRequested += OnNewWindowRequested;
+                core.WebMessageReceived += OnWebMessageReceived;
+                core.ProcessFailed += OnCoreProcessFailed;
+
+                core.Navigate(VirtualOrigin + "index.html");
+            }
+            catch (WebView2RuntimeNotFoundException)
+            {
+                ErrorReceived?.Invoke(
+                    "WEBVIEW2_RUNTIME_MISSING",
+                    "Microsoft Edge WebView2 Evergreen Runtime is required to run 3D Tiles Viewer.");
+            }
+            catch (Exception ex)
+            {
+                ErrorReceived?.Invoke("WEBVIEW2_INIT_FAILED", ex.Message);
+            }
+        }
+
+        private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            if (_environment == null)
+            {
+                return;
+            }
+
+            string uri = e.Request.Uri ?? string.Empty;
+            if (!TryParseModelRevision(uri, out int revision))
+            {
+                return;
+            }
+
+            if (!_modelsByRevision.TryGetValue(revision, out byte[]? bytes))
+            {
+                e.Response = _environment.CreateWebResourceResponse(
+                    Stream.Null,
+                    404,
+                    "Not Found",
+                    "Content-Type: text/plain\r\n");
+                return;
+            }
+
+            var stream = new MemoryStream(bytes, writable: false);
+            e.Response = _environment.CreateWebResourceResponse(
+                stream,
+                200,
+                "OK",
+                "Content-Type: model/gltf-binary\r\nAccess-Control-Allow-Origin: https://synthetic-viewer.local\r\nCache-Control: no-store\r\n");
+        }
+
+        private static bool TryParseModelRevision(string uri, out int revision)
+        {
+            revision = 0;
+            const string prefix = VirtualOrigin + "models/model-";
+            const string suffix = ".glb";
+            if (!uri.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                !uri.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string span = uri.Substring(prefix.Length, uri.Length - prefix.Length - suffix.Length);
+            return int.TryParse(span, out revision) && revision >= 1;
+        }
+
+        private static void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            string uri = e.Uri ?? string.Empty;
+            if (!uri.StartsWith(VirtualOrigin, StringComparison.OrdinalIgnoreCase))
+            {
+                e.Cancel = true;
+            }
+        }
+
+        private static void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            e.Handled = true;
+        }
+
+        private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            string source = e.Source ?? string.Empty;
+            if (!source.StartsWith(VirtualOrigin, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            try
+            {
+                string json = e.WebMessageAsJson;
+                TilesViewerIpcEnvelope? envelope = TilesViewerContractSerializer.DeserializeViewerMessage(json);
+                switch (envelope)
+                {
+                    case ReadyMessage:
+                        ReadyReceived?.Invoke();
+                        break;
+                    case InitializedMessage initMsg:
+                        InitializedReceived?.Invoke(initMsg.Payload.CesiumVersion);
+                        break;
+                    case TilesStatusMessage statusMsg:
+                        TilesStatusReceived?.Invoke(statusMsg.Payload.Status, statusMsg.Payload.Message);
+                        break;
+                    case ErrorMessage errMsg:
+                        ErrorReceived?.Invoke(errMsg.Payload.Code, errMsg.Payload.Message);
+                        break;
+                    case LogMessage logMsg:
+                        LogReceived?.Invoke(logMsg.Payload.Level, logMsg.Payload.Message);
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorReceived?.Invoke("IPC_DESERIALIZE_ERROR", ex.Message);
+            }
+        }
+
+        private void OnCoreProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+        {
+            ProcessFailed?.Invoke(e.ProcessFailedKind.ToString());
+        }
+
+        private void PostEnvelope(TilesViewerIpcEnvelope envelope)
+        {
+            if (_disposed || _webView?.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            string json = TilesViewerContractSerializer.Serialize(envelope);
+            _webView.CoreWebView2.PostWebMessageAsJson(json);
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (_webView != null)
+            {
+                if (_webView.CoreWebView2 != null)
+                {
+                    _webView.CoreWebView2.WebResourceRequested -= OnWebResourceRequested;
+                    _webView.CoreWebView2.NavigationStarting -= OnNavigationStarting;
+                    _webView.CoreWebView2.NewWindowRequested -= OnNewWindowRequested;
+                    _webView.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+                    _webView.CoreWebView2.ProcessFailed -= OnCoreProcessFailed;
+                }
+
+                _webView.Dispose();
+                _webView = null;
+            }
+
+            _modelsByRevision.Clear();
+        }
+    }
+}

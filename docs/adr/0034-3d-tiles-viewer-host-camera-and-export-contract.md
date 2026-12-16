@@ -16,3 +16,10 @@ We orchestrate the **3D Tiles Viewer** (`src/Features/TilesViewer/`) via a deep 
 - **Reusable platform camera Module:** `src/Platform/Camera/` centralizes `View3D` pose/FOV/sun **Adapters** and `HFOV`-constant projection math alongside `src/Platform/Geolocation/` (`GeolocationAnchor`, `GeolocationFrame`) so future 3D or sun workflows reuse one tested contract.
 - **Deterministic headless coverage:** `GlbWriter`, camera/`HFOV`/sun math, ViewModels, and JSON contract serialization execute in headless **Logic Tests** across `net48;net8.0-windows8.0;net10.0-windows8.0` with zero Revit or WebView2 runtime dependencies.
 - **Deferred Day-2 seams ready:** Bitmap textures (`IRevitMaterialExtractor`), Two-Point Perspective (`ProjectionMode` + `PerspectiveFrustum.yOffset`), and named visual/capture presets extend existing **Interfaces** and schemas without breaking v1 projects or contracts.
+
+## Prototype #343 Addendum
+
+The `#343` spike (`prototype/3d-tiles-viewer-spike`) validated the end-to-end runtime topology in live Revit:
+- **In-memory `.glb` streaming over `WebResourceRequested`:** Serving `/models/model-<rev>.glb` directly from memory via `CoreWebView2.WebResourceRequested` eliminates `%TEMP%` disk churn and lock contention while keeping `https://synthetic-viewer.local` as the single Virtual Host origin.
+- **Unowned-by-default modeless window (`HwndHost` `WebView2`):** Hosting `WebView2` inside a `AllowsTransparency="False"` `SyntheticThemeDictionary` window with explicit `RevitWindowHelper.SetOwner` / `ClearOwner` **Pin above Revit** toggle avoids WPF airspace corruption and lets the viewer minimize/maximize independently.
+- **`1.0.1264.42` API surface compatibility:** Restricting all `CoreWebView2` calls to the `1.0.1264.42` surface compiles cleanly across per-host NuGet pins (`1.0.1264.42` on `2023–2024`, `1.0.2045.28` on `2025`, `1.0.2478.35` on `2026–2027`).

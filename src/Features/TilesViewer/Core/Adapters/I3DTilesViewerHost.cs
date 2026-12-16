@@ -1,0 +1,26 @@
+using System;
+using Synthetic.Features.TilesViewer.Contracts;
+
+namespace Synthetic.Features.TilesViewer.Adapters
+{
+    /// <summary>
+    /// Transport-agnostic seam between <c>Core/</c> viewer orchestration and the <c>Addin/</c> WebView2 host.
+    /// </summary>
+    public interface I3DTilesViewerHost : IDisposable
+    {
+        event Action? ReadyReceived;
+        event Action<string>? InitializedReceived;
+        event Action<string, string?>? TilesStatusReceived;
+        event Action<string, string>? ErrorReceived;
+        event Action<string, string>? LogReceived;
+        event Action<string>? ProcessFailed;
+
+        void Start();
+        void SendInit(InitPayload payload);
+        void SendLoadModel(LoadModelPayload payload, byte[] glbBytes);
+        void SendFlyToModel();
+        void SendSetPlanView();
+        void SendResetNorth();
+        void Reload();
+    }
+}
