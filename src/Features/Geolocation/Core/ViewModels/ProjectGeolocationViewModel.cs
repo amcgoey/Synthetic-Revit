@@ -1,0 +1,608 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Windows.Input;
+using Synthetic.Platform.Geolocation;
+using Synthetic.Platform.UI;
+
+namespace Synthetic.Features.Geolocation.ViewModels
+{
+    /// <summary>
+    /// ViewModel for inspecting, editing, saving, resetting, and clearing a project's geolocation anchor.
+    /// </summary>
+    public sealed class ProjectGeolocationViewModel : ViewModelBase
+    {
+        private readonly IRevitGeolocationAdapter _adapter;
+        private readonly IUserPromptService _promptService;
+
+        private GeolocationAnchor _baselineDraft = new GeolocationAnchor();
+        private IReadOnlyList<LotBoundaryPolygon> _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
+        private NativeRevitBaseline? _preservedNativeBaseline;
+        private string? _preservedSourceModelTitle;
+        private string? _preservedSourceDocumentUniqueId;
+        private bool _preservedNeedsRefinement;
+
+        private string _documentTitle = string.Empty;
+        private bool _isUnsupportedDocument;
+        private string _unsupportedMessage = string.Empty;
+        private bool _isCorruptAnchor;
+        private bool _isNewerSchemaVersion;
+        private int _storedSchemaVersion;
+        private bool _hasSavedAnchor;
+        private bool _isDirty;
+        private string _statusMessage = string.Empty;
+
+        private double _latitudeDegrees;
+        private double _longitudeDegrees;
+        private double _anchorSharedEastFeet;
+        private double _anchorSharedNorthFeet;
+        private double _trueNorthAngleDegrees;
+        private VerticalDatumMode _verticalDatumMode = VerticalDatumMode.LocalReference;
+        private RevitLevelInfo? _selectedLevel;
+        private double _groundElevationAslMeters;
+        private double _verticalNudgeMeters;
+
+        private readonly RelayCommand _saveAnchorCommand;
+        private readonly RelayCommand _resetCommand;
+        private readonly RelayCommand _clearAnchorCommand;
+        private readonly RelayCommand _closeCommand;
+
+        /// <summary>
+        /// Raised when the ViewModel requests the host window to close.
+        /// </summary>
+        public event Action<bool>? RequestClose;
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="ProjectGeolocationViewModel"/> class.
+        /// </summary>
+        public ProjectGeolocationViewModel(IRevitGeolocationAdapter adapter, IUserPromptService promptService)
+        {
+            _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+            _promptService = promptService ?? throw new ArgumentNullException(nameof(promptService));
+
+            AvailableLevels = new ObservableCollection<RevitLevelInfo>();
+            VerticalDatumModes = new[] { VerticalDatumMode.LocalReference, VerticalDatumMode.SurveyedAsl };
+
+            _saveAnchorCommand = new RelayCommand(_ => ExecuteSaveAnchor(), _ => CanExecuteSaveAnchor());
+            _resetCommand = new RelayCommand(_ => ExecuteReset(), _ => CanExecuteReset());
+            _clearAnchorCommand = new RelayCommand(_ => ExecuteClearAnchor(), _ => CanExecuteClearAnchor());
+            _closeCommand = new RelayCommand(_ => RequestClose?.Invoke(false));
+
+            LoadFromAdapter();
+        }
+
+        public ObservableCollection<RevitLevelInfo> AvailableLevels { get; }
+        public IReadOnlyList<VerticalDatumMode> VerticalDatumModes { get; }
+
+        public ICommand SaveAnchorCommand => _saveAnchorCommand;
+        public ICommand ResetCommand => _resetCommand;
+        public ICommand ClearAnchorCommand => _clearAnchorCommand;
+        public ICommand CloseCommand => _closeCommand;
+
+        public string DocumentTitle
+        {
+            get => _documentTitle;
+            private set => SetProperty(ref _documentTitle, value);
+        }
+
+        public bool IsUnsupportedDocument
+        {
+            get => _isUnsupportedDocument;
+            private set
+            {
+                if (SetProperty(ref _isUnsupportedDocument, value))
+                {
+                    OnPropertyChanged(nameof(IsEditable));
+                    RefreshCommandStates();
+                }
+            }
+        }
+
+        public string UnsupportedMessage
+        {
+            get => _unsupportedMessage;
+            private set => SetProperty(ref _unsupportedMessage, value);
+        }
+
+        public bool IsCorruptAnchor
+        {
+            get => _isCorruptAnchor;
+            private set
+            {
+                if (SetProperty(ref _isCorruptAnchor, value))
+                {
+                    OnPropertyChanged(nameof(GeolocationStatusText));
+                    RefreshCommandStates();
+                }
+            }
+        }
+
+        public bool IsNewerSchemaVersion
+        {
+            get => _isNewerSchemaVersion;
+            private set
+            {
+                if (SetProperty(ref _isNewerSchemaVersion, value))
+                {
+                    OnPropertyChanged(nameof(IsReadOnlyMode));
+                    OnPropertyChanged(nameof(IsEditable));
+                    OnPropertyChanged(nameof(GeolocationStatusText));
+                    RefreshCommandStates();
+                }
+            }
+        }
+
+        public int StoredSchemaVersion
+        {
+            get => _storedSchemaVersion;
+            private set => SetProperty(ref _storedSchemaVersion, value);
+        }
+
+        public bool IsReadOnlyMode => IsNewerSchemaVersion;
+        public bool IsEditable => !IsUnsupportedDocument && !IsReadOnlyMode;
+
+        public bool HasSavedAnchor
+        {
+            get => _hasSavedAnchor;
+            private set
+            {
+                if (SetProperty(ref _hasSavedAnchor, value))
+                {
+                    OnPropertyChanged(nameof(IsGeolocated));
+                    OnPropertyChanged(nameof(GeolocationStatusText));
+                    RefreshCommandStates();
+                }
+            }
+        }
+
+        public bool IsGeolocated => HasSavedAnchor && !IsCorruptAnchor && !IsNewerSchemaVersion;
+
+        public string GeolocationStatusText
+        {
+            get
+            {
+                if (IsUnsupportedDocument) return "Unsupported Document";
+                if (IsNewerSchemaVersion) return $"Read-Only (Schema v{StoredSchemaVersion} > v{GeolocationAnchor.CurrentSchemaVersion})";
+                if (IsCorruptAnchor) return "Corrupt Stored Anchor (Recovery Mode)";
+                if (HasSavedAnchor) return "Geolocated (Saved)";
+                return "Not Geolocated";
+            }
+        }
+
+        public bool IsDirty
+        {
+            get => _isDirty;
+            private set
+            {
+                if (SetProperty(ref _isDirty, value))
+                {
+                    OnPropertyChanged(nameof(DirtyIndicatorText));
+                    RefreshCommandStates();
+                }
+            }
+        }
+
+        public string DirtyIndicatorText => IsDirty ? "Unsaved changes" : string.Empty;
+
+        public string StatusMessage
+        {
+            get => _statusMessage;
+            private set => SetProperty(ref _statusMessage, value);
+        }
+
+        public double LatitudeDegrees
+        {
+            get => _latitudeDegrees;
+            set
+            {
+                if (SetProperty(ref _latitudeDegrees, value))
+                {
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        public double LongitudeDegrees
+        {
+            get => _longitudeDegrees;
+            set
+            {
+                if (SetProperty(ref _longitudeDegrees, value))
+                {
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        public double AnchorSharedEastFeet
+        {
+            get => _anchorSharedEastFeet;
+            set
+            {
+                if (SetProperty(ref _anchorSharedEastFeet, value))
+                {
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        public double AnchorSharedNorthFeet
+        {
+            get => _anchorSharedNorthFeet;
+            set
+            {
+                if (SetProperty(ref _anchorSharedNorthFeet, value))
+                {
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        public double TrueNorthAngleDegrees
+        {
+            get => _trueNorthAngleDegrees;
+            set
+            {
+                if (SetProperty(ref _trueNorthAngleDegrees, value))
+                {
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        public VerticalDatumMode VerticalDatumMode
+        {
+            get => _verticalDatumMode;
+            set
+            {
+                if (SetProperty(ref _verticalDatumMode, value))
+                {
+                    OnPropertyChanged(nameof(IsLocalReferenceMode));
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        public bool IsLocalReferenceMode => VerticalDatumMode == VerticalDatumMode.LocalReference;
+
+        public RevitLevelInfo? SelectedLevel
+        {
+            get => _selectedLevel;
+            set
+            {
+                if (SetProperty(ref _selectedLevel, value))
+                {
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        public double GroundElevationAslMeters
+        {
+            get => _groundElevationAslMeters;
+            set
+            {
+                if (SetProperty(ref _groundElevationAslMeters, value))
+                {
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        public double VerticalNudgeMeters
+        {
+            get => _verticalNudgeMeters;
+            set
+            {
+                if (SetProperty(ref _verticalNudgeMeters, value))
+                {
+                    RecomputeDirty();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Evaluates unsaved changes when the window is closing.
+        /// Returns true to allow closing, or false to cancel close (e.g., user cancelled or save failed).
+        /// </summary>
+        public bool TryHandleWindowClosing()
+        {
+            if (!IsDirty || IsReadOnlyMode || IsUnsupportedDocument)
+            {
+                return true;
+            }
+
+            UnsavedChangesChoice choice = _promptService.PromptSaveDiscardCancel(
+                "You have unsaved Geolocation Anchor changes.\n\nYes = Save Anchor\nNo = Discard Changes\nCancel = Keep Editing",
+                "Unsaved Geolocation Changes");
+
+            if (choice == UnsavedChangesChoice.Cancel)
+            {
+                return false;
+            }
+
+            if (choice == UnsavedChangesChoice.Discard)
+            {
+                ApplyAnchorToFields(_baselineDraft);
+                IsDirty = false;
+                return true;
+            }
+
+            return TrySaveAnchorInternal();
+        }
+
+        private void LoadFromAdapter()
+        {
+            GeolocationReadContextOutcome context = _adapter.ReadContext();
+            DocumentTitle = context.DocumentTitle;
+
+            AvailableLevels.Clear();
+            foreach (RevitLevelInfo level in context.Levels)
+            {
+                AvailableLevels.Add(level);
+            }
+
+            if (!context.Succeeded || context.IsUnsupportedDocument)
+            {
+                IsUnsupportedDocument = true;
+                UnsupportedMessage = context.ErrorMessage ?? "This document type does not support Project Geolocation.";
+                StatusMessage = UnsupportedMessage;
+                return;
+            }
+
+            IsUnsupportedDocument = false;
+            UnsupportedMessage = string.Empty;
+
+            if (context.StorageState == GeolocationStorageState.Valid && context.StoredAnchor != null)
+            {
+                HasSavedAnchor = true;
+                IsCorruptAnchor = false;
+                IsNewerSchemaVersion = false;
+                StoredSchemaVersion = context.StoredAnchor.SchemaVersion;
+                _preservedLotBoundaries = context.StoredAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
+                _preservedNativeBaseline = context.StoredAnchor.NativeBaseline;
+                _preservedSourceModelTitle = context.StoredAnchor.SourceModelTitle;
+                _preservedSourceDocumentUniqueId = context.StoredAnchor.SourceDocumentUniqueId;
+                _preservedNeedsRefinement = context.StoredAnchor.NeedsRefinement;
+                _baselineDraft = CloneAnchor(context.StoredAnchor);
+                ApplyAnchorToFields(_baselineDraft);
+                StatusMessage = "Loaded saved Geolocation Anchor.";
+            }
+            else if (context.StorageState == GeolocationStorageState.CorruptAnchor)
+            {
+                HasSavedAnchor = false;
+                IsCorruptAnchor = true;
+                IsNewerSchemaVersion = false;
+                StoredSchemaVersion = 0;
+                _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
+                _preservedNativeBaseline = null;
+                _baselineDraft = BuildDraftFromNativeContext(context);
+                ApplyAnchorToFields(_baselineDraft);
+                StatusMessage = context.ErrorMessage ?? "Stored Geolocation Anchor JSON is corrupt. You can Clear Anchor or Save Anchor to overwrite.";
+            }
+            else if (context.StorageState == GeolocationStorageState.NewerSchemaVersion)
+            {
+                HasSavedAnchor = true;
+                IsCorruptAnchor = false;
+                IsNewerSchemaVersion = true;
+                StoredSchemaVersion = context.StoredSchemaVersion;
+                _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
+                _preservedNativeBaseline = null;
+                _baselineDraft = BuildDraftFromNativeContext(context);
+                ApplyAnchorToFields(_baselineDraft);
+                StatusMessage = $"This project stores a newer Geolocation Anchor (Schema v{context.StoredSchemaVersion}). Upgrade Synthetic to edit, or Clear Anchor to remove it.";
+            }
+            else
+            {
+                HasSavedAnchor = false;
+                IsCorruptAnchor = false;
+                IsNewerSchemaVersion = false;
+                StoredSchemaVersion = 0;
+                _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
+                _preservedNativeBaseline = null;
+                _baselineDraft = BuildDraftFromNativeContext(context);
+                ApplyAnchorToFields(_baselineDraft);
+                StatusMessage = "No Geolocation Anchor saved yet.";
+            }
+
+            IsDirty = false;
+        }
+
+        private GeolocationAnchor BuildDraftFromNativeContext(GeolocationReadContextOutcome context)
+        {
+            RevitLevelInfo? defaultLevel = AvailableLevels
+                .OrderBy(l => Math.Abs(l.InternalElevationFeet))
+                .FirstOrDefault();
+
+            return new GeolocationAnchor
+            {
+                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
+                LatitudeDegrees = context.NativeLatitudeDegrees,
+                LongitudeDegrees = context.NativeLongitudeDegrees,
+                AnchorSharedEastFeet = context.SurveyPointSharedEastFeet,
+                AnchorSharedNorthFeet = context.SurveyPointSharedNorthFeet,
+                TrueNorthAngleDegrees = context.NativeTrueNorthDegrees,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                ReferenceLevelName = defaultLevel?.Name,
+                ReferenceLevelInternalZFeet = defaultLevel?.InternalElevationFeet ?? 0.0,
+                GroundElevationAslMeters = 0.0,
+                VerticalNudgeMeters = 0.0
+            };
+        }
+
+        private void ApplyAnchorToFields(GeolocationAnchor anchor)
+        {
+            _latitudeDegrees = anchor.LatitudeDegrees;
+            _longitudeDegrees = anchor.LongitudeDegrees;
+            _anchorSharedEastFeet = anchor.AnchorSharedEastFeet;
+            _anchorSharedNorthFeet = anchor.AnchorSharedNorthFeet;
+            _trueNorthAngleDegrees = anchor.TrueNorthAngleDegrees;
+            _verticalDatumMode = anchor.VerticalDatumMode;
+            _groundElevationAslMeters = anchor.GroundElevationAslMeters;
+            _verticalNudgeMeters = anchor.VerticalNudgeMeters;
+
+            _selectedLevel = AvailableLevels.FirstOrDefault(l =>
+                string.Equals(l.Name, anchor.ReferenceLevelName, StringComparison.Ordinal))
+                ?? AvailableLevels.OrderBy(l => Math.Abs(l.InternalElevationFeet)).FirstOrDefault();
+
+            OnPropertyChanged(nameof(LatitudeDegrees));
+            OnPropertyChanged(nameof(LongitudeDegrees));
+            OnPropertyChanged(nameof(AnchorSharedEastFeet));
+            OnPropertyChanged(nameof(AnchorSharedNorthFeet));
+            OnPropertyChanged(nameof(TrueNorthAngleDegrees));
+            OnPropertyChanged(nameof(VerticalDatumMode));
+            OnPropertyChanged(nameof(IsLocalReferenceMode));
+            OnPropertyChanged(nameof(SelectedLevel));
+            OnPropertyChanged(nameof(GroundElevationAslMeters));
+            OnPropertyChanged(nameof(VerticalNudgeMeters));
+        }
+
+        private GeolocationAnchor BuildCurrentDraftAnchor()
+        {
+            return new GeolocationAnchor
+            {
+                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
+                LatitudeDegrees = LatitudeDegrees,
+                LongitudeDegrees = LongitudeDegrees,
+                AnchorSharedEastFeet = AnchorSharedEastFeet,
+                AnchorSharedNorthFeet = AnchorSharedNorthFeet,
+                TrueNorthAngleDegrees = TrueNorthAngleDegrees,
+                VerticalDatumMode = VerticalDatumMode,
+                ReferenceLevelName = SelectedLevel?.Name,
+                ReferenceLevelInternalZFeet = SelectedLevel?.InternalElevationFeet ?? 0.0,
+                GroundElevationAslMeters = GroundElevationAslMeters,
+                VerticalNudgeMeters = VerticalNudgeMeters,
+                LotBoundaries = _preservedLotBoundaries,
+                NeedsRefinement = _preservedNeedsRefinement,
+                SourceModelTitle = _preservedSourceModelTitle,
+                SourceDocumentUniqueId = _preservedSourceDocumentUniqueId,
+                SavedUtc = DateTime.UtcNow,
+                NativeBaseline = _preservedNativeBaseline
+            };
+        }
+
+        private static GeolocationAnchor CloneAnchor(GeolocationAnchor source)
+        {
+            return new GeolocationAnchor
+            {
+                SchemaVersion = source.SchemaVersion,
+                LatitudeDegrees = source.LatitudeDegrees,
+                LongitudeDegrees = source.LongitudeDegrees,
+                AnchorSharedEastFeet = source.AnchorSharedEastFeet,
+                AnchorSharedNorthFeet = source.AnchorSharedNorthFeet,
+                TrueNorthAngleDegrees = source.TrueNorthAngleDegrees,
+                VerticalDatumMode = source.VerticalDatumMode,
+                ReferenceLevelName = source.ReferenceLevelName,
+                ReferenceLevelInternalZFeet = source.ReferenceLevelInternalZFeet,
+                GroundElevationAslMeters = source.GroundElevationAslMeters,
+                VerticalNudgeMeters = source.VerticalNudgeMeters,
+                LotBoundaries = source.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>(),
+                NeedsRefinement = source.NeedsRefinement,
+                SourceModelTitle = source.SourceModelTitle,
+                SourceDocumentUniqueId = source.SourceDocumentUniqueId,
+                SavedUtc = source.SavedUtc,
+                NativeBaseline = source.NativeBaseline
+            };
+        }
+
+        private void RecomputeDirty()
+        {
+            bool dirty =
+                !AreClose(LatitudeDegrees, _baselineDraft.LatitudeDegrees) ||
+                !AreClose(LongitudeDegrees, _baselineDraft.LongitudeDegrees) ||
+                !AreClose(AnchorSharedEastFeet, _baselineDraft.AnchorSharedEastFeet) ||
+                !AreClose(AnchorSharedNorthFeet, _baselineDraft.AnchorSharedNorthFeet) ||
+                !AreClose(TrueNorthAngleDegrees, _baselineDraft.TrueNorthAngleDegrees) ||
+                VerticalDatumMode != _baselineDraft.VerticalDatumMode ||
+                !string.Equals(SelectedLevel?.Name, _baselineDraft.ReferenceLevelName, StringComparison.Ordinal) ||
+                !AreClose(GroundElevationAslMeters, _baselineDraft.GroundElevationAslMeters) ||
+                !AreClose(VerticalNudgeMeters, _baselineDraft.VerticalNudgeMeters);
+
+            IsDirty = dirty;
+        }
+
+        private static bool AreClose(double a, double b) => Math.Abs(a - b) <= 1e-9;
+
+        private bool CanExecuteSaveAnchor() => IsEditable;
+        private bool CanExecuteReset() => IsEditable && IsDirty;
+        private bool CanExecuteClearAnchor() => !IsUnsupportedDocument && (HasSavedAnchor || IsCorruptAnchor || IsNewerSchemaVersion);
+
+        private void ExecuteSaveAnchor()
+        {
+            TrySaveAnchorInternal();
+        }
+
+        private bool TrySaveAnchorInternal()
+        {
+            GeolocationAnchor draft = BuildCurrentDraftAnchor();
+            GeolocationMutationOutcome outcome = _adapter.SaveAnchor(draft);
+            if (!outcome.Succeeded)
+            {
+                StatusMessage = outcome.ErrorMessage ?? "Failed to save Geolocation Anchor.";
+                return false;
+            }
+
+            _baselineDraft = CloneAnchor(draft);
+            HasSavedAnchor = true;
+            IsCorruptAnchor = false;
+            IsNewerSchemaVersion = false;
+            StoredSchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
+            IsDirty = false;
+            StatusMessage = "Geolocation Anchor saved.";
+            return true;
+        }
+
+        private void ExecuteReset()
+        {
+            ApplyAnchorToFields(_baselineDraft);
+            IsDirty = false;
+            StatusMessage = "Reverted uncommitted changes.";
+        }
+
+        private void ExecuteClearAnchor()
+        {
+            string confirmPrompt = IsNewerSchemaVersion
+                ? $"This project stores a newer Geolocation Anchor (Schema v{StoredSchemaVersion}). Clearing it will permanently delete data created by a newer version of Synthetic.\n\nAre you sure you want to clear it?"
+                : "Clear the stored Geolocation Anchor from this project?";
+
+            string confirmTitle = IsNewerSchemaVersion
+                ? "Clear Newer-Schema Geolocation Anchor"
+                : "Clear Geolocation Anchor";
+
+            if (!_promptService.ConfirmAction(confirmPrompt, confirmTitle))
+            {
+                return;
+            }
+
+            GeolocationMutationOutcome outcome = _adapter.DeleteAnchor();
+            if (!outcome.Succeeded)
+            {
+                StatusMessage = outcome.ErrorMessage ?? "Failed to clear Geolocation Anchor.";
+                return;
+            }
+
+            _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
+            _preservedNativeBaseline = null;
+            _preservedSourceModelTitle = null;
+            _preservedSourceDocumentUniqueId = null;
+            _preservedNeedsRefinement = false;
+
+            HasSavedAnchor = false;
+            IsCorruptAnchor = false;
+            IsNewerSchemaVersion = false;
+            StoredSchemaVersion = 0;
+
+            GeolocationReadContextOutcome refreshed = _adapter.ReadContext();
+            _baselineDraft = BuildDraftFromNativeContext(refreshed);
+            ApplyAnchorToFields(_baselineDraft);
+            IsDirty = false;
+            StatusMessage = "Geolocation Anchor cleared.";
+        }
+
+        private void RefreshCommandStates()
+        {
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+}

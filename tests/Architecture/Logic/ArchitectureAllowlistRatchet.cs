@@ -259,6 +259,7 @@ namespace SyntheticTests.Architecture
             "DetailItemFactory",
             "Diagnostics",
             "FamilyManagement",
+            "Geolocation",
             "MaterialManagement",
             "MergeDuplicates",
             "MultiModelPdfExport",
@@ -269,6 +270,7 @@ namespace SyntheticTests.Architecture
             "StandardsManagement",
             "ViewManagement",
             "Worksets",
+            "Platform/Geolocation",
             "Platform/Revit",
             "Platform/Settings",
             "RevitDOM"

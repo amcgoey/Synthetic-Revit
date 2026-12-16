@@ -11,7 +11,9 @@ namespace SyntheticTests.Modules.StandardsManagement
     {
         public List<string> ShownMessages { get; } = new List<string>();
         public List<string> ConfirmedPrompts { get; } = new List<string>();
+        public List<string> SaveDiscardCancelPrompts { get; } = new List<string>();
         public bool ConfirmationResult { get; set; } = true;
+        public UnsavedChangesChoice SaveDiscardCancelResult { get; set; } = UnsavedChangesChoice.Discard;
 
         public void ShowMessage(string message, string title)
         {
@@ -22,6 +24,12 @@ namespace SyntheticTests.Modules.StandardsManagement
         {
             ConfirmedPrompts.Add(message);
             return ConfirmationResult;
+        }
+
+        public UnsavedChangesChoice PromptSaveDiscardCancel(string message, string title)
+        {
+            SaveDiscardCancelPrompts.Add(message);
+            return SaveDiscardCancelResult;
         }
     }
 }

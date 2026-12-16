@@ -274,6 +274,20 @@
           "tooltip": "Export Dot Sheet Index matrix spreadsheet to Excel.",
           "large_image": "print_32.png",
           "image": "print_16.png"
+        }
+      ]
+    },
+    {
+      "name": "Site & Geolocation",
+      "items": [
+        {
+          "type": "PushButton",
+          "name": "Synthetic.Features.Geolocation.Commands.CmdProjectGeolocation",
+          "text": " Project\nGeolocation ",
+          "class": "Synthetic.Features.Geolocation.Commands.CmdProjectGeolocation",
+          "tooltip": "Inspect and edit the project's Geolocation Anchor (coordinates, True North, and vertical datum) in project-only DataStorage.",
+          "large_image": "geolocation_32.png",
+          "image": "geolocation_16.png"
         },
         {
           "type": "PushButton",

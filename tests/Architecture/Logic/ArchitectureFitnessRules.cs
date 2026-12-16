@@ -17,7 +17,7 @@ namespace SyntheticTests.Architecture
     /// </summary>
     public static class ArchitectureFitnessRules
     {
-        public const int ExpectedThemedXamlViewCount = 35;
+        public const int ExpectedThemedXamlViewCount = 36;
         public const int ExpectedLegacyMockTestFileCount = 0;
 
         private static readonly string[] AllFourteenFeatureSlices =
@@ -26,6 +26,7 @@ namespace SyntheticTests.Architecture
             "DetailItemFactory",
             "Diagnostics",
             "FamilyManagement",
+            "Geolocation",
             "MaterialManagement",
             "MergeDuplicates",
             "MultiModelPdfExport",
@@ -185,6 +186,9 @@ namespace SyntheticTests.Architecture
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Revit", "Addin"), "src/Platform/Revit/Addin");
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Settings", "Core"), "src/Platform/Settings/Core");
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Settings", "Addin"), "src/Platform/Settings/Addin");
+            RequireDirectory(Path.Combine(srcRoot, "Platform", "Geolocation", "Core"), "src/Platform/Geolocation/Core");
+            RequireDirectory(Path.Combine(srcRoot, "Platform", "Geolocation", "Addin"), "src/Platform/Geolocation/Addin");
+            RequireDirectory(Path.Combine(srcRoot, "Features", "Geolocation", "Core"), "src/Features/Geolocation/Core");
             RequireDirectory(Path.Combine(srcRoot, "Features", "DetailItemFactory", "Core"), "src/Features/DetailItemFactory/Core");
             RequireDirectory(Path.Combine(srcRoot, "Features", "DetailItemFactory", "Addin"), "src/Features/DetailItemFactory/Addin");
             RequireDirectory(Path.Combine(srcRoot, "Features", "SettingsDashboard", "Addin"), "src/Features/SettingsDashboard/Addin");
@@ -215,6 +219,10 @@ namespace SyntheticTests.Architecture
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Revit", "Logic"), "tests/Platform/Revit/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Revit", "Revit"), "tests/Platform/Revit/Revit");
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Settings", "Logic"), "tests/Platform/Settings/Logic");
+            RequireDirectory(Path.Combine(testsRoot, "Platform", "Geolocation", "Logic"), "tests/Platform/Geolocation/Logic");
+            RequireDirectory(Path.Combine(testsRoot, "Platform", "Geolocation", "Revit"), "tests/Platform/Geolocation/Revit");
+            RequireDirectory(Path.Combine(testsRoot, "Features", "Geolocation", "Logic"), "tests/Features/Geolocation/Logic");
+            RequireDirectory(Path.Combine(testsRoot, "Features", "Geolocation", "Revit"), "tests/Features/Geolocation/Revit");
             RequireDirectory(Path.Combine(testsRoot, "Features", "DetailItemFactory", "Logic"), "tests/Features/DetailItemFactory/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Features", "ShadowStudy", "Logic"), "tests/Features/ShadowStudy/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Features", "MultiModelPdfExport", "Logic"), "tests/Features/MultiModelPdfExport/Logic");
@@ -878,6 +886,27 @@ namespace SyntheticTests.Architecture
                                 {
                                     violations.Add(FitnessRule.FourBandDependencyGraph.FormatViolation(
                                         $"{file.RelativeToRepoPath}:{r.LineNumber} violates Platform/Revit band boundary by referencing '{name}'."));
+                                }
+                            }
+                        }
+                        else if (string.Equals(file.SliceName, "Geolocation", StringComparison.Ordinal))
+                        {
+                            foreach (TypeReferenceRecord r in variant.TypeReferences)
+                            {
+                                string name = r.NormalizedName;
+                                if (MatchesPrefix(name, "Synthetic.Features") ||
+                                    MatchesPrefix(name, "Synthetic.RevitDOM") ||
+                                    MatchesPrefix(name, "Synthetic.Domain") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Host") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Settings") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.UI") ||
+                                    MatchesSymbolName(name, "ProgressCoordinator") ||
+                                    (file.Partition == PartitionKind.Core &&
+                                     (MatchesPrefix(name, "Autodesk.Revit") ||
+                                      MatchesPrefix(name, "System.Windows"))))
+                                {
+                                    violations.Add(FitnessRule.FourBandDependencyGraph.FormatViolation(
+                                        $"{file.RelativeToRepoPath}:{r.LineNumber} violates Platform/Geolocation band boundary by referencing '{name}'."));
                                 }
                             }
                         }
@@ -2156,10 +2185,12 @@ namespace SyntheticTests.Architecture
                     continue;
                 }
 
-                bool isPlatformSettingsAddin = string.Equals(file.TopFolder, "Platform", StringComparison.Ordinal) &&
-                                               string.Equals(file.SliceName, "Settings", StringComparison.Ordinal) &&
-                                               file.Partition == PartitionKind.Addin;
-                if (isPlatformSettingsAddin)
+                bool isAllowedStorageSchemaOwner =
+                    string.Equals(file.TopFolder, "Platform", StringComparison.Ordinal) &&
+                    file.Partition == PartitionKind.Addin &&
+                    (string.Equals(file.SliceName, "Settings", StringComparison.Ordinal) ||
+                     string.Equals(file.SliceName, "Geolocation", StringComparison.Ordinal));
+                if (isAllowedStorageSchemaOwner)
                 {
                     continue;
                 }
@@ -2176,7 +2207,7 @@ namespace SyntheticTests.Architecture
                                 slice,
                                 FitnessRule.SingleSchemaExtensibleStorage,
                                 typeName,
-                                $"{file.RelativeToRepoPath}:{creation.LineNumber} instantiates SchemaBuilder outside Platform/Settings/Addin."));
+                                $"{file.RelativeToRepoPath}:{creation.LineNumber} instantiates SchemaBuilder outside Platform/Settings/Addin or Platform/Geolocation/Addin."));
                         }
                     }
                 }

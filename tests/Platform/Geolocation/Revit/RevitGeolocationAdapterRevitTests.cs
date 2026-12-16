@@ -1,0 +1,120 @@
+using System;
+using System.IO;
+using System.Linq;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.ExtensibleStorage;
+using NUnit.Framework;
+using Synthetic.Platform.Geolocation;
+using SyntheticTests.Fixtures;
+
+namespace SyntheticTests.Platform.Geolocation
+{
+    [TestFixture]
+    [RevitIsolatedDocTest]
+    public class RevitGeolocationAdapterRevitTests : RevitIsolatedDocumentFixture
+    {
+        [Test]
+        public void ReadContext_OnUngeolocatedDocument_IsNonMutatingAndReturnsNone()
+        {
+            Document doc = NewTrackedProjectDocument();
+            var adapter = new RevitGeolocationAdapter(doc);
+
+            GeolocationReadContextOutcome context = adapter.ReadContext();
+
+            Assert.IsTrue(context.Succeeded);
+            Assert.IsFalse(context.IsUnsupportedDocument);
+            Assert.AreEqual(GeolocationStorageState.None, context.StorageState);
+            Assert.IsNull(context.StoredAnchor);
+            Assert.IsFalse(doc.IsModified);
+        }
+
+        [Test]
+        public void SaveReloadAndDeleteAnchor_IsolatesSingleDocumentWithoutAffectingOtherOpenDocument()
+        {
+            Document docA = NewTrackedProjectDocument();
+            Document docB = NewTrackedProjectDocument();
+
+            var adapterA = new RevitGeolocationAdapter(docA);
+            var adapterB = new RevitGeolocationAdapter(docB);
+
+            var anchorA = new GeolocationAnchor
+            {
+                LatitudeDegrees = 37.7749,
+                LongitudeDegrees = -122.4194,
+                TrueNorthAngleDegrees = 10.5,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                ReferenceLevelName = "Level 1",
+                GroundElevationAslMeters = 22.0,
+                VerticalNudgeMeters = 0.1
+            };
+            var anchorB = new GeolocationAnchor
+            {
+                LatitudeDegrees = 40.7128,
+                LongitudeDegrees = -74.0060
+            };
+
+            GeolocationMutationOutcome saveA = adapterA.SaveAnchor(anchorA);
+            GeolocationMutationOutcome saveB = adapterB.SaveAnchor(anchorB);
+
+            Assert.IsTrue(saveA.Succeeded, saveA.ErrorMessage);
+            Assert.IsTrue(saveB.Succeeded, saveB.ErrorMessage);
+
+            GeolocationReadContextOutcome readA = adapterA.ReadContext();
+            Assert.AreEqual(GeolocationStorageState.Valid, readA.StorageState);
+            Assert.IsNotNull(readA.StoredAnchor);
+            Assert.AreEqual(37.7749, readA.StoredAnchor!.LatitudeDegrees, 1e-6);
+
+            GeolocationMutationOutcome deleteA = adapterA.DeleteAnchor();
+            Assert.IsTrue(deleteA.Succeeded, deleteA.ErrorMessage);
+
+            GeolocationReadContextOutcome readAAfter = adapterA.ReadContext();
+            Assert.AreEqual(GeolocationStorageState.None, readAAfter.StorageState);
+            Assert.IsNull(readAAfter.StoredAnchor);
+
+            GeolocationReadContextOutcome readBAfter = adapterB.ReadContext();
+            Assert.AreEqual(GeolocationStorageState.Valid, readBAfter.StorageState);
+            Assert.IsNotNull(readBAfter.StoredAnchor);
+            Assert.AreEqual(40.7128, readBAfter.StoredAnchor!.LatitudeDegrees, 1e-6);
+        }
+
+        [Test]
+        public void FamilyDocument_IsRejectedCleanlyOnReadSaveAndDelete()
+        {
+            string familyTemplate = FindFamilyTemplatePath();
+            if (string.IsNullOrEmpty(familyTemplate))
+            {
+                Assert.Ignore("No family template (.rft) found in Revit installation.");
+                return;
+            }
+
+            Document famDoc = App.NewFamilyDocument(familyTemplate);
+            TrackDocument(famDoc);
+
+            var adapter = new RevitGeolocationAdapter(famDoc);
+
+            GeolocationReadContextOutcome read = adapter.ReadContext();
+            Assert.IsFalse(read.Succeeded);
+            Assert.IsTrue(read.IsUnsupportedDocument);
+
+            GeolocationMutationOutcome save = adapter.SaveAnchor(new GeolocationAnchor { LatitudeDegrees = 1.0, LongitudeDegrees = 2.0 });
+            Assert.IsFalse(save.Succeeded);
+            Assert.IsTrue(save.IsUnsupportedDocument);
+
+            GeolocationMutationOutcome delete = adapter.DeleteAnchor();
+            Assert.IsFalse(delete.Succeeded);
+            Assert.IsTrue(delete.IsUnsupportedDocument);
+        }
+
+        private string FindFamilyTemplatePath()
+        {
+            string root = App.FamilyTemplatePath;
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+            {
+                return string.Empty;
+            }
+
+            return Directory.GetFiles(root, "*.rft", SearchOption.AllDirectories)
+                .FirstOrDefault() ?? string.Empty;
+        }
+    }
+}
