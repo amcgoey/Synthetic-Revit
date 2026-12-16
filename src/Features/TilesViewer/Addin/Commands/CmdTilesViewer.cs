@@ -99,7 +99,10 @@ namespace Synthetic.Features.TilesViewer.Commands
                     (app, pinnedDoc) => new RevitTilesViewerAdapter(pinnedDoc),
                     pinnedDocument: doc,
                     bindingMode: DocumentBindingMode.PinnedDocument,
-                    handlerName: "3D Tiles Viewer");
+                    handlerName: "3D Tiles Viewer",
+                    faultMessageRedactor: faultMsg => SecretRedactor.Redact(
+                        faultMsg,
+                        WorkstationGoogleMapsConfigProvider.Shared.GetConfig().ApiKey));
 
                 TilesViewerWindow? window = null;
                 var host = new WebView2TilesViewerHost(element => window?.SetHostContent(element));

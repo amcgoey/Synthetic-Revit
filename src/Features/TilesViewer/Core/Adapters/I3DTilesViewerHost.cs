@@ -22,5 +22,6 @@ namespace Synthetic.Features.TilesViewer.Adapters
         void SendSetPlanView();
         void SendResetNorth();
         void Reload();
+        void Recreate();
     }
 }

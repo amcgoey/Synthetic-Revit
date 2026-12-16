@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -99,10 +102,48 @@ namespace Synthetic.Features.TilesViewer.Adapters
             _webView.CoreWebView2.Reload();
         }
 
+        public void Recreate()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            DisposeWebViewInstance();
+            _environment = null;
+            _starting = false;
+            Start();
+        }
+
         public static string GetUserDataFolderPath()
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             return Path.Combine(localAppData, "Synthetic", "WebView2");
+        }
+
+        public static string GetProcessTempUserDataFolderPath()
+        {
+            return Path.Combine(
+                Path.GetTempPath(),
+                "Synthetic",
+                "WebView2",
+                $"proc-{Process.GetCurrentProcess().Id}");
+        }
+
+        internal static bool IsUserDataFolderContention(Exception? ex)
+        {
+            const int HResultUdfContention = unchecked((int)0x8007139F);
+            while (ex != null)
+            {
+                if (ex.HResult == HResultUdfContention)
+                {
+                    return true;
+                }
+
+                ex = ex.InnerException;
+            }
+
+            return false;
         }
 
         public static string? ResolveWebViewerRootDirectory()
@@ -200,13 +241,11 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 {
                     ErrorReceived?.Invoke(
                         "WEBVIEW_ASSETS_MISSING",
-                        "3D Tiles Viewer web assets (Payload/Shared/3DTilesViewer) were not found.");
+                        "3D Tiles Viewer web assets (Payload/Shared/3DTilesViewer/index.html) were not found. Reinstall or stage the viewer assets.");
                     return;
                 }
 
-                _environment = await CoreWebView2Environment.CreateAsync(
-                    browserExecutableFolder: null,
-                    userDataFolder: udfPath);
+                _environment = await CreateEnvironmentWithFallbackAsync(udfPath);
 
                 if (_disposed)
                 {
@@ -250,11 +289,35 @@ namespace Synthetic.Features.TilesViewer.Adapters
             {
                 ErrorReceived?.Invoke(
                     "WEBVIEW2_RUNTIME_MISSING",
-                    "Microsoft Edge WebView2 Evergreen Runtime is required to run 3D Tiles Viewer.");
+                    "Microsoft Edge WebView2 Evergreen Runtime is required to run 3D Tiles Viewer. Install the Evergreen WebView2 Runtime and click Retry.");
+            }
+            catch (COMException ex) when (IsUserDataFolderContention(ex))
+            {
+                ErrorReceived?.Invoke(
+                    "WEBVIEW2_UDF_CONTENTION",
+                    "WebView2 user data folder is locked by another process (0x8007139F). Close conflicting viewer instances or click Retry.");
             }
             catch (Exception ex)
             {
                 ErrorReceived?.Invoke("WEBVIEW2_INIT_FAILED", ex.Message);
+            }
+        }
+
+        private static async Task<CoreWebView2Environment> CreateEnvironmentWithFallbackAsync(string primaryUdfPath)
+        {
+            try
+            {
+                return await CoreWebView2Environment.CreateAsync(
+                    browserExecutableFolder: null,
+                    userDataFolder: primaryUdfPath);
+            }
+            catch (Exception ex) when (IsUserDataFolderContention(ex))
+            {
+                string tempUdfPath = GetProcessTempUserDataFolderPath();
+                Directory.CreateDirectory(tempUdfPath);
+                return await CoreWebView2Environment.CreateAsync(
+                    browserExecutableFolder: null,
+                    userDataFolder: tempUdfPath);
             }
         }
 
@@ -379,6 +442,12 @@ namespace Synthetic.Features.TilesViewer.Adapters
             }
 
             _disposed = true;
+            DisposeWebViewInstance();
+            _modelsByRevision.Clear();
+        }
+
+        private void DisposeWebViewInstance()
+        {
             if (_webView != null)
             {
                 if (_webView.CoreWebView2 != null)
@@ -393,8 +462,6 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 _webView.Dispose();
                 _webView = null;
             }
-
-            _modelsByRevision.Clear();
         }
     }
 }
