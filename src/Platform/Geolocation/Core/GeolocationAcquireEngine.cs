@@ -166,7 +166,6 @@ namespace Synthetic.Platform.Geolocation
         {
             GeolocationAnchor clone = source.Clone();
             clone.SchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
-            clone.LotBoundaries = CloneLotBoundaries(source.LotBoundaries);
             clone.NeedsRefinement = needsRefinement;
             clone.Provenance = string.IsNullOrWhiteSpace(source.Provenance) ? "Acquired" : source.Provenance;
             clone.SourceModelTitle = sourceModelTitle;
@@ -176,32 +175,16 @@ namespace Synthetic.Platform.Geolocation
             return clone;
         }
 
-        private static IReadOnlyList<LotBoundaryPolygon> CloneLotBoundaries(IReadOnlyList<LotBoundaryPolygon>? polygons)
-        {
-            return TransformLotBoundaries(polygons, v => new LotBoundaryVertex(v.EastFeet, v.NorthFeet));
-        }
-
         private static IReadOnlyList<LotBoundaryPolygon> ProjectLotBoundaries(
             IReadOnlyList<LotBoundaryPolygon>? polygons,
             GeolocationTransform3D sharedChain)
-        {
-            return TransformLotBoundaries(polygons, v =>
-            {
-                GeolocationVector3D p = sharedChain.OfPoint(new GeolocationVector3D(v.EastFeet, v.NorthFeet, 0.0));
-                return new LotBoundaryVertex(p.X, p.Y);
-            });
-        }
-
-        private static IReadOnlyList<LotBoundaryPolygon> TransformLotBoundaries(
-            IReadOnlyList<LotBoundaryPolygon>? polygons,
-            Func<LotBoundaryVertex, LotBoundaryVertex> mapVertex)
         {
             if (polygons == null || polygons.Count == 0)
             {
                 return Array.Empty<LotBoundaryPolygon>();
             }
 
-            var transformed = new List<LotBoundaryPolygon>(polygons.Count);
+            var projected = new List<LotBoundaryPolygon>(polygons.Count);
             foreach (LotBoundaryPolygon poly in polygons)
             {
                 if (poly == null) continue;
@@ -209,10 +192,12 @@ namespace Synthetic.Platform.Geolocation
                 var vertices = new LotBoundaryVertex[sourceVertices.Count];
                 for (int i = 0; i < sourceVertices.Count; i++)
                 {
-                    vertices[i] = mapVertex(sourceVertices[i]);
+                    GeolocationVector3D p = sharedChain.OfPoint(
+                        new GeolocationVector3D(sourceVertices[i].EastFeet, sourceVertices[i].NorthFeet, 0.0));
+                    vertices[i] = new LotBoundaryVertex(p.X, p.Y);
                 }
 
-                transformed.Add(new LotBoundaryPolygon
+                projected.Add(new LotBoundaryPolygon
                 {
                     Id = poly.Id,
                     Name = poly.Name,
@@ -220,7 +205,7 @@ namespace Synthetic.Platform.Geolocation
                 });
             }
 
-            return transformed;
+            return projected;
         }
     }
 }

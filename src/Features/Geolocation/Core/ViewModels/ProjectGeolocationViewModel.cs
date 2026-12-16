@@ -494,13 +494,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 IsNewerSchemaVersion = false;
                 AutoSeedProvenance = null;
                 StoredSchemaVersion = context.StoredAnchor.SchemaVersion;
-                _preservedLotBoundaries = context.StoredAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
-                _preservedNativeBaseline = context.StoredAnchor.NativeBaseline;
-                _preservedSourceModelTitle = context.StoredAnchor.SourceModelTitle;
-                _preservedSourceDocumentUniqueId = context.StoredAnchor.SourceDocumentUniqueId;
-                _preservedHeadingOverrideDegrees = context.StoredAnchor.HeadingOverrideDegrees;
-                _preservedGridConvergenceDegrees = context.StoredAnchor.GridConvergenceDegrees;
-                _preservedProvenance = context.StoredAnchor.Provenance;
+                SetPreservedMetadata(context.StoredAnchor);
                 NeedsRefinement = context.StoredAnchor.NeedsRefinement;
                 _baselineDraft = context.StoredAnchor.Clone();
                 ApplyAnchorToFields(_baselineDraft);
@@ -518,13 +512,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 StoredSchemaVersion = 0;
                 NativeDrifted = false;
                 DriftBannerMessage = string.Empty;
-                _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
-                _preservedNativeBaseline = null;
-                _preservedSourceModelTitle = null;
-                _preservedSourceDocumentUniqueId = null;
-                _preservedHeadingOverrideDegrees = null;
-                _preservedGridConvergenceDegrees = null;
-                _preservedProvenance = null;
+                SetPreservedMetadata(null);
                 NeedsRefinement = false;
                 _baselineDraft = GeolocationAutoSeeder.SeedFromNativeContext(context).DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
@@ -539,13 +527,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 StoredSchemaVersion = context.StoredSchemaVersion;
                 NativeDrifted = false;
                 DriftBannerMessage = string.Empty;
-                _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
-                _preservedNativeBaseline = null;
-                _preservedSourceModelTitle = null;
-                _preservedSourceDocumentUniqueId = null;
-                _preservedHeadingOverrideDegrees = null;
-                _preservedGridConvergenceDegrees = null;
-                _preservedProvenance = null;
+                SetPreservedMetadata(null);
                 NeedsRefinement = false;
                 _baselineDraft = GeolocationAutoSeeder.SeedFromNativeContext(context).DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
@@ -559,15 +541,9 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 StoredSchemaVersion = 0;
                 NativeDrifted = false;
                 DriftBannerMessage = string.Empty;
-                _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
-                _preservedNativeBaseline = null;
                 GeolocationAutoSeedResult seedResult = GeolocationAutoSeeder.SeedFromNativeContext(context);
                 AutoSeedProvenance = seedResult.Provenance;
-                _preservedSourceModelTitle = seedResult.DraftAnchor.SourceModelTitle;
-                _preservedSourceDocumentUniqueId = seedResult.DraftAnchor.SourceDocumentUniqueId;
-                _preservedHeadingOverrideDegrees = seedResult.DraftAnchor.HeadingOverrideDegrees;
-                _preservedGridConvergenceDegrees = seedResult.DraftAnchor.GridConvergenceDegrees;
-                _preservedProvenance = seedResult.DraftAnchor.Provenance;
+                SetPreservedMetadata(seedResult.DraftAnchor);
                 NeedsRefinement = seedResult.DraftAnchor.NeedsRefinement;
                 _baselineDraft = seedResult.DraftAnchor;
                 ApplyAnchorToFields(_baselineDraft);
@@ -577,11 +553,24 @@ namespace Synthetic.Features.Geolocation.ViewModels
             IsDirty = false;
         }
 
+        private void SetPreservedMetadata(GeolocationAnchor? anchor, bool includeNativeBaseline = true)
+        {
+            _preservedLotBoundaries = anchor?.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
+            if (includeNativeBaseline)
+            {
+                _preservedNativeBaseline = anchor?.NativeBaseline;
+            }
+
+            _preservedSourceModelTitle = anchor?.SourceModelTitle;
+            _preservedSourceDocumentUniqueId = anchor?.SourceDocumentUniqueId;
+            _preservedHeadingOverrideDegrees = anchor?.HeadingOverrideDegrees;
+            _preservedGridConvergenceDegrees = anchor?.GridConvergenceDegrees;
+            _preservedProvenance = anchor?.Provenance;
+        }
+
         private void ApplyAnchorToFields(GeolocationAnchor anchor)
         {
-            _preservedHeadingOverrideDegrees = anchor.HeadingOverrideDegrees;
-            _preservedGridConvergenceDegrees = anchor.GridConvergenceDegrees;
-            _preservedProvenance = anchor.Provenance;
+            SetPreservedMetadata(anchor, includeNativeBaseline: false);
             _latitudeDegrees = anchor.LatitudeDegrees;
             _longitudeDegrees = anchor.LongitudeDegrees;
             _anchorSharedEastFeet = anchor.AnchorSharedEastFeet;
@@ -759,12 +748,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
             }
 
             GeolocationAnchor acquired = outcome.AcquiredAnchor;
-            _preservedLotBoundaries = acquired.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
-            _preservedSourceModelTitle = acquired.SourceModelTitle;
-            _preservedSourceDocumentUniqueId = acquired.SourceDocumentUniqueId;
-            _preservedHeadingOverrideDegrees = acquired.HeadingOverrideDegrees;
-            _preservedGridConvergenceDegrees = acquired.GridConvergenceDegrees;
-            _preservedProvenance = acquired.Provenance;
+            SetPreservedMetadata(acquired, includeNativeBaseline: false);
             NeedsRefinement = acquired.NeedsRefinement;
 
             ApplyAnchorToFields(acquired);
@@ -793,15 +777,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 return false;
             }
 
-            _baselineDraft = draft.Clone();
-            HasSavedAnchor = true;
-            IsCorruptAnchor = false;
-            IsNewerSchemaVersion = false;
-            AutoSeedProvenance = null;
-            StoredSchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
-            NativeDrifted = false;
-            DriftBannerMessage = string.Empty;
-            IsDirty = false;
+            LoadFromAdapter();
             StatusMessage = "Geolocation Anchor saved.";
             return true;
         }
@@ -835,13 +811,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
 
         private void ExecuteReset()
         {
-            _preservedLotBoundaries = _baselineDraft.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
-            _preservedNativeBaseline = _baselineDraft.NativeBaseline;
-            _preservedSourceModelTitle = _baselineDraft.SourceModelTitle;
-            _preservedSourceDocumentUniqueId = _baselineDraft.SourceDocumentUniqueId;
-            _preservedHeadingOverrideDegrees = _baselineDraft.HeadingOverrideDegrees;
-            _preservedGridConvergenceDegrees = _baselineDraft.GridConvergenceDegrees;
-            _preservedProvenance = _baselineDraft.Provenance;
+            SetPreservedMetadata(_baselineDraft);
             NeedsRefinement = _baselineDraft.NeedsRefinement;
             ApplyAnchorToFields(_baselineDraft);
             IsDirty = false;
@@ -870,10 +840,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
                 return;
             }
 
-            _preservedLotBoundaries = Array.Empty<LotBoundaryPolygon>();
-            _preservedNativeBaseline = null;
-            _preservedSourceModelTitle = null;
-            _preservedSourceDocumentUniqueId = null;
+            SetPreservedMetadata(null);
             NeedsRefinement = false;
 
             HasSavedAnchor = false;
@@ -887,9 +854,7 @@ namespace Synthetic.Features.Geolocation.ViewModels
             DriftBannerMessage = string.Empty;
             GeolocationAutoSeedResult seedResult = GeolocationAutoSeeder.SeedFromNativeContext(refreshed);
             AutoSeedProvenance = seedResult.Provenance;
-            _preservedLotBoundaries = seedResult.DraftAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
-            _preservedSourceModelTitle = seedResult.DraftAnchor.SourceModelTitle;
-            _preservedSourceDocumentUniqueId = seedResult.DraftAnchor.SourceDocumentUniqueId;
+            SetPreservedMetadata(seedResult.DraftAnchor, includeNativeBaseline: false);
             NeedsRefinement = seedResult.DraftAnchor.NeedsRefinement;
             _baselineDraft = seedResult.DraftAnchor;
             ApplyAnchorToFields(_baselineDraft);

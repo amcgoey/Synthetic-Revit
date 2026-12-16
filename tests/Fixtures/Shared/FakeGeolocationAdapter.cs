@@ -37,12 +37,14 @@ namespace SyntheticTests.Helpers
 
         public GeolocationAnchor? LastSavedAnchor { get; private set; }
         public GeolocationAnchor? LastSyncedAnchor { get; private set; }
+        public int ReadContextCallCount { get; private set; }
         public int SaveCallCount { get; private set; }
         public int DeleteCallCount { get; private set; }
         public int SyncCallCount { get; private set; }
 
         public GeolocationReadContextOutcome ReadContext()
         {
+            ReadContextCallCount++;
             return ContextToReturn;
         }
 

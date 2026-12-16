@@ -42,6 +42,46 @@ namespace SyntheticTests.Features.Geolocation
         }
 
         [Test]
+        public void SaveAnchor_FromUnstoredContext_RefreshesLatestContextAndEnablesSync()
+        {
+            var adapter = new FakeGeolocationAdapter();
+            var prompt = new FakeUserPromptService { ConfirmationResult = true };
+            var vm = new ProjectGeolocationViewModel(adapter, prompt);
+
+            Assert.AreEqual(1, adapter.ReadContextCallCount);
+            Assert.IsFalse(vm.HasSavedAnchor);
+            Assert.IsFalse(vm.SyncToRevitCommand.CanExecute(null));
+
+            vm.LatitudeDegrees = 37.7749;
+            vm.LongitudeDegrees = -122.4194;
+            vm.TrueNorthAngleDegrees = 12.5;
+
+            // Simulate a refreshed context (new instance) with updated native Revit coordinates so
+            // post-save LoadFromAdapter() reads the new context instead of keeping the stale initial _latestContext.
+            adapter.ContextToReturn = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                DocumentTitle = "TestProject.rvt",
+                StorageState = GeolocationStorageState.None,
+                NativeLatitudeDegrees = 37.8000,
+                Levels = adapter.ContextToReturn.Levels
+            };
+            vm.SaveAnchorCommand.Execute(null);
+
+            Assert.AreEqual(2, adapter.ReadContextCallCount);
+            Assert.IsTrue(vm.HasSavedAnchor);
+            Assert.IsFalse(vm.IsDirty);
+            Assert.IsTrue(vm.NativeDrifted);
+            Assert.AreEqual("Geolocation Anchor saved.", vm.StatusMessage);
+            Assert.IsTrue(vm.SyncToRevitCommand.CanExecute(null));
+
+            vm.SyncToRevitCommand.Execute(null);
+            Assert.AreEqual(1, adapter.SyncCallCount);
+            Assert.AreEqual(3, adapter.ReadContextCallCount);
+            Assert.IsFalse(vm.NativeDrifted);
+        }
+
+        [Test]
         public void SaveAnchor_PreservesExistingLotBoundaries()
         {
             var existingAnchor = new GeolocationAnchor
