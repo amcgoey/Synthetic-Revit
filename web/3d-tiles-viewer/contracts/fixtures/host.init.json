@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "type": "init",
+  "requestId": "req-init-001",
+  "payload": {
+    "apiKey": "REDACTED_SAMPLE_KEY",
+    "cacheBytes": 2936012800,
+    "cacheOverflowBytes": 536870912
+  }
+}

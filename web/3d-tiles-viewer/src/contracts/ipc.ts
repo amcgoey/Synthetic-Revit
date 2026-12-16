@@ -1,0 +1,217 @@
+export const IPC_SCHEMA_VERSION = 1 as const;
+
+export interface GeoOrigin {
+  latDeg: number;
+  lonDeg: number;
+  ellipsoidHeightMeters: number;
+}
+
+export interface EnuOffsetMeters {
+  east: number;
+  north: number;
+  up: number;
+}
+
+export interface ModelPlacement {
+  origin: GeoOrigin;
+  internalToEnuYawRad: number;
+  originOffsetEnuMeters: EnuOffsetMeters;
+}
+
+export interface InitPayload {
+  apiKey: string;
+  cacheBytes: number;
+  cacheOverflowBytes: number;
+}
+
+export interface LoadModelPayload {
+  revision: number;
+  modelUrl: string;
+  placement: ModelPlacement;
+}
+
+export type EmptyPayload = Record<string, never>;
+
+export interface HostMessagePayloads {
+  init: InitPayload;
+  loadModel: LoadModelPayload;
+  flyToModel: EmptyPayload;
+  setPlanView: EmptyPayload;
+  resetNorth: EmptyPayload;
+}
+
+export type HostMessageType = keyof HostMessagePayloads;
+
+export type HostMessage = {
+  [K in HostMessageType]: {
+    schemaVersion: typeof IPC_SCHEMA_VERSION;
+    type: K;
+    requestId?: string;
+    payload: HostMessagePayloads[K];
+  };
+}[HostMessageType];
+
+export type TilesStatusValue = 'loading' | 'loaded' | 'error';
+export type LogLevel = 'info' | 'warn' | 'error';
+
+export interface ViewerMessagePayloads {
+  ready: EmptyPayload;
+  initialized: { cesiumVersion: string };
+  tilesStatus: { status: TilesStatusValue; message?: string };
+  error: { code: string; message: string };
+  log: { level: LogLevel; message: string };
+}
+
+export type ViewerMessageType = keyof ViewerMessagePayloads;
+
+export type ViewerMessage = {
+  [K in ViewerMessageType]: {
+    schemaVersion: typeof IPC_SCHEMA_VERSION;
+    type: K;
+    requestId?: string;
+    payload: ViewerMessagePayloads[K];
+  };
+}[ViewerMessageType];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isEmptyRecord(value: unknown): value is EmptyPayload {
+  return isRecord(value) && Object.keys(value).length === 0;
+}
+
+function isGeoOrigin(value: unknown): value is GeoOrigin {
+  if (!isRecord(value)) return false;
+  return (
+    isFiniteNumber(value.latDeg) &&
+    value.latDeg >= -90 &&
+    value.latDeg <= 90 &&
+    isFiniteNumber(value.lonDeg) &&
+    value.lonDeg >= -180 &&
+    value.lonDeg <= 180 &&
+    isFiniteNumber(value.ellipsoidHeightMeters)
+  );
+}
+
+function isEnuOffset(value: unknown): value is EnuOffsetMeters {
+  if (!isRecord(value)) return false;
+  return (
+    isFiniteNumber(value.east) &&
+    isFiniteNumber(value.north) &&
+    isFiniteNumber(value.up)
+  );
+}
+
+function isPlacement(value: unknown): value is ModelPlacement {
+  if (!isRecord(value)) return false;
+  return (
+    isGeoOrigin(value.origin) &&
+    isFiniteNumber(value.internalToEnuYawRad) &&
+    isEnuOffset(value.originOffsetEnuMeters)
+  );
+}
+
+export function createViewerMessage<K extends ViewerMessageType>(
+  type: K,
+  payload: ViewerMessagePayloads[K],
+  requestId?: string
+): Extract<ViewerMessage, { type: K }> {
+  const base = {
+    schemaVersion: IPC_SCHEMA_VERSION,
+    type,
+    payload
+  } as Extract<ViewerMessage, { type: K }>;
+
+  if (typeof requestId === 'string' && requestId.length > 0) {
+    base.requestId = requestId;
+  }
+
+  return base;
+}
+
+export function parseHostMessage(raw: unknown): HostMessage | null {
+  let candidate: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      candidate = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!isRecord(candidate)) return null;
+  if (candidate.schemaVersion !== IPC_SCHEMA_VERSION) return null;
+  if (typeof candidate.type !== 'string') return null;
+  if (candidate.requestId !== undefined && (typeof candidate.requestId !== 'string' || candidate.requestId.length === 0)) {
+    return null;
+  }
+
+  const requestId = candidate.requestId;
+  const payload = candidate.payload;
+
+  switch (candidate.type) {
+    case 'init': {
+      if (!isRecord(payload)) return null;
+      if (
+        typeof payload.apiKey !== 'string' ||
+        payload.apiKey.length === 0 ||
+        !Number.isInteger(payload.cacheBytes) ||
+        (payload.cacheBytes as number) <= 0 ||
+        !Number.isInteger(payload.cacheOverflowBytes) ||
+        (payload.cacheOverflowBytes as number) <= 0
+      ) {
+        return null;
+      }
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'init',
+        ...(requestId ? { requestId } : {}),
+        payload: {
+          apiKey: payload.apiKey,
+          cacheBytes: payload.cacheBytes as number,
+          cacheOverflowBytes: payload.cacheOverflowBytes as number
+        }
+      };
+    }
+    case 'loadModel': {
+      if (!isRecord(payload)) return null;
+      if (
+        !Number.isInteger(payload.revision) ||
+        (payload.revision as number) < 1 ||
+        typeof payload.modelUrl !== 'string' ||
+        payload.modelUrl.length === 0 ||
+        !isPlacement(payload.placement)
+      ) {
+        return null;
+      }
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'loadModel',
+        ...(requestId ? { requestId } : {}),
+        payload: {
+          revision: payload.revision as number,
+          modelUrl: payload.modelUrl,
+          placement: payload.placement
+        }
+      };
+    }
+    case 'flyToModel':
+    case 'setPlanView':
+    case 'resetNorth': {
+      if (!isEmptyRecord(payload)) return null;
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: candidate.type,
+        ...(requestId ? { requestId } : {}),
+        payload: {}
+      };
+    }
+    default:
+      return null;
+  }
+}

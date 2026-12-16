@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "type": "error",
+  "requestId": "req-load-001",
+  "payload": {
+    "code": "MODEL_LOAD_FAILED",
+    "message": "Failed to load glTF model at revision 1."
+  }
+}

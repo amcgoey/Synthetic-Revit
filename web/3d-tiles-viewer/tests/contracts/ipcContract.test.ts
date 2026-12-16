@@ -1,0 +1,77 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Ajv from 'ajv';
+import { describe, expect, it } from 'vitest';
+import {
+  IPC_SCHEMA_VERSION,
+  createViewerMessage,
+  parseHostMessage
+} from '../../src/contracts/ipc';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const contractsDir = path.resolve(__dirname, '../../contracts');
+const schemaPath = path.join(contractsDir, '3d-tiles-viewer-v1.schema.json');
+const fixturesDir = path.join(contractsDir, 'fixtures');
+
+describe('v1 IPC contract schema and fixtures', () => {
+  const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf-8'));
+  const ajv = new Ajv({ allErrors: true, strict: false });
+  const validate = ajv.compile(schema);
+
+  const fixtureFiles = fs
+    .readdirSync(fixturesDir)
+    .filter((f) => f.endsWith('.json'))
+    .sort();
+
+  it('includes all required host and viewer golden fixtures', () => {
+    expect(fixtureFiles).toEqual([
+      'host.flyToModel.json',
+      'host.init.json',
+      'host.loadModel.json',
+      'host.resetNorth.json',
+      'host.setPlanView.json',
+      'viewer.error.json',
+      'viewer.initialized.json',
+      'viewer.log.json',
+      'viewer.ready.json',
+      'viewer.tilesStatus.error.json',
+      'viewer.tilesStatus.loaded.json',
+      'viewer.tilesStatus.loading.json'
+    ]);
+  });
+
+  it.each(fixtureFiles)('validates golden fixture %s against v1 JSON schema', (fileName) => {
+    const raw = JSON.parse(fs.readFileSync(path.join(fixturesDir, fileName), 'utf-8'));
+    const valid = validate(raw);
+    expect(validate.errors).toBeNull();
+    expect(valid).toBe(true);
+  });
+
+  it('parses all host.* golden fixtures via parseHostMessage', () => {
+    const hostFiles = fixtureFiles.filter((f) => f.startsWith('host.'));
+    for (const fileName of hostFiles) {
+      const raw = JSON.parse(fs.readFileSync(path.join(fixturesDir, fileName), 'utf-8'));
+      const parsed = parseHostMessage(raw);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.schemaVersion).toBe(IPC_SCHEMA_VERSION);
+    }
+  });
+
+  it('rejects host messages with wrong schemaVersion or unknown type', () => {
+    expect(parseHostMessage({ schemaVersion: 2, type: 'flyToModel', payload: {} })).toBeNull();
+    expect(parseHostMessage({ schemaVersion: 1, type: 'unknownCommand', payload: {} })).toBeNull();
+    expect(parseHostMessage({ schemaVersion: 1, type: 'init', payload: { apiKey: '' } })).toBeNull();
+  });
+
+  it('creates schema-valid viewer messages', () => {
+    const msg = createViewerMessage('tilesStatus', { status: 'loaded' }, 'req-123');
+    expect(msg).toEqual({
+      schemaVersion: 1,
+      type: 'tilesStatus',
+      requestId: 'req-123',
+      payload: { status: 'loaded' }
+    });
+    expect(validate(msg)).toBe(true);
+  });
+});
