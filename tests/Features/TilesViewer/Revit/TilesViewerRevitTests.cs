@@ -49,6 +49,7 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendSetPlanView() { }
             public void SendResetNorth() { }
             public void Reload() { }
+            public void Recreate() { }
             public void Dispose() { }
         }
 
