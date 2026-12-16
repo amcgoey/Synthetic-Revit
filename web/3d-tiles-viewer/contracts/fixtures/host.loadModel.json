@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "type": "loadModel",
+  "requestId": "req-load-001",
+  "payload": {
+    "revision": 1,
+    "modelUrl": "https://synthetic-viewer.local/models/model-1.glb",
+    "placement": {
+      "origin": {
+        "latDeg": 42.3600825,
+        "lonDeg": -71.0588801,
+        "ellipsoidHeightMeters": -28.4
+      },
+      "internalToEnuYawRad": 0.2617993877991494,
+      "originOffsetEnuMeters": {
+        "east": 12.5,
+        "north": -4.2,
+        "up": 0.0
+      }
+    }
+  }
+}

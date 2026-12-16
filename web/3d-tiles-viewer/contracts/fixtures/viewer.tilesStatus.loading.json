@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "type": "tilesStatus",
+  "payload": {
+    "status": "loading"
+  }
+}

@@ -1,0 +1,23 @@
+import { HostBridge } from './host/hostBridge';
+import { CesiumViewerApp } from './viewer/cesiumViewerApp';
+
+function getElement<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) {
+    throw new Error(`Missing required viewer DOM element #${id}.`);
+  }
+  return el as T;
+}
+
+const bridge = new HostBridge();
+const app = new CesiumViewerApp(bridge, {
+  container: getElement<HTMLDivElement>('cesiumContainer'),
+  copyrightText: getElement<HTMLDivElement>('copyrightText'),
+  tilesBanner: getElement<HTMLDivElement>('tilesBanner'),
+  planViewButton: getElement<HTMLButtonElement>('btnPlanView'),
+  resetNorthButton: getElement<HTMLButtonElement>('btnResetNorth')
+});
+
+window.addEventListener('beforeunload', () => {
+  app.dispose();
+});
