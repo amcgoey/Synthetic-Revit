@@ -178,5 +178,60 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(GlbExportStatus.Success, export.Status);
             Assert.Greater(export.TriangleCount, 0);
         }
+
+        [Test]
+        public void DocumentClosing_MultiDoc_ClosesViewerOnlyWhenPinnedDocumentCloses(UIApplication uiapp)
+        {
+            Document docA = NewTrackedProjectDocument(UnitSystem.Imperial);
+            Document docB = NewTrackedProjectDocument(UnitSystem.Imperial);
+
+            var adapter = new FakeTilesViewerAdapter();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+            var config = new FakeConfigProvider
+            {
+                Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+            };
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, new NoOpHost(), config);
+            var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+            {
+                DataContext = coordinator
+            };
+
+            var bridge = new TilesViewerDocumentEventBridge(window, coordinator, docA);
+            window.Closed += (_, __) => bridge.MarkWindowClosed();
+            bridge.Subscribe(uiapp.Application);
+
+            try
+            {
+                window.Show();
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() => { }));
+                Assert.IsTrue(window.IsLoaded, "Viewer window should be loaded after Show().");
+                Assert.IsTrue(bridge.IsSubscribed);
+                Assert.IsFalse(bridge.IsClosed);
+
+                // Closing unrelated Project B must leave the viewer open and subscribed.
+                docB.Close(false);
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
+                Assert.IsTrue(window.IsLoaded, "Closing unrelated Project B must leave viewer open.");
+                Assert.IsTrue(bridge.IsSubscribed);
+                Assert.IsFalse(bridge.IsClosed);
+
+                // Closing pinned Project A must unsubscribe immediately in Revit context and close the window.
+                docA.Close(false);
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
+                Assert.IsFalse(bridge.IsSubscribed, "DocumentClosing must unsubscribe immediately in Revit context.");
+                Assert.IsTrue(bridge.IsClosed, "Bridge must be marked closed when pinned document closes.");
+                Assert.IsFalse(window.IsLoaded, "Viewer window must close when pinned document closes.");
+            }
+            finally
+            {
+                bridge.UnsubscribeInRevitContext(uiapp.Application);
+                if (window.IsLoaded)
+                {
+                    window.Close();
+                }
+            }
+        }
     }
 }

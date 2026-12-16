@@ -1,9 +1,7 @@
 using System;
 using System.Windows;
-using System.Windows.Threading;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
-using Autodesk.Revit.DB.Events;
 using Autodesk.Revit.UI;
 using Synthetic.Features.TilesViewer.Adapters;
 using Synthetic.Features.TilesViewer.ViewModels;
@@ -20,7 +18,7 @@ namespace Synthetic.Features.TilesViewer.Commands
     public class CmdTilesViewer : IExternalCommand
     {
         private static TilesViewerWindow? _windowInstance;
-        private static TilesViewerCoordinator? _coordinatorInstance;
+        private static TilesViewerDocumentEventBridge? _eventBridge;
         private static Document? _pinnedDocument;
 
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
@@ -89,11 +87,15 @@ namespace Synthetic.Features.TilesViewer.Commands
                         }
                     }
 
+                    _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
+                    _eventBridge = null;
                     _windowInstance.Close();
                     _windowInstance = null;
-                    _coordinatorInstance = null;
                     _pinnedDocument = null;
                 }
+
+                _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
+                _eventBridge = null;
 
                 var dispatcher = new CoalescedExternalEventDispatcher<IRevitTilesViewerAdapter>(
                     (app, pinnedDoc) => new RevitTilesViewerAdapter(pinnedDoc),
@@ -110,57 +112,18 @@ namespace Synthetic.Features.TilesViewer.Commands
                     DataContext = coordinator
                 };
 
-                var dirtyTimer = new DispatcherTimer
-                {
-                    Interval = TimeSpan.FromMilliseconds(500)
-                };
-                dirtyTimer.Tick += (_, __) =>
-                {
-                    dirtyTimer.Stop();
-                    _coordinatorInstance?.MarkDocumentDirty();
-                };
-
-                void OnDocumentChanged(object? sender, DocumentChangedEventArgs e)
-                {
-                    Document? changedDoc = e.GetDocument();
-                    if (_pinnedDocument != null && changedDoc != null &&
-                        (ReferenceEquals(_pinnedDocument, changedDoc) || _pinnedDocument.Equals(changedDoc)))
-                    {
-                        window?.Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            dirtyTimer.Stop();
-                            dirtyTimer.Start();
-                        }));
-                    }
-                }
-
-                void OnDocumentClosing(object? sender, DocumentClosingEventArgs e)
-                {
-                    if (_pinnedDocument != null && e.Document != null &&
-                        (ReferenceEquals(_pinnedDocument, e.Document) || _pinnedDocument.Equals(e.Document)))
-                    {
-                        window?.Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            window?.Close();
-                        }));
-                    }
-                }
-
-                uiapp.Application.DocumentChanged += OnDocumentChanged;
-                uiapp.Application.DocumentClosing += OnDocumentClosing;
+                var bridge = new TilesViewerDocumentEventBridge(window, coordinator, doc);
+                bridge.Subscribe(uiapp.Application);
 
                 window.Closed += (_, __) =>
                 {
-                    dirtyTimer.Stop();
-                    uiapp.Application.DocumentChanged -= OnDocumentChanged;
-                    uiapp.Application.DocumentClosing -= OnDocumentClosing;
+                    bridge.MarkWindowClosed();
                     _windowInstance = null;
-                    _coordinatorInstance = null;
                     _pinnedDocument = null;
                 };
 
                 _windowInstance = window;
-                _coordinatorInstance = coordinator;
+                _eventBridge = bridge;
                 _pinnedDocument = doc;
 
                 window.Show();

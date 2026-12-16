@@ -67,6 +67,14 @@ namespace Synthetic.Features.TilesViewer.Adapters
             if (glbBytes == null) throw new ArgumentNullException(nameof(glbBytes));
 
             _modelsByRevision[payload.Revision] = glbBytes;
+            foreach (int existingRevision in _modelsByRevision.Keys)
+            {
+                if (existingRevision != payload.Revision)
+                {
+                    _modelsByRevision.TryRemove(existingRevision, out _);
+                }
+            }
+
             PostEnvelope(new LoadModelMessage
             {
                 RequestId = Guid.NewGuid().ToString("N"),

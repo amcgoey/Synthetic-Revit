@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Threading;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Synthetic.Features.TilesViewer.Adapters;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
@@ -19,6 +20,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     /// </summary>
     public sealed class TilesViewerCoordinator : ViewModelBase, IDisposable
     {
+        public static readonly TimeSpan DirtyDebounceDelay = TimeSpan.FromMilliseconds(1500);
         private const int MaxReloadsPerWindow = 2;
         private static readonly TimeSpan CrashRetryWindow = TimeSpan.FromSeconds(60);
 
@@ -26,6 +28,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly I3DTilesViewerHost _host;
         private readonly IGoogleMapsConfigProvider _configProvider;
         private readonly Func<DateTimeOffset> _utcNow;
+        private readonly Func<TimeSpan, Action, IDisposable> _scheduleDebounce;
         private readonly Queue<DateTimeOffset> _crashTimestamps = new Queue<DateTimeOffset>();
 
         private bool _disposed;
@@ -41,21 +44,25 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private string _statusMessage = "Initializing 3D Tiles Viewer...";
         private string _diagnosticMessage = string.Empty;
         private TilesViewerViewOption? _selectedView;
+        private TilesViewerViewOption? _lastLoadedView;
         private LoadModelPayload? _pendingLoadModel;
         private byte[]? _pendingGlbBytes;
         private LoadModelPayload? _lastSentLoadModel;
         private byte[]? _lastSentGlbBytes;
+        private IDisposable? _dirtyDebounceTimer;
 
         public TilesViewerCoordinator(
             ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
             I3DTilesViewerHost host,
             IGoogleMapsConfigProvider configProvider,
-            Func<DateTimeOffset>? utcNow = null)
+            Func<DateTimeOffset>? utcNow = null,
+            Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
             _configProvider = configProvider ?? throw new ArgumentNullException(nameof(configProvider));
             _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+            _scheduleDebounce = scheduleDebounce ?? CreateDispatcherDebounceTimer;
 
             EligibleViews = new ObservableCollection<TilesViewerViewOption>();
 
@@ -192,9 +199,26 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ApplyHarvestedContext(outcome.Value);
         }
 
+        public void NotifyDocumentChanged()
+        {
+            if (_disposed || !HasLoadedModel)
+            {
+                return;
+            }
+
+            _dirtyDebounceTimer?.Dispose();
+            _dirtyDebounceTimer = _scheduleDebounce(DirtyDebounceDelay, () =>
+            {
+                if (!_disposed)
+                {
+                    MarkDocumentDirty();
+                }
+            });
+        }
+
         public void MarkDocumentDirty()
         {
-            if (HasLoadedModel)
+            if (!_disposed && HasLoadedModel)
             {
                 IsModelDirty = true;
             }
@@ -255,6 +279,57 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        private void ResetToEmptyViewPicker(TilesViewerDocumentContext context, string missingViewName)
+        {
+            DocumentTitle = context.DocumentTitle;
+
+            _suppressSelectionExport = true;
+            try
+            {
+                EligibleViews.Clear();
+                foreach (TilesViewerViewOption option in context.EligibleViews)
+                {
+                    EligibleViews.Add(option);
+                }
+
+                SelectedView = null;
+            }
+            finally
+            {
+                _suppressSelectionExport = false;
+            }
+
+            IsModelDirty = false;
+            _lastLoadedView = null;
+            DiagnosticMessage = $"View '{missingViewName}' is no longer available.";
+            StatusMessage = EligibleViews.Count == 0
+                ? "No eligible 3D Views found in this project."
+                : "Select a 3D View to load";
+        }
+
+        private void RevertSelectedViewOnRejection()
+        {
+            _suppressSelectionExport = true;
+            try
+            {
+                SelectedView = _lastLoadedView;
+            }
+            finally
+            {
+                _suppressSelectionExport = false;
+            }
+        }
+
+        private static string FormatDispatchRejectionStatus(DispatchStatus status) => status switch
+        {
+            DispatchStatus.BusyRejected => "Revit is busy; try Refresh again.",
+            DispatchStatus.DocumentMismatch => "Active Revit document does not match the viewer's pinned document.",
+            DispatchStatus.DocumentClosed => "The pinned Revit document is closed.",
+            DispatchStatus.RaiseDenied => "Revit could not process the request right now; try again.",
+            DispatchStatus.Cancelled => "Export cancelled.",
+            _ => "Export failed."
+        };
+
         private async void ExportAndLoadView(TilesViewerViewOption view)
         {
             IsExporting = true;
@@ -272,22 +347,20 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     },
                     RevitDispatchMode.RejectIfBusy);
 
-            IsExporting = false;
             if (_disposed)
             {
                 return;
             }
 
+            IsExporting = false;
+
             if (!outcome.IsSuccess)
             {
-                if (outcome.Status == DispatchStatus.BusyRejected)
+                RevertSelectedViewOnRejection();
+                StatusMessage = FormatDispatchRejectionStatus(outcome.Status);
+                if (outcome.Status == DispatchStatus.Faulted || outcome.Status == DispatchStatus.NoActiveDocument)
                 {
-                    StatusMessage = "Revit is busy; try Refresh again.";
-                }
-                else
-                {
-                    DiagnosticMessage = Scrub(outcome.ErrorMessage ?? "Failed to export 3D view.");
-                    StatusMessage = "Export failed.";
+                    DiagnosticMessage = Scrub(outcome.ErrorMessage ?? StatusMessage);
                 }
 
                 return;
@@ -295,6 +368,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             TilesViewerDocumentContext harvestedCtx = outcome.Value.Context;
             GlbExportResult exportedGlb = outcome.Value.Glb;
+            if (exportedGlb.Status == GlbExportStatus.ViewNotFound)
+            {
+                ResetToEmptyViewPicker(harvestedCtx, view.Name);
+                return;
+            }
+
             if (exportedGlb.Status == GlbExportStatus.EmptyGeometry)
             {
                 DiagnosticMessage = $"View '{view.Name}' contains no visible geometry to export.";
@@ -332,6 +411,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             _pendingLoadModel = loadPayload;
             _pendingGlbBytes = exportedGlb.GlbBytes;
+            _lastLoadedView = view;
             IsModelDirty = false;
             StatusMessage = $"Prepared '{view.Name}' ({exportedGlb.TriangleCount:N0} triangles).";
 
@@ -491,6 +571,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             _disposed = true;
+            _dirtyDebounceTimer?.Dispose();
+            _dirtyDebounceTimer = null;
+            _pendingLoadModel = null;
+            _pendingGlbBytes = null;
+            _lastSentLoadModel = null;
+            _lastSentGlbBytes = null;
             _host.ReadyReceived -= OnHostReady;
             _host.InitializedReceived -= OnHostInitialized;
             _host.TilesStatusReceived -= OnHostTilesStatus;
@@ -498,6 +584,52 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.LogReceived -= OnHostLog;
             _host.ProcessFailed -= OnHostProcessFailed;
             _host.Dispose();
+        }
+
+        private static IDisposable CreateDispatcherDebounceTimer(TimeSpan delay, Action callback)
+        {
+            var timer = new DispatcherTimer
+            {
+                Interval = delay
+            };
+
+            EventHandler? tickHandler = null;
+            tickHandler = (_, __) =>
+            {
+                timer.Stop();
+                if (tickHandler != null)
+                {
+                    timer.Tick -= tickHandler;
+                }
+
+                callback();
+            };
+
+            timer.Tick += tickHandler;
+            timer.Start();
+            return new ActionDisposable(() =>
+            {
+                timer.Stop();
+                if (tickHandler != null)
+                {
+                    timer.Tick -= tickHandler;
+                }
+            });
+        }
+
+        private sealed class ActionDisposable : IDisposable
+        {
+            private Action? _onDispose;
+
+            public ActionDisposable(Action onDispose)
+            {
+                _onDispose = onDispose;
+            }
+
+            public void Dispose()
+            {
+                Interlocked.Exchange(ref _onDispose, null)?.Invoke();
+            }
         }
     }
 }
