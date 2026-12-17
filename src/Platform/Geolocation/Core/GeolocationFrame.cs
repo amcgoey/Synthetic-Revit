@@ -78,6 +78,66 @@ namespace Synthetic.Platform.Geolocation
     }
 
     /// <summary>
+    /// Immutable 3D unitless direction vector in local East-North-Up (ENU) coordinates.
+    /// </summary>
+    public readonly struct EnuDirection : IEquatable<EnuDirection>
+    {
+        public EnuDirection(double east, double north, double up)
+        {
+            East = east;
+            North = north;
+            Up = up;
+        }
+
+        public double East { get; }
+        public double North { get; }
+        public double Up { get; }
+
+        public double Length => Math.Sqrt((East * East) + (North * North) + (Up * Up));
+
+        public double Dot(EnuDirection other) =>
+            (East * other.East) + (North * other.North) + (Up * other.Up);
+
+        public EnuDirection Cross(EnuDirection other) =>
+            new EnuDirection(
+                (North * other.Up) - (Up * other.North),
+                (Up * other.East) - (East * other.Up),
+                (East * other.North) - (North * other.East));
+
+        public EnuDirection Normalized()
+        {
+            double len = Length;
+            if (len <= 1e-12 || double.IsNaN(len) || double.IsInfinity(len))
+            {
+                return new EnuDirection(0.0, 1.0, 0.0);
+            }
+
+            return new EnuDirection(East / len, North / len, Up / len);
+        }
+
+        public bool Equals(EnuDirection other)
+        {
+            return East.Equals(other.East)
+                && North.Equals(other.North)
+                && Up.Equals(other.Up);
+        }
+
+        public override bool Equals(object? obj) => obj is EnuDirection other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 23) + East.GetHashCode();
+                hash = (hash * 23) + North.GetHashCode();
+                hash = (hash * 23) + Up.GetHashCode();
+                return hash;
+            }
+        }
+    }
+
+    /// <summary>
     /// Immutable WGS84 geodetic coordinate with ellipsoidal height, orthometric ASL elevation, and EGM96 undulation.
     /// </summary>
     public readonly struct Wgs84Coordinate : IEquatable<Wgs84Coordinate>
@@ -414,6 +474,42 @@ namespace Synthetic.Platform.Geolocation
         /// </summary>
         public GeoPoint3D EnuToRevitInternal(EnuPointMeters enuMeters) =>
             RevitSharedToRevitInternal(EnuToRevitShared(enuMeters));
+
+        /// <summary>
+        /// Converts a Revit Internal direction vector to a local ENU direction vector using pure rotation
+        /// (no anchor, shared-origin, or vertical-datum translation and no unit scaling).
+        /// </summary>
+        public EnuDirection RevitInternalDirectionToEnu(double x, double y, double z)
+        {
+            double sharedEast = (_cosNativeTrueNorth * x) - (_sinNativeTrueNorth * y);
+            double sharedNorth = (_sinNativeTrueNorth * x) + (_cosNativeTrueNorth * y);
+
+            double east = (sharedEast * _cosNetHeading) + (sharedNorth * _sinNetHeading);
+            double north = (-sharedEast * _sinNetHeading) + (sharedNorth * _cosNetHeading);
+
+            return new EnuDirection(east, north, z);
+        }
+
+        /// <summary>
+        /// Converts a local ENU direction vector to a Revit Internal direction vector using pure rotation
+        /// (no anchor, shared-origin, or vertical-datum translation and no unit scaling).
+        /// </summary>
+        public GeolocationVector3D EnuDirectionToRevitInternal(double east, double north, double up)
+        {
+            double sharedEast = (east * _cosNetHeading) - (north * _sinNetHeading);
+            double sharedNorth = (east * _sinNetHeading) + (north * _cosNetHeading);
+
+            double internalX = (_cosNativeTrueNorth * sharedEast) + (_sinNativeTrueNorth * sharedNorth);
+            double internalY = (-_sinNativeTrueNorth * sharedEast) + (_cosNativeTrueNorth * sharedNorth);
+
+            return new GeolocationVector3D(internalX, internalY, up);
+        }
+
+        /// <summary>
+        /// Converts a local ENU direction vector to a Revit Internal direction vector using pure rotation.
+        /// </summary>
+        public GeolocationVector3D EnuDirectionToRevitInternal(EnuDirection direction) =>
+            EnuDirectionToRevitInternal(direction.East, direction.North, direction.Up);
 
         /// <summary>
         /// Converts local ENU meters to WGS84 Earth-Centered, Earth-Fixed (ECEF) meters.

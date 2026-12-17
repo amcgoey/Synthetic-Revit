@@ -271,6 +271,7 @@ namespace SyntheticTests.Architecture
             "TilesViewer",
             "ViewManagement",
             "Worksets",
+            "Platform/Camera",
             "Platform/Geolocation",
             "Platform/GoogleMaps",
             "Platform/Revit",

@@ -263,5 +263,95 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(-10.0, overridden.HeadingOverrideDegrees, 1e-9);
             Assert.AreEqual(5.0, overridden.NetHeadingOffsetDegrees, 1e-9);
         }
+
+        [Test]
+        public void DirectionHelpers_RotateUnitVectorsWithoutTranslation_UnderNonZeroAnchorSharedAndDatumOffsets()
+        {
+            var anchor = new GeolocationAnchor
+            {
+                LatitudeDegrees = 35.6762,
+                LongitudeDegrees = 139.6503,
+                AnchorSharedEastFeet = 12345.67,
+                AnchorSharedNorthFeet = -98765.43,
+                TrueNorthAngleDegrees = 40.0,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                ReferenceLevelInternalZFeet = 250.0,
+                GroundElevationAslMeters = 512.5,
+                VerticalNudgeMeters = 3.75
+            };
+
+            var frame = new GeolocationFrame(
+                anchor,
+                internalOriginSharedEastFeet: 4321.5,
+                internalOriginSharedNorthFeet: -5678.25,
+                internalOriginSharedElevationFeet: 888.0,
+                nativeTrueNorthDegrees: 30.0,
+                gridConvergenceDegrees: 20.0,
+                headingOverrideDegrees: 60.0);
+
+            // NetHeadingOffset = (40 - 30) + 20 + 60 = 90 deg; NativeTrueNorth = 30 deg.
+            // Internal +X (1, 0, 0) -> Shared (cos 30, sin 30, 0) -> ENU (sin 30, -cos 30, 0).
+            EnuDirection enuX = frame.RevitInternalDirectionToEnu(1.0, 0.0, 0.0);
+            Assert.AreEqual(0.5, enuX.East, 1e-9);
+            Assert.AreEqual(-Math.Sqrt(3.0) / 2.0, enuX.North, 1e-9);
+            Assert.AreEqual(0.0, enuX.Up, 1e-9);
+            Assert.AreEqual(1.0, enuX.Length, 1e-9);
+
+            // Internal +Z (0, 0, 1) stays vertical ENU +Up (0, 0, 1) regardless of datum elevation offsets.
+            EnuDirection enuZ = frame.RevitInternalDirectionToEnu(0.0, 0.0, 1.0);
+            Assert.AreEqual(0.0, enuZ.East, 1e-9);
+            Assert.AreEqual(0.0, enuZ.North, 1e-9);
+            Assert.AreEqual(1.0, enuZ.Up, 1e-9);
+
+            // Arbitrary oblique unit vector round-trips cleanly and matches finite-difference point displacement.
+            double invLen = 1.0 / Math.Sqrt(1.0 + 4.0 + 9.0);
+            double vx = 1.0 * invLen;
+            double vy = -2.0 * invLen;
+            double vz = 3.0 * invLen;
+
+            EnuDirection enuDir = frame.RevitInternalDirectionToEnu(vx, vy, vz);
+            Assert.AreEqual(1.0, enuDir.Length, 1e-9);
+
+            var eye = new GeoPoint3D(500.0, -300.0, 120.0);
+            EnuPointMeters eyeEnu = frame.RevitInternalToEnu(eye);
+            EnuPointMeters targetEnu = frame.RevitInternalToEnu(new GeoPoint3D(eye.X + vx, eye.Y + vy, eye.Z + vz));
+            Assert.AreEqual((targetEnu.EastMeters - eyeEnu.EastMeters) / GeolocationFrame.InternationalFootMeters, enuDir.East, 1e-9);
+            Assert.AreEqual((targetEnu.NorthMeters - eyeEnu.NorthMeters) / GeolocationFrame.InternationalFootMeters, enuDir.North, 1e-9);
+            Assert.AreEqual((targetEnu.UpMeters - eyeEnu.UpMeters) / GeolocationFrame.InternationalFootMeters, enuDir.Up, 1e-9);
+
+            GeolocationVector3D backToInternal = frame.EnuDirectionToRevitInternal(enuDir.East, enuDir.North, enuDir.Up);
+            Assert.AreEqual(vx, backToInternal.X, 1e-9);
+            Assert.AreEqual(vy, backToInternal.Y, 1e-9);
+            Assert.AreEqual(vz, backToInternal.Z, 1e-9);
+        }
+
+        [Test]
+        public void DirectionHelpers_AreInvariantAcrossSurveyedAslAndLocalReferenceDatumModes()
+        {
+            var baseAnchor = new GeolocationAnchor
+            {
+                LatitudeDegrees = 40.7128,
+                LongitudeDegrees = -74.0060,
+                AnchorSharedEastFeet = 2500.0,
+                AnchorSharedNorthFeet = 7500.0,
+                TrueNorthAngleDegrees = -22.5,
+                VerticalDatumMode = VerticalDatumMode.SurveyedAsl,
+                GroundElevationAslMeters = 100.0
+            };
+            var localAnchor = baseAnchor.Clone();
+            localAnchor.VerticalDatumMode = VerticalDatumMode.LocalReference;
+            localAnchor.ReferenceLevelInternalZFeet = 45.0;
+            localAnchor.VerticalNudgeMeters = -2.5;
+
+            var surveyedFrame = new GeolocationFrame(baseAnchor, 100.0, 200.0, 300.0, nativeTrueNorthDegrees: 12.0);
+            var localFrame = new GeolocationFrame(localAnchor, -900.0, 1400.0, -50.0, nativeTrueNorthDegrees: 12.0);
+
+            EnuDirection d1 = surveyedFrame.RevitInternalDirectionToEnu(0.6, -0.8, 0.0);
+            EnuDirection d2 = localFrame.RevitInternalDirectionToEnu(0.6, -0.8, 0.0);
+
+            Assert.AreEqual(d1.East, d2.East, 1e-9);
+            Assert.AreEqual(d1.North, d2.North, 1e-9);
+            Assert.AreEqual(d1.Up, d2.Up, 1e-9);
+        }
     }
 }
