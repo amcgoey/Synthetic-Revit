@@ -1,0 +1,447 @@
+using System;
+using Synthetic.Platform.Geolocation;
+
+namespace Synthetic.Platform.Camera
+{
+    /// <summary>
+    /// Pure result of resolving probed camera frustum metrics (perspective FOV or orthographic width).
+    /// </summary>
+    public readonly struct ProbedCameraMetrics
+    {
+        public ProbedCameraMetrics(
+            double hfovDegrees,
+            double vfovDegrees,
+            double orthoWidthMeters,
+            bool usedFovFallback)
+        {
+            HfovDegrees = hfovDegrees;
+            VfovDegrees = vfovDegrees;
+            OrthoWidthMeters = orthoWidthMeters;
+            UsedFovFallback = usedFovFallback;
+        }
+
+        public double HfovDegrees { get; }
+        public double VfovDegrees { get; }
+        public double OrthoWidthMeters { get; }
+        public bool UsedFovFallback { get; }
+    }
+
+    /// <summary>
+    /// Symmetric near-plane perspective crop box bounds in Revit internal feet.
+    /// </summary>
+    public readonly struct SymmetricCropBoundsFeet
+    {
+        public SymmetricCropBoundsFeet(
+            double minXFeet,
+            double minYFeet,
+            double minZFeet,
+            double maxXFeet,
+            double maxYFeet,
+            double maxZFeet)
+        {
+            MinXFeet = minXFeet;
+            MinYFeet = minYFeet;
+            MinZFeet = minZFeet;
+            MaxXFeet = maxXFeet;
+            MaxYFeet = maxYFeet;
+            MaxZFeet = maxZFeet;
+        }
+
+        public double MinXFeet { get; }
+        public double MinYFeet { get; }
+        public double MinZFeet { get; }
+        public double MaxXFeet { get; }
+        public double MaxYFeet { get; }
+        public double MaxZFeet { get; }
+    }
+
+    /// <summary>
+    /// Deterministic camera FOV, aspect ratio, heading/pitch (including nadir/zenith fallback),
+    /// two-point shift-lens, and perspective crop-box math.
+    /// </summary>
+    public static class CameraFovMath
+    {
+        public const double DefaultHfovDegrees = 70.0;
+        public const double MinHfovDegrees = 10.0;
+        public const double MaxHfovDegrees = 140.0;
+        public const double FallbackVfovDegrees = 45.0;
+
+        public const double MinCesiumFovDegrees = 5.0;
+        public const double MaxCesiumFovDegrees = 170.0;
+
+        public const double MaxVerticalShiftRad = Math.PI / 4.0;
+
+        public const double DefaultOrthoWidthMeters = 50.0;
+        public const double MinOrthoWidthMeters = 1.0;
+        public const double MaxOrthoWidthMeters = 50000.0;
+
+        public const double DefaultNearFeet = 0.1;
+        public const double DefaultFarFeet = 5000.0;
+
+        public const double MinValidTargetDistanceFeet = 1e-6;
+        public const double NadirZenithHorizontalEpsilon = 1e-6;
+
+        private const double DegToRad = Math.PI / 180.0;
+        private const double RadToDeg = 180.0 / Math.PI;
+        private const double TwoPi = Math.PI * 2.0;
+
+        /// <summary>
+        /// Clamps horizontal FOV in degrees to [<see cref="MinHfovDegrees"/>, <see cref="MaxHfovDegrees"/>],
+        /// returning <see cref="DefaultHfovDegrees"/> for non-finite inputs.
+        /// </summary>
+        public static double ClampHfovDegrees(double hfovDegrees)
+        {
+            if (double.IsNaN(hfovDegrees) || double.IsInfinity(hfovDegrees))
+            {
+                return DefaultHfovDegrees;
+            }
+
+            return Clamp(hfovDegrees, MinHfovDegrees, MaxHfovDegrees);
+        }
+
+        /// <summary>
+        /// Clamps a two-point vertical lens shift angle in radians to [-pi/4, +pi/4],
+        /// returning <c>0.0</c> for non-finite inputs.
+        /// </summary>
+        public static double ClampVerticalShiftRad(double verticalShiftRad)
+        {
+            if (double.IsNaN(verticalShiftRad) || double.IsInfinity(verticalShiftRad))
+            {
+                return 0.0;
+            }
+
+            return Clamp(verticalShiftRad, -MaxVerticalShiftRad, MaxVerticalShiftRad);
+        }
+
+        /// <summary>
+        /// Clamps an orthographic view width in meters to [<see cref="MinOrthoWidthMeters"/>, <see cref="MaxOrthoWidthMeters"/>],
+        /// returning <see cref="DefaultOrthoWidthMeters"/> for non-finite or non-positive inputs.
+        /// </summary>
+        public static double ClampOrthoWidthMeters(double orthoWidthMeters)
+        {
+            if (double.IsNaN(orthoWidthMeters) || double.IsInfinity(orthoWidthMeters) || orthoWidthMeters <= 0.0)
+            {
+                return DefaultOrthoWidthMeters;
+            }
+
+            return Clamp(orthoWidthMeters, MinOrthoWidthMeters, MaxOrthoWidthMeters);
+        }
+
+        /// <summary>
+        /// Normalizes a heading angle in radians to the half-open interval [0, 2*pi).
+        /// </summary>
+        public static double NormalizeHeadingRad(double headingRad)
+        {
+            if (double.IsNaN(headingRad) || double.IsInfinity(headingRad))
+            {
+                return 0.0;
+            }
+
+            double wrapped = headingRad % TwoPi;
+            if (wrapped < 0.0)
+            {
+                wrapped += TwoPi;
+            }
+
+            // Guard against -0.0 or tiny negative wrapping to 2*pi
+            if (wrapped >= TwoPi)
+            {
+                wrapped -= TwoPi;
+            }
+
+            return wrapped;
+        }
+
+        /// <summary>
+        /// Converts horizontal FOV (degrees) to vertical FOV (degrees) for a given viewport aspect ratio (<c>width / height</c>).
+        /// </summary>
+        public static double HfovToVfovDegrees(double hfovDegrees, double aspectRatio)
+        {
+            if (aspectRatio <= 0.0 || double.IsNaN(aspectRatio) || double.IsInfinity(aspectRatio))
+            {
+                throw new ArgumentOutOfRangeException(nameof(aspectRatio), "Aspect ratio must be a finite positive number.");
+            }
+
+            double safeHfov = Clamp(hfovDegrees, 1.0, 179.0);
+            double halfHfovRad = safeHfov * DegToRad * 0.5;
+            double vfovRad = 2.0 * Math.Atan(Math.Tan(halfHfovRad) / aspectRatio);
+            return vfovRad * RadToDeg;
+        }
+
+        /// <summary>
+        /// Converts vertical FOV (degrees) to horizontal FOV (degrees) for a given viewport aspect ratio (<c>width / height</c>).
+        /// </summary>
+        public static double VfovToHfovDegrees(double vfovDegrees, double aspectRatio)
+        {
+            if (aspectRatio <= 0.0 || double.IsNaN(aspectRatio) || double.IsInfinity(aspectRatio))
+            {
+                throw new ArgumentOutOfRangeException(nameof(aspectRatio), "Aspect ratio must be a finite positive number.");
+            }
+
+            double safeVfov = Clamp(vfovDegrees, 1.0, 179.0);
+            double halfVfovRad = safeVfov * DegToRad * 0.5;
+            double hfovRad = 2.0 * Math.Atan(Math.Tan(halfVfovRad) * aspectRatio);
+            return hfovRad * RadToDeg;
+        }
+
+        /// <summary>
+        /// Computes CesiumJS's max-axis <c>PerspectiveFrustum.fov</c> in degrees (horizontal when <c>aspect &gt;= 1</c>,
+        /// vertical when <c>aspect &lt; 1</c>), clamped to [<see cref="MinCesiumFovDegrees"/>, <see cref="MaxCesiumFovDegrees"/>].
+        /// </summary>
+        public static double ComputeCesiumFovDegrees(
+            double hfovDegrees,
+            double vfovDegrees,
+            CameraFovMode fovMode,
+            double aspectRatio)
+        {
+            if (aspectRatio <= 0.0 || double.IsNaN(aspectRatio) || double.IsInfinity(aspectRatio))
+            {
+                throw new ArgumentOutOfRangeException(nameof(aspectRatio), "Aspect ratio must be a finite positive number.");
+            }
+
+            double rawFov;
+            if (fovMode == CameraFovMode.Vfov)
+            {
+                rawFov = aspectRatio >= 1.0
+                    ? VfovToHfovDegrees(vfovDegrees, aspectRatio)
+                    : vfovDegrees;
+            }
+            else
+            {
+                rawFov = aspectRatio >= 1.0
+                    ? hfovDegrees
+                    : HfovToVfovDegrees(hfovDegrees, aspectRatio);
+            }
+
+            if (double.IsNaN(rawFov) || double.IsInfinity(rawFov))
+            {
+                return DefaultHfovDegrees;
+            }
+
+            return Clamp(rawFov, MinCesiumFovDegrees, MaxCesiumFovDegrees);
+        }
+
+        /// <summary>
+        /// Computes an angular FOV in degrees from a Revit <c>CameraInfo</c> extent and target distance.
+        /// </summary>
+        public static double ComputeFovFromCameraExtentDegrees(double extentFeet, double targetDistanceFeet)
+        {
+            if (extentFeet <= 0.0 || targetDistanceFeet <= MinValidTargetDistanceFeet)
+            {
+                return DefaultHfovDegrees;
+            }
+
+            return 2.0 * Math.Atan((extentFeet * 0.5) / targetDistanceFeet) * RadToDeg;
+        }
+
+        /// <summary>
+        /// Resolves perspective FOV or orthographic width metrics from probed Revit <c>CameraInfo</c> and <c>CropBox</c>
+        /// dimensions, applying safe fallbacks whenever camera info is missing or degenerate.
+        /// </summary>
+        public static ProbedCameraMetrics ResolveProbedCameraMetrics(
+            bool viewIsPerspective,
+            bool hasCameraInfo,
+            bool cameraInfoIsPerspective,
+            double horizontalExtentFeet,
+            double verticalExtentFeet,
+            double targetDistanceFeet,
+            bool hasActiveCropBox,
+            double cropBoxWidthFeet,
+            double cropBoxHeightFeet)
+        {
+            if (viewIsPerspective)
+            {
+                bool hasValidPerspectiveCamera =
+                    hasCameraInfo &&
+                    cameraInfoIsPerspective &&
+                    targetDistanceFeet > MinValidTargetDistanceFeet &&
+                    horizontalExtentFeet > 1e-9 &&
+                    verticalExtentFeet > 1e-9;
+
+                if (hasValidPerspectiveCamera)
+                {
+                    double hfovDeg = ComputeFovFromCameraExtentDegrees(horizontalExtentFeet, targetDistanceFeet);
+                    double vfovDeg = ComputeFovFromCameraExtentDegrees(verticalExtentFeet, targetDistanceFeet);
+                    return new ProbedCameraMetrics(
+                        hfovDegrees: hfovDeg,
+                        vfovDegrees: vfovDeg,
+                        orthoWidthMeters: DefaultOrthoWidthMeters,
+                        usedFovFallback: false);
+                }
+
+                double fallbackHfov = DefaultHfovDegrees;
+                double fallbackVfov = FallbackVfovDegrees;
+                if (hasActiveCropBox && cropBoxWidthFeet > 1e-6 && cropBoxHeightFeet > 1e-6)
+                {
+                    double cropAspect = cropBoxWidthFeet / cropBoxHeightFeet;
+                    fallbackVfov = HfovToVfovDegrees(fallbackHfov, cropAspect);
+                }
+
+                return new ProbedCameraMetrics(
+                    hfovDegrees: fallbackHfov,
+                    vfovDegrees: fallbackVfov,
+                    orthoWidthMeters: DefaultOrthoWidthMeters,
+                    usedFovFallback: true);
+            }
+
+            double orthoWidthMeters;
+            bool usedOrthoFallback;
+            if (hasActiveCropBox && cropBoxWidthFeet > 1e-6)
+            {
+                orthoWidthMeters = ClampOrthoWidthMeters(
+                    GeolocationFrame.InternationalFeetToMeters(cropBoxWidthFeet));
+                usedOrthoFallback = false;
+            }
+            else if (hasCameraInfo && !cameraInfoIsPerspective && horizontalExtentFeet > 1e-6 && hasActiveCropBox)
+            {
+                orthoWidthMeters = ClampOrthoWidthMeters(
+                    GeolocationFrame.InternationalFeetToMeters(horizontalExtentFeet));
+                usedOrthoFallback = false;
+            }
+            else
+            {
+                orthoWidthMeters = DefaultOrthoWidthMeters;
+                usedOrthoFallback = true;
+            }
+
+            return new ProbedCameraMetrics(
+                hfovDegrees: DefaultHfovDegrees,
+                vfovDegrees: FallbackVfovDegrees,
+                orthoWidthMeters: orthoWidthMeters,
+                usedFovFallback: usedOrthoFallback);
+        }
+
+        /// <summary>
+        /// Computes ENU heading (clockwise from True North, [0, 2*pi)) and pitch ([-pi/2, +pi/2])
+        /// from unit forward and up vectors, applying nadir/zenith heading fallback via <paramref name="upEnu"/>
+        /// when horizontal magnitude is below <see cref="NadirZenithHorizontalEpsilon"/>.
+        /// </summary>
+        public static void ComputeHeadingAndPitch(
+            EnuDirection forwardEnu,
+            EnuDirection upEnu,
+            out double headingRad,
+            out double pitchRad)
+        {
+            EnuDirection fwd = forwardEnu.Normalized();
+            EnuDirection up = upEnu.Normalized();
+
+            double clampedUp = Clamp(fwd.Up, -1.0, 1.0);
+            pitchRad = Math.Asin(clampedUp);
+
+            double horizMag = Math.Sqrt((fwd.East * fwd.East) + (fwd.North * fwd.North));
+            if (horizMag < NadirZenithHorizontalEpsilon)
+            {
+                // Nadir (looking straight down, fwd.Up < 0): screen-up points toward heading (+upEnu).
+                // Zenith (looking straight up, fwd.Up > 0): screen-up points opposite heading (-upEnu).
+                double sign = fwd.Up < 0.0 ? 1.0 : -1.0;
+                double refEast = up.East * sign;
+                double refNorth = up.North * sign;
+                double refHorizMag = Math.Sqrt((refEast * refEast) + (refNorth * refNorth));
+                headingRad = refHorizMag < NadirZenithHorizontalEpsilon
+                    ? 0.0
+                    : NormalizeHeadingRad(Math.Atan2(refEast, refNorth));
+            }
+            else
+            {
+                headingRad = NormalizeHeadingRad(Math.Atan2(fwd.East, fwd.North));
+            }
+        }
+
+        /// <summary>
+        /// Builds a normalized <see cref="CameraPoseEnu"/> from ENU eye position, forward direction, and up direction.
+        /// </summary>
+        public static CameraPoseEnu BuildPoseFromRevitOrientation(
+            EnuPointMeters positionEnu,
+            EnuDirection forwardEnu,
+            EnuDirection upEnu,
+            double orthographicWidthMeters = DefaultOrthoWidthMeters,
+            double verticalShiftRad = 0.0)
+        {
+            EnuDirection fwd = forwardEnu.Normalized();
+            EnuDirection up = upEnu.Normalized();
+            ComputeHeadingAndPitch(fwd, up, out double headingRad, out double pitchRad);
+
+            return new CameraPoseEnu(
+                positionEnu: positionEnu,
+                forwardEnu: fwd,
+                upEnu: up,
+                headingRad: headingRad,
+                pitchRad: pitchRad,
+                verticalShiftRad: verticalShiftRad,
+                orthographicWidthMeters: orthographicWidthMeters);
+        }
+
+        /// <summary>
+        /// Computes symmetric perspective near-plane crop bounds in Revit feet for the given HFOV and VFOV.
+        /// </summary>
+        public static SymmetricCropBoundsFeet ComputeSymmetricPerspectiveCropBounds(
+            double hfovDegrees,
+            double vfovDegrees,
+            double nearFeet = DefaultNearFeet,
+            double farFeet = DefaultFarFeet)
+        {
+            double safeNear = nearFeet > 1e-6 ? nearFeet : DefaultNearFeet;
+            double safeFar = farFeet > safeNear ? farFeet : DefaultFarFeet;
+            double safeHfov = Clamp(hfovDegrees, 1.0, 179.0);
+            double safeVfov = Clamp(vfovDegrees, 1.0, 179.0);
+
+            double halfW = safeNear * Math.Tan(safeHfov * DegToRad * 0.5);
+            double halfH = safeNear * Math.Tan(safeVfov * DegToRad * 0.5);
+
+            return new SymmetricCropBoundsFeet(
+                minXFeet: -halfW,
+                minYFeet: -halfH,
+                minZFeet: -safeFar,
+                maxXFeet: halfW,
+                maxYFeet: halfH,
+                maxZFeet: -safeNear);
+        }
+
+        /// <summary>
+        /// Reconstructs orthonormal ENU forward and up vectors from a leveled horizontal forward direction
+        /// and a two-point vertical shift angle (clamped to [-pi/4, +pi/4]).
+        /// </summary>
+        public static void ReconstructForwardUpFromTwoPoint(
+            EnuDirection horizontalForwardEnu,
+            double verticalShiftRad,
+            out EnuDirection forwardEnu,
+            out EnuDirection upEnu)
+        {
+            double clampedShift = ClampVerticalShiftRad(verticalShiftRad);
+            double horizLen = Math.Sqrt(
+                (horizontalForwardEnu.East * horizontalForwardEnu.East) +
+                (horizontalForwardEnu.North * horizontalForwardEnu.North));
+
+            EnuDirection horiz = horizLen > NadirZenithHorizontalEpsilon
+                ? new EnuDirection(horizontalForwardEnu.East / horizLen, horizontalForwardEnu.North / horizLen, 0.0)
+                : new EnuDirection(0.0, 1.0, 0.0);
+
+            double cosShift = Math.Cos(clampedShift);
+            double sinShift = Math.Sin(clampedShift);
+
+            forwardEnu = new EnuDirection(
+                horiz.East * cosShift,
+                horiz.North * cosShift,
+                sinShift).Normalized();
+
+            var worldUp = new EnuDirection(0.0, 0.0, 1.0);
+            EnuDirection right = forwardEnu.Cross(worldUp).Normalized();
+            upEnu = right.Cross(forwardEnu).Normalized();
+        }
+
+        private static double Clamp(double value, double min, double max)
+        {
+            if (value < min)
+            {
+                return min;
+            }
+
+            if (value > max)
+            {
+                return max;
+            }
+
+            return value;
+        }
+    }
+}

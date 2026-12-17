@@ -1,0 +1,149 @@
+using System;
+using System.Collections.Generic;
+using Synthetic.Platform.Revit;
+
+namespace Synthetic.Platform.Camera
+{
+    /// <summary>
+    /// Lightweight metadata for a non-template Revit <c>View3D</c>.
+    /// </summary>
+    public sealed class RevitCameraViewInfo
+    {
+        public RevitCameraViewInfo(
+            string viewUniqueId,
+            string viewName,
+            bool isDefault3D,
+            bool isPerspective,
+            bool isLocked,
+            bool canSaveOrientation,
+            bool hasSectionBox,
+            bool isActive)
+        {
+            ViewUniqueId = viewUniqueId ?? string.Empty;
+            ViewName = viewName ?? string.Empty;
+            IsDefault3D = isDefault3D;
+            IsPerspective = isPerspective;
+            IsLocked = isLocked;
+            CanSaveOrientation = canSaveOrientation;
+            HasSectionBox = hasSectionBox;
+            IsActive = isActive;
+        }
+
+        public string ViewUniqueId { get; }
+        public string ViewName { get; }
+        public bool IsDefault3D { get; }
+        public bool IsPerspective { get; }
+        public bool IsLocked { get; }
+        public bool CanSaveOrientation { get; }
+        public bool HasSectionBox { get; }
+        public bool IsActive { get; }
+
+        /// <summary>
+        /// Identifies Revit's default 3D view naming (<c>{3D}</c> and workshared <c>{3D - Username}</c>).
+        /// </summary>
+        public static bool IsDefault3DViewName(string? viewName)
+        {
+            if (string.IsNullOrEmpty(viewName))
+            {
+                return false;
+            }
+
+            return string.Equals(viewName, "{3D}", StringComparison.Ordinal) ||
+                   (viewName!.StartsWith("{3D - ", StringComparison.Ordinal) &&
+                    viewName.EndsWith("}", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// Complete geolocated camera snapshot harvested from a Revit <c>View3D</c>.
+    /// </summary>
+    public sealed class RevitCameraSnapshot
+    {
+        public RevitCameraSnapshot(
+            string viewUniqueId,
+            string viewName,
+            bool isDefault3D,
+            bool isPerspective,
+            bool isLocked,
+            bool canSaveOrientation,
+            bool hasSectionBox,
+            double revitHfovDegrees,
+            double revitVfovDegrees,
+            double orthoWidthMeters,
+            bool usedFovFallback,
+            CameraPoseEnu poseEnu,
+            CameraProjectionMode effectiveProjection)
+        {
+            ViewUniqueId = viewUniqueId ?? string.Empty;
+            ViewName = viewName ?? string.Empty;
+            IsDefault3D = isDefault3D;
+            IsPerspective = isPerspective;
+            IsLocked = isLocked;
+            CanSaveOrientation = canSaveOrientation;
+            HasSectionBox = hasSectionBox;
+            RevitHfovDegrees = revitHfovDegrees;
+            RevitVfovDegrees = revitVfovDegrees;
+            OrthoWidthMeters = orthoWidthMeters;
+            UsedFovFallback = usedFovFallback;
+            PoseEnu = poseEnu ?? throw new ArgumentNullException(nameof(poseEnu));
+            EffectiveProjection = effectiveProjection;
+        }
+
+        public string ViewUniqueId { get; }
+        public string ViewName { get; }
+        public bool IsDefault3D { get; }
+        public bool IsPerspective { get; }
+        public bool IsLocked { get; }
+        public bool CanSaveOrientation { get; }
+        public bool HasSectionBox { get; }
+        public double RevitHfovDegrees { get; }
+        public double RevitVfovDegrees { get; }
+        public double OrthoWidthMeters { get; }
+        public bool UsedFovFallback { get; }
+        public CameraPoseEnu PoseEnu { get; }
+        public CameraProjectionMode EffectiveProjection { get; }
+    }
+
+    /// <summary>
+    /// Typed outcome returned by <see cref="IRevitCameraAdapter.ReadViewsAndSidecars"/>.
+    /// </summary>
+    public sealed class CameraViewsAndSidecarsOutcome
+    {
+        public bool Succeeded { get; set; }
+        public bool IsUnsupportedDocument { get; set; }
+        public bool IsReadOnlyDocument { get; set; }
+        public string DocumentTitle { get; set; } = string.Empty;
+        public string? ActiveViewUniqueId { get; set; }
+        public IReadOnlyList<RevitCameraViewInfo> Views { get; set; } = Array.Empty<RevitCameraViewInfo>();
+        public ViewCameraSidecarStorageState StorageState { get; set; }
+        public ViewCameraSidecarStore SidecarStore { get; set; } = new ViewCameraSidecarStore();
+        public string? ErrorMessage { get; set; }
+    }
+
+    /// <summary>
+    /// Typed outcome returned by <see cref="IRevitCameraAdapter.ReadCameraSnapshot"/>.
+    /// </summary>
+    public sealed class CameraSnapshotOutcome
+    {
+        public bool Succeeded { get; set; }
+        public bool IsUnsupportedDocument { get; set; }
+        public bool IsViewNotFound { get; set; }
+        public RevitCameraSnapshot? Snapshot { get; set; }
+        public string? ErrorMessage { get; set; }
+    }
+
+    /// <summary>
+    /// Typed outcome returned by <see cref="IRevitCameraAdapter.SaveViewSidecars"/>.
+    /// </summary>
+    public sealed class CameraSidecarSaveOutcome
+    {
+        public bool Succeeded { get; set; }
+        public bool IsUnsupportedDocument { get; set; }
+        public bool IsReadOnlyDocument { get; set; }
+        public bool IsReadOnlySchema { get; set; }
+        public int StoredSchemaVersion { get; set; }
+        public int PrunedOrphanCount { get; set; }
+        public FailureProcessingReport? FailureReport { get; set; }
+        public string? ErrorMessage { get; set; }
+    }
+}

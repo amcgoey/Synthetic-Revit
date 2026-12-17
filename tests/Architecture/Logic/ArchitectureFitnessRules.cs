@@ -191,6 +191,8 @@ namespace SyntheticTests.Architecture
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Settings", "Addin"), "src/Platform/Settings/Addin");
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Geolocation", "Core"), "src/Platform/Geolocation/Core");
             RequireDirectory(Path.Combine(srcRoot, "Platform", "Geolocation", "Addin"), "src/Platform/Geolocation/Addin");
+            RequireDirectory(Path.Combine(srcRoot, "Platform", "Camera", "Core"), "src/Platform/Camera/Core");
+            RequireDirectory(Path.Combine(srcRoot, "Platform", "Camera", "Addin"), "src/Platform/Camera/Addin");
             RequireDirectory(Path.Combine(srcRoot, "Platform", "GoogleMaps", "Core"), "src/Platform/GoogleMaps/Core");
             RequireDirectory(Path.Combine(srcRoot, "Platform", "GoogleMaps", "Addin"), "src/Platform/GoogleMaps/Addin");
             RequireDirectory(Path.Combine(srcRoot, "Features", "Geolocation", "Core"), "src/Features/Geolocation/Core");
@@ -226,6 +228,8 @@ namespace SyntheticTests.Architecture
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Settings", "Logic"), "tests/Platform/Settings/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Geolocation", "Logic"), "tests/Platform/Geolocation/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Platform", "Geolocation", "Revit"), "tests/Platform/Geolocation/Revit");
+            RequireDirectory(Path.Combine(testsRoot, "Platform", "Camera", "Logic"), "tests/Platform/Camera/Logic");
+            RequireDirectory(Path.Combine(testsRoot, "Platform", "Camera", "Revit"), "tests/Platform/Camera/Revit");
             RequireDirectory(Path.Combine(testsRoot, "Platform", "GoogleMaps", "Logic"), "tests/Platform/GoogleMaps/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Features", "Geolocation", "Logic"), "tests/Features/Geolocation/Logic");
             RequireDirectory(Path.Combine(testsRoot, "Features", "Geolocation", "Revit"), "tests/Features/Geolocation/Revit");
@@ -834,6 +838,7 @@ namespace SyntheticTests.Architecture
                                     MatchesPrefix(name, "Synthetic.Platform.Settings") ||
                                     MatchesPrefix(name, "Synthetic.Platform.UI") ||
                                     MatchesPrefix(name, "Synthetic.Platform.Revit") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Camera") ||
                                     MatchesPrefix(name, "Autodesk.Revit") ||
                                     MatchesPrefix(name, "System.Windows.Forms"))
                                 {
@@ -852,6 +857,7 @@ namespace SyntheticTests.Architecture
                                     MatchesPrefix(name, "Synthetic.Domain") ||
                                     MatchesPrefix(name, "Synthetic.Platform.Host") ||
                                     MatchesPrefix(name, "Synthetic.Platform.UI") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Camera") ||
                                     MatchesSymbolName(name, "ProgressCoordinator"))
                                 {
                                     violations.Add(FitnessRule.FourBandDependencyGraph.FormatViolation(
@@ -870,6 +876,7 @@ namespace SyntheticTests.Architecture
                                     MatchesPrefix(name, "Synthetic.Platform.Host") ||
                                     MatchesPrefix(name, "Synthetic.Platform.Settings") ||
                                     MatchesPrefix(name, "Synthetic.Platform.Revit") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Camera") ||
                                     (file.Partition == PartitionKind.Core &&
                                      (MatchesPrefix(name, "System.Windows.Forms") || MatchesPrefix(name, "Autodesk.Revit"))))
                                 {
@@ -888,7 +895,8 @@ namespace SyntheticTests.Architecture
                                     MatchesPrefix(name, "Synthetic.Domain") ||
                                     MatchesPrefix(name, "Synthetic.Platform.Host") ||
                                     MatchesPrefix(name, "Synthetic.Platform.UI") ||
-                                    MatchesPrefix(name, "Synthetic.Platform.Settings"))
+                                    MatchesPrefix(name, "Synthetic.Platform.Settings") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Camera"))
                                 {
                                     violations.Add(FitnessRule.FourBandDependencyGraph.FormatViolation(
                                         $"{file.RelativeToRepoPath}:{r.LineNumber} violates Platform/Revit band boundary by referencing '{name}'."));
@@ -906,6 +914,7 @@ namespace SyntheticTests.Architecture
                                     MatchesPrefix(name, "Synthetic.Platform.Host") ||
                                     MatchesPrefix(name, "Synthetic.Platform.Settings") ||
                                     MatchesPrefix(name, "Synthetic.Platform.UI") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Camera") ||
                                     MatchesSymbolName(name, "ProgressCoordinator") ||
                                     (file.Partition == PartitionKind.Core &&
                                      (MatchesPrefix(name, "Autodesk.Revit") ||
@@ -913,6 +922,29 @@ namespace SyntheticTests.Architecture
                                 {
                                     violations.Add(FitnessRule.FourBandDependencyGraph.FormatViolation(
                                         $"{file.RelativeToRepoPath}:{r.LineNumber} violates Platform/Geolocation band boundary by referencing '{name}'."));
+                                }
+                            }
+                        }
+                        else if (string.Equals(file.SliceName, "Camera", StringComparison.Ordinal))
+                        {
+                            foreach (TypeReferenceRecord r in variant.TypeReferences)
+                            {
+                                string name = r.NormalizedName;
+                                if (MatchesPrefix(name, "Synthetic.Features") ||
+                                    MatchesPrefix(name, "Synthetic.RevitDOM") ||
+                                    MatchesPrefix(name, "Synthetic.Domain") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Host") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Settings") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.UI") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.IO") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.GoogleMaps") ||
+                                    MatchesSymbolName(name, "ProgressCoordinator") ||
+                                    (file.Partition == PartitionKind.Core &&
+                                     (MatchesPrefix(name, "Autodesk.Revit") ||
+                                      MatchesPrefix(name, "System.Windows"))))
+                                {
+                                    violations.Add(FitnessRule.FourBandDependencyGraph.FormatViolation(
+                                        $"{file.RelativeToRepoPath}:{r.LineNumber} violates Platform/Camera band boundary by referencing '{name}'."));
                                 }
                             }
                         }
@@ -928,6 +960,7 @@ namespace SyntheticTests.Architecture
                                     MatchesPrefix(name, "Synthetic.Platform.Settings") ||
                                     MatchesPrefix(name, "Synthetic.Platform.UI") ||
                                     MatchesPrefix(name, "Synthetic.Platform.Geolocation") ||
+                                    MatchesPrefix(name, "Synthetic.Platform.Camera") ||
                                     MatchesPrefix(name, "Synthetic.Platform.Revit") ||
                                     MatchesSymbolName(name, "ProgressCoordinator") ||
                                     (file.Partition == PartitionKind.Core &&
@@ -2218,7 +2251,8 @@ namespace SyntheticTests.Architecture
                     string.Equals(file.TopFolder, "Platform", StringComparison.Ordinal) &&
                     file.Partition == PartitionKind.Addin &&
                     (string.Equals(file.SliceName, "Settings", StringComparison.Ordinal) ||
-                     string.Equals(file.SliceName, "Geolocation", StringComparison.Ordinal));
+                     string.Equals(file.SliceName, "Geolocation", StringComparison.Ordinal) ||
+                     string.Equals(file.SliceName, "Camera", StringComparison.Ordinal));
                 if (isAllowedStorageSchemaOwner)
                 {
                     continue;
@@ -2236,7 +2270,7 @@ namespace SyntheticTests.Architecture
                                 slice,
                                 FitnessRule.SingleSchemaExtensibleStorage,
                                 typeName,
-                                $"{file.RelativeToRepoPath}:{creation.LineNumber} instantiates SchemaBuilder outside Platform/Settings/Addin or Platform/Geolocation/Addin."));
+                                $"{file.RelativeToRepoPath}:{creation.LineNumber} instantiates SchemaBuilder outside Platform/Settings/Addin, Platform/Geolocation/Addin, or Platform/Camera/Addin."));
                         }
                     }
                 }
