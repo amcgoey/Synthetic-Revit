@@ -212,6 +212,7 @@ namespace SyntheticTests.Platform.Geolocation
                 {
                     Id = "lot-1",
                     Name = "Parcel A",
+                    IsEnabled = false,
                     Vertices = new[]
                     {
                         new LotBoundaryVertex(100.0, 200.0),
@@ -226,6 +227,7 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(1, projected.Count);
             Assert.AreEqual("lot-1", projected[0].Id);
             Assert.AreEqual("Parcel A", projected[0].Name);
+            Assert.IsFalse(projected[0].IsEnabled);
             Assert.AreEqual(3, projected[0].Vertices.Count);
             Assert.AreEqual(0.0, projected[0].Vertices[0].EastMeters, 1e-9);
             Assert.AreEqual(0.0, projected[0].Vertices[0].NorthMeters, 1e-9);

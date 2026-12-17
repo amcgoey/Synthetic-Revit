@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Synthetic.Features.TilesViewer;
 using Synthetic.Features.TilesViewer.Adapters;
+using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Platform.Geolocation;
@@ -1323,6 +1325,174 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsTrue(coordinator.LocateDrawer.IsMoveModelActive);
             host.RaiseProcessFailed("RenderProcessExited");
             Assert.IsFalse(coordinator.LocateDrawer.IsMoveModelActive);
+        }
+
+        [Test]
+        public void DrawLotBoundary_ConvertsEnuToSharedFeetNormalizesCcwAppendsNamedLotsAndTogglesAndDeletesCleanly()
+        {
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                AnchorSharedEastFeet = 100.0,
+                AnchorSharedNorthFeet = 200.0,
+                TrueNorthAngleDegrees = 0.0
+            };
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(GeolocationStorageState.Valid, savedAnchor)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // Toggle draw mode on and off
+            Assert.IsFalse(coordinator.LocateDrawer.IsDrawLotBoundaryActive);
+            coordinator.LocateDrawer.ToggleDrawLotBoundaryCommand.Execute(null);
+            Assert.IsTrue(coordinator.LocateDrawer.IsDrawLotBoundaryActive);
+            Assert.AreEqual("Cancel Drawing", coordinator.LocateDrawer.DrawLotBoundaryButtonText);
+            Assert.AreEqual("drawLotBoundary", host.SentInteractionModes.Last().Mode);
+
+            // Invalid self-intersecting drawn polygon -> rejected with error banner, not appended
+            host.RaiseLotBoundaryDrawn(new[]
+            {
+                new EnuPoint2DPayload { East = 0.0, North = 0.0 },
+                new EnuPoint2DPayload { East = 10.0, North = 10.0 },
+                new EnuPoint2DPayload { East = 10.0, North = 0.0 },
+                new EnuPoint2DPayload { East = 0.0, North = 10.0 }
+            });
+            Assert.IsTrue(coordinator.LocateDrawer.HasErrorBanner);
+            Assert.AreEqual(0, coordinator.LocateDrawer.LotBoundaries.Count);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+
+            // Valid CW drawn polygon (0,0)->(0,30.48)->(30.48,30.48)->(30.48,0) -> normalized CCW & converted to Shared Feet
+            host.RaiseLotBoundaryDrawn(new[]
+            {
+                new EnuPoint2DPayload { East = 0.0, North = 0.0 },
+                new EnuPoint2DPayload { East = 0.0, North = 30.48 },
+                new EnuPoint2DPayload { East = 30.48, North = 30.48 },
+                new EnuPoint2DPayload { East = 30.48, North = 0.0 }
+            });
+            host.RaiseInteractionModeChanged("navigate");
+
+            Assert.IsFalse(coordinator.LocateDrawer.IsDrawLotBoundaryActive);
+            Assert.IsFalse(coordinator.LocateDrawer.HasErrorBanner);
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.LocateDrawer.HasLotBoundaries);
+            Assert.AreEqual(1, coordinator.LocateDrawer.LotBoundaries.Count);
+            Assert.AreEqual("Drawn Lot 1", coordinator.LocateDrawer.LotBoundaries[0].Name);
+            Assert.IsTrue(coordinator.LocateDrawer.LotBoundaries[0].IsEnabled);
+
+            SetLotBoundariesPayload pushed = host.SentLotBoundaries.Last();
+            Assert.IsTrue(pushed.Enabled);
+            Assert.AreEqual(1, pushed.Polygons.Count);
+            Assert.AreEqual("Drawn Lot 1", pushed.Polygons[0].Name);
+            // Normalized CCW: (0,0) -> (30.48,0) -> (30.48,30.48) -> (0,30.48)
+            Assert.AreEqual(30.48, pushed.Polygons[0].VerticesEnu[1].East, 1e-4);
+            Assert.AreEqual(0.0, pushed.Polygons[0].VerticesEnu[1].North, 1e-4);
+
+            // Draw a second polygon -> named Drawn Lot 2
+            host.RaiseLotBoundaryDrawn(new[]
+            {
+                new EnuPoint2DPayload { East = 40.0, North = 0.0 },
+                new EnuPoint2DPayload { East = 60.0, North = 0.0 },
+                new EnuPoint2DPayload { East = 60.0, North = 20.0 }
+            });
+            Assert.AreEqual(2, coordinator.LocateDrawer.LotBoundaries.Count);
+            Assert.AreEqual("Drawn Lot 2", coordinator.LocateDrawer.LotBoundaries[1].Name);
+
+            // Toggle polygon 1 disabled -> pushes setLotBoundaries with poly[0].Enabled = false
+            coordinator.LocateDrawer.LotBoundaries[0].IsEnabled = false;
+            Assert.IsFalse(host.SentLotBoundaries.Last().Polygons[0].Enabled);
+            Assert.IsTrue(host.SentLotBoundaries.Last().Polygons[1].Enabled);
+
+            // Toggle master LotBoundariesEnabled = false -> pushes enabled = false
+            coordinator.LocateDrawer.LotBoundariesEnabled = false;
+            Assert.IsFalse(host.SentLotBoundaries.Last().Enabled);
+
+            // True North rotation bundles current lotBoundaries atomically onto updatePlacement
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 35.0;
+            UpdatePlacementPayload bundled = host.SentUpdatePlacements.Last();
+            Assert.IsNotNull(bundled.LotBoundaries);
+            Assert.IsFalse(bundled.LotBoundaries!.Enabled);
+            Assert.AreEqual(2, bundled.LotBoundaries.Polygons.Count);
+
+            // Delete polygon 0 -> removes from list and pushes updated setLotBoundaries
+            coordinator.LocateDrawer.DeleteLotBoundaryCommand.Execute(coordinator.LocateDrawer.LotBoundaries[0]);
+            Assert.AreEqual(1, coordinator.LocateDrawer.LotBoundaries.Count);
+            Assert.AreEqual("Drawn Lot 2", coordinator.LocateDrawer.LotBoundaries[0].Name);
+
+            // Save persists Shared Feet (100 + 40/0.3048, 200) and LotBoundariesEnabled = false
+            coordinator.LocateDrawer.SaveLocationCommand.Execute(null);
+            Assert.AreEqual(1, adapter.SavedAnchors.Count);
+            GeolocationAnchor persisted = adapter.SavedAnchors[0];
+            Assert.IsFalse(persisted.LotBoundariesEnabled);
+            Assert.AreEqual(1, persisted.LotBoundaries.Count);
+            Assert.AreEqual("Drawn Lot 2", persisted.LotBoundaries[0].Name);
+            Assert.AreEqual(100.0 + (40.0 / 0.3048), persisted.LotBoundaries[0].Vertices[0].EastFeet, 1e-4);
+            Assert.AreEqual(200.0, persisted.LotBoundaries[0].Vertices[0].NorthFeet, 1e-4);
+        }
+
+        [Test]
+        public void ResetAndClear_RestoreOrEmptyLotBoundariesAndPushUpdate()
+        {
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                LotBoundariesEnabled = true,
+                LotBoundaries = new[]
+                {
+                    new LotBoundaryPolygon
+                    {
+                        Id = "saved-lot-1",
+                        Name = "Saved Lot",
+                        IsEnabled = true,
+                        Vertices = new[]
+                        {
+                            new LotBoundaryVertex(0.0, 0.0),
+                            new LotBoundaryVertex(100.0, 0.0),
+                            new LotBoundaryVertex(100.0, 100.0)
+                        }
+                    }
+                }
+            };
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(GeolocationStorageState.Valid, savedAnchor)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(1, coordinator.LocateDrawer.LotBoundaries.Count);
+            Assert.AreEqual("Saved Lot", coordinator.LocateDrawer.LotBoundaries[0].Name);
+
+            // Modify master toggle and delete saved lot -> Reset restores saved lot and toggle
+            coordinator.LocateDrawer.LotBoundariesEnabled = false;
+            coordinator.LocateDrawer.DeleteLotBoundaryCommand.Execute(coordinator.LocateDrawer.LotBoundaries[0]);
+            Assert.AreEqual(0, coordinator.LocateDrawer.LotBoundaries.Count);
+
+            coordinator.LocateDrawer.ResetLocationCommand.Execute(null);
+            Assert.IsTrue(coordinator.LocateDrawer.LotBoundariesEnabled);
+            Assert.AreEqual(1, coordinator.LocateDrawer.LotBoundaries.Count);
+            Assert.AreEqual("Saved Lot", coordinator.LocateDrawer.LotBoundaries[0].Name);
+            Assert.AreEqual(1, host.SentUpdatePlacements.Last().LotBoundaries!.Polygons.Count);
+
+            // Clear removes saved anchor and empties lot boundaries
+            coordinator.LocateDrawer.ClearSavedLocationCommand.Execute(null);
+            Assert.AreEqual(0, coordinator.LocateDrawer.LotBoundaries.Count);
+            Assert.IsEmpty(host.SentUpdatePlacements.Last().LotBoundaries!.Polygons);
         }
     }
 }

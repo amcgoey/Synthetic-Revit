@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "type": "lotBoundaryDrawn",
+  "payload": {
+    "verticesEnu": [
+      { "east": -12.5, "north": -8.0 },
+      { "east": 18.0, "north": -8.0 },
+      { "east": 18.0, "north": 14.5 },
+      { "east": -12.5, "north": 14.5 }
+    ]
+  }
+}

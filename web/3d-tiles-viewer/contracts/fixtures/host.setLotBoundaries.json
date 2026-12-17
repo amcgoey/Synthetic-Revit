@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "type": "setLotBoundaries",
+  "requestId": "req-set-lot-boundaries-1",
+  "payload": {
+    "enabled": true,
+    "polygons": [
+      {
+        "id": "lot-1",
+        "name": "Main Parcel",
+        "enabled": true,
+        "verticesEnu": [
+          { "east": -20.0, "north": -15.0 },
+          { "east": 25.0, "north": -15.0 },
+          { "east": 25.0, "north": 20.0 },
+          { "east": -20.0, "north": 20.0 }
+        ]
+      }
+    ]
+  }
+}

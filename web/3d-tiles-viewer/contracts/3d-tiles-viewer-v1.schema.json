@@ -11,11 +11,13 @@
     { "$ref": "#/definitions/SetPlanViewMessage" },
     { "$ref": "#/definitions/ResetNorthMessage" },
     { "$ref": "#/definitions/SetInteractionModeMessage" },
+    { "$ref": "#/definitions/SetLotBoundariesMessage" },
     { "$ref": "#/definitions/ReadyMessage" },
     { "$ref": "#/definitions/InitializedMessage" },
     { "$ref": "#/definitions/TilesStatusMessage" },
     { "$ref": "#/definitions/InteractionModeChangedMessage" },
     { "$ref": "#/definitions/ModelMovedMessage" },
+    { "$ref": "#/definitions/LotBoundaryDrawnMessage" },
     { "$ref": "#/definitions/ErrorMessage" },
     { "$ref": "#/definitions/LogMessage" }
   ],
@@ -30,7 +32,43 @@
     },
     "InteractionMode": {
       "type": "string",
-      "enum": ["navigate", "moveModel"]
+      "enum": ["navigate", "moveModel", "drawLotBoundary"]
+    },
+    "EnuPoint2D": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["east", "north"],
+      "properties": {
+        "east": { "type": "number" },
+        "north": { "type": "number" }
+      }
+    },
+    "LotBoundaryPolygon": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "enabled", "verticesEnu"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "verticesEnu": {
+          "type": "array",
+          "minItems": 3,
+          "items": { "$ref": "#/definitions/EnuPoint2D" }
+        }
+      }
+    },
+    "LotBoundariesPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "polygons"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "polygons": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/LotBoundaryPolygon" }
+        }
+      }
     },
     "EmptyPayload": {
       "type": "object",
@@ -120,7 +158,8 @@
           "required": ["placement"],
           "properties": {
             "placement": { "$ref": "#/definitions/ModelPlacement" },
-            "flyTo": { "type": "boolean" }
+            "flyTo": { "type": "boolean" },
+            "lotBoundaries": { "$ref": "#/definitions/LotBoundariesPayload" }
           }
         }
       }
@@ -174,6 +213,17 @@
             "mode": { "$ref": "#/definitions/InteractionMode" }
           }
         }
+      }
+    },
+    "SetLotBoundariesMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setLotBoundaries" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/LotBoundariesPayload" }
       }
     },
     "ReadyMessage": {
@@ -258,6 +308,28 @@
             "deltaEastMeters": { "type": "number" },
             "deltaNorthMeters": { "type": "number" },
             "final": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "LotBoundaryDrawnMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "lotBoundaryDrawn" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verticesEnu"],
+          "properties": {
+            "verticesEnu": {
+              "type": "array",
+              "minItems": 3,
+              "items": { "$ref": "#/definitions/EnuPoint2D" }
+            }
           }
         }
       }

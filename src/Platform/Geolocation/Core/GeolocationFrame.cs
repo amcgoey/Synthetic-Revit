@@ -133,15 +133,17 @@ namespace Synthetic.Platform.Geolocation
     /// </summary>
     public sealed class ProjectedLotBoundary
     {
-        public ProjectedLotBoundary(string id, string name, IReadOnlyList<EnuPointMeters> vertices)
+        public ProjectedLotBoundary(string id, string name, IReadOnlyList<EnuPointMeters> vertices, bool isEnabled = true)
         {
             Id = id;
             Name = name;
             Vertices = vertices;
+            IsEnabled = isEnabled;
         }
 
         public string Id { get; }
         public string Name { get; }
+        public bool IsEnabled { get; }
         public IReadOnlyList<EnuPointMeters> Vertices { get; }
     }
 
@@ -526,7 +528,7 @@ namespace Synthetic.Platform.Geolocation
                 projected[i] = RevitSharedToEnu(new GeoPoint3D(v.EastFeet, v.NorthFeet, elevFeet));
             }
 
-            return new ProjectedLotBoundary(polygon.Id, polygon.Name, projected);
+            return new ProjectedLotBoundary(polygon.Id, polygon.Name, projected, polygon.IsEnabled);
         }
 
         /// <summary>

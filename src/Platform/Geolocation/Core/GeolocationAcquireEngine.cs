@@ -201,6 +201,7 @@ namespace Synthetic.Platform.Geolocation
                 {
                     Id = poly.Id,
                     Name = poly.Name,
+                    IsEnabled = poly.IsEnabled,
                     Vertices = vertices
                 });
             }

@@ -23,6 +23,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("host.updatePlacement.json")]
         [TestCase("host.flyToModel.json")]
         [TestCase("host.setInteractionMode.json")]
+        [TestCase("host.setLotBoundaries.json")]
         [TestCase("host.setPlanView.json")]
         [TestCase("host.resetNorth.json")]
         public void HostMessages_RoundTrip_MatchesGoldenFixture(string fileName)
@@ -47,6 +48,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("viewer.tilesStatus.error.json")]
         [TestCase("viewer.error.json")]
         [TestCase("viewer.log.json")]
+        [TestCase("viewer.lotBoundaryDrawn.json")]
         [TestCase("viewer.modelMoved.json")]
         public void ViewerMessages_DeserializeAndRoundTrip_MatchesGoldenFixture(string fileName)
         {
@@ -60,6 +62,60 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsTrue(
                 JToken.DeepEquals(expectedToken, actualToken),
                 $"Round-trip mismatch for {fileName}.\nExpected:\n{expectedToken}\nActual:\n{actualToken}");
+        }
+
+        [Test]
+        public void UpdatePlacementMessage_WithBundledLotBoundaries_RoundTripsCleanly()
+        {
+            var message = new UpdatePlacementMessage
+            {
+                RequestId = "req-bundled-1",
+                Payload = new UpdatePlacementPayload
+                {
+                    Placement = new ModelPlacementPayload
+                    {
+                        Origin = new GeoOriginPayload
+                        {
+                            LatDeg = 42.3601,
+                            LonDeg = -71.0589,
+                            EllipsoidHeightMeters = 10.0
+                        },
+                        InternalToEnuYawRad = 0.25,
+                        OriginOffsetEnuMeters = new EnuOffsetMetersPayload { East = 0, North = 0, Up = 0 }
+                    },
+                    FlyTo = false,
+                    LotBoundaries = new SetLotBoundariesPayload
+                    {
+                        Enabled = true,
+                        Polygons = new[]
+                        {
+                            new LotBoundaryPolygonPayload
+                            {
+                                Id = "lot-1",
+                                Name = "Parcel A",
+                                Enabled = true,
+                                VerticesEnu = new[]
+                                {
+                                    new EnuPoint2DPayload { East = 0.0, North = 0.0 },
+                                    new EnuPoint2DPayload { East = 10.0, North = 0.0 },
+                                    new EnuPoint2DPayload { East = 10.0, North = 10.0 }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            string json = TilesViewerContractSerializer.Serialize(message);
+            TilesViewerIpcEnvelope? parsed = TilesViewerContractSerializer.DeserializeHostMessage(json);
+            Assert.IsInstanceOf<UpdatePlacementMessage>(parsed);
+
+            var roundTripped = (UpdatePlacementMessage)parsed!;
+            Assert.IsNotNull(roundTripped.Payload.LotBoundaries);
+            Assert.IsTrue(roundTripped.Payload.LotBoundaries!.Enabled);
+            Assert.AreEqual(1, roundTripped.Payload.LotBoundaries.Polygons.Count);
+            Assert.AreEqual("lot-1", roundTripped.Payload.LotBoundaries.Polygons[0].Id);
+            Assert.AreEqual(3, roundTripped.Payload.LotBoundaries.Polygons[0].VerticesEnu.Count);
         }
     }
 }

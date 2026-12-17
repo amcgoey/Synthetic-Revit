@@ -1,7 +1,7 @@
 import type * as CesiumNS from 'cesium';
 import type { EnuVec3 } from '../camera/enuCameraMath';
 import type { EnuInputController } from '../camera/enuInputController';
-import type { InteractionMode, ModelPlacement } from '../contracts/ipc';
+import type { EnuPoint2D, InteractionMode, ModelPlacement } from '../contracts/ipc';
 import {
   computeDragDeltaOnHorizontalPlane,
   intersectRayWithHorizontalEnuPlane,
@@ -16,10 +16,15 @@ const DEFAULT_ORIGIN = {
   ellipsoidHeightMeters: 0
 };
 
+const RIGHT_CLICK_FINISH_MAX_MOVE_PX = 4;
+const DUPLICATE_VERTEX_TOLERANCE_METERS = 1e-3;
+
 export interface InteractionToolCallbacks {
   getPlacement: () => ModelPlacement | null;
   onModelMoved: (deltaEastMeters: number, deltaNorthMeters: number, final: boolean) => void;
   onModeChanged: (mode: InteractionMode) => void;
+  onLotBoundaryDrawn?: (verticesEnu: EnuPoint2D[]) => void;
+  onDrawPreviewChanged?: (verticesEnu: EnuPoint2D[], hoverPointEnu: EnuPoint2D | null) => void;
 }
 
 interface ActiveModelDrag {
@@ -37,11 +42,14 @@ export class InteractionToolController {
 
   private _mode: InteractionMode = 'navigate';
   private activeDrag: ActiveModelDrag | null = null;
+  private drawVertices: EnuPoint2D[] = [];
+  private rightDownPos: { x: number; y: number } | null = null;
   private disposed = false;
 
   private readonly onMouseDownBound: (e: MouseEvent) => void;
   private readonly onMouseMoveBound: (e: MouseEvent) => void;
   private readonly onMouseUpBound: (e: MouseEvent) => void;
+  private readonly onDoubleClickBound: (e: MouseEvent) => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
 
   public constructor(
@@ -56,11 +64,13 @@ export class InteractionToolController {
     this.onMouseDownBound = (e) => this.handleMouseDown(e);
     this.onMouseMoveBound = (e) => this.handleMouseMove(e);
     this.onMouseUpBound = (e) => this.handleMouseUp(e);
+    this.onDoubleClickBound = (e) => this.handleDoubleClick(e);
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
 
     const canvas = this.viewer.scene?.canvas;
     if (canvas && typeof canvas.addEventListener === 'function') {
       canvas.addEventListener('mousedown', this.onMouseDownBound);
+      canvas.addEventListener('dblclick', this.onDoubleClickBound);
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('mousemove', this.onMouseMoveBound);
@@ -77,6 +87,10 @@ export class InteractionToolController {
     return this.activeDrag !== null;
   }
 
+  public get drawVertexCount(): number {
+    return this.drawVertices.length;
+  }
+
   public setMode(nextMode: InteractionMode): void {
     if (this.disposed || this._mode === nextMode) {
       return;
@@ -90,10 +104,36 @@ export class InteractionToolController {
       }
     }
 
+    if (this._mode === 'drawLotBoundary') {
+      this.clearDrawState();
+    }
+
     this._mode = nextMode;
     this.cameraController.setPrimaryDragEnabled(nextMode === 'navigate');
     this.updateCursor();
     this.callbacks.onModeChanged(nextMode);
+  }
+
+  public finishDrawing(): boolean {
+    if (this.disposed || this._mode !== 'drawLotBoundary' || this.drawVertices.length < 3) {
+      return false;
+    }
+
+    const completed = this.drawVertices.map((v) => ({ east: v.east, north: v.north }));
+    this.clearDrawState();
+    this._mode = 'navigate';
+    this.cameraController.setPrimaryDragEnabled(true);
+    this.updateCursor();
+    this.callbacks.onLotBoundaryDrawn?.(completed);
+    this.callbacks.onModeChanged('navigate');
+    return true;
+  }
+
+  public cancelDrawing(): void {
+    if (this.disposed || this._mode !== 'drawLotBoundary') {
+      return;
+    }
+    this.setMode('navigate');
   }
 
   public dispose(): void {
@@ -102,12 +142,14 @@ export class InteractionToolController {
     }
     this.disposed = true;
     this.activeDrag = null;
+    this.clearDrawState();
     this.cameraController.setPrimaryDragEnabled(true);
     this.setCanvasCursor('');
 
     const canvas = this.viewer.scene?.canvas;
     if (canvas && typeof canvas.removeEventListener === 'function') {
       canvas.removeEventListener('mousedown', this.onMouseDownBound);
+      canvas.removeEventListener('dblclick', this.onDoubleClickBound);
     }
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('mousemove', this.onMouseMoveBound);
@@ -117,7 +159,27 @@ export class InteractionToolController {
   }
 
   private handleMouseDown(e: MouseEvent): void {
-    if (this.disposed || this._mode !== 'moveModel' || e.button !== 0) {
+    if (this.disposed) {
+      return;
+    }
+
+    if (this._mode === 'drawLotBoundary') {
+      if (e.button === 2) {
+        this.rightDownPos = { x: e.clientX, y: e.clientY };
+        return;
+      }
+
+      if (e.button === 0 && (typeof e.detail !== 'number' || e.detail < 2)) {
+        const pt = this.pickEnu2DPoint(e);
+        if (pt && !this.isDuplicateOfLastDrawVertex(pt)) {
+          this.drawVertices.push(pt);
+          this.callbacks.onDrawPreviewChanged?.(this.drawVertices, null);
+        }
+      }
+      return;
+    }
+
+    if (this._mode !== 'moveModel' || e.button !== 0) {
       return;
     }
 
@@ -173,7 +235,19 @@ export class InteractionToolController {
   }
 
   private handleMouseMove(e: MouseEvent): void {
-    if (this.disposed || !this.activeDrag || this._mode !== 'moveModel') {
+    if (this.disposed) {
+      return;
+    }
+
+    if (this._mode === 'drawLotBoundary') {
+      if (this.drawVertices.length > 0 && this.callbacks.onDrawPreviewChanged) {
+        const hover = this.pickEnu2DPoint(e);
+        this.callbacks.onDrawPreviewChanged(this.drawVertices, hover);
+      }
+      return;
+    }
+
+    if (!this.activeDrag || this._mode !== 'moveModel') {
       return;
     }
 
@@ -200,7 +274,23 @@ export class InteractionToolController {
   }
 
   private handleMouseUp(e: MouseEvent): void {
-    if (this.disposed || !this.activeDrag) {
+    if (this.disposed) {
+      return;
+    }
+
+    if (this._mode === 'drawLotBoundary' && e.button === 2) {
+      const start = this.rightDownPos;
+      this.rightDownPos = null;
+      if (start) {
+        const movePx = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+        if (movePx <= RIGHT_CLICK_FINISH_MAX_MOVE_PX && this.drawVertices.length >= 3) {
+          this.finishDrawing();
+        }
+      }
+      return;
+    }
+
+    if (!this.activeDrag) {
       return;
     }
     if (typeof e.button === 'number' && e.button !== 0) {
@@ -216,6 +306,18 @@ export class InteractionToolController {
     }
   }
 
+  private handleDoubleClick(e: MouseEvent): void {
+    if (this.disposed || this._mode !== 'drawLotBoundary') {
+      return;
+    }
+    if (typeof e.button === 'number' && e.button !== 0) {
+      return;
+    }
+    if (this.drawVertices.length >= 3) {
+      this.finishDrawing();
+    }
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
     if (this.disposed || this._mode === 'navigate') {
       return;
@@ -226,6 +328,9 @@ export class InteractionToolController {
 
     const drag = this.activeDrag;
     this.activeDrag = null;
+    if (this._mode === 'drawLotBoundary') {
+      this.clearDrawState();
+    }
     this._mode = 'navigate';
     this.cameraController.setPrimaryDragEnabled(true);
     this.updateCursor();
@@ -276,9 +381,69 @@ export class InteractionToolController {
     };
   }
 
+  private clearDrawState(): void {
+    this.rightDownPos = null;
+    if (this.drawVertices.length > 0) {
+      this.drawVertices = [];
+    }
+    this.callbacks.onDrawPreviewChanged?.([], null);
+  }
+
+  private isDuplicateOfLastDrawVertex(pt: EnuPoint2D): boolean {
+    if (this.drawVertices.length === 0) {
+      return false;
+    }
+    const last = this.drawVertices[this.drawVertices.length - 1];
+    return (
+      Math.hypot(pt.east - last.east, pt.north - last.north) <= DUPLICATE_VERTEX_TOLERANCE_METERS
+    );
+  }
+
+  private pickEnu2DPoint(e: MouseEvent): EnuPoint2D | null {
+    const windowPos = this.toCanvasPosition(e);
+    const placement = this.callbacks.getPlacement();
+    const origin = placement?.origin ?? DEFAULT_ORIGIN;
+    const originEcef = Cesium.Cartesian3.fromDegrees(
+      origin.lonDeg,
+      origin.latDeg,
+      origin.ellipsoidHeightMeters
+    );
+    const enuToFixed = Cesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+    const fixedToEnu = Cesium.Matrix4.inverseTransformation(enuToFixed, new Cesium.Matrix4());
+
+    const scene = this.viewer.scene;
+    if (scene && scene.pickPositionSupported !== false && typeof scene.pickPosition === 'function') {
+      try {
+        const pickedEcef = scene.pickPosition(windowPos);
+        if (pickedEcef) {
+          const pickedEnu = Cesium.Matrix4.multiplyByPoint(
+            fixedToEnu,
+            pickedEcef,
+            new Cesium.Cartesian3()
+          );
+          if (Number.isFinite(pickedEnu.x) && Number.isFinite(pickedEnu.y)) {
+            return { east: pickedEnu.x, north: pickedEnu.y };
+          }
+        }
+      } catch {
+        // Fallback to ENU horizontal plane when depth picking misses (e.g. over excised voids).
+      }
+    }
+
+    const enuRay = this.getPickRayInEnu(windowPos, fixedToEnu);
+    if (!enuRay) {
+      return null;
+    }
+    const planeUpMeters = placement?.originOffsetEnuMeters.up ?? 0;
+    const hit = intersectRayWithHorizontalEnuPlane(enuRay, planeUpMeters);
+    return hit ? { east: hit.east, north: hit.north } : null;
+  }
+
   private updateCursor(): void {
     if (this._mode === 'moveModel') {
       this.setCanvasCursor(this.activeDrag ? 'grabbing' : 'grab');
+    } else if (this._mode === 'drawLotBoundary') {
+      this.setCanvasCursor('crosshair');
     } else {
       this.setCanvasCursor('');
     }

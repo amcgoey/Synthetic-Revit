@@ -30,13 +30,31 @@ export interface LoadModelPayload {
   placement: ModelPlacement;
 }
 
+export interface EnuPoint2D {
+  east: number;
+  north: number;
+}
+
+export interface LotBoundaryPolygonPayload {
+  id: string;
+  name: string;
+  enabled: boolean;
+  verticesEnu: EnuPoint2D[];
+}
+
+export interface SetLotBoundariesPayload {
+  enabled: boolean;
+  polygons: LotBoundaryPolygonPayload[];
+}
+
 export interface UpdatePlacementPayload {
   placement: ModelPlacement;
   flyTo?: boolean;
+  lotBoundaries?: SetLotBoundariesPayload;
 }
 
 export type EmptyPayload = Record<string, never>;
-export type InteractionMode = 'navigate' | 'moveModel';
+export type InteractionMode = 'navigate' | 'moveModel' | 'drawLotBoundary';
 
 export interface SetInteractionModePayload {
   mode: InteractionMode;
@@ -50,6 +68,7 @@ export interface HostMessagePayloads {
   setPlanView: EmptyPayload;
   resetNorth: EmptyPayload;
   setInteractionMode: SetInteractionModePayload;
+  setLotBoundaries: SetLotBoundariesPayload;
 }
 
 export type HostMessageType = keyof HostMessagePayloads;
@@ -72,6 +91,7 @@ export interface ViewerMessagePayloads {
   tilesStatus: { status: TilesStatusValue; message?: string };
   interactionModeChanged: { mode: InteractionMode };
   modelMoved: { deltaEastMeters: number; deltaNorthMeters: number; final: boolean };
+  lotBoundaryDrawn: { verticesEnu: EnuPoint2D[] };
   error: { code: string; message: string };
   log: { level: LogLevel; message: string };
 }
@@ -96,7 +116,34 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function isInteractionMode(value: unknown): value is InteractionMode {
-  return value === 'navigate' || value === 'moveModel';
+  return value === 'navigate' || value === 'moveModel' || value === 'drawLotBoundary';
+}
+
+function isEnuPoint2D(value: unknown): value is EnuPoint2D {
+  if (!isRecord(value)) return false;
+  return isFiniteNumber(value.east) && isFiniteNumber(value.north);
+}
+
+function isLotBoundaryPolygon(value: unknown): value is LotBoundaryPolygonPayload {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    typeof value.name === 'string' &&
+    typeof value.enabled === 'boolean' &&
+    Array.isArray(value.verticesEnu) &&
+    value.verticesEnu.length >= 3 &&
+    value.verticesEnu.every(isEnuPoint2D)
+  );
+}
+
+function isLotBoundariesPayload(value: unknown): value is SetLotBoundariesPayload {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.enabled === 'boolean' &&
+    Array.isArray(value.polygons) &&
+    value.polygons.every(isLotBoundaryPolygon)
+  );
 }
 
 function isEmptyRecord(value: unknown): value is EmptyPayload {
@@ -222,13 +269,15 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
       if (!isRecord(payload)) return null;
       if (!isPlacement(payload.placement)) return null;
       if (payload.flyTo !== undefined && typeof payload.flyTo !== 'boolean') return null;
+      if (payload.lotBoundaries !== undefined && !isLotBoundariesPayload(payload.lotBoundaries)) return null;
       return {
         schemaVersion: IPC_SCHEMA_VERSION,
         type: 'updatePlacement',
         ...(requestId ? { requestId } : {}),
         payload: {
           placement: payload.placement,
-          ...(payload.flyTo !== undefined ? { flyTo: payload.flyTo } : {})
+          ...(payload.flyTo !== undefined ? { flyTo: payload.flyTo } : {}),
+          ...(payload.lotBoundaries !== undefined ? { lotBoundaries: payload.lotBoundaries } : {})
         }
       };
     }
@@ -252,6 +301,15 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
         payload: {
           mode: payload.mode
         }
+      };
+    }
+    case 'setLotBoundaries': {
+      if (!isLotBoundariesPayload(payload)) return null;
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'setLotBoundaries',
+        ...(requestId ? { requestId } : {}),
+        payload
       };
     }
     default:

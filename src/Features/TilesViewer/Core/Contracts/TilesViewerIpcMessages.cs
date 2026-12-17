@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using Newtonsoft.Json;
 
 namespace Synthetic.Features.TilesViewer.Contracts
@@ -103,6 +105,50 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public LoadModelPayload Payload { get; set; } = new LoadModelPayload();
     }
 
+    public sealed class EnuPoint2DPayload
+    {
+        [JsonProperty("east")]
+        public double East { get; set; }
+
+        [JsonProperty("north")]
+        public double North { get; set; }
+    }
+
+    public sealed class LotBoundaryPolygonPayload
+    {
+        [JsonProperty("id")]
+        public string Id { get; set; } = string.Empty;
+
+        [JsonProperty("name")]
+        public string Name { get; set; } = string.Empty;
+
+        [JsonProperty("enabled")]
+        public bool Enabled { get; set; } = true;
+
+        [JsonProperty("verticesEnu")]
+        public IReadOnlyList<EnuPoint2DPayload> VerticesEnu { get; set; } = Array.Empty<EnuPoint2DPayload>();
+    }
+
+    public sealed class SetLotBoundariesPayload
+    {
+        [JsonProperty("enabled")]
+        public bool Enabled { get; set; } = true;
+
+        [JsonProperty("polygons")]
+        public IReadOnlyList<LotBoundaryPolygonPayload> Polygons { get; set; } = Array.Empty<LotBoundaryPolygonPayload>();
+    }
+
+    public sealed class SetLotBoundariesMessage : TilesViewerIpcEnvelope
+    {
+        public SetLotBoundariesMessage()
+        {
+            Type = "setLotBoundaries";
+        }
+
+        [JsonProperty("payload")]
+        public SetLotBoundariesPayload Payload { get; set; } = new SetLotBoundariesPayload();
+    }
+
     public sealed class UpdatePlacementPayload
     {
         [JsonProperty("placement")]
@@ -110,6 +156,9 @@ namespace Synthetic.Features.TilesViewer.Contracts
 
         [JsonProperty("flyTo", NullValueHandling = NullValueHandling.Ignore)]
         public bool? FlyTo { get; set; }
+
+        [JsonProperty("lotBoundaries", NullValueHandling = NullValueHandling.Ignore)]
+        public SetLotBoundariesPayload? LotBoundaries { get; set; }
     }
 
     public sealed class UpdatePlacementMessage : TilesViewerIpcEnvelope
@@ -160,6 +209,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
     {
         public const string Navigate = "navigate";
         public const string MoveModel = "moveModel";
+        public const string DrawLotBoundary = "drawLotBoundary";
     }
 
     public sealed class SetInteractionModePayload
@@ -217,6 +267,23 @@ namespace Synthetic.Features.TilesViewer.Contracts
 
         [JsonProperty("payload")]
         public ModelMovedPayload Payload { get; set; } = new ModelMovedPayload();
+    }
+
+    public sealed class LotBoundaryDrawnPayload
+    {
+        [JsonProperty("verticesEnu")]
+        public IReadOnlyList<EnuPoint2DPayload> VerticesEnu { get; set; } = Array.Empty<EnuPoint2DPayload>();
+    }
+
+    public sealed class LotBoundaryDrawnMessage : TilesViewerIpcEnvelope
+    {
+        public LotBoundaryDrawnMessage()
+        {
+            Type = "lotBoundaryDrawn";
+        }
+
+        [JsonProperty("payload")]
+        public LotBoundaryDrawnPayload Payload { get; set; } = new LotBoundaryDrawnPayload();
     }
 
     public sealed class ReadyMessage : TilesViewerIpcEnvelope

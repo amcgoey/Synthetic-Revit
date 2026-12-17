@@ -15,7 +15,10 @@ const app = new CesiumViewerApp(bridge, {
   copyrightText: getElement<HTMLDivElement>('copyrightText'),
   tilesBanner: getElement<HTMLDivElement>('tilesBanner'),
   planViewButton: getElement<HTMLButtonElement>('btnPlanView'),
-  resetNorthButton: getElement<HTMLButtonElement>('btnResetNorth')
+  resetNorthButton: getElement<HTMLButtonElement>('btnResetNorth'),
+  drawBanner: getElement<HTMLDivElement>('drawBanner'),
+  finishDrawButton: getElement<HTMLButtonElement>('btnFinishDraw'),
+  cancelDrawButton: getElement<HTMLButtonElement>('btnCancelDraw')
 });
 
 window.addEventListener('beforeunload', () => {

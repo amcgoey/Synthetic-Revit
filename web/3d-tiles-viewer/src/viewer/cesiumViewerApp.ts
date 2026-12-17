@@ -1,18 +1,27 @@
 import type * as CesiumNS from 'cesium';
 import type {
+  GeoOrigin,
   HostMessage,
   InitPayload,
   InteractionMode,
   LoadModelPayload,
   ModelPlacement,
+  SetLotBoundariesPayload,
   UpdatePlacementPayload
 } from '../contracts/ipc';
 import type { HostBridge } from '../host/hostBridge';
 import { EnuInputController } from '../camera/enuInputController';
 import { InteractionToolController } from './interactionToolController';
+import { LotBoundaryClipper } from './lotBoundaryClipper';
 import { ModelRevisionState } from './modelRevisionState';
 
 declare const Cesium: typeof CesiumNS & { VERSION?: string };
+
+const DEFAULT_ORIGIN: GeoOrigin = {
+  latDeg: 42.3600825,
+  lonDeg: -71.0588801,
+  ellipsoidHeightMeters: 0
+};
 
 export interface ViewerUiElements {
   container: HTMLElement;
@@ -20,6 +29,9 @@ export interface ViewerUiElements {
   tilesBanner: HTMLElement;
   planViewButton: HTMLButtonElement;
   resetNorthButton: HTMLButtonElement;
+  drawBanner?: HTMLElement;
+  finishDrawButton?: HTMLButtonElement;
+  cancelDrawButton?: HTMLButtonElement;
 }
 
 export class CesiumViewerApp {
@@ -32,9 +44,11 @@ export class CesiumViewerApp {
   private activeModel: CesiumNS.Model | null = null;
   private cameraController: EnuInputController | null = null;
   private toolController: InteractionToolController | null = null;
+  private lotBoundaryClipper: LotBoundaryClipper | null = null;
   private creditPollTimer: number | null = null;
   private latestPlacement: ModelPlacement | null = null;
   private pendingInteractionMode: InteractionMode | null = null;
+  private pendingLotBoundaries: SetLotBoundariesPayload | null = null;
 
   public constructor(bridge: HostBridge, ui: ViewerUiElements) {
     this.bridge = bridge;
@@ -42,6 +56,8 @@ export class CesiumViewerApp {
 
     this.ui.planViewButton.addEventListener('click', () => this.cameraController?.setPlanView());
     this.ui.resetNorthButton.addEventListener('click', () => this.cameraController?.resetNorth());
+    this.ui.finishDrawButton?.addEventListener('click', () => this.toolController?.finishDrawing());
+    this.ui.cancelDrawButton?.addEventListener('click', () => this.toolController?.cancelDrawing());
 
     this.bridge.onMessage((msg) => {
       void this.handleMessage(msg);
@@ -71,6 +87,9 @@ export class CesiumViewerApp {
         break;
       case 'setInteractionMode':
         this.setInteractionMode(msg.payload.mode);
+        break;
+      case 'setLotBoundaries':
+        this.setLotBoundaries(msg.payload);
         break;
     }
   }
@@ -104,15 +123,39 @@ export class CesiumViewerApp {
       this.viewer.scene.postProcessStages.tonemapper = Cesium.Tonemapper.PBR_NEUTRAL;
 
       this.cameraController = new EnuInputController(this.viewer);
+      this.lotBoundaryClipper = new LotBoundaryClipper(this.viewer);
       this.toolController = new InteractionToolController(this.viewer, this.cameraController, {
         getPlacement: () => this.latestPlacement,
         onModelMoved: (deltaEastMeters, deltaNorthMeters, final) => {
           this.bridge.sendModelMoved(deltaEastMeters, deltaNorthMeters, final);
+          if (final) {
+            this.lotBoundaryClipper?.flush();
+          }
         },
         onModeChanged: (mode) => {
+          this.updateDrawHud(mode, this.toolController?.drawVertexCount ?? 0);
           this.bridge.sendInteractionModeChanged(mode);
+        },
+        onLotBoundaryDrawn: (verticesEnu) => {
+          this.bridge.sendLotBoundaryDrawn(verticesEnu);
+        },
+        onDrawPreviewChanged: (verticesEnu, hoverPointEnu) => {
+          this.updateDrawHud(this.toolController?.mode ?? 'navigate', verticesEnu.length);
+          this.lotBoundaryClipper?.setDrawPreview(
+            verticesEnu,
+            hoverPointEnu,
+            this.latestPlacement?.origin ?? DEFAULT_ORIGIN
+          );
         }
       });
+
+      if (this.pendingLotBoundaries) {
+        this.lotBoundaryClipper.applyNow(
+          this.pendingLotBoundaries,
+          this.latestPlacement?.origin ?? DEFAULT_ORIGIN
+        );
+        this.pendingLotBoundaries = null;
+      }
 
       if (this.pendingInteractionMode) {
         this.toolController.setMode(this.pendingInteractionMode);
@@ -144,6 +187,7 @@ export class CesiumViewerApp {
 
       this.tileset = tileset;
       this.viewer.scene.primitives.add(tileset);
+      this.lotBoundaryClipper?.setTileset(tileset);
 
       tileset.allTilesLoaded.addEventListener(() => {
         if (this.revisionState.tilesStatus !== 'loaded') {
@@ -180,6 +224,7 @@ export class CesiumViewerApp {
       this.latestPlacement = payload.placement;
       const { origin } = payload.placement;
       this.cameraController?.setEnuOrigin(origin.latDeg, origin.lonDeg, origin.ellipsoidHeightMeters);
+      this.lotBoundaryClipper?.updateOriginIfActive(origin, false);
 
       const modelMatrix = this.buildModelMatrix(payload.placement);
 
@@ -225,6 +270,35 @@ export class CesiumViewerApp {
     if (!this.viewer) return;
 
     this.applyPlacementToActiveModel(payload.placement, payload.flyTo === true);
+    if (payload.lotBoundaries) {
+      const hasActivePolygons =
+        payload.lotBoundaries.enabled &&
+        payload.lotBoundaries.polygons.some((p) => p.enabled && p.verticesEnu.length >= 3);
+      if (payload.flyTo === true || !hasActivePolygons) {
+        this.lotBoundaryClipper?.applyNow(payload.lotBoundaries, payload.placement.origin);
+      } else {
+        this.lotBoundaryClipper?.scheduleThrottled(payload.lotBoundaries, payload.placement.origin);
+      }
+    } else {
+      this.lotBoundaryClipper?.updateOriginIfActive(payload.placement.origin, true);
+    }
+  }
+
+  private setLotBoundaries(payload: SetLotBoundariesPayload): void {
+    if (!this.lotBoundaryClipper) {
+      this.pendingLotBoundaries = payload;
+      return;
+    }
+    this.lotBoundaryClipper.applyNow(payload, this.latestPlacement?.origin ?? DEFAULT_ORIGIN);
+  }
+
+  private updateDrawHud(mode: InteractionMode, vertexCount: number): void {
+    if (this.ui.drawBanner) {
+      this.ui.drawBanner.style.display = mode === 'drawLotBoundary' ? 'flex' : 'none';
+    }
+    if (this.ui.finishDrawButton) {
+      this.ui.finishDrawButton.disabled = vertexCount < 3;
+    }
   }
 
   private setInteractionMode(mode: InteractionMode): void {
@@ -323,6 +397,8 @@ export class CesiumViewerApp {
     }
     this.toolController?.dispose();
     this.toolController = null;
+    this.lotBoundaryClipper?.dispose();
+    this.lotBoundaryClipper = null;
     this.cameraController?.dispose();
     if (this.activeModel) {
       this.activeModel.destroy();

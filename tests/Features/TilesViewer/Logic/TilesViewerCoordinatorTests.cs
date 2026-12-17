@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Synthetic.Features.TilesViewer;
@@ -1255,6 +1256,13 @@ namespace SyntheticTests.Features.TilesViewer
 
             coordinator.LocateDrawer.TrueNorthAngleDegrees = 88.0;
             coordinator.LocateDrawer.ActiveInteractionMode = "moveModel";
+            coordinator.LocateDrawer.LotBoundariesEnabled = false;
+            host.RaiseLotBoundaryDrawn(new[]
+            {
+                new Synthetic.Features.TilesViewer.Contracts.EnuPoint2DPayload { East = 0.0, North = 0.0 },
+                new Synthetic.Features.TilesViewer.Contracts.EnuPoint2DPayload { East = 15.0, North = 0.0 },
+                new Synthetic.Features.TilesViewer.Contracts.EnuPoint2DPayload { East = 15.0, North = 15.0 }
+            });
             double expectedYaw = host.SentUpdatePlacements[0].Placement.InternalToEnuYawRad;
 
             host.RaiseProcessFailed("RenderProcessExited");
@@ -1270,6 +1278,11 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(88.0, coordinator.LocateDrawer.TrueNorthAngleDegrees, 1e-6);
             Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
             Assert.AreEqual("navigate", coordinator.LocateDrawer.ActiveInteractionMode);
+            Assert.GreaterOrEqual(host.SentLotBoundaries.Count, 2);
+            Synthetic.Features.TilesViewer.Contracts.SetLotBoundariesPayload replayedLots = host.SentLotBoundaries.Last();
+            Assert.IsFalse(replayedLots.Enabled);
+            Assert.AreEqual(1, replayedLots.Polygons.Count);
+            Assert.AreEqual("Drawn Lot 1", replayedLots.Polygons[0].Name);
 
             // Also verify BrowserProcessExited -> RetryViewer resets tool mode and replays active draft
             coordinator.LocateDrawer.ActiveInteractionMode = "drawLotBoundary";

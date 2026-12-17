@@ -67,6 +67,11 @@ namespace Synthetic.Platform.Geolocation
         public string Name { get; set; } = string.Empty;
 
         /// <summary>
+        /// Gets or sets whether this lot boundary polygon is enabled for 3D Tiles clipping.
+        /// </summary>
+        public bool IsEnabled { get; set; } = true;
+
+        /// <summary>
         /// Gets or sets the ordered vertices of the closed boundary polygon.
         /// </summary>
         public IReadOnlyList<LotBoundaryVertex> Vertices { get; set; } = Array.Empty<LotBoundaryVertex>();
@@ -187,6 +192,11 @@ namespace Synthetic.Platform.Geolocation
         public double VerticalNudgeMeters { get; set; }
 
         /// <summary>
+        /// Gets or sets whether lot boundary clipping is globally enabled for this anchor.
+        /// </summary>
+        public bool LotBoundariesEnabled { get; set; } = true;
+
+        /// <summary>
         /// Gets or sets the associated lot boundary polygons.
         /// </summary>
         public IReadOnlyList<LotBoundaryPolygon> LotBoundaries { get; set; } = Array.Empty<LotBoundaryPolygon>();
@@ -249,6 +259,7 @@ namespace Synthetic.Platform.Geolocation
                     {
                         Id = poly.Id,
                         Name = poly.Name,
+                        IsEnabled = poly.IsEnabled,
                         Vertices = vertices
                     });
                 }
@@ -271,6 +282,7 @@ namespace Synthetic.Platform.Geolocation
                 ReferenceLevelInternalZFeet = ReferenceLevelInternalZFeet,
                 GroundElevationAslMeters = GroundElevationAslMeters,
                 VerticalNudgeMeters = VerticalNudgeMeters,
+                LotBoundariesEnabled = LotBoundariesEnabled,
                 LotBoundaries = clonedLots,
                 NeedsRefinement = NeedsRefinement,
                 Provenance = Provenance,

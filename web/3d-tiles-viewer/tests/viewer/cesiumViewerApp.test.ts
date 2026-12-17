@@ -538,4 +538,192 @@ describe('CesiumViewerApp', () => {
 
     app.dispose();
   });
+
+  it('caches early setLotBoundaries until tileset resolves, applies bundled lotBoundaries on updatePlacement, and emits lotBoundaryDrawn', async () => {
+    const canvasListeners = new Map<string, Set<EventListener>>();
+    const windowListeners = new Map<string, Set<EventListener>>();
+    const canvas = {
+      style: { cursor: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!canvasListeners.has(type)) canvasListeners.set(type, new Set());
+        canvasListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        canvasListeners.get(type)?.delete(fn);
+      })
+    };
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+        windowListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        windowListeners.get(type)?.delete(fn);
+      })
+    });
+
+    const tilesetDeferred: { resolve?: (t: unknown) => void } = {};
+    const tilesetPromise = new Promise((res) => {
+      tilesetDeferred.resolve = res;
+    });
+    const fakeTileset: { clippingPolygons?: RealCesium.ClippingPolygonCollection } = {};
+
+    const origin = { latDeg: 42.3601, lonDeg: -71.0589, ellipsoidHeightMeters: 10 };
+    const enuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(
+      RealCesium.Cartesian3.fromDegrees(origin.lonDeg, origin.latDeg, origin.ellipsoidHeightMeters)
+    );
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Cartesian2: RealCesium.Cartesian2,
+      Cartesian3: RealCesium.Cartesian3,
+      Color: RealCesium.Color,
+      Matrix3: RealCesium.Matrix3,
+      Matrix4: RealCesium.Matrix4,
+      Transforms: RealCesium.Transforms,
+      Ray: RealCesium.Ray,
+      ClippingPolygon: RealCesium.ClippingPolygon,
+      ClippingPolygonCollection: RealCesium.ClippingPolygonCollection,
+      Axis: { Y: 'Y', X: 'X' },
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Model: { fromGltfAsync: vi.fn().mockResolvedValue(createFakeModel(25)) },
+      Cesium3DTileset: { fromUrl: vi.fn().mockReturnValue(tilesetPromise) },
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        entities: {
+          add: vi.fn((e: unknown) => e),
+          remove: vi.fn()
+        },
+        scene: {
+          canvas,
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } },
+          pickPositionSupported: false
+        },
+        camera: {
+          getPickRay: vi.fn((pos: RealCesium.Cartesian2) => {
+            const p = RealCesium.Matrix4.multiplyByPoint(
+              enuToFixed,
+              new RealCesium.Cartesian3((pos.x - 100) * 0.5, (100 - pos.y) * 0.5, 50),
+              new RealCesium.Cartesian3()
+            );
+            const d = RealCesium.Matrix4.multiplyByPointAsVector(
+              enuToFixed,
+              new RealCesium.Cartesian3(0, 0, -1),
+              new RealCesium.Cartesian3()
+            );
+            return new RealCesium.Ray(p, d);
+          })
+        }
+      }))
+    });
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, createFakeUi());
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    // Send setLotBoundaries before tileset resolves
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setLotBoundaries',
+      payload: {
+        enabled: true,
+        polygons: [
+          {
+            id: 'lot-early',
+            name: 'Early Lot',
+            enabled: true,
+            verticesEnu: [
+              { east: 0, north: 0 },
+              { east: 10, north: 0 },
+              { east: 10, north: 10 }
+            ]
+          }
+        ]
+      }
+    });
+    await flushMicrotasks();
+    expect(fakeTileset.clippingPolygons).toBeUndefined();
+
+    // Now tileset resolves -> cached lot boundaries applied
+    tilesetDeferred.resolve!(Object.assign(fakeTileset, {
+      allTilesLoaded: { addEventListener: vi.fn() },
+      tileFailed: { addEventListener: vi.fn() },
+      asset: {}
+    }));
+    await flushMicrotasks();
+
+    expect(fakeTileset.clippingPolygons).toBeInstanceOf(RealCesium.ClippingPolygonCollection);
+    expect(fakeTileset.clippingPolygons!.length).toBe(1);
+
+    // updatePlacement with bundled disabled lotBoundaries clears clipping atomically
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin,
+          internalToEnuYawRad: 0.5,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        },
+        flyTo: false,
+        lotBoundaries: {
+          enabled: false,
+          polygons: [
+            {
+              id: 'lot-early',
+              name: 'Early Lot',
+              enabled: true,
+              verticesEnu: [
+                { east: 0, north: 0 },
+                { east: 10, north: 0 },
+                { east: 10, north: 10 }
+              ]
+            }
+          ]
+        }
+      }
+    });
+    await flushMicrotasks();
+    expect(fakeTileset.clippingPolygons).toBeUndefined();
+
+    // drawLotBoundary interaction emits lotBoundaryDrawn on right-click <= 4px
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setInteractionMode',
+      payload: { mode: 'drawLotBoundary' }
+    });
+    await flushMicrotasks();
+
+    for (const fn of canvasListeners.get('mousedown') ?? []) {
+      fn({ button: 0, clientX: 100, clientY: 100, detail: 1 } as unknown as Event);
+      fn({ button: 0, clientX: 120, clientY: 100, detail: 1 } as unknown as Event);
+      fn({ button: 0, clientX: 120, clientY: 80, detail: 1 } as unknown as Event);
+      fn({ button: 2, clientX: 150, clientY: 150 } as unknown as Event);
+    }
+    for (const fn of windowListeners.get('mouseup') ?? []) {
+      fn({ button: 2, clientX: 152, clientY: 151 } as unknown as Event);
+    }
+
+    const drawnMsg = fake.sent.find((m) => m.type === 'lotBoundaryDrawn');
+    expect(drawnMsg).toBeDefined();
+    if (drawnMsg && drawnMsg.type === 'lotBoundaryDrawn') {
+      expect(drawnMsg.payload.verticesEnu).toHaveLength(3);
+    }
+
+    app.dispose();
+  });
 });
