@@ -343,13 +343,9 @@ export class CaptureController {
       return Promise.resolve();
     }
 
-    let fired = false;
-    let unsub: (() => void) | void;
-    const onPostRender = (): void => {
-      fired = true;
-    };
+    const onPostRender = (): void => {};
 
-    unsub = postRender.addEventListener(onPostRender);
+    const unsub = postRender.addEventListener(onPostRender);
     try {
       this.deps.viewer.scene.render();
     } finally {
@@ -360,9 +356,6 @@ export class CaptureController {
       }
     }
 
-    if (!fired) {
-      return Promise.resolve();
-    }
     return Promise.resolve();
   }
 

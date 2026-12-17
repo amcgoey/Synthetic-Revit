@@ -85,26 +85,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             };
 
             TilesViewerUserPrefs prefs = _userPrefsStore?.Load() ?? new TilesViewerUserPrefs();
-            _selectedPreset = prefs.DefaultPreset;
-            _lockAspectRatio = prefs.LockAspectRatio;
+            TilesViewerExportFraming initial = TilesViewerExportFraming.FromUserPrefs(prefs);
+            _selectedPreset = initial.Preset;
+            _lockAspectRatio = initial.LockAspectRatio;
             _showSafeFrame = prefs.ShowSafeFrame;
             _outputFolder = prefs.LastOutputFolder ?? string.Empty;
-
-            switch (_selectedPreset)
-            {
-                case ExportResolutionPreset.FullHd:
-                    _widthPx = 1920;
-                    _heightPx = 1080;
-                    break;
-                case ExportResolutionPreset.UltraHd:
-                    _widthPx = 3840;
-                    _heightPx = 2160;
-                    break;
-                default:
-                    _widthPx = TilesViewerUserPrefs.ClampWidth(prefs.CustomWidthPx);
-                    _heightPx = TilesViewerUserPrefs.ClampHeight(prefs.CustomHeightPx);
-                    break;
-            }
+            _widthPx = initial.WidthPx;
+            _heightPx = initial.HeightPx;
 
             _lockedAspectRatio = (double)_widthPx / _heightPx;
             _lastEmittedPayload = BuildSafeFramePayload();
@@ -270,29 +257,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     }
                 }
 
-                bool dimensionsChanged = w != _widthPx || h != _heightPx;
-                bool presetChanged = _selectedPreset != ExportResolutionPreset.Custom;
-                if (!dimensionsChanged && !presetChanged)
-                {
-                    return;
-                }
-
-                _widthPx = w;
-                _heightPx = h;
-                if (presetChanged)
-                {
-                    _selectedPreset = ExportResolutionPreset.Custom;
-                    OnPropertyChanged(nameof(SelectedPreset));
-                    OnPropertyChanged(nameof(AreDimensionsEditable));
-                    OnPropertyChanged(nameof(CanShowSafeFrame));
-                    OnPropertyChanged(nameof(SafeFrameToolTip));
-                    OnPropertyChanged(nameof(IsSafeFrameActive));
-                }
-
-                OnPropertyChanged(nameof(WidthPx));
-                OnPropertyChanged(nameof(HeightPx));
-
-                CommitFramingEdit();
+                ApplyDimensions(w, h);
             }
         }
 
@@ -324,30 +289,35 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     }
                 }
 
-                bool dimensionsChanged = w != _widthPx || h != _heightPx;
-                bool presetChanged = _selectedPreset != ExportResolutionPreset.Custom;
-                if (!dimensionsChanged && !presetChanged)
-                {
-                    return;
-                }
-
-                _widthPx = w;
-                _heightPx = h;
-                if (presetChanged)
-                {
-                    _selectedPreset = ExportResolutionPreset.Custom;
-                    OnPropertyChanged(nameof(SelectedPreset));
-                    OnPropertyChanged(nameof(AreDimensionsEditable));
-                    OnPropertyChanged(nameof(CanShowSafeFrame));
-                    OnPropertyChanged(nameof(SafeFrameToolTip));
-                    OnPropertyChanged(nameof(IsSafeFrameActive));
-                }
-
-                OnPropertyChanged(nameof(WidthPx));
-                OnPropertyChanged(nameof(HeightPx));
-
-                CommitFramingEdit();
+                ApplyDimensions(w, h);
             }
+        }
+
+        private void ApplyDimensions(int widthPx, int heightPx)
+        {
+            bool dimensionsChanged = widthPx != _widthPx || heightPx != _heightPx;
+            bool presetChanged = _selectedPreset != ExportResolutionPreset.Custom;
+            if (!dimensionsChanged && !presetChanged)
+            {
+                return;
+            }
+
+            _widthPx = widthPx;
+            _heightPx = heightPx;
+            if (presetChanged)
+            {
+                _selectedPreset = ExportResolutionPreset.Custom;
+                OnPropertyChanged(nameof(SelectedPreset));
+                OnPropertyChanged(nameof(AreDimensionsEditable));
+                OnPropertyChanged(nameof(CanShowSafeFrame));
+                OnPropertyChanged(nameof(SafeFrameToolTip));
+                OnPropertyChanged(nameof(IsSafeFrameActive));
+            }
+
+            OnPropertyChanged(nameof(WidthPx));
+            OnPropertyChanged(nameof(HeightPx));
+
+            CommitFramingEdit();
         }
 
         public bool LockAspectRatio
