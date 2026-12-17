@@ -212,3 +212,66 @@ export function computeFlyToBoundingSphere(
     pitchRad
   };
 }
+
+const NADIR_ZENITH_EPSILON = 1e-6;
+const MIN_CESIUM_FOV_RAD = 5 * DEG_TO_RAD;
+const MAX_CESIUM_FOV_RAD = 170 * DEG_TO_RAD;
+
+export function computeHeadingPitchFromEnuVectors(
+  forwardEnu: EnuVec3,
+  upEnu: EnuVec3
+): { headingRad: number; pitchRad: number } {
+  const fwdMag = Math.hypot(forwardEnu.east, forwardEnu.north, forwardEnu.up);
+  const fwd: EnuVec3 =
+    fwdMag > 1e-12
+      ? { east: forwardEnu.east / fwdMag, north: forwardEnu.north / fwdMag, up: forwardEnu.up / fwdMag }
+      : { east: 0, north: 1, up: 0 };
+
+  const upMag = Math.hypot(upEnu.east, upEnu.north, upEnu.up);
+  const up: EnuVec3 =
+    upMag > 1e-12
+      ? { east: upEnu.east / upMag, north: upEnu.north / upMag, up: upEnu.up / upMag }
+      : { east: 0, north: 0, up: 1 };
+
+  const pitchRad = clampPitch(Math.asin(Math.max(-1, Math.min(1, fwd.up))));
+  const horizMag = Math.hypot(fwd.east, fwd.north);
+
+  let headingRad: number;
+  if (horizMag < NADIR_ZENITH_EPSILON) {
+    const sign = fwd.up < 0 ? 1 : -1;
+    const refEast = up.east * sign;
+    const refNorth = up.north * sign;
+    const refMag = Math.hypot(refEast, refNorth);
+    headingRad = refMag < NADIR_ZENITH_EPSILON ? 0 : normalizeHeading(Math.atan2(refEast, refNorth));
+  } else {
+    headingRad = normalizeHeading(Math.atan2(fwd.east, fwd.north));
+  }
+
+  return { headingRad, pitchRad };
+}
+
+export function computeCesiumPerspectiveFovRad(
+  hfovDeg: number,
+  vfovDeg: number,
+  fovMode: 'hfov' | 'vfov',
+  aspectRatio: number
+): number {
+  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 16 / 9;
+  const safeHfovRad = Math.max(1, Math.min(179, Number.isFinite(hfovDeg) ? hfovDeg : 70)) * DEG_TO_RAD;
+  const safeVfovRad = Math.max(1, Math.min(179, Number.isFinite(vfovDeg) ? vfovDeg : 45)) * DEG_TO_RAD;
+
+  let rawFovRad: number;
+  if (fovMode === 'vfov') {
+    rawFovRad =
+      safeAspect >= 1 ? 2 * Math.atan(Math.tan(safeVfovRad / 2) * safeAspect) : safeVfovRad;
+  } else {
+    rawFovRad =
+      safeAspect >= 1 ? safeHfovRad : 2 * Math.atan(Math.tan(safeHfovRad / 2) / safeAspect);
+  }
+
+  if (!Number.isFinite(rawFovRad)) {
+    return 70 * DEG_TO_RAD;
+  }
+
+  return Math.max(MIN_CESIUM_FOV_RAD, Math.min(MAX_CESIUM_FOV_RAD, rawFovRad));
+}

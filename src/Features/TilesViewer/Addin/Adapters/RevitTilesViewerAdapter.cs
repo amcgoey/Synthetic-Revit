@@ -7,6 +7,7 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.Services;
+using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
 
 namespace Synthetic.Features.TilesViewer.Adapters
@@ -20,17 +21,20 @@ namespace Synthetic.Features.TilesViewer.Adapters
         private readonly Func<IDisposable>? _suppressDocumentChanged;
         private readonly UIDocument? _uiDocument;
         private readonly IReadOnlyCollection<ElementId>? _selectedIdsOverride;
+        private readonly IRevitCameraAdapter _cameraAdapter;
 
         public RevitTilesViewerAdapter(
             Document document,
             Func<IDisposable>? suppressDocumentChanged = null,
             UIDocument? uiDocument = null,
-            IReadOnlyCollection<ElementId>? selectedIdsOverride = null)
+            IReadOnlyCollection<ElementId>? selectedIdsOverride = null,
+            IRevitCameraAdapter? cameraAdapter = null)
         {
             _document = document ?? throw new ArgumentNullException(nameof(document));
             _suppressDocumentChanged = suppressDocumentChanged;
             _uiDocument = uiDocument;
             _selectedIdsOverride = selectedIdsOverride;
+            _cameraAdapter = cameraAdapter ?? new RevitCameraAdapter(_document, _uiDocument);
         }
 
         public TilesViewerDocumentContext HarvestViewerContext()
@@ -49,7 +53,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                         continue;
                     }
 
-                    bool isDefault3D = string.Equals(view.Name, "{3D}", StringComparison.Ordinal);
+                    bool isDefault3D = RevitCameraViewInfo.IsDefault3DViewName(view.Name);
                     bool isActive = activeViewUniqueId != null &&
                                     string.Equals(view.UniqueId, activeViewUniqueId, StringComparison.Ordinal);
 
@@ -66,6 +70,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
 
             var geoAdapter = new RevitGeolocationAdapter(_document);
             GeolocationReadContextOutcome geoContext = geoAdapter.ReadContext();
+            CameraViewsAndSidecarsOutcome cameraContext = _cameraAdapter.ReadViewsAndSidecars();
 
             return new TilesViewerDocumentContext
             {
@@ -73,7 +78,44 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 EligibleViews = eligibleViews,
                 ActiveViewUniqueId = activeViewUniqueId,
                 DefaultDisplayUnit = DetectDefaultDisplayUnit(_document),
-                GeolocationContext = geoContext
+                GeolocationContext = geoContext,
+                CameraContext = cameraContext
+            };
+        }
+
+        public CameraViewsAndSidecarsOutcome ReadCameraContext()
+        {
+            return _cameraAdapter.ReadViewsAndSidecars();
+        }
+
+        public CameraSnapshotOutcome ReadViewCameraSnapshot(string viewUniqueId, GeolocationFrame frame)
+        {
+            return _cameraAdapter.ReadCameraSnapshot(viewUniqueId, frame);
+        }
+
+        public TilesViewerCameraAndExportOutcome ReadViewCameraSnapshotAndExportGlb(
+            string viewUniqueId,
+            GeolocationFrame? frame,
+            CancellationToken cancellationToken)
+        {
+            TilesViewerDocumentContext context = HarvestViewerContext();
+            GeolocationFrame? effectiveFrame = frame ?? TilesViewerPlacementBuilder.Build(context.GeolocationContext).ResolvedFrame;
+
+            CameraSnapshotOutcome cameraSnapshot = effectiveFrame != null
+                ? _cameraAdapter.ReadCameraSnapshot(viewUniqueId, effectiveFrame)
+                : new CameraSnapshotOutcome
+                {
+                    Succeeded = false,
+                    ErrorMessage = "Geolocation frame is unavailable for camera alignment."
+                };
+
+            GlbExportResult glbExport = ExportViewToGlb(viewUniqueId, cancellationToken);
+
+            return new TilesViewerCameraAndExportOutcome
+            {
+                Context = context,
+                CameraSnapshot = cameraSnapshot,
+                GlbExport = glbExport
             };
         }
 

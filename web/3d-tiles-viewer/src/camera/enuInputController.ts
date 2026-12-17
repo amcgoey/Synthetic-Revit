@@ -1,6 +1,9 @@
 import type * as CesiumNS from 'cesium';
+import type { CameraFovMode, CameraProjectionMode, SetCameraPayload } from '../contracts/ipc';
 import {
+  computeCesiumPerspectiveFovRad,
   computeFlyToBoundingSphere,
+  computeHeadingPitchFromEnuVectors,
   computePlanViewPose,
   computeResetNorthPose,
   dollyAlongView,
@@ -35,6 +38,12 @@ export class EnuInputController {
   private rafId: number | null = null;
   private lastFrameMs = 0;
 
+  private activeHfovDeg = 70;
+  private activeVfovDeg = 45;
+  private activeFovMode: CameraFovMode = 'hfov';
+  private activeProjection: CameraProjectionMode = 'threePoint';
+  private hasExplicitFov = false;
+
   private readonly onMouseDownBound: (e: MouseEvent) => void;
   private readonly onMouseMoveBound: (e: MouseEvent) => void;
   private readonly onMouseUpBound: () => void;
@@ -42,6 +51,7 @@ export class EnuInputController {
   private readonly onContextMenuBound: (e: MouseEvent) => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
+  private readonly onResizeBound: () => void;
 
   public constructor(viewer: CesiumNS.Viewer, originLatDeg = 42.3600825, originLonDeg = -71.0588801, originHeightMeters = 0) {
     this.viewer = viewer;
@@ -59,6 +69,7 @@ export class EnuInputController {
     this.onContextMenuBound = (e) => e.preventDefault();
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
+    this.onResizeBound = () => this.updateViewportAspect();
 
     canvas.addEventListener('mousedown', this.onMouseDownBound);
     window.addEventListener('mousemove', this.onMouseMoveBound);
@@ -67,6 +78,7 @@ export class EnuInputController {
     canvas.addEventListener('contextmenu', this.onContextMenuBound);
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('resize', this.onResizeBound);
 
     this.applyPoseToCesium();
     this.startLoop();
@@ -159,6 +171,65 @@ export class EnuInputController {
     }
   }
 
+  public applySetCamera(payload: SetCameraPayload): void {
+    this.activeHfovDeg = payload.hfovDeg;
+    this.activeVfovDeg = payload.vfovDeg;
+    this.activeFovMode = payload.fovMode;
+    this.activeProjection = payload.projection;
+    this.hasExplicitFov = true;
+
+    this.updateViewportAspect();
+
+    if (payload.preservePosition !== true) {
+      const { headingRad, pitchRad } = computeHeadingPitchFromEnuVectors(
+        payload.pose.forwardEnu,
+        payload.pose.upEnu
+      );
+      this.pose = {
+        position: {
+          east: payload.pose.positionEnu.east,
+          north: payload.pose.positionEnu.north,
+          up: payload.pose.positionEnu.up
+        },
+        headingRad,
+        pitchRad
+      };
+      this.syncTargetFromPose();
+      this.applyPoseToCesium();
+    }
+  }
+
+  public updateViewportAspect(): void {
+    if (!this.hasExplicitFov) {
+      return;
+    }
+
+    const canvas = this.viewer.scene.canvas;
+    const width = canvas.clientWidth > 0 ? canvas.clientWidth : canvas.width;
+    const height = canvas.clientHeight > 0 ? canvas.clientHeight : canvas.height;
+    const aspect = width > 0 && height > 0 ? width / height : 16 / 9;
+
+    const fovRad = computeCesiumPerspectiveFovRad(
+      this.activeHfovDeg,
+      this.activeVfovDeg,
+      this.activeFovMode,
+      aspect
+    );
+
+    const frustum = this.viewer.camera.frustum as Partial<CesiumNS.PerspectiveFrustum> | undefined;
+    if (frustum && typeof frustum.fov === 'number') {
+      frustum.fov = fovRad;
+      frustum.aspectRatio = aspect;
+      if (typeof frustum.near === 'number') {
+        frustum.near = 0.1;
+      }
+    }
+  }
+
+  public getActiveProjection(): CameraProjectionMode {
+    return this.activeProjection;
+  }
+
   public dispose(): void {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
@@ -172,6 +243,7 @@ export class EnuInputController {
     canvas.removeEventListener('contextmenu', this.onContextMenuBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('resize', this.onResizeBound);
   }
 
   private syncTargetFromPose(): void {

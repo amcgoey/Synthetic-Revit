@@ -22,6 +22,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("host.loadModel.json")]
         [TestCase("host.updatePlacement.json")]
         [TestCase("host.flyToModel.json")]
+        [TestCase("host.setCamera.json")]
         [TestCase("host.setInteractionMode.json")]
         [TestCase("host.setLotBoundaries.json")]
         [TestCase("host.setPlanView.json")]
@@ -126,6 +127,42 @@ namespace SyntheticTests.Features.TilesViewer
             TilesViewerIpcEnvelope? parsed = TilesViewerContractSerializer.DeserializeHostMessage(json);
             Assert.IsInstanceOf<SetInteractionModeMessage>(parsed);
             Assert.AreEqual(ViewerInteractionModes.PickStreetGrade, ((SetInteractionModeMessage)parsed!).Payload.Mode);
+        }
+
+        [Test]
+        public void SetCameraMessage_PreservePositionTrue_RoundTripsCleanly()
+        {
+            var message = new SetCameraMessage
+            {
+                RequestId = "req-cam-preserve",
+                Payload = new SetCameraPayload
+                {
+                    Pose = new CameraPoseEnuPayload
+                    {
+                        PositionEnu = new EnuVec3Payload { East = 1.0, North = 2.0, Up = 3.0 },
+                        ForwardEnu = new EnuVec3Payload { East = 0.0, North = 1.0, Up = 0.0 },
+                        UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                    },
+                    HfovDeg = 85.0,
+                    VfovDeg = 52.0,
+                    FovMode = ViewerCameraFovModes.Vfov,
+                    Projection = ViewerCameraProjections.ThreePoint,
+                    VerticalShiftRad = 0.0,
+                    OrthoWidthMeters = 50.0,
+                    PreservePosition = true
+                }
+            };
+
+            string json = TilesViewerContractSerializer.Serialize(message);
+            TilesViewerIpcEnvelope? parsed = TilesViewerContractSerializer.DeserializeHostMessage(json);
+            Assert.IsInstanceOf<SetCameraMessage>(parsed);
+            var roundTripped = (SetCameraMessage)parsed!;
+            Assert.AreEqual("req-cam-preserve", roundTripped.RequestId);
+            Assert.AreEqual(85.0, roundTripped.Payload.HfovDeg, 1e-9);
+            Assert.AreEqual(52.0, roundTripped.Payload.VfovDeg, 1e-9);
+            Assert.AreEqual(ViewerCameraFovModes.Vfov, roundTripped.Payload.FovMode);
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, roundTripped.Payload.Projection);
+            Assert.AreEqual(true, roundTripped.Payload.PreservePosition);
         }
     }
 }

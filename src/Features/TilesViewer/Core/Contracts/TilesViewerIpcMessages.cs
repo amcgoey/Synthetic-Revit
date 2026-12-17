@@ -149,6 +149,81 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public SetLotBoundariesPayload Payload { get; set; } = new SetLotBoundariesPayload();
     }
 
+    public static class ViewerCameraFovModes
+    {
+        public const string Hfov = "hfov";
+        public const string Vfov = "vfov";
+    }
+
+    public static class ViewerCameraProjections
+    {
+        public const string ThreePoint = "threePoint";
+        public const string TwoPoint = "twoPoint";
+        public const string Orthographic = "orthographic";
+    }
+
+    public sealed class EnuVec3Payload
+    {
+        [JsonProperty("east")]
+        public double East { get; set; }
+
+        [JsonProperty("north")]
+        public double North { get; set; }
+
+        [JsonProperty("up")]
+        public double Up { get; set; }
+    }
+
+    public sealed class CameraPoseEnuPayload
+    {
+        [JsonProperty("positionEnu")]
+        public EnuVec3Payload PositionEnu { get; set; } = new EnuVec3Payload();
+
+        [JsonProperty("forwardEnu")]
+        public EnuVec3Payload ForwardEnu { get; set; } = new EnuVec3Payload();
+
+        [JsonProperty("upEnu")]
+        public EnuVec3Payload UpEnu { get; set; } = new EnuVec3Payload();
+    }
+
+    public sealed class SetCameraPayload
+    {
+        [JsonProperty("pose")]
+        public CameraPoseEnuPayload Pose { get; set; } = new CameraPoseEnuPayload();
+
+        [JsonProperty("hfovDeg")]
+        public double HfovDeg { get; set; } = 70.0;
+
+        [JsonProperty("vfovDeg")]
+        public double VfovDeg { get; set; } = 45.0;
+
+        [JsonProperty("fovMode")]
+        public string FovMode { get; set; } = ViewerCameraFovModes.Hfov;
+
+        [JsonProperty("projection")]
+        public string Projection { get; set; } = ViewerCameraProjections.ThreePoint;
+
+        [JsonProperty("verticalShiftRad")]
+        public double VerticalShiftRad { get; set; }
+
+        [JsonProperty("orthoWidthMeters")]
+        public double OrthoWidthMeters { get; set; } = 50.0;
+
+        [JsonProperty("preservePosition", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? PreservePosition { get; set; }
+    }
+
+    public sealed class SetCameraMessage : TilesViewerIpcEnvelope
+    {
+        public SetCameraMessage()
+        {
+            Type = "setCamera";
+        }
+
+        [JsonProperty("payload")]
+        public SetCameraPayload Payload { get; set; } = new SetCameraPayload();
+    }
+
     public sealed class UpdatePlacementPayload
     {
         [JsonProperty("placement")]

@@ -4,6 +4,7 @@
         xmlns:local="clr-namespace:Synthetic.Platform.UI;assembly=Synthetic.Core"
         xmlns:theme="clr-namespace:Synthetic.Platform.UI"
         xmlns:views="clr-namespace:Synthetic.Features.TilesViewer.Views"
+        xmlns:vm="clr-namespace:Synthetic.Features.TilesViewer.ViewModels;assembly=Synthetic.Core"
         Title="3D Tiles Viewer"
         Height="760" Width="1200" MinHeight="520" MinWidth="820"
         WindowStartupLocation="CenterScreen"
@@ -19,6 +20,45 @@
                 <theme:SyntheticThemeDictionary />
             </ResourceDictionary.MergedDictionaries>
             <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+            <local:EnumToBooleanConverter x:Key="EnumToBooleanConverter"/>
+            <Style x:Key="InspectorRailTabRadioButtonStyle" TargetType="RadioButton">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Padding" Value="12,8"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <Border x:Name="TabBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="Transparent"
+                                    BorderThickness="0,0,0,2"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Foreground"
+                                            Value="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="TabBorder"
+                                            Property="Background"
+                                            Value="{DynamicResource Synthetic.Brushes.ControlSurface}"/>
+                                    <Setter TargetName="TabBorder"
+                                            Property="BorderBrush"
+                                            Value="{DynamicResource Synthetic.Brushes.AccentActive}"/>
+                                    <Setter Property="Foreground"
+                                            Value="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
         </ResourceDictionary>
     </Window.Resources>
 
@@ -136,7 +176,7 @@
                     Grid.Column="0"
                     Background="{DynamicResource Synthetic.Brushes.BackgroundBase}"/>
 
-            <!-- Docked Right Inspector Rail (Locate only in Spec 3; Views & Export hidden until Specs 4-5) -->
+            <!-- Docked Right Inspector Rail (Locate | Views; Export hidden until Spec 5) -->
             <Border Grid.Column="1"
                     BorderThickness="1,0,0,0"
                     BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
@@ -147,17 +187,28 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <Border Grid.Row="0"
-                            Padding="12,8"
                             BorderThickness="0,0,0,1"
                             BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
                             Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
-                        <TextBlock Text="Locate"
-                                   FontWeight="SemiBold"
-                                   FontSize="13"
-                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        <UniformGrid Columns="2">
+                            <RadioButton GroupName="TilesViewerInspectorTabs"
+                                         Content="Locate"
+                                         Style="{StaticResource InspectorRailTabRadioButtonStyle}"
+                                         IsChecked="{Binding ActiveInspectorTab, Mode=TwoWay, Converter={StaticResource EnumToBooleanConverter}, ConverterParameter={x:Static vm:TilesViewerInspectorTab.Locate}}"/>
+                            <RadioButton GroupName="TilesViewerInspectorTabs"
+                                         Content="Views"
+                                         Style="{StaticResource InspectorRailTabRadioButtonStyle}"
+                                         IsChecked="{Binding ActiveInspectorTab, Mode=TwoWay, Converter={StaticResource EnumToBooleanConverter}, ConverterParameter={x:Static vm:TilesViewerInspectorTab.Views}}"/>
+                        </UniformGrid>
                     </Border>
-                    <views:LocateDrawerView Grid.Row="1"
-                                            DataContext="{Binding LocateDrawer}"/>
+                    <Grid Grid.Row="1">
+                        <Border Visibility="{Binding IsLocateTabActive, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <views:LocateDrawerView DataContext="{Binding LocateDrawer}"/>
+                        </Border>
+                        <Border Visibility="{Binding IsViewsTabActive, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <views:ViewsDrawerView DataContext="{Binding ViewsDrawer}"/>
+                        </Border>
+                    </Grid>
                 </Grid>
             </Border>
         </Grid>

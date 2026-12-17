@@ -56,6 +56,7 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendUpdatePlacement(UpdatePlacementPayload payload) { }
             public void SendSetInteractionMode(SetInteractionModePayload payload) { }
             public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { }
+            public void SendSetCamera(SetCameraPayload payload) { }
             public void SendFlyToModel() { }
             public void Reload() { }
             public void Recreate() { }
@@ -183,6 +184,14 @@ namespace SyntheticTests.Features.TilesViewer
 
                 window.Loaded += (_, __) =>
                 {
+                    coordinator.ActiveInspectorTab = TilesViewerInspectorTab.Views;
+                    Assert.IsTrue(coordinator.IsViewsTabActive);
+                    Assert.IsFalse(coordinator.IsLocateTabActive);
+                    coordinator.ViewsDrawer.HfovDegrees = 82.0;
+                    coordinator.ViewsDrawer.SyncRevitVfov = true;
+                    coordinator.ViewsDrawer.SyncRevitVfov = false;
+                    coordinator.ActiveInspectorTab = TilesViewerInspectorTab.Locate;
+
                     coordinator.PinAboveRevit = true;
                     if (uiapp.MainWindowHandle != IntPtr.Zero)
                     {

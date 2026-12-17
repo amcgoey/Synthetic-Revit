@@ -12,6 +12,7 @@
     { "$ref": "#/definitions/ResetNorthMessage" },
     { "$ref": "#/definitions/SetInteractionModeMessage" },
     { "$ref": "#/definitions/SetLotBoundariesMessage" },
+    { "$ref": "#/definitions/SetCameraMessage" },
     { "$ref": "#/definitions/ReadyMessage" },
     { "$ref": "#/definitions/InitializedMessage" },
     { "$ref": "#/definitions/TilesStatusMessage" },
@@ -94,6 +95,34 @@
         "north": { "type": "number" },
         "up": { "type": "number" }
       }
+    },
+    "EnuVec3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["east", "north", "up"],
+      "properties": {
+        "east": { "type": "number" },
+        "north": { "type": "number" },
+        "up": { "type": "number" }
+      }
+    },
+    "CameraPoseEnu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["positionEnu", "forwardEnu", "upEnu"],
+      "properties": {
+        "positionEnu": { "$ref": "#/definitions/EnuVec3" },
+        "forwardEnu": { "$ref": "#/definitions/EnuVec3" },
+        "upEnu": { "$ref": "#/definitions/EnuVec3" }
+      }
+    },
+    "CameraFovMode": {
+      "type": "string",
+      "enum": ["hfov", "vfov"]
+    },
+    "CameraProjectionMode": {
+      "type": "string",
+      "enum": ["threePoint", "twoPoint", "orthographic"]
     },
     "ModelPlacement": {
       "type": "object",
@@ -225,6 +254,39 @@
         "type": { "const": "setLotBoundaries" },
         "requestId": { "$ref": "#/definitions/RequestId" },
         "payload": { "$ref": "#/definitions/LotBoundariesPayload" }
+      }
+    },
+    "SetCameraMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setCamera" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pose",
+            "hfovDeg",
+            "vfovDeg",
+            "fovMode",
+            "projection",
+            "verticalShiftRad",
+            "orthoWidthMeters"
+          ],
+          "properties": {
+            "pose": { "$ref": "#/definitions/CameraPoseEnu" },
+            "hfovDeg": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+            "vfovDeg": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+            "fovMode": { "$ref": "#/definitions/CameraFovMode" },
+            "projection": { "$ref": "#/definitions/CameraProjectionMode" },
+            "verticalShiftRad": { "type": "number" },
+            "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 },
+            "preservePosition": { "type": "boolean" }
+          }
+        }
       }
     },
     "ReadyMessage": {

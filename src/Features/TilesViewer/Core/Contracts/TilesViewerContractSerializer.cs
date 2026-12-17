@@ -49,6 +49,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "resetNorth" => obj.ToObject<ResetNorthMessage>(),
                 "setInteractionMode" => obj.ToObject<SetInteractionModeMessage>(),
                 "setLotBoundaries" => obj.ToObject<SetLotBoundariesMessage>(),
+                "setCamera" => obj.ToObject<SetCameraMessage>(),
                 _ => null
             };
         }

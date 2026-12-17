@@ -44,8 +44,21 @@
       top: 10px;
       right: 10px;
       display: flex;
+      align-items: center;
       gap: 6px;
       z-index: 25;
+    }
+
+    .hud-pill {
+      background: rgba(37, 36, 35, 0.9);
+      color: #f1f1f1;
+      border: 1px solid #3a3938;
+      border-radius: 4px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      user-select: none;
+      pointer-events: none;
     }
 
     .hud-btn {
@@ -123,6 +136,7 @@
   <div id="tilesBanner"></div>
 
   <div id="hudControls">
+    <span id="projectionPill" class="hud-pill" aria-live="polite">3-Point</span>
     <button id="btnPlanView" class="hud-btn" type="button">Plan View</button>
     <button id="btnResetNorth" class="hud-btn" type="button">Reset North</button>
   </div>

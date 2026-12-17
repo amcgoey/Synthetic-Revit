@@ -1,19 +1,39 @@
 using System.Threading;
 using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
 
 namespace Synthetic.Features.TilesViewer.Adapters
 {
     /// <summary>
-    /// Narrow Band-4 seam isolating Revit <c>View3D</c> enumeration, geolocation harvesting,
+    /// Narrow Band-4 seam isolating Revit <c>View3D</c> enumeration, camera reading, geolocation harvesting,
     /// geolocation persistence, and <c>.glb</c> geometry export behind <c>ICoalescedRevitDispatcher&lt;IRevitTilesViewerAdapter&gt;</c>.
     /// </summary>
     public interface IRevitTilesViewerAdapter
     {
         /// <summary>
-        /// Harvests eligible <c>View3D</c> options and project geolocation context without mutating Revit.
+        /// Harvests eligible <c>View3D</c> options, camera sidecars, and project geolocation context without mutating Revit.
         /// </summary>
         TilesViewerDocumentContext HarvestViewerContext();
+
+        /// <summary>
+        /// Reads all non-template <c>View3D</c> camera metadata and project-only sidecars without mutating Revit.
+        /// </summary>
+        CameraViewsAndSidecarsOutcome ReadCameraContext();
+
+        /// <summary>
+        /// Reads the geolocated ENU camera pose and probed FOV for a single <c>View3D</c> using <paramref name="frame"/>.
+        /// </summary>
+        CameraSnapshotOutcome ReadViewCameraSnapshot(string viewUniqueId, GeolocationFrame frame);
+
+        /// <summary>
+        /// Executes a single serialized Revit turn that refreshes context, probes the selected <c>View3D</c>'s camera snapshot
+        /// aligned to <paramref name="frame"/> (falling back to the harvested placement frame), and exports its <c>.glb</c> geometry.
+        /// </summary>
+        TilesViewerCameraAndExportOutcome ReadViewCameraSnapshotAndExportGlb(
+            string viewUniqueId,
+            GeolocationFrame? frame,
+            CancellationToken cancellationToken);
 
         /// <summary>
         /// Exports the specified <c>View3D</c> (<paramref name="viewUniqueId"/>) to glTF 2.0 binary (<c>.glb</c>).

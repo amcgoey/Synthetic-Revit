@@ -9,6 +9,7 @@ using Synthetic.Features.TilesViewer.Adapters;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.Services;
+using Synthetic.Platform.Geolocation;
 using Synthetic.Platform.GoogleMaps;
 using Synthetic.Platform.UI;
 
@@ -60,11 +61,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private string _unsavedLocationBannerMessage = string.Empty;
         private string _defaultPreviewBannerMessage = string.Empty;
         private TilesViewerViewOption? _selectedView;
+        private TilesViewerViewOption? _previousSelectedView;
         private TilesViewerViewOption? _lastLoadedView;
+        private TilesViewerInspectorTab _activeInspectorTab = TilesViewerInspectorTab.Locate;
         private LoadModelPayload? _pendingLoadModel;
         private byte[]? _pendingGlbBytes;
         private LoadModelPayload? _lastSentLoadModel;
         private byte[]? _lastSentGlbBytes;
+        private SetCameraPayload? _pendingSetCamera;
+        private SetCameraPayload? _lastSentSetCamera;
         private IDisposable? _dirtyDebounceTimer;
         private Task<bool>? _saveAndCloseTask;
 
@@ -96,6 +101,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 quotaGuard,
                 SyncPlacementBannersFromLocateDrawer,
                 selectionService);
+            ViewsDrawer = new ViewsDrawerViewModel(
+                view => SelectedView = view,
+                SendCameraFromViewsDrawer);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -119,6 +127,23 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public ObservableCollection<TilesViewerViewOption> EligibleViews { get; }
         public LocateDrawerViewModel LocateDrawer { get; }
+        public ViewsDrawerViewModel ViewsDrawer { get; }
+
+        public TilesViewerInspectorTab ActiveInspectorTab
+        {
+            get => _activeInspectorTab;
+            set
+            {
+                if (SetProperty(ref _activeInspectorTab, value))
+                {
+                    OnPropertyChanged(nameof(IsLocateTabActive));
+                    OnPropertyChanged(nameof(IsViewsTabActive));
+                }
+            }
+        }
+
+        public bool IsLocateTabActive => ActiveInspectorTab == TilesViewerInspectorTab.Locate;
+        public bool IsViewsTabActive => ActiveInspectorTab == TilesViewerInspectorTab.Views;
 
         public ICommand FlyToModelCommand { get; }
         public ICommand RefreshCommand { get; }
@@ -137,15 +162,21 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             get => _selectedView;
             set
             {
-                if (SetProperty(ref _selectedView, value) && !_suppressSelectionExport)
+                TilesViewerViewOption? previous = _selectedView;
+                if (SetProperty(ref _selectedView, value))
                 {
-                    if (value != null)
+                    ViewsDrawer.SyncSelectedView(value);
+                    if (!_suppressSelectionExport)
                     {
-                        ExportAndLoadView(value);
-                    }
-                    else
-                    {
-                        StatusMessage = "Select a 3D View to load";
+                        _previousSelectedView = previous;
+                        if (value != null)
+                        {
+                            ExportAndLoadView(value);
+                        }
+                        else
+                        {
+                            StatusMessage = "Select a 3D View to load";
+                        }
                     }
                 }
             }
@@ -325,6 +356,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             if (SelectedView != null)
             {
+                _previousSelectedView = SelectedView;
                 ExportAndLoadView(SelectedView);
             }
         }
@@ -525,6 +557,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
 
                 SelectedView = autoSelect;
+                _previousSelectedView = autoSelect;
             });
         }
 
@@ -532,6 +565,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             DocumentTitle = context.DocumentTitle;
             LocateDrawer.ApplyContext(context);
+            ViewsDrawer.ApplyContext(context);
 
             ReplaceEligibleViews(context.EligibleViews, view => view.IsActive && !view.IsDefault3D);
 
@@ -577,11 +611,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private void ResetToEmptyViewPicker(TilesViewerDocumentContext context, string missingViewName)
         {
             DocumentTitle = context.DocumentTitle;
+            ViewsDrawer.ApplyContext(context);
 
             ReplaceEligibleViews(context.EligibleViews);
 
             IsModelDirty = false;
             _lastLoadedView = null;
+            _previousSelectedView = null;
             DiagnosticMessage = $"View '{missingViewName}' is no longer available.";
             StatusMessage = EligibleViews.Count == 0
                 ? "No eligible 3D Views found in this project."
@@ -590,7 +626,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void RevertSelectedViewOnRejection()
         {
-            WithSuppressedSelectionExport(() => SelectedView = _lastLoadedView);
+            WithSuppressedSelectionExport(() => SelectedView = _previousSelectedView);
         }
 
         private static string FormatDispatchRejectionStatus(DispatchStatus status) => status switch
@@ -611,15 +647,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 StatusMessage = $"Exporting '{view.Name}'...";
                 DiagnosticMessage = string.Empty;
 
-                RevitDispatchOutcome<(TilesViewerDocumentContext Context, GlbExportResult Glb)> outcome =
-                    await _dispatcher.DispatchAsync<string, (TilesViewerDocumentContext Context, GlbExportResult Glb)>(
-                        view.UniqueId,
-                        (adapter, viewId, ct, _) =>
-                        {
-                            TilesViewerDocumentContext ctx = adapter.HarvestViewerContext();
-                            GlbExportResult glb = adapter.ExportViewToGlb(viewId, ct);
-                            return (ctx, glb);
-                        },
+                GeolocationFrame? liveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame;
+
+                RevitDispatchOutcome<TilesViewerCameraAndExportOutcome> outcome =
+                    await _dispatcher.DispatchAsync<(string ViewId, GeolocationFrame? Frame), TilesViewerCameraAndExportOutcome>(
+                        (view.UniqueId, liveFrame),
+                        (adapter, input, ct, _) => adapter.ReadViewCameraSnapshotAndExportGlb(input.ViewId, input.Frame, ct),
                         RevitDispatchMode.RejectIfBusy);
 
                 if (_disposed)
@@ -629,7 +662,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 IsExporting = false;
 
-                if (!outcome.IsSuccess)
+                if (!outcome.IsSuccess || outcome.Value == null)
                 {
                     RevertSelectedViewOnRejection();
                     StatusMessage = FormatDispatchRejectionStatus(outcome.Status);
@@ -649,7 +682,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 TilesViewerDocumentContext harvestedCtx = outcome.Value.Context;
                 LocateDrawer.ApplyContext(harvestedCtx);
-                GlbExportResult exportedGlb = outcome.Value.Glb;
+                GlbExportResult exportedGlb = outcome.Value.GlbExport;
                 if (exportedGlb.Status == GlbExportStatus.ViewNotFound)
                 {
                     ResetToEmptyViewPicker(harvestedCtx, view.Name);
@@ -666,6 +699,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 if (exportedGlb.Status != GlbExportStatus.Success || exportedGlb.GlbBytes.Length == 0)
                 {
+                    RevertSelectedViewOnRejection();
                     DiagnosticMessage = $"Export of '{view.Name}' did not succeed ({exportedGlb.Status}).";
                     StatusMessage = "Export failed.";
                     return;
@@ -674,12 +708,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 TilesViewerPlacementOutcome placement = LocateDrawer.BuildCurrentPlacement();
                 if (!placement.CanLoadModel || placement.Placement == null)
                 {
+                    RevertSelectedViewOnRejection();
                     DiagnosticMessage = Scrub(placement.DiagnosticMessage ?? "Unable to determine geolocation placement.");
                     UnsavedLocationBannerMessage = string.Empty;
                     DefaultPreviewBannerMessage = string.Empty;
                     StatusMessage = "Geolocation required.";
                     return;
                 }
+
+                ViewsDrawer.ApplyContext(harvestedCtx);
+                ViewsDrawer.SyncSelectedView(view);
 
                 UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
                 DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
@@ -705,7 +743,18 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 _pendingLoadModel = loadPayload;
                 _pendingGlbBytes = exportedGlb.GlbBytes;
                 _lastLoadedView = view;
+                _previousSelectedView = view;
                 IsModelDirty = false;
+
+                if (outcome.Value.CameraSnapshot != null &&
+                    outcome.Value.CameraSnapshot.Succeeded &&
+                    outcome.Value.CameraSnapshot.Snapshot != null)
+                {
+                    _pendingSetCamera = ViewsDrawer.ApplyCameraSnapshot(
+                        outcome.Value.CameraSnapshot.Snapshot,
+                        preservePosition: false);
+                }
+
                 StatusMessage = $"Prepared '{view.Name}' ({exportedGlb.TriangleCount:N0} triangles).";
 
                 TryFlushPendingLoadModel();
@@ -763,9 +812,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 LocateDrawer.ResetInteractionModeToNavigate();
             }
 
+            bool sentCameraThisInit = false;
             if (_pendingLoadModel != null && _pendingGlbBytes != null)
             {
-                TryFlushPendingLoadModel();
+                sentCameraThisInit = TryFlushPendingLoadModel();
             }
             else if (_lastSentLoadModel != null && _lastSentGlbBytes != null)
             {
@@ -800,13 +850,51 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             LocateDrawer.PushLotBoundaries();
+
+            if (!sentCameraThisInit)
+            {
+                if (_pendingSetCamera != null)
+                {
+                    SetCameraPayload pendingCam = _pendingSetCamera;
+                    _pendingSetCamera = null;
+                    _lastSentSetCamera = pendingCam;
+                    _host.SendSetCamera(pendingCam);
+                }
+                else if (wasCrashReplay || _lastSentSetCamera != null)
+                {
+                    SetCameraPayload? replayCam = ViewsDrawer.BuildCurrentSetCameraPayload(preservePosition: false) ?? _lastSentSetCamera;
+                    if (replayCam != null)
+                    {
+                        _lastSentSetCamera = replayCam;
+                        _host.SendSetCamera(replayCam);
+                    }
+                }
+            }
         }
 
-        private void TryFlushPendingLoadModel()
+        private void SendCameraFromViewsDrawer(SetCameraPayload payload)
+        {
+            if (_disposed || payload == null)
+            {
+                return;
+            }
+
+            _lastSentSetCamera = payload;
+            if (_isInitialized)
+            {
+                _host.SendSetCamera(payload);
+            }
+            else
+            {
+                _pendingSetCamera = payload;
+            }
+        }
+
+        private bool TryFlushPendingLoadModel()
         {
             if (!_isReady || !_isInitialized || _pendingLoadModel == null || _pendingGlbBytes == null)
             {
-                return;
+                return false;
             }
 
             LoadModelPayload payload = _pendingLoadModel;
@@ -827,8 +915,20 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             _host.SendLoadModel(payload, bytes);
             _host.SendSetLotBoundaries(LocateDrawer.BuildCurrentLotBoundariesPayload());
+
+            bool sentCamera = false;
+            if (_pendingSetCamera != null)
+            {
+                SetCameraPayload cameraPayload = _pendingSetCamera;
+                _pendingSetCamera = null;
+                _lastSentSetCamera = cameraPayload;
+                _host.SendSetCamera(cameraPayload);
+                sentCamera = true;
+            }
+
             HasLoadedModel = true;
             StatusMessage = $"Loaded '{SelectedView?.Name ?? "Model"}' (rev {payload.Revision}).";
+            return sentCamera;
         }
 
         private void OnHostTilesStatus(string status, string? message)
@@ -1034,12 +1134,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             _disposed = true;
             LocateDrawer.Dispose();
+            ViewsDrawer.Dispose();
             _dirtyDebounceTimer?.Dispose();
             _dirtyDebounceTimer = null;
             _pendingLoadModel = null;
             _pendingGlbBytes = null;
             _lastSentLoadModel = null;
             _lastSentGlbBytes = null;
+            _pendingSetCamera = null;
+            _lastSentSetCamera = null;
             _dispatcher.IsBusyChanged -= OnDispatcherIsBusyChanged;
             LocateDrawer.LocalOperationBusyChanged -= OnLocateLocalBusyChanged;
             LocateDrawer.PlacementUpdated -= OnLocatePlacementUpdated;

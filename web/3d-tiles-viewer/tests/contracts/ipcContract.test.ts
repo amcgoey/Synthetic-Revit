@@ -30,6 +30,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.init.json',
       'host.loadModel.json',
       'host.resetNorth.json',
+      'host.setCamera.json',
       'host.setInteractionMode.json',
       'host.setLotBoundaries.json',
       'host.setPlanView.json',
@@ -138,6 +139,68 @@ describe('v1 IPC contract schema and fixtures', () => {
     };
     expect(parseHostMessage(bundledUpdate)).not.toBeNull();
     expect(validate(bundledUpdate)).toBe(true);
+
+    // Invalid setCamera payloads rejected by parseHostMessage
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setCamera',
+        payload: {
+          pose: {
+            positionEnu: { east: 0, north: 0, up: 10 },
+            forwardEnu: { east: 0, north: 1, up: 0 },
+            upEnu: { east: 0, north: 0, up: 1 }
+          },
+          hfovDeg: 180,
+          vfovDeg: 45,
+          fovMode: 'hfov',
+          projection: 'threePoint',
+          verticalShiftRad: 0,
+          orthoWidthMeters: 50
+        }
+      })
+    ).toBeNull();
+
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setCamera',
+        payload: {
+          pose: {
+            positionEnu: { east: 0, north: 0, up: 10 },
+            forwardEnu: { east: 0, north: 1, up: 0 },
+            upEnu: { east: 0, north: 0, up: 1 }
+          },
+          hfovDeg: 70,
+          vfovDeg: 45,
+          fovMode: 'invalid',
+          projection: 'threePoint',
+          verticalShiftRad: 0,
+          orthoWidthMeters: 50
+        }
+      })
+    ).toBeNull();
+
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setCamera',
+        payload: {
+          pose: {
+            positionEnu: { east: 0, north: 0, up: 10 },
+            forwardEnu: { east: 0, north: 1, up: 0 },
+            upEnu: { east: 0, north: 0, up: 1 }
+          },
+          hfovDeg: 70,
+          vfovDeg: 45,
+          fovMode: 'vfov',
+          projection: 'threePoint',
+          verticalShiftRad: 0,
+          orthoWidthMeters: 50,
+          preservePosition: true
+        }
+      })
+    ).not.toBeNull();
   });
 
   it('creates schema-valid viewer messages', () => {
