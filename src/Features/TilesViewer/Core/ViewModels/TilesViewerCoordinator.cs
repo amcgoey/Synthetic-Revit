@@ -67,7 +67,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             I3DTilesViewerHost host,
             IGoogleMapsConfigProvider configProvider,
             Func<DateTimeOffset>? utcNow = null,
-            Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null)
+            Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null,
+            IUserPromptService? promptService = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -76,6 +77,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _scheduleDebounce = scheduleDebounce ?? CreateDispatcherDebounceTimer;
 
             EligibleViews = new ObservableCollection<TilesViewerViewOption>();
+            LocateDrawer = new LocateDrawerViewModel(
+                _dispatcher,
+                _host,
+                promptService,
+                Scrub,
+                status => StatusMessage = status,
+                () => _disposed);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
@@ -90,6 +98,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         public ObservableCollection<TilesViewerViewOption> EligibleViews { get; }
+        public LocateDrawerViewModel LocateDrawer { get; }
 
         public ICommand FlyToModelCommand { get; }
         public ICommand RefreshCommand { get; }
@@ -368,6 +377,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private void ApplyHarvestedContext(TilesViewerDocumentContext context)
         {
             DocumentTitle = context.DocumentTitle;
+            LocateDrawer.ApplyContext(context);
 
             ReplaceEligibleViews(context.EligibleViews, view => view.IsActive && !view.IsDefault3D);
 
@@ -453,6 +463,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
 
                 TilesViewerDocumentContext harvestedCtx = outcome.Value.Context;
+                LocateDrawer.ApplyContext(harvestedCtx);
                 GlbExportResult exportedGlb = outcome.Value.Glb;
                 if (exportedGlb.Status == GlbExportStatus.ViewNotFound)
                 {
@@ -475,7 +486,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     return;
                 }
 
-                TilesViewerPlacementOutcome placement = TilesViewerPlacementBuilder.Build(harvestedCtx.GeolocationContext);
+                TilesViewerPlacementOutcome placement = LocateDrawer.BuildCurrentPlacement();
                 if (!placement.CanLoadModel || placement.Placement == null)
                 {
                     DiagnosticMessage = Scrub(placement.DiagnosticMessage ?? "Unable to determine geolocation placement.");
@@ -560,6 +571,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
             else if (_lastSentLoadModel != null && _lastSentGlbBytes != null)
             {
+                TilesViewerPlacementOutcome latest = LocateDrawer.BuildCurrentPlacement();
+                if (latest.CanLoadModel && latest.Placement != null)
+                {
+                    _lastSentLoadModel.Placement = latest.Placement;
+                }
+
                 _host.SendLoadModel(_lastSentLoadModel, _lastSentGlbBytes);
                 HasLoadedModel = true;
                 StatusMessage = $"Reloaded model (CesiumJS {cesiumVersion}).";

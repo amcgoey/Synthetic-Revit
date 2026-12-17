@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "type": "updatePlacement",
+  "requestId": "req-update-placement-1",
+  "payload": {
+    "placement": {
+      "origin": {
+        "latDeg": 42.3600825,
+        "lonDeg": -71.0588801,
+        "ellipsoidHeightMeters": 12.4
+      },
+      "internalToEnuYawRad": 0.4363323129985824,
+      "originOffsetEnuMeters": {
+        "east": 0.0,
+        "north": 0.0,
+        "up": 0.0
+      }
+    },
+    "flyTo": true
+  }
+}

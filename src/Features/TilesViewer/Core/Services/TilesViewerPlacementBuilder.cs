@@ -46,6 +46,13 @@ namespace Synthetic.Features.TilesViewer.Services
 
         public static TilesViewerPlacementOutcome Build(GeolocationReadContextOutcome? context)
         {
+            return BuildForAnchor(context, draftAnchorOverride: null);
+        }
+
+        public static TilesViewerPlacementOutcome BuildForAnchor(
+            GeolocationReadContextOutcome? context,
+            GeolocationAnchor? draftAnchorOverride)
+        {
             if (context == null || !context.Succeeded)
             {
                 return new TilesViewerPlacementOutcome
@@ -83,7 +90,22 @@ namespace Synthetic.Features.TilesViewer.Services
             string? unsavedBanner = null;
             string? defaultPreviewBanner = null;
 
-            if (context.StorageState == GeolocationStorageState.Valid &&
+            if (draftAnchorOverride != null)
+            {
+                anchor = draftAnchorOverride;
+                bool hasSaved = context.StorageState == GeolocationStorageState.Valid &&
+                                context.StoredAnchor != null &&
+                                context.StoredAnchor.SchemaVersion <= 1;
+                isTransient = !hasSaved;
+                placementSource = hasSaved
+                    ? TilesViewerPlacementSource.SavedAnchor
+                    : TilesViewerPlacementSource.AutoSeeded;
+                if (isTransient)
+                {
+                    unsavedBanner = UnsavedAutoSeedBannerText;
+                }
+            }
+            else if (context.StorageState == GeolocationStorageState.Valid &&
                 context.StoredAnchor != null &&
                 context.StoredAnchor.SchemaVersion <= 1)
             {

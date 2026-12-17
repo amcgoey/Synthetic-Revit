@@ -45,6 +45,7 @@ namespace SyntheticTests.Features.TilesViewer
             public void Start() { }
             public void SendInit(InitPayload payload) { }
             public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) { }
+            public void SendUpdatePlacement(UpdatePlacementPayload payload) { }
             public void SendFlyToModel() { }
             public void Reload() { }
             public void Recreate() { }
@@ -276,6 +277,91 @@ namespace SyntheticTests.Features.TilesViewer
                     window.Close();
                 }
             }
+        }
+
+        [Test]
+        public void RevitTilesViewerAdapter_SaveAndDeleteGeolocationAnchor_SuppressesDocumentChangedAndKeepsIsModelDirtyFalse(UIApplication uiapp)
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            var noOpHost = new NoOpHost();
+            var fakeConfig = new FakeConfigProvider
+            {
+                Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+            };
+
+            TilesViewerDocumentEventBridge? bridge = null;
+            var realAdapter = new RevitTilesViewerAdapter(
+                doc,
+                suppressDocumentChanged: () => bridge?.BeginSuppressDocumentChanged() ?? new NoOpDisposable());
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(realAdapter);
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                noOpHost,
+                fakeConfig,
+                scheduleDebounce: (_, callback) =>
+                {
+                    callback();
+                    return new NoOpDisposable();
+                });
+
+            var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+            {
+                DataContext = coordinator
+            };
+
+            bridge = new TilesViewerDocumentEventBridge(window, coordinator, doc);
+            window.Closed += (_, __) => bridge.MarkWindowClosed();
+            bridge.Subscribe(uiapp.Application);
+
+            try
+            {
+                coordinator.InitializeSession();
+                noOpHost.GetType(); // keep reference
+                if (coordinator.SelectedView == null && coordinator.EligibleViews.Count > 0)
+                {
+                    coordinator.SelectedView = coordinator.EligibleViews[0];
+                }
+                Assert.IsFalse(coordinator.IsModelDirty);
+                var anchor = new Synthetic.Platform.Geolocation.GeolocationAnchor
+                {
+                    SchemaVersion = 1,
+                    LatitudeDegrees = 42.3601,
+                    LongitudeDegrees = -71.0589,
+                    TrueNorthAngleDegrees = 25.0
+                };
+
+                TilesViewerGeolocationMutationOutcome saveOutcome = realAdapter.SaveGeolocationAnchor(anchor);
+                Assert.IsTrue(saveOutcome.Mutation.Succeeded, saveOutcome.Mutation.ErrorMessage);
+                Assert.AreEqual(
+                    Synthetic.Platform.Geolocation.GeolocationStorageState.Valid,
+                    saveOutcome.RefreshedContext?.GeolocationContext?.StorageState);
+
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
+                Assert.IsFalse(coordinator.IsModelDirty, "Viewer-initiated SaveGeolocationAnchor must not trigger IsModelDirty.");
+
+                TilesViewerGeolocationMutationOutcome deleteOutcome = realAdapter.DeleteGeolocationAnchor();
+                Assert.IsTrue(deleteOutcome.Mutation.Succeeded, deleteOutcome.Mutation.ErrorMessage);
+                Assert.AreEqual(
+                    Synthetic.Platform.Geolocation.GeolocationStorageState.None,
+                    deleteOutcome.RefreshedContext?.GeolocationContext?.StorageState);
+
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
+                Assert.IsFalse(coordinator.IsModelDirty, "Viewer-initiated DeleteGeolocationAnchor must not trigger IsModelDirty.");
+            }
+            finally
+            {
+                bridge.UnsubscribeInRevitContext(uiapp.Application);
+                if (window.IsLoaded)
+                {
+                    window.Close();
+                }
+            }
+        }
+
+        private sealed class NoOpDisposable : IDisposable
+        {
+            public void Dispose() { }
         }
     }
 }

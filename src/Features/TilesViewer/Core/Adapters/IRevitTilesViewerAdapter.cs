@@ -1,11 +1,12 @@
 using System.Threading;
 using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Platform.Geolocation;
 
 namespace Synthetic.Features.TilesViewer.Adapters
 {
     /// <summary>
     /// Narrow Band-4 seam isolating Revit <c>View3D</c> enumeration, geolocation harvesting,
-    /// and <c>.glb</c> geometry export behind <c>ICoalescedRevitDispatcher&lt;IRevitTilesViewerAdapter&gt;</c>.
+    /// geolocation persistence, and <c>.glb</c> geometry export behind <c>ICoalescedRevitDispatcher&lt;IRevitTilesViewerAdapter&gt;</c>.
     /// </summary>
     public interface IRevitTilesViewerAdapter
     {
@@ -18,5 +19,15 @@ namespace Synthetic.Features.TilesViewer.Adapters
         /// Exports the specified <c>View3D</c> (<paramref name="viewUniqueId"/>) to glTF 2.0 binary (<c>.glb</c>).
         /// </summary>
         GlbExportResult ExportViewToGlb(string viewUniqueId, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Saves the specified <see cref="GeolocationAnchor"/> to project DataStorage and returns refreshed context.
+        /// </summary>
+        TilesViewerGeolocationMutationOutcome SaveGeolocationAnchor(GeolocationAnchor anchor);
+
+        /// <summary>
+        /// Deletes the saved <see cref="GeolocationAnchor"/> from project DataStorage and returns refreshed context.
+        /// </summary>
+        TilesViewerGeolocationMutationOutcome DeleteGeolocationAnchor();
     }
 }

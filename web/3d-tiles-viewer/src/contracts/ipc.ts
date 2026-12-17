@@ -30,11 +30,17 @@ export interface LoadModelPayload {
   placement: ModelPlacement;
 }
 
+export interface UpdatePlacementPayload {
+  placement: ModelPlacement;
+  flyTo?: boolean;
+}
+
 export type EmptyPayload = Record<string, never>;
 
 export interface HostMessagePayloads {
   init: InitPayload;
   loadModel: LoadModelPayload;
+  updatePlacement: UpdatePlacementPayload;
   flyToModel: EmptyPayload;
   setPlanView: EmptyPayload;
   resetNorth: EmptyPayload;
@@ -197,6 +203,20 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
           revision: payload.revision as number,
           modelUrl: payload.modelUrl,
           placement: payload.placement
+        }
+      };
+    }
+    case 'updatePlacement': {
+      if (!isRecord(payload)) return null;
+      if (!isPlacement(payload.placement)) return null;
+      if (payload.flyTo !== undefined && typeof payload.flyTo !== 'boolean') return null;
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'updatePlacement',
+        ...(requestId ? { requestId } : {}),
+        payload: {
+          placement: payload.placement,
+          ...(payload.flyTo !== undefined ? { flyTo: payload.flyTo } : {})
         }
       };
     }

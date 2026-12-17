@@ -1,5 +1,5 @@
 import type * as CesiumNS from 'cesium';
-import type { HostMessage, InitPayload, LoadModelPayload } from '../contracts/ipc';
+import type { HostMessage, InitPayload, LoadModelPayload, ModelPlacement, UpdatePlacementPayload } from '../contracts/ipc';
 import type { HostBridge } from '../host/hostBridge';
 import { EnuInputController } from '../camera/enuInputController';
 import { ModelRevisionState } from './modelRevisionState';
@@ -24,6 +24,7 @@ export class CesiumViewerApp {
   private activeModel: CesiumNS.Model | null = null;
   private cameraController: EnuInputController | null = null;
   private creditPollTimer: number | null = null;
+  private latestPlacement: ModelPlacement | null = null;
 
   public constructor(bridge: HostBridge, ui: ViewerUiElements) {
     this.bridge = bridge;
@@ -45,6 +46,9 @@ export class CesiumViewerApp {
         break;
       case 'loadModel':
         await this.loadModel(msg.payload, msg.requestId);
+        break;
+      case 'updatePlacement':
+        this.updatePlacement(msg.payload);
         break;
       case 'flyToModel':
         this.flyToModel();
@@ -146,28 +150,11 @@ export class CesiumViewerApp {
     }
 
     try {
-      const { origin, internalToEnuYawRad, originOffsetEnuMeters } = payload.placement;
+      this.latestPlacement = payload.placement;
+      const { origin } = payload.placement;
       this.cameraController?.setEnuOrigin(origin.latDeg, origin.lonDeg, origin.ellipsoidHeightMeters);
 
-      const originEcef = Cesium.Cartesian3.fromDegrees(
-        origin.lonDeg,
-        origin.latDeg,
-        origin.ellipsoidHeightMeters
-      );
-      const enuToFixed = Cesium.Transforms.eastNorthUpToFixedFrame(originEcef);
-      const translation = Cesium.Matrix4.fromTranslation(
-        new Cesium.Cartesian3(
-          originOffsetEnuMeters.east,
-          originOffsetEnuMeters.north,
-          originOffsetEnuMeters.up
-        )
-      );
-      const rotationZ = Cesium.Matrix4.fromRotationTranslation(
-        Cesium.Matrix3.fromRotationZ(internalToEnuYawRad)
-      );
-
-      const localMatrix = Cesium.Matrix4.multiply(translation, rotationZ, new Cesium.Matrix4());
-      const modelMatrix = Cesium.Matrix4.multiply(enuToFixed, localMatrix, new Cesium.Matrix4());
+      const modelMatrix = this.buildModelMatrix(payload.placement);
 
       const nextModel = await Cesium.Model.fromGltfAsync({
         url: payload.modelUrl,
@@ -189,6 +176,10 @@ export class CesiumViewerApp {
       this.viewer.scene.primitives.add(nextModel);
       this.revisionState.markModelLoaded(payload.revision);
 
+      if (this.latestPlacement) {
+        this.applyPlacementToActiveModel(this.latestPlacement, false);
+      }
+
       if (!hadLoadedModel) {
         nextModel.readyEvent.addEventListener(() => {
           this.flyToModel();
@@ -200,6 +191,58 @@ export class CesiumViewerApp {
       const message = err instanceof Error ? err.message : String(err);
       this.bridge.sendError('MODEL_LOAD_FAILED', message, requestId);
     }
+  }
+
+  private updatePlacement(payload: UpdatePlacementPayload): void {
+    this.latestPlacement = payload.placement;
+    if (!this.viewer) return;
+
+    this.applyPlacementToActiveModel(payload.placement, payload.flyTo === true);
+  }
+
+  private applyPlacementToActiveModel(placement: ModelPlacement, flyTo: boolean): void {
+    const { origin } = placement;
+    this.cameraController?.setEnuOrigin(origin.latDeg, origin.lonDeg, origin.ellipsoidHeightMeters, true);
+
+    if (this.activeModel) {
+      this.activeModel.modelMatrix = this.buildModelMatrix(placement);
+    }
+
+    if (flyTo) {
+      if (this.activeModel) {
+        this.flyToModel();
+      } else if (this.cameraController) {
+        const originEcef = Cesium.Cartesian3.fromDegrees(
+          origin.lonDeg,
+          origin.latDeg,
+          origin.ellipsoidHeightMeters
+        );
+        this.cameraController.flyToBoundingSphere(originEcef, 60);
+      }
+    }
+  }
+
+  private buildModelMatrix(placement: ModelPlacement): CesiumNS.Matrix4 {
+    const { origin, internalToEnuYawRad, originOffsetEnuMeters } = placement;
+    const originEcef = Cesium.Cartesian3.fromDegrees(
+      origin.lonDeg,
+      origin.latDeg,
+      origin.ellipsoidHeightMeters
+    );
+    const enuToFixed = Cesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+    const translation = Cesium.Matrix4.fromTranslation(
+      new Cesium.Cartesian3(
+        originOffsetEnuMeters.east,
+        originOffsetEnuMeters.north,
+        originOffsetEnuMeters.up
+      )
+    );
+    const rotationZ = Cesium.Matrix4.fromRotationTranslation(
+      Cesium.Matrix3.fromRotationZ(internalToEnuYawRad)
+    );
+
+    const localMatrix = Cesium.Matrix4.multiply(translation, rotationZ, new Cesium.Matrix4());
+    return Cesium.Matrix4.multiply(enuToFixed, localMatrix, new Cesium.Matrix4());
   }
 
   private flyToModel(): void {

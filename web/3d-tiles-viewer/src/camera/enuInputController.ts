@@ -71,10 +71,49 @@ export class EnuInputController {
     this.startLoop();
   }
 
-  public setEnuOrigin(latDeg: number, lonDeg: number, ellipsoidHeightMeters: number): void {
+  public setEnuOrigin(
+    latDeg: number,
+    lonDeg: number,
+    ellipsoidHeightMeters: number,
+    preserveWorldPose = false
+  ): void {
     const origin = Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, ellipsoidHeightMeters);
-    this.enuToFixed = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
-    this.fixedToEnu = Cesium.Matrix4.inverseTransformation(this.enuToFixed, new Cesium.Matrix4());
+    const nextEnuToFixed = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
+    const nextFixedToEnu = Cesium.Matrix4.inverseTransformation(nextEnuToFixed, new Cesium.Matrix4());
+
+    if (preserveWorldPose) {
+      const posEcef = Cesium.Matrix4.multiplyByPoint(
+        this.enuToFixed,
+        new Cesium.Cartesian3(this.pose.position.east, this.pose.position.north, this.pose.position.up),
+        new Cesium.Cartesian3()
+      );
+      const targetEcef = Cesium.Matrix4.multiplyByPoint(
+        this.enuToFixed,
+        new Cesium.Cartesian3(this.targetEnu.east, this.targetEnu.north, this.targetEnu.up),
+        new Cesium.Cartesian3()
+      );
+      const fwd = forwardFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
+      const dirEcef = Cesium.Matrix4.multiplyByPointAsVector(
+        this.enuToFixed,
+        new Cesium.Cartesian3(fwd.east, fwd.north, fwd.up),
+        new Cesium.Cartesian3()
+      );
+
+      const nextPosEnu = Cesium.Matrix4.multiplyByPoint(nextFixedToEnu, posEcef, new Cesium.Cartesian3());
+      const nextTargetEnu = Cesium.Matrix4.multiplyByPoint(nextFixedToEnu, targetEcef, new Cesium.Cartesian3());
+      const nextDirEnu = Cesium.Matrix4.multiplyByPointAsVector(nextFixedToEnu, dirEcef, new Cesium.Cartesian3());
+      Cesium.Cartesian3.normalize(nextDirEnu, nextDirEnu);
+
+      this.pose = {
+        position: { east: nextPosEnu.x, north: nextPosEnu.y, up: nextPosEnu.z },
+        headingRad: Math.atan2(nextDirEnu.x, nextDirEnu.y),
+        pitchRad: Math.asin(Math.max(-1, Math.min(1, nextDirEnu.z)))
+      };
+      this.targetEnu = { east: nextTargetEnu.x, north: nextTargetEnu.y, up: nextTargetEnu.z };
+    }
+
+    this.enuToFixed = nextEnuToFixed;
+    this.fixedToEnu = nextFixedToEnu;
     this.applyPoseToCesium();
   }
 

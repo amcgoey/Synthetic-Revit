@@ -20,6 +20,7 @@ namespace SyntheticTests.Features.TilesViewer
 
         [TestCase("host.init.json")]
         [TestCase("host.loadModel.json")]
+        [TestCase("host.updatePlacement.json")]
         [TestCase("host.flyToModel.json")]
         [TestCase("host.setPlanView.json")]
         [TestCase("host.resetNorth.json")]

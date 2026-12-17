@@ -19,7 +19,7 @@ namespace SyntheticTests.Architecture
     /// </summary>
     public static class ArchitectureFitnessRules
     {
-        public const int ExpectedThemedXamlViewCount = 37;
+        public const int ExpectedThemedXamlViewCount = 38;
         public const int ExpectedLegacyMockTestFileCount = 0;
 
         private static readonly string[] AllFourteenFeatureSlices =
@@ -37,6 +37,7 @@ namespace SyntheticTests.Architecture
             "SharedCoordinates",
             "SheetIndex",
             "StandardsManagement",
+            "TilesViewer",
             "ViewManagement",
             "Worksets"
         };
