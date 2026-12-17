@@ -149,6 +149,9 @@ namespace SyntheticTests.Features.TilesViewer
 
                 using var coordinator = new TilesViewerCoordinator(dispatcher, new NoOpHost(), config);
                 coordinator.InitializeSession();
+                coordinator.LocateDrawer.SearchQuery = "Boston";
+                coordinator.LocateDrawer.SearchCandidates.Add(
+                    new GoogleMapsGeocodeCandidate("Boston, MA, USA", 42.3601, -71.0589));
                 Assert.IsTrue(coordinator.HasUnsavedLocationBanner);
                 Assert.IsTrue(coordinator.HasDefaultPreviewBanner);
                 using var harness = new WpfBindingSmokeHarness();

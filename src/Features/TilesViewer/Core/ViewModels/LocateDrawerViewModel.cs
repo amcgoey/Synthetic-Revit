@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using Synthetic.Features.TilesViewer.Adapters;
@@ -7,6 +10,7 @@ using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.Services;
 using Synthetic.Platform.Geolocation;
+using Synthetic.Platform.GoogleMaps;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.TilesViewer.ViewModels
@@ -21,20 +25,31 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
     /// <summary>
     /// ViewModel for the docked Right Inspector Rail (<c>LocateDrawerView.xaml</c>),
-    /// managing draft geolocation edits, live matrix-only <c>updatePlacement</c> IPC,
+    /// managing draft geolocation edits, online Smart Auto-Seed &amp; address search,
+    /// live matrix-only <c>updatePlacement</c> IPC,
     /// and Save / Reset / Clear persistence over <see cref="ICoalescedRevitDispatcher{TAdapter}"/>.
     /// </summary>
-    public sealed class LocateDrawerViewModel : ViewModelBase
+    public sealed class LocateDrawerViewModel : ViewModelBase, IDisposable
     {
         private const double BostonFallbackLatitudeDegrees = 42.36;
         private const double BostonFallbackLongitudeDegrees = -71.06;
 
         private readonly ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> _dispatcher;
         private readonly I3DTilesViewerHost _host;
+        private readonly GoogleMapsQuotaGuard? _quotaGuard;
         private readonly IUserPromptService? _promptService;
         private readonly Func<string?, string> _scrub;
         private readonly Action<string>? _setStatus;
         private readonly Func<bool> _isDisposed;
+        private readonly Action? _onDraftPlacementChanged;
+        private readonly CancellationTokenSource _sessionCts = new CancellationTokenSource();
+
+        private CancellationTokenSource? _lookupCts;
+        private Task _activeOnlineLookupTask = Task.CompletedTask;
+        private long _draftGeneration;
+        private long _activeSearchRequestId;
+        private bool _hasAttemptedLaunchAutoSeed;
+        private bool _disposed;
 
         private GeolocationReadContextOutcome? _latestGeoContext;
         private GeolocationAnchor? _savedAnchor;
@@ -46,9 +61,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _isDirty;
         private bool _isReadOnlySchema;
         private bool _isRevitBusy;
+        private bool _isSearching;
+        private bool _hasOnlineSeededPlacement;
         private bool _suppressDraftUpdates;
         private double _trueNorthAngleDegrees;
         private string _trueNorthAngleText = "0.0";
+        private string _searchQuery = string.Empty;
         private LocateStatusBadge _statusBadgeKind = LocateStatusBadge.NotYetLocated;
         private string _statusBadgeText = "Not Yet Located";
         private string _errorBannerMessage = string.Empty;
@@ -59,7 +77,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             IUserPromptService? promptService = null,
             Func<string?, string>? scrub = null,
             Action<string>? setStatus = null,
-            Func<bool>? isDisposed = null)
+            Func<bool>? isDisposed = null,
+            GoogleMapsQuotaGuard? quotaGuard = null,
+            Action? onDraftPlacementChanged = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -67,6 +87,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _scrub = scrub ?? (s => s ?? string.Empty);
             _setStatus = setStatus;
             _isDisposed = isDisposed ?? (() => false);
+            _quotaGuard = quotaGuard;
+            _onDraftPlacementChanged = onDraftPlacementChanged;
+
+            SearchCandidates = new ObservableCollection<GoogleMapsGeocodeCandidate>();
+            SearchCandidates.CollectionChanged += (_, __) => OnPropertyChanged(nameof(HasSearchCandidates));
 
             SaveLocationCommand = new RelayCommand(
                 _ => _ = SaveLocationAsync(),
@@ -80,12 +105,28 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ClearSavedLocationCommand = new RelayCommand(
                 _ => _ = ClearSavedLocationAsync(),
                 _ => (HasSavedAnchor || IsReadOnlySchema) && !IsRevitBusy);
+            RedetectLocationCommand = new RelayCommand(
+                _ => _ = RedetectLocationAsync(),
+                _ => CanEditLocation && !IsRevitBusy && !IsSearching);
+            SearchAddressCommand = new RelayCommand(
+                _ => _ = SearchAddressAsync(),
+                _ => CanSearchAddress);
+            SelectSearchCandidateCommand = new RelayCommand(
+                param => _ = SelectSearchCandidateAsync(param as GoogleMapsGeocodeCandidate),
+                param => param is GoogleMapsGeocodeCandidate && CanEditLocation && !IsRevitBusy && !IsSearching);
         }
 
         public ICommand SaveLocationCommand { get; }
         public ICommand SyncToRevitCommand { get; }
         public ICommand ResetLocationCommand { get; }
         public ICommand ClearSavedLocationCommand { get; }
+        public ICommand RedetectLocationCommand { get; }
+        public ICommand SearchAddressCommand { get; }
+        public ICommand SelectSearchCandidateCommand { get; }
+
+        public ObservableCollection<GoogleMapsGeocodeCandidate> SearchCandidates { get; }
+
+        public bool HasSearchCandidates => SearchCandidates.Count > 0;
 
         public string SharedCoordinatesCalloutText =>
             "Geolocation Anchor binds to Revit's active Shared Site without moving Revit model geometry.";
@@ -134,12 +175,43 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 if (SetProperty(ref _isRevitBusy, value))
                 {
+                    OnPropertyChanged(nameof(CanSearchAddress));
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        public bool IsSearching
+        {
+            get => _isSearching;
+            private set
+            {
+                if (SetProperty(ref _isSearching, value))
+                {
+                    OnPropertyChanged(nameof(CanSearchAddress));
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        public string SearchQuery
+        {
+            get => _searchQuery;
+            set
+            {
+                if (SetProperty(ref _searchQuery, value ?? string.Empty))
+                {
+                    OnPropertyChanged(nameof(CanSearchAddress));
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
         }
 
         public bool CanEditLocation => _hasContext && !IsReadOnlySchema;
+
+        public bool CanSearchAddress => CanEditLocation && !IsRevitBusy && !IsSearching && !string.IsNullOrWhiteSpace(SearchQuery);
+
+        public bool HasOnlineSeededPlacement => _hasOnlineSeededPlacement;
 
         public LocateStatusBadge StatusBadgeKind
         {
@@ -184,6 +256,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                     if (!_suppressDraftUpdates && _draftAnchor != null && CanEditLocation)
                     {
+                        _draftGeneration++;
                         _draftAnchor.TrueNorthAngleDegrees = normalized;
                         IsDirty = true;
                         PushPlacementUpdate(flyTo: false);
@@ -264,6 +337,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (_latestGeoContext.StorageState == GeolocationStorageState.Valid &&
                 _latestGeoContext.StoredAnchor != null)
             {
+                _hasAttemptedLaunchAutoSeed = true;
                 _savedAnchor = _latestGeoContext.StoredAnchor.Clone();
                 HasSavedAnchor = true;
                 if (!IsDirty || _draftAnchor == null)
@@ -275,14 +349,24 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 _savedAnchor = null;
                 HasSavedAnchor = false;
+                GeolocationAutoSeedResult seed = GeolocationAutoSeeder.SeedFromNativeContext(_latestGeoContext);
                 if (_initialSeedAnchor == null)
                 {
-                    _initialSeedAnchor = CreateSeedAnchor(_latestGeoContext);
+                    _initialSeedAnchor = CreateSeedAnchorFromResult(seed, _latestGeoContext);
                 }
 
-                if (!IsDirty || _draftAnchor == null)
+                if (!IsDirty && _draftAnchor == null)
                 {
                     SetDraftAnchor(_initialSeedAnchor.Clone());
+                }
+
+                if (!_hasAttemptedLaunchAutoSeed)
+                {
+                    _hasAttemptedLaunchAutoSeed = true;
+                    if (ShouldRunOnlineAutoSeed(_latestGeoContext, seed))
+                    {
+                        _activeOnlineLookupTask = RunSmartAutoSeedAsync(_latestGeoContext, seed, isRedetect: false);
+                    }
                 }
             }
 
@@ -291,7 +375,200 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public TilesViewerPlacementOutcome BuildCurrentPlacement()
         {
-            return TilesViewerPlacementBuilder.BuildForAnchor(_latestGeoContext, IsDirty ? _draftAnchor : null);
+            return TilesViewerPlacementBuilder.BuildForAnchor(_latestGeoContext, !IsReadOnlySchema ? _draftAnchor : null);
+        }
+
+        public Task WaitForPendingOnlineLookupAsync() => _activeOnlineLookupTask;
+
+        public Task RedetectLocationAsync()
+        {
+            if (!CanEditLocation || _latestGeoContext == null || IsRevitBusy || IsSearching || _disposed || _isDisposed())
+            {
+                return Task.CompletedTask;
+            }
+
+            _draftGeneration++;
+            ErrorBannerMessage = string.Empty;
+            ClearSearchCandidates();
+            GeolocationAutoSeedResult seed = GeolocationAutoSeeder.SeedFromNativeContext(_latestGeoContext);
+            Task task = RunSmartAutoSeedAsync(_latestGeoContext, seed, isRedetect: true);
+            _activeOnlineLookupTask = task;
+            return task;
+        }
+
+        private void ClearSearchCandidates()
+        {
+            if (SearchCandidates.Count > 0)
+            {
+                SearchCandidates.Clear();
+                OnPropertyChanged(nameof(HasSearchCandidates));
+            }
+        }
+
+        public Task SearchAddressAsync()
+        {
+            if (string.IsNullOrWhiteSpace(SearchQuery))
+            {
+                return Task.CompletedTask;
+            }
+
+            string query = SearchQuery.Trim();
+            return ExecuteSearchOperationAsync(async (capturedGeneration, ct) =>
+            {
+                GoogleMapsGeocodeOutcome geocode = await _quotaGuard!.GeocodeAddressAsync(query, ct);
+                if (IsStaleOrDisposed(capturedGeneration, ct))
+                {
+                    return;
+                }
+
+                if (!geocode.IsSuccess || geocode.Candidates.Count == 0)
+                {
+                    ErrorBannerMessage = FormatGoogleMapsErrorBanner(
+                        geocode.ErrorKind,
+                        geocode.ErrorMessage,
+                        "address search");
+                    return;
+                }
+
+                if (geocode.Candidates.Count == 1)
+                {
+                    await ApplyGeocodeCandidateAsync(geocode.Candidates[0], capturedGeneration, ct);
+                    return;
+                }
+
+                foreach (GoogleMapsGeocodeCandidate candidate in geocode.Candidates)
+                {
+                    SearchCandidates.Add(candidate);
+                }
+
+                _setStatus?.Invoke($"Found {geocode.Candidates.Count} matching locations. Select one below.");
+            });
+        }
+
+        public Task SelectSearchCandidateAsync(GoogleMapsGeocodeCandidate? candidate)
+        {
+            if (candidate == null)
+            {
+                return Task.CompletedTask;
+            }
+
+            return ExecuteSearchOperationAsync((capturedGeneration, ct) =>
+                ApplyGeocodeCandidateAsync(candidate, capturedGeneration, ct));
+        }
+
+        private async Task ExecuteSearchOperationAsync(Func<long, CancellationToken, Task> operation)
+        {
+            if (!CanEditLocation || IsRevitBusy || _disposed || _isDisposed())
+            {
+                return;
+            }
+
+            if (_quotaGuard == null)
+            {
+                ErrorBannerMessage = "Google Maps search service is unavailable.";
+                return;
+            }
+
+            long searchId = ++_activeSearchRequestId;
+            long capturedGeneration = ++_draftGeneration;
+            CancellationToken ct = BeginNewLookupToken();
+
+            ErrorBannerMessage = string.Empty;
+            ClearSearchCandidates();
+            IsSearching = true;
+
+            try
+            {
+                await operation(capturedGeneration, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled by newer search/edit or window disposal.
+            }
+            catch (ObjectDisposedException)
+            {
+                // Disposed while lookup was in flight.
+            }
+            catch (Exception ex)
+            {
+                if (!IsStaleOrDisposed(capturedGeneration, ct))
+                {
+                    ErrorBannerMessage = _scrub(ex.Message);
+                }
+            }
+            finally
+            {
+                if (!_disposed && searchId == _activeSearchRequestId)
+                {
+                    IsSearching = false;
+                }
+            }
+        }
+
+        private async Task ApplyGeocodeCandidateAsync(
+            GoogleMapsGeocodeCandidate candidate,
+            long capturedGeneration,
+            CancellationToken ct)
+        {
+            if (_quotaGuard == null || _latestGeoContext == null)
+            {
+                return;
+            }
+
+            GeolocationAnchor updated = _draftAnchor != null
+                ? _draftAnchor.Clone()
+                : CreateSeedAnchorFromResult(GeolocationAutoSeeder.SeedFromNativeContext(_latestGeoContext), _latestGeoContext);
+
+            updated.LatitudeDegrees = candidate.LatitudeDegrees;
+            updated.LongitudeDegrees = candidate.LongitudeDegrees;
+            updated.NeedsRefinement = false;
+            updated.Provenance = "Manual";
+
+            if (!await TryApplyTerrainElevationAsync(updated, capturedGeneration, ct))
+            {
+                return;
+            }
+
+            _hasOnlineSeededPlacement = true;
+            IsDirty = true;
+            SetDraftAnchor(updated);
+            UpdateStatusBadge();
+            _onDraftPlacementChanged?.Invoke();
+            PushPlacementUpdate(flyTo: true);
+            _setStatus?.Invoke(_scrub($"Located '{candidate.FormattedAddress}'."));
+        }
+
+        private async Task<bool> TryApplyTerrainElevationAsync(
+            GeolocationAnchor target,
+            long capturedGeneration,
+            CancellationToken ct)
+        {
+            GoogleMapsElevationOutcome elevation = await _quotaGuard!.GetElevationAsync(
+                target.LatitudeDegrees,
+                target.LongitudeDegrees,
+                ct);
+
+            if (IsStaleOrDisposed(capturedGeneration, ct))
+            {
+                return false;
+            }
+
+            if (elevation.IsSuccess && elevation.ElevationMeters.HasValue)
+            {
+                target.GroundElevationAslMeters = elevation.ElevationMeters.Value;
+                target.VerticalNudgeMeters = 0.0;
+            }
+            else
+            {
+                target.GroundElevationAslMeters = 0.0;
+                target.VerticalNudgeMeters = 0.0;
+                ErrorBannerMessage = FormatGoogleMapsErrorBanner(
+                    elevation.ErrorKind,
+                    elevation.ErrorMessage,
+                    "terrain elevation lookup");
+            }
+
+            return true;
         }
 
         public async Task<bool> SaveLocationAsync()
@@ -330,6 +607,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     return false;
                 }
 
+                _draftGeneration++;
                 IsDirty = false;
                 if (result.RefreshedContext != null)
                 {
@@ -342,6 +620,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     UpdateStatusBadge();
                 }
 
+                _onDraftPlacementChanged?.Invoke();
                 _setStatus?.Invoke("Geolocation Anchor saved.");
                 return true;
             }
@@ -373,10 +652,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return;
             }
 
+            _draftGeneration++;
+            CancelPendingLookup();
             ErrorBannerMessage = string.Empty;
             SetDraftAnchor(baseline.Clone());
             IsDirty = false;
             UpdateStatusBadge();
+            _onDraftPlacementChanged?.Invoke();
             PushPlacementUpdate(flyTo: false);
             _setStatus?.Invoke("Reverted unsaved Locate edits.");
         }
@@ -427,10 +709,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     return false;
                 }
 
+                _draftGeneration++;
+                CancelPendingLookup();
                 IsDirty = false;
                 HasSavedAnchor = false;
                 _savedAnchor = null;
                 _initialSeedAnchor = null;
+                _draftAnchor = null;
                 IsReadOnlySchema = false;
 
                 if (result.RefreshedContext != null)
@@ -442,6 +727,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     UpdateStatusBadge();
                 }
 
+                _onDraftPlacementChanged?.Invoke();
                 PushPlacementUpdate(flyTo: false);
                 _setStatus?.Invoke("Cleared saved Geolocation Anchor.");
                 return true;
@@ -522,9 +808,267 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             StatusBadgeText = "Not Yet Located";
         }
 
-        private static GeolocationAnchor CreateSeedAnchor(GeolocationReadContextOutcome context)
+        private bool ShouldRunOnlineAutoSeed(GeolocationReadContextOutcome context, GeolocationAutoSeedResult seed)
         {
-            GeolocationAutoSeedResult seed = GeolocationAutoSeeder.SeedFromNativeContext(context);
+            if (_quotaGuard == null)
+            {
+                return false;
+            }
+
+            if (seed.Provenance == AutoSeedProvenance.Unlocated ||
+                seed.Provenance == AutoSeedProvenance.BostonDefaultFiltered)
+            {
+                return !string.IsNullOrWhiteSpace(context.ProjectAddress);
+            }
+
+            if (seed.Provenance == AutoSeedProvenance.NativeSiteLocation)
+            {
+                return seed.DraftAnchor.VerticalDatumMode == VerticalDatumMode.LocalReference &&
+                       Math.Abs(seed.DraftAnchor.GroundElevationAslMeters) < 1e-9;
+            }
+
+            return false;
+        }
+
+        private async Task RunSmartAutoSeedAsync(
+            GeolocationReadContextOutcome context,
+            GeolocationAutoSeedResult seed,
+            bool isRedetect)
+        {
+            CancellationToken ct = BeginNewLookupToken();
+            long capturedGeneration = _draftGeneration;
+
+            try
+            {
+                if (seed.Provenance == AutoSeedProvenance.LinkedModelAnchor)
+                {
+                    if (isRedetect)
+                    {
+                        ApplyRedetectDraft(seed.DraftAnchor.Clone(), capturedGeneration, ct);
+                    }
+                    return;
+                }
+
+                if (seed.Provenance == AutoSeedProvenance.Unlocated ||
+                    seed.Provenance == AutoSeedProvenance.BostonDefaultFiltered)
+                {
+                    if (string.IsNullOrWhiteSpace(context.ProjectAddress) || _quotaGuard == null)
+                    {
+                        if (isRedetect)
+                        {
+                            GeolocationAnchor fallback = CreateBostonFallbackAnchor(seed, context);
+                            ApplyRedetectDraft(fallback, capturedGeneration, ct);
+                        }
+                        return;
+                    }
+
+                    GoogleMapsGeocodeOutcome geocode = await _quotaGuard.GeocodeAddressAsync(
+                        context.ProjectAddress!,
+                        ct);
+
+                    if (IsStaleOrDisposed(capturedGeneration, ct))
+                    {
+                        return;
+                    }
+
+                    if (!geocode.IsSuccess || geocode.Candidates.Count == 0)
+                    {
+                        ErrorBannerMessage = FormatGoogleMapsErrorBanner(
+                            geocode.ErrorKind,
+                            geocode.ErrorMessage,
+                            "address lookup");
+                        GeolocationAnchor fallback = CreateBostonFallbackAnchor(seed, context);
+                        ApplyAutoSeedResult(fallback, isRedetect, flyTo: isRedetect);
+                        return;
+                    }
+
+                    GoogleMapsGeocodeCandidate top = geocode.Candidates[0];
+                    GeolocationAnchor seeded = seed.DraftAnchor.Clone();
+                    seeded.LatitudeDegrees = top.LatitudeDegrees;
+                    seeded.LongitudeDegrees = top.LongitudeDegrees;
+                    seeded.NeedsRefinement = false;
+                    seeded.Provenance = "AutoSeeded";
+
+                    if (!await TryApplyTerrainElevationAsync(seeded, capturedGeneration, ct))
+                    {
+                        return;
+                    }
+
+                    _hasOnlineSeededPlacement = true;
+                    ApplyAutoSeedResult(seeded, isRedetect, flyTo: true);
+                    _setStatus?.Invoke($"Auto-seeded site from '{top.FormattedAddress}'.");
+                    return;
+                }
+
+                if (seed.Provenance == AutoSeedProvenance.NativeSiteLocation)
+                {
+                    GeolocationAnchor seeded = seed.DraftAnchor.Clone();
+                    seeded.NeedsRefinement = false;
+
+                    if (seeded.VerticalDatumMode == VerticalDatumMode.LocalReference &&
+                        Math.Abs(seeded.GroundElevationAslMeters) < 1e-9 &&
+                        _quotaGuard != null)
+                    {
+                        GoogleMapsElevationOutcome elevation = await _quotaGuard.GetElevationAsync(
+                            seeded.LatitudeDegrees,
+                            seeded.LongitudeDegrees,
+                            ct);
+
+                        if (IsStaleOrDisposed(capturedGeneration, ct))
+                        {
+                            return;
+                        }
+
+                        if (elevation.IsSuccess && elevation.ElevationMeters.HasValue)
+                        {
+                            seeded.GroundElevationAslMeters = elevation.ElevationMeters.Value;
+                            seeded.VerticalNudgeMeters = 0.0;
+                            _hasOnlineSeededPlacement = true;
+                            ApplyAutoSeedResult(seeded, isRedetect, flyTo: true);
+                            return;
+                        }
+
+                        ErrorBannerMessage = FormatGoogleMapsErrorBanner(
+                            elevation.ErrorKind,
+                            elevation.ErrorMessage,
+                            "terrain elevation lookup");
+                    }
+
+                    if (isRedetect)
+                    {
+                        ApplyRedetectDraft(seeded, capturedGeneration, ct);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled by newer lookup or window disposal.
+            }
+            catch (ObjectDisposedException)
+            {
+                // Disposed while lookup was in flight.
+            }
+            catch (Exception ex)
+            {
+                if (!IsStaleOrDisposed(capturedGeneration, ct))
+                {
+                    ErrorBannerMessage = _scrub(ex.Message);
+                }
+            }
+        }
+
+        private void ApplyRedetectDraft(GeolocationAnchor anchor, long capturedGeneration, CancellationToken ct)
+        {
+            if (IsStaleOrDisposed(capturedGeneration, ct))
+            {
+                return;
+            }
+
+            ApplyAutoSeedResult(anchor, isRedetect: true, flyTo: true);
+        }
+
+        private void ApplyAutoSeedResult(GeolocationAnchor anchor, bool isRedetect, bool flyTo)
+        {
+            if (!isRedetect)
+            {
+                _initialSeedAnchor = anchor.Clone();
+                IsDirty = false;
+            }
+            else
+            {
+                IsDirty = true;
+            }
+
+            SetDraftAnchor(anchor);
+            UpdateStatusBadge();
+            _onDraftPlacementChanged?.Invoke();
+
+            if (flyTo)
+            {
+                PushPlacementUpdate(flyTo: true);
+            }
+        }
+
+        private CancellationToken BeginNewLookupToken()
+        {
+            CancelPendingLookup();
+            _lookupCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionCts.Token);
+            return _lookupCts.Token;
+        }
+
+        private void CancelPendingLookup()
+        {
+            CancellationTokenSource? prior = _lookupCts;
+            _lookupCts = null;
+            if (prior != null)
+            {
+                try
+                {
+                    prior.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                finally
+                {
+                    prior.Dispose();
+                }
+            }
+        }
+
+        private bool IsStaleOrDisposed(long capturedGeneration, CancellationToken ct)
+        {
+            return _disposed || _isDisposed() || ct.IsCancellationRequested || capturedGeneration != _draftGeneration;
+        }
+
+        private string FormatGoogleMapsErrorBanner(
+            GoogleMapsApiErrorKind errorKind,
+            string? rawMessage,
+            string operationLabel)
+        {
+            string detail = _scrub(rawMessage);
+            string prefix = errorKind switch
+            {
+                GoogleMapsApiErrorKind.RequestDenied =>
+                    $"Google Maps {operationLabel} was denied (403 / REQUEST_DENIED). Check API key restrictions or billing.",
+                GoogleMapsApiErrorKind.OverQueryLimit =>
+                    $"Google Maps {operationLabel} exceeded API rate/quota limits (OVER_QUERY_LIMIT).",
+                GoogleMapsApiErrorKind.ZeroResults =>
+                    $"Google Maps {operationLabel} returned no matching results (ZERO_RESULTS).",
+                GoogleMapsApiErrorKind.OfflineOrTimeout =>
+                    $"Google Maps {operationLabel} failed (offline or request timed out).",
+                GoogleMapsApiErrorKind.QuotaExceeded =>
+                    $"Session Google Maps quota limit reached during {operationLabel}.",
+                GoogleMapsApiErrorKind.Throttled =>
+                    $"Google Maps {operationLabel} was throttled; please wait a moment and try again.",
+                GoogleMapsApiErrorKind.NotConfigured =>
+                    "Google Maps API key is not configured on this workstation.",
+                _ =>
+                    $"Google Maps {operationLabel} failed."
+            };
+
+            return string.IsNullOrWhiteSpace(detail)
+                ? prefix
+                : _scrub($"{prefix} ({detail})");
+        }
+
+        private static GeolocationAnchor CreateBostonFallbackAnchor(
+            GeolocationAutoSeedResult seed,
+            GeolocationReadContextOutcome context)
+        {
+            GeolocationAnchor fallback = seed.DraftAnchor.Clone();
+            fallback.LatitudeDegrees = BostonFallbackLatitudeDegrees;
+            fallback.LongitudeDegrees = BostonFallbackLongitudeDegrees;
+            fallback.GroundElevationAslMeters = 0.0;
+            fallback.VerticalNudgeMeters = 0.0;
+            fallback.NeedsRefinement = false;
+            return fallback;
+        }
+
+        private static GeolocationAnchor CreateSeedAnchorFromResult(
+            GeolocationAutoSeedResult seed,
+            GeolocationReadContextOutcome context)
+        {
             GeolocationAnchor anchor = seed.DraftAnchor.Clone();
 
             if (seed.Provenance == AutoSeedProvenance.BostonDefaultFiltered)
@@ -542,6 +1086,28 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             return anchor;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            CancelPendingLookup();
+            try
+            {
+                _sessionCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                _sessionCts.Dispose();
+            }
         }
 
         private static double NormalizeAngleDegrees(double degrees)
