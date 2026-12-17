@@ -211,6 +211,9 @@ namespace Synthetic.Features.TilesViewer.Contracts
 
         [JsonProperty("preservePosition", NullValueHandling = NullValueHandling.Ignore)]
         public bool? PreservePosition { get; set; }
+
+        [JsonProperty("isProjectionOverride", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? IsProjectionOverride { get; set; }
     }
 
     public sealed class SetCameraMessage : TilesViewerIpcEnvelope

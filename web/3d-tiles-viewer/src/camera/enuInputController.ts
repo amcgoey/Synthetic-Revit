@@ -1,22 +1,41 @@
 import type * as CesiumNS from 'cesium';
 import type { CameraFovMode, CameraProjectionMode, SetCameraPayload } from '../contracts/ipc';
 import {
+  DEFAULT_ORTHO_WIDTH_METERS,
+  SHIFT_SPEED_MULTIPLIER,
+  cameraUpFromHeadingPitch,
+  clampOrthoWidthMeters,
   computeCesiumPerspectiveFovRad,
   computeFlyToBoundingSphere,
   computeHeadingPitchFromEnuVectors,
+  computeOrthoFlyToWidthMeters,
   computePlanViewPose,
   computeResetNorthPose,
   dollyAlongView,
   flyStepEnu,
   forwardFromHeadingPitch,
   freeLook,
+  normalizeHeading,
   orbitAroundTarget,
   panInCameraPlane,
+  positionFromTarget,
   type CameraPoseEnu,
   type EnuVec3
 } from './enuCameraMath';
+import {
+  ShiftPerspectiveFrustum,
+  clampVerticalShiftRad
+} from './shiftPerspectiveFrustum';
 
 declare const Cesium: typeof CesiumNS;
+
+const PERSPECTIVE_NEAR_METERS = 0.1;
+const PERSPECTIVE_FAR_METERS = 500000000;
+const ORTHO_NEAR_METERS = 0.1;
+const ORTHO_FAR_METERS = 500000000;
+const ORTHO_WHEEL_ZOOM_FACTOR = 0.9;
+const ORTHO_KEY_ZOOM_RATE_PER_SEC = 1.0;
+const LOOK_SENSITIVITY_RAD_PER_PX = 0.004;
 
 export class EnuInputController {
   private readonly viewer: CesiumNS.Viewer;
@@ -42,6 +61,8 @@ export class EnuInputController {
   private activeVfovDeg = 45;
   private activeFovMode: CameraFovMode = 'hfov';
   private activeProjection: CameraProjectionMode = 'threePoint';
+  private verticalShiftRad = 0;
+  private orthoWidthMeters = DEFAULT_ORTHO_WIDTH_METERS;
   private hasExplicitFov = false;
 
   private readonly onMouseDownBound: (e: MouseEvent) => void;
@@ -53,7 +74,12 @@ export class EnuInputController {
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
   private readonly onResizeBound: () => void;
 
-  public constructor(viewer: CesiumNS.Viewer, originLatDeg = 42.3600825, originLonDeg = -71.0588801, originHeightMeters = 0) {
+  public constructor(
+    viewer: CesiumNS.Viewer,
+    originLatDeg = 42.3600825,
+    originLonDeg = -71.0588801,
+    originHeightMeters = 0
+  ) {
     this.viewer = viewer;
     this.viewer.scene.screenSpaceCameraController.enableInputs = false;
 
@@ -80,6 +106,7 @@ export class EnuInputController {
     window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('resize', this.onResizeBound);
 
+    this.syncFrustumForProjection();
     this.applyPoseToCesium();
     this.startLoop();
   }
@@ -106,27 +133,41 @@ export class EnuInputController {
         new Cesium.Cartesian3()
       );
       const fwd = forwardFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
+      const up = cameraUpFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
       const dirEcef = Cesium.Matrix4.multiplyByPointAsVector(
         this.enuToFixed,
         new Cesium.Cartesian3(fwd.east, fwd.north, fwd.up),
+        new Cesium.Cartesian3()
+      );
+      const upEcef = Cesium.Matrix4.multiplyByPointAsVector(
+        this.enuToFixed,
+        new Cesium.Cartesian3(up.east, up.north, up.up),
         new Cesium.Cartesian3()
       );
 
       const nextPosEnu = Cesium.Matrix4.multiplyByPoint(nextFixedToEnu, posEcef, new Cesium.Cartesian3());
       const nextTargetEnu = Cesium.Matrix4.multiplyByPoint(nextFixedToEnu, targetEcef, new Cesium.Cartesian3());
       const nextDirEnu = Cesium.Matrix4.multiplyByPointAsVector(nextFixedToEnu, dirEcef, new Cesium.Cartesian3());
+      const nextUpEnu = Cesium.Matrix4.multiplyByPointAsVector(nextFixedToEnu, upEcef, new Cesium.Cartesian3());
       Cesium.Cartesian3.normalize(nextDirEnu, nextDirEnu);
+      Cesium.Cartesian3.normalize(nextUpEnu, nextUpEnu);
+
+      const { headingRad, pitchRad } = computeHeadingPitchFromEnuVectors(
+        { east: nextDirEnu.x, north: nextDirEnu.y, up: nextDirEnu.z },
+        { east: nextUpEnu.x, north: nextUpEnu.y, up: nextUpEnu.z }
+      );
 
       this.pose = {
         position: { east: nextPosEnu.x, north: nextPosEnu.y, up: nextPosEnu.z },
-        headingRad: Math.atan2(nextDirEnu.x, nextDirEnu.y),
-        pitchRad: Math.asin(Math.max(-1, Math.min(1, nextDirEnu.z)))
+        headingRad,
+        pitchRad: this.activeProjection === 'twoPoint' ? 0 : pitchRad
       };
       this.targetEnu = { east: nextTargetEnu.x, north: nextTargetEnu.y, up: nextTargetEnu.z };
     }
 
     this.enuToFixed = nextEnuToFixed;
     this.fixedToEnu = nextFixedToEnu;
+    this.syncFrustumForProjection();
     this.applyPoseToCesium();
   }
 
@@ -138,29 +179,76 @@ export class EnuInputController {
     );
     this.targetEnu = { east: centerEnuCart.x, north: centerEnuCart.y, up: centerEnuCart.z };
 
-    const frustum = this.viewer.camera.frustum;
-    const fovRad = frustum instanceof Cesium.PerspectiveFrustum && typeof frustum.fov === 'number'
-      ? frustum.fov
-      : Cesium.Math.toRadians(60);
+    if (this.activeProjection === 'orthographic') {
+      const safeRadius = Math.max(radiusMeters, 5);
+      const aspect = this.getViewportAspect();
+      this.orthoWidthMeters = computeOrthoFlyToWidthMeters(safeRadius, aspect);
+      const headingRad = 35 * (Math.PI / 180);
+      const pitchRad = -30 * (Math.PI / 180);
+      const safeRange = Math.max(safeRadius * 3.0, 50);
+      this.pose = {
+        position: positionFromTarget(this.targetEnu, headingRad, pitchRad, safeRange),
+        headingRad,
+        pitchRad
+      };
+      this.rangeMeters = safeRange;
+      this.syncFrustumForProjection();
+      this.applyPoseToCesium();
+      return;
+    }
 
-    this.pose = computeFlyToBoundingSphere(this.targetEnu, radiusMeters, fovRad);
-    this.rangeMeters = Math.hypot(
-      this.targetEnu.east - this.pose.position.east,
-      this.targetEnu.north - this.pose.position.north,
-      this.targetEnu.up - this.pose.position.up
-    );
+    const frustum = this.viewer.camera.frustum;
+    const fovRad =
+      frustum instanceof Cesium.PerspectiveFrustum && typeof frustum.fov === 'number'
+        ? frustum.fov
+        : Cesium.Math.toRadians(60);
+
+    const computed = computeFlyToBoundingSphere(this.targetEnu, radiusMeters, fovRad);
+    if (this.activeProjection === 'twoPoint') {
+      const range = Math.hypot(
+        this.targetEnu.east - computed.position.east,
+        this.targetEnu.north - computed.position.north,
+        this.targetEnu.up - computed.position.up
+      );
+      this.pose = {
+        position: positionFromTarget(this.targetEnu, computed.headingRad, 0, range),
+        headingRad: computed.headingRad,
+        pitchRad: 0
+      };
+      this.rangeMeters = range;
+    } else {
+      this.pose = computed;
+      this.rangeMeters = Math.hypot(
+        this.targetEnu.east - this.pose.position.east,
+        this.targetEnu.north - this.pose.position.north,
+        this.targetEnu.up - this.pose.position.up
+      );
+    }
+
     this.applyPoseToCesium();
   }
 
   public setPlanView(): void {
     this.syncTargetFromPose();
+    if (this.activeProjection === 'twoPoint') {
+      // Two-Point mode enforces a strictly level horizon (pitch = 0 deg).
+      this.pose = {
+        position: { ...this.pose.position },
+        headingRad: this.pose.headingRad,
+        pitchRad: 0
+      };
+      this.applyPoseToCesium();
+      return;
+    }
+
     this.pose = computePlanViewPose(this.targetEnu, this.pose.headingRad, this.rangeMeters);
     this.applyPoseToCesium();
   }
 
   public resetNorth(): void {
     this.syncTargetFromPose();
-    this.pose = computeResetNorthPose(this.targetEnu, this.pose.pitchRad, this.rangeMeters);
+    const targetPitch = this.activeProjection === 'twoPoint' ? 0 : this.pose.pitchRad;
+    this.pose = computeResetNorthPose(this.targetEnu, targetPitch, this.rangeMeters);
     this.applyPoseToCesium();
   }
 
@@ -172,13 +260,16 @@ export class EnuInputController {
   }
 
   public applySetCamera(payload: SetCameraPayload): void {
+    const previousProjection = this.activeProjection;
+    const previousPitchRad = this.pose.pitchRad;
+
     this.activeHfovDeg = payload.hfovDeg;
     this.activeVfovDeg = payload.vfovDeg;
     this.activeFovMode = payload.fovMode;
     this.activeProjection = payload.projection;
     this.hasExplicitFov = true;
 
-    this.updateViewportAspect();
+    let poseChanged = false;
 
     if (payload.preservePosition !== true) {
       const { headingRad, pitchRad } = computeHeadingPitchFromEnuVectors(
@@ -192,42 +283,69 @@ export class EnuInputController {
           up: payload.pose.positionEnu.up
         },
         headingRad,
-        pitchRad
+        pitchRad: payload.projection === 'twoPoint' ? 0 : pitchRad
       };
+      this.verticalShiftRad =
+        payload.projection === 'twoPoint' ? clampVerticalShiftRad(payload.verticalShiftRad) : 0;
+      this.orthoWidthMeters = clampOrthoWidthMeters(payload.orthoWidthMeters);
       this.syncTargetFromPose();
+      poseChanged = true;
+    } else {
+      if (payload.projection === 'twoPoint') {
+        if (previousProjection !== 'twoPoint') {
+          this.verticalShiftRad =
+            Math.abs(payload.verticalShiftRad) > 1e-9
+              ? clampVerticalShiftRad(payload.verticalShiftRad)
+              : clampVerticalShiftRad(previousPitchRad);
+        }
+        if (this.pose.pitchRad !== 0) {
+          this.pose = {
+            position: { ...this.pose.position },
+            headingRad: this.pose.headingRad,
+            pitchRad: 0
+          };
+          this.syncTargetFromPose();
+          poseChanged = true;
+        }
+      } else if (payload.projection === 'orthographic') {
+        if (previousProjection !== 'orthographic') {
+          this.orthoWidthMeters = clampOrthoWidthMeters(payload.orthoWidthMeters);
+        }
+        this.verticalShiftRad = 0;
+      } else {
+        // threePoint
+        this.verticalShiftRad = 0;
+      }
+    }
+
+    this.syncFrustumForProjection();
+    if (poseChanged) {
       this.applyPoseToCesium();
     }
   }
 
   public updateViewportAspect(): void {
-    if (!this.hasExplicitFov) {
-      return;
-    }
-
-    const canvas = this.viewer.scene.canvas;
-    const width = canvas.clientWidth > 0 ? canvas.clientWidth : canvas.width;
-    const height = canvas.clientHeight > 0 ? canvas.clientHeight : canvas.height;
-    const aspect = width > 0 && height > 0 ? width / height : 16 / 9;
-
-    const fovRad = computeCesiumPerspectiveFovRad(
-      this.activeHfovDeg,
-      this.activeVfovDeg,
-      this.activeFovMode,
-      aspect
-    );
-
-    const frustum = this.viewer.camera.frustum as Partial<CesiumNS.PerspectiveFrustum> | undefined;
-    if (frustum && typeof frustum.fov === 'number') {
-      frustum.fov = fovRad;
-      frustum.aspectRatio = aspect;
-      if (typeof frustum.near === 'number') {
-        frustum.near = 0.1;
-      }
-    }
+    this.syncFrustumForProjection();
   }
 
   public getActiveProjection(): CameraProjectionMode {
     return this.activeProjection;
+  }
+
+  public getVerticalShiftRad(): number {
+    return this.verticalShiftRad;
+  }
+
+  public getOrthoWidthMeters(): number {
+    return this.orthoWidthMeters;
+  }
+
+  public getPose(): CameraPoseEnu {
+    return {
+      position: { ...this.pose.position },
+      headingRad: this.pose.headingRad,
+      pitchRad: this.pose.pitchRad
+    };
   }
 
   public dispose(): void {
@@ -246,6 +364,71 @@ export class EnuInputController {
     window.removeEventListener('resize', this.onResizeBound);
   }
 
+  private getViewportAspect(): number {
+    const canvas = this.viewer.scene.canvas;
+    const width = canvas.clientWidth > 0 ? canvas.clientWidth : canvas.width;
+    const height = canvas.clientHeight > 0 ? canvas.clientHeight : canvas.height;
+    return width > 0 && height > 0 ? width / height : 16 / 9;
+  }
+
+  private syncFrustumForProjection(): void {
+    const aspect = this.getViewportAspect();
+
+    if (this.activeProjection === 'orthographic') {
+      const clampedWidth = clampOrthoWidthMeters(this.orthoWidthMeters);
+      this.orthoWidthMeters = clampedWidth;
+
+      if (this.viewer.camera.frustum instanceof Cesium.OrthographicFrustum) {
+        this.viewer.camera.frustum.width = clampedWidth;
+        this.viewer.camera.frustum.aspectRatio = aspect;
+        this.viewer.camera.frustum.near = ORTHO_NEAR_METERS;
+        this.viewer.camera.frustum.far = ORTHO_FAR_METERS;
+      } else {
+        this.viewer.camera.frustum = new Cesium.OrthographicFrustum({
+          width: clampedWidth,
+          aspectRatio: aspect,
+          near: ORTHO_NEAR_METERS,
+          far: ORTHO_FAR_METERS
+        });
+      }
+      return;
+    }
+
+    const currentFrustum = this.viewer.camera.frustum;
+    const fallbackFovRad =
+      currentFrustum instanceof Cesium.PerspectiveFrustum && typeof currentFrustum.fov === 'number'
+        ? currentFrustum.fov
+        : Cesium.Math.toRadians(60);
+
+    const fovRad = this.hasExplicitFov
+      ? computeCesiumPerspectiveFovRad(
+          this.activeHfovDeg,
+          this.activeVfovDeg,
+          this.activeFovMode,
+          aspect
+        )
+      : fallbackFovRad;
+
+    const shiftRad =
+      this.activeProjection === 'twoPoint' ? clampVerticalShiftRad(this.verticalShiftRad) : 0;
+
+    if (currentFrustum instanceof ShiftPerspectiveFrustum) {
+      currentFrustum.fov = fovRad;
+      currentFrustum.aspectRatio = aspect;
+      currentFrustum.near = PERSPECTIVE_NEAR_METERS;
+      currentFrustum.far = PERSPECTIVE_FAR_METERS;
+      currentFrustum.verticalShiftRad = shiftRad;
+    } else {
+      this.viewer.camera.frustum = new ShiftPerspectiveFrustum({
+        fov: fovRad,
+        aspectRatio: aspect,
+        near: PERSPECTIVE_NEAR_METERS,
+        far: PERSPECTIVE_FAR_METERS,
+        verticalShiftRad: shiftRad
+      });
+    }
+  }
+
   private syncTargetFromPose(): void {
     const fwd = forwardFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
     this.targetEnu = {
@@ -256,7 +439,11 @@ export class EnuInputController {
   }
 
   private applyPoseToCesium(): void {
-    const posEnu = new Cesium.Cartesian3(this.pose.position.east, this.pose.position.north, this.pose.position.up);
+    const posEnu = new Cesium.Cartesian3(
+      this.pose.position.east,
+      this.pose.position.north,
+      this.pose.position.up
+    );
     const posEcef = Cesium.Matrix4.multiplyByPoint(this.enuToFixed, posEnu, new Cesium.Cartesian3());
 
     const fwd = forwardFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
@@ -267,7 +454,6 @@ export class EnuInputController {
     );
     Cesium.Cartesian3.normalize(dirEcef, dirEcef);
 
-    // Compute ENU camera up vector
     const upEnu = new Cesium.Cartesian3(
       -Math.sin(this.pose.pitchRad) * Math.sin(this.pose.headingRad),
       -Math.sin(this.pose.pitchRad) * Math.cos(this.pose.headingRad),
@@ -310,14 +496,48 @@ export class EnuInputController {
     this.lastY = e.clientY;
 
     if (this.dragMode === 'orbit') {
-      this.pose = orbitAroundTarget(this.targetEnu, this.pose.headingRad, this.pose.pitchRad, this.rangeMeters, dx, dy);
+      if (this.activeProjection === 'twoPoint') {
+        this.pose = orbitAroundTarget(
+          this.targetEnu,
+          this.pose.headingRad,
+          0,
+          this.rangeMeters,
+          dx,
+          0
+        );
+      } else {
+        this.pose = orbitAroundTarget(
+          this.targetEnu,
+          this.pose.headingRad,
+          this.pose.pitchRad,
+          this.rangeMeters,
+          dx,
+          dy
+        );
+      }
     } else if (this.dragMode === 'look') {
-      this.pose = freeLook(this.pose, dx, dy);
+      if (this.activeProjection === 'twoPoint') {
+        this.pose = {
+          position: { ...this.pose.position },
+          headingRad: normalizeHeading(this.pose.headingRad + dx * LOOK_SENSITIVITY_RAD_PER_PX),
+          pitchRad: 0
+        };
+        this.verticalShiftRad = clampVerticalShiftRad(
+          this.verticalShiftRad - dy * LOOK_SENSITIVITY_RAD_PER_PX
+        );
+        this.syncFrustumForProjection();
+      } else {
+        this.pose = freeLook(this.pose, dx, dy, LOOK_SENSITIVITY_RAD_PER_PX);
+      }
     } else if (this.dragMode === 'pan') {
-      const panScale = Math.max(0.05, this.rangeMeters * 0.0015);
+      const panScale =
+        this.activeProjection === 'orthographic'
+          ? this.orthoWidthMeters / Math.max(this.viewer.scene.canvas.clientWidth || this.viewer.scene.canvas.width || 1000, 1)
+          : Math.max(0.05, this.rangeMeters * 0.0015);
       this.pose = panInCameraPlane(this.pose, dx, dy, panScale);
       this.syncTargetFromPose();
     }
+
     this.applyPoseToCesium();
   }
 
@@ -327,6 +547,13 @@ export class EnuInputController {
 
   private handleWheel(e: WheelEvent): void {
     e.preventDefault();
+    if (this.activeProjection === 'orthographic') {
+      const scale = e.deltaY < 0 ? ORTHO_WHEEL_ZOOM_FACTOR : 1 / ORTHO_WHEEL_ZOOM_FACTOR;
+      this.orthoWidthMeters = clampOrthoWidthMeters(this.orthoWidthMeters * scale);
+      this.syncFrustumForProjection();
+      return;
+    }
+
     const step = Math.max(1.0, this.rangeMeters * 0.08);
     const delta = e.deltaY < 0 ? 1 : -1;
     this.pose = dollyAlongView(this.pose, delta, step);
@@ -345,7 +572,7 @@ export class EnuInputController {
   private startLoop(): void {
     const tick = (nowMs: number) => {
       if (this.lastFrameMs === 0) this.lastFrameMs = nowMs;
-      const dt = Math.min(0.1, (nowMs - this.lastFrameMs) / 1000);
+      const dt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
       this.lastFrameMs = nowMs;
 
       const forward = (this.keysPressed.has('KeyW') ? 1 : 0) - (this.keysPressed.has('KeyS') ? 1 : 0);
@@ -354,9 +581,35 @@ export class EnuInputController {
 
       if (forward !== 0 || right !== 0 || up !== 0) {
         const shift = this.keysPressed.has('ShiftLeft') || this.keysPressed.has('ShiftRight');
-        this.pose = flyStepEnu(this.pose, { forward, right, up, shift }, dt, Math.max(15, this.rangeMeters * 0.25));
-        this.syncTargetFromPose();
-        this.applyPoseToCesium();
+
+        if (this.activeProjection === 'orthographic') {
+          if (forward !== 0 && dt > 0) {
+            const zoomRate = ORTHO_KEY_ZOOM_RATE_PER_SEC * (shift ? SHIFT_SPEED_MULTIPLIER : 1);
+            const scale = Math.exp(-forward * zoomRate * dt);
+            this.orthoWidthMeters = clampOrthoWidthMeters(this.orthoWidthMeters * scale);
+            this.syncFrustumForProjection();
+          }
+
+          if (right !== 0 || up !== 0) {
+            this.pose = flyStepEnu(
+              this.pose,
+              { forward: 0, right, up, shift },
+              dt,
+              Math.max(15, this.orthoWidthMeters * 0.4)
+            );
+            this.syncTargetFromPose();
+            this.applyPoseToCesium();
+          }
+        } else {
+          this.pose = flyStepEnu(
+            this.pose,
+            { forward, right, up, shift },
+            dt,
+            Math.max(15, this.rangeMeters * 0.25)
+          );
+          this.syncTargetFromPose();
+          this.applyPoseToCesium();
+        }
       }
 
       this.rafId = requestAnimationFrame(tick);

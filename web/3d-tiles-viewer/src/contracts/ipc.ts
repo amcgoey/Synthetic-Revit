@@ -78,6 +78,7 @@ export interface SetCameraPayload {
   verticalShiftRad: number;
   orthoWidthMeters: number;
   preservePosition?: boolean;
+  isProjectionOverride?: boolean;
 }
 
 export interface SetSunPayload {
@@ -378,7 +379,8 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
         !isFiniteNumber(payload.verticalShiftRad) ||
         !isFiniteNumber(payload.orthoWidthMeters) ||
         payload.orthoWidthMeters <= 0 ||
-        (payload.preservePosition !== undefined && typeof payload.preservePosition !== 'boolean')
+        (payload.preservePosition !== undefined && typeof payload.preservePosition !== 'boolean') ||
+        (payload.isProjectionOverride !== undefined && typeof payload.isProjectionOverride !== 'boolean')
       ) {
         return null;
       }
@@ -394,7 +396,10 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
           projection: payload.projection,
           verticalShiftRad: payload.verticalShiftRad,
           orthoWidthMeters: payload.orthoWidthMeters,
-          ...(payload.preservePosition !== undefined ? { preservePosition: payload.preservePosition } : {})
+          ...(payload.preservePosition !== undefined ? { preservePosition: payload.preservePosition } : {}),
+          ...(payload.isProjectionOverride !== undefined
+            ? { isProjectionOverride: payload.isProjectionOverride }
+            : {})
         }
       };
     }

@@ -285,7 +285,8 @@
             "projection": { "$ref": "#/definitions/CameraProjectionMode" },
             "verticalShiftRad": { "type": "number" },
             "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 },
-            "preservePosition": { "type": "boolean" }
+            "preservePosition": { "type": "boolean" },
+            "isProjectionOverride": { "type": "boolean" }
           }
         }
       }

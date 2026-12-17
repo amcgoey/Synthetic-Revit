@@ -198,7 +198,8 @@ describe('v1 IPC contract schema and fixtures', () => {
           projection: 'threePoint',
           verticalShiftRad: 0,
           orthoWidthMeters: 50,
-          preservePosition: true
+          preservePosition: true,
+          isProjectionOverride: true
         }
       })
     ).not.toBeNull();
@@ -259,6 +260,33 @@ describe('v1 IPC contract schema and fixtures', () => {
         isOverride: true
       }
     });
+
+    const overrideCameraMsg = {
+      schemaVersion: 1,
+      type: 'setCamera',
+      payload: {
+        pose: {
+          positionEnu: { east: 0, north: 0, up: 10 },
+          forwardEnu: { east: 0, north: 1, up: 0 },
+          upEnu: { east: 0, north: 0, up: 1 }
+        },
+        hfovDeg: 70,
+        vfovDeg: 45,
+        fovMode: 'hfov',
+        projection: 'twoPoint',
+        verticalShiftRad: 0.25,
+        orthoWidthMeters: 50,
+        preservePosition: true,
+        isProjectionOverride: true
+      }
+    };
+    expect(validate(overrideCameraMsg)).toBe(true);
+    expect(
+      parseHostMessage({
+        ...overrideCameraMsg,
+        payload: { ...overrideCameraMsg.payload, isProjectionOverride: 'yes' }
+      })
+    ).toBeNull();
   });
 
   it('creates schema-valid viewer messages', () => {

@@ -56,6 +56,31 @@ namespace Synthetic.Platform.Camera
     }
 
     /// <summary>
+    /// Pure result of entering Enscape-parity Two-Point Perspective from a 3D ENU camera orientation.
+    /// Levels <see cref="HorizontalForwardEnu"/> onto the horizon (<c>pitch = 0</c>) and maps original
+    /// camera pitch 1:1 into <see cref="VerticalShiftRad"/> clamped to <c>[-pi/4, +pi/4]</c>.
+    /// </summary>
+    public readonly struct TwoPointEntryResult
+    {
+        public TwoPointEntryResult(
+            EnuDirection horizontalForwardEnu,
+            EnuDirection upEnu,
+            double headingRad,
+            double verticalShiftRad)
+        {
+            HorizontalForwardEnu = horizontalForwardEnu;
+            UpEnu = upEnu;
+            HeadingRad = headingRad;
+            VerticalShiftRad = verticalShiftRad;
+        }
+
+        public EnuDirection HorizontalForwardEnu { get; }
+        public EnuDirection UpEnu { get; }
+        public double HeadingRad { get; }
+        public double VerticalShiftRad { get; }
+    }
+
+    /// <summary>
     /// Deterministic camera FOV, aspect ratio, heading/pitch (including nadir/zenith fallback),
     /// two-point shift-lens, and perspective crop-box math.
     /// </summary>
@@ -427,6 +452,61 @@ namespace Synthetic.Platform.Camera
             var worldUp = new EnuDirection(0.0, 0.0, 1.0);
             EnuDirection right = forwardEnu.Cross(worldUp).Normalized();
             upEnu = right.Cross(forwardEnu).Normalized();
+        }
+
+        /// <summary>
+        /// Maps a 3D ENU camera orientation into Enscape-parity Two-Point Perspective:
+        /// computes pitch (<c>asin(clamp(fwdEnu.Up, -1, 1))</c>) mapped 1:1 into
+        /// <c>verticalShiftRad</c> clamped to <c>[-pi/4, +pi/4]</c>, while leveling
+        /// <c>pitch = 0</c> along the horizontal forward direction (applying nadir/zenith
+        /// <paramref name="upEnu"/> heading fallback when horizontal magnitude is degenerate).
+        /// </summary>
+        public static TwoPointEntryResult ComputeTwoPointEntry(
+            EnuDirection forwardEnu,
+            EnuDirection upEnu)
+        {
+            ComputeHeadingAndPitch(forwardEnu, upEnu, out double headingRad, out double pitchRad);
+            double verticalShiftRad = ClampVerticalShiftRad(pitchRad);
+
+            var horizontalForward = new EnuDirection(
+                Math.Sin(headingRad),
+                Math.Cos(headingRad),
+                0.0).Normalized();
+
+            return new TwoPointEntryResult(
+                horizontalForwardEnu: horizontalForward,
+                upEnu: new EnuDirection(0.0, 0.0, 1.0),
+                headingRad: headingRad,
+                verticalShiftRad: verticalShiftRad);
+        }
+
+        /// <summary>
+        /// Levels an ENU camera pose into Enscape-parity Two-Point Perspective (<c>PitchRad = 0</c>),
+        /// preserving eye position and orthographic width while setting <c>VerticalShiftRad</c> to
+        /// <paramref name="explicitVerticalShiftRad"/> when supplied or the clamped entry pitch otherwise.
+        /// </summary>
+        public static CameraPoseEnu ToTwoPointPose(
+            CameraPoseEnu sourcePose,
+            double? explicitVerticalShiftRad = null)
+        {
+            if (sourcePose == null)
+            {
+                throw new ArgumentNullException(nameof(sourcePose));
+            }
+
+            TwoPointEntryResult entry = ComputeTwoPointEntry(sourcePose.ForwardEnu, sourcePose.UpEnu);
+            double shiftRad = explicitVerticalShiftRad.HasValue
+                ? ClampVerticalShiftRad(explicitVerticalShiftRad.Value)
+                : entry.VerticalShiftRad;
+
+            return new CameraPoseEnu(
+                positionEnu: sourcePose.PositionEnu,
+                forwardEnu: entry.HorizontalForwardEnu,
+                upEnu: entry.UpEnu,
+                headingRad: entry.HeadingRad,
+                pitchRad: 0.0,
+                verticalShiftRad: shiftRad,
+                orthographicWidthMeters: sourcePose.OrthographicWidthMeters);
         }
 
         private static double Clamp(double value, double min, double max)

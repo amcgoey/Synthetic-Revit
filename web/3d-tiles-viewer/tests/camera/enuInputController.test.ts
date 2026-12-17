@@ -1,27 +1,60 @@
 import * as RealCesium from 'cesium';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EnuInputController } from '../../src/camera/enuInputController';
+import { ShiftPerspectiveFrustum } from '../../src/camera/shiftPerspectiveFrustum';
 
-function createMockViewer(width = 1600, height = 900) {
+function createInteractiveHarness(width = 1600, height = 900) {
   let lastView: {
     destination: RealCesium.Cartesian3;
     orientation: { direction: RealCesium.Cartesian3; up: RealCesium.Cartesian3 };
   } | null = null;
+
+  const canvasListeners = new Map<string, Array<(e: unknown) => void>>();
+  const windowListeners = new Map<string, Array<(e: unknown) => void>>();
+  let rafCallback: ((nowMs: number) => void) | null = null;
 
   const canvas = {
     clientWidth: width,
     clientHeight: height,
     width,
     height,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn()
+    addEventListener: vi.fn((type: string, cb: (e: unknown) => void) => {
+      const list = canvasListeners.get(type) ?? [];
+      list.push(cb);
+      canvasListeners.set(type, list);
+    }),
+    removeEventListener: vi.fn((type: string, cb: (e: unknown) => void) => {
+      const list = canvasListeners.get(type) ?? [];
+      canvasListeners.set(
+        type,
+        list.filter((fn) => fn !== cb)
+      );
+    })
   };
 
-  const frustum = {
-    fov: RealCesium.Math.toRadians(60),
-    aspectRatio: width / height,
-    near: 1.0
-  };
+  vi.stubGlobal('window', {
+    addEventListener: vi.fn((type: string, cb: (e: unknown) => void) => {
+      const list = windowListeners.get(type) ?? [];
+      list.push(cb);
+      windowListeners.set(type, list);
+    }),
+    removeEventListener: vi.fn((type: string, cb: (e: unknown) => void) => {
+      const list = windowListeners.get(type) ?? [];
+      windowListeners.set(
+        type,
+        list.filter((fn) => fn !== cb)
+      );
+    })
+  });
+
+  vi.stubGlobal(
+    'requestAnimationFrame',
+    vi.fn((cb: (nowMs: number) => void) => {
+      rafCallback = cb;
+      return 1;
+    })
+  );
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
 
   const viewer = {
     scene: {
@@ -29,7 +62,12 @@ function createMockViewer(width = 1600, height = 900) {
       canvas
     },
     camera: {
-      frustum,
+      frustum: new RealCesium.PerspectiveFrustum({
+        fov: RealCesium.Math.toRadians(60),
+        aspectRatio: width / height,
+        near: 1.0,
+        far: 500000000
+      }) as RealCesium.PerspectiveFrustum | RealCesium.OrthographicFrustum,
       setView: vi.fn((opts: typeof lastView) => {
         lastView = opts;
       })
@@ -38,8 +76,21 @@ function createMockViewer(width = 1600, height = 900) {
 
   return {
     viewer: viewer as unknown as RealCesium.Viewer,
+    rawViewer: viewer,
     canvas,
-    frustum,
+    canvasListeners,
+    windowListeners,
+    emitCanvas(type: string, event: unknown) {
+      for (const cb of canvasListeners.get(type) ?? []) cb(event);
+    },
+    emitWindow(type: string, event: unknown) {
+      for (const cb of windowListeners.get(type) ?? []) cb(event);
+    },
+    stepRaf(nowMs: number) {
+      const cb = rafCallback;
+      rafCallback = null;
+      cb?.(nowMs);
+    },
     getLastView: () => lastView
   };
 }
@@ -52,14 +103,7 @@ describe('EnuInputController', () => {
 
   it('preserves ECEF camera position and orientation within 1e-6 m when preserveWorldPose is true', () => {
     vi.stubGlobal('Cesium', RealCesium);
-    vi.stubGlobal('window', {
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn()
-    });
-    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
-    vi.stubGlobal('cancelAnimationFrame', vi.fn());
-
-    const { viewer, getLastView } = createMockViewer();
+    const { viewer, getLastView } = createInteractiveHarness();
     const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
 
     const beforeView = getLastView();
@@ -84,28 +128,11 @@ describe('EnuInputController', () => {
 
   it('applies setCamera pose and aspect-aware HFOV/VFOV stably across viewport resize and preservePosition', () => {
     vi.stubGlobal('Cesium', RealCesium);
-    const windowListeners = new Map<string, Array<() => void>>();
-    vi.stubGlobal('window', {
-      addEventListener: vi.fn((type: string, cb: () => void) => {
-        const list = windowListeners.get(type) ?? [];
-        list.push(cb);
-        windowListeners.set(type, list);
-      }),
-      removeEventListener: vi.fn((type: string, cb: () => void) => {
-        const list = windowListeners.get(type) ?? [];
-        windowListeners.set(
-          type,
-          list.filter((fn) => fn !== cb)
-        );
-      })
-    });
-    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
-    vi.stubGlobal('cancelAnimationFrame', vi.fn());
-
-    const { viewer, canvas, frustum, getLastView } = createMockViewer(1600, 900);
+    const { viewer, rawViewer, canvas, windowListeners, emitWindow, getLastView } =
+      createInteractiveHarness(1600, 900);
     const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
 
-    // 1. Landscape (16:9) HFOV = 70 deg -> Cesium max-axis fov === 70 deg
+    // 1. Landscape (16:9) HFOV = 70 deg -> ShiftPerspectiveFrustum with verticalShiftRad = 0, near = 0.1
     controller.applySetCamera({
       pose: {
         positionEnu: { east: 10, north: -25, up: 8 },
@@ -121,19 +148,22 @@ describe('EnuInputController', () => {
       preservePosition: false
     });
 
-    expect(RealCesium.Math.toDegrees(frustum.fov)).toBeCloseTo(70, 6);
-    expect(frustum.near).toBeCloseTo(0.1, 6);
+    expect(rawViewer.camera.frustum).toBeInstanceOf(ShiftPerspectiveFrustum);
+    const shiftFrustum = rawViewer.camera.frustum as ShiftPerspectiveFrustum;
+    expect(shiftFrustum.verticalShiftRad).toBe(0);
+    expect(RealCesium.Math.toDegrees(shiftFrustum.fov!)).toBeCloseTo(70, 6);
+    expect(shiftFrustum.near).toBeCloseTo(0.1, 6);
     const poseAfterFullSet = RealCesium.Cartesian3.clone(getLastView()!.destination);
 
     // 2. Resize to portrait (9:16) while in HFOV mode -> Cesium max-axis fov becomes VFOV = 2*atan(tan(70/2)/(9/16))
     canvas.clientWidth = 900;
     canvas.clientHeight = 1600;
-    for (const cb of windowListeners.get('resize') ?? []) cb();
+    emitWindow('resize', {});
 
     const expectedPortraitFovDeg = RealCesium.Math.toDegrees(
       2 * Math.atan(Math.tan(RealCesium.Math.toRadians(70) / 2) / (9 / 16))
     );
-    expect(RealCesium.Math.toDegrees(frustum.fov)).toBeCloseTo(expectedPortraitFovDeg, 6);
+    expect(RealCesium.Math.toDegrees(shiftFrustum.fov!)).toBeCloseTo(expectedPortraitFovDeg, 6);
 
     // 3. Switch to VFOV mode with preservePosition: true -> camera position must not change
     canvas.clientWidth = 1600;
@@ -156,16 +186,175 @@ describe('EnuInputController', () => {
     const expectedLandscapeVfovAsHfovDeg = RealCesium.Math.toDegrees(
       2 * Math.atan(Math.tan(RealCesium.Math.toRadians(40) / 2) * (16 / 9))
     );
-    expect(RealCesium.Math.toDegrees(frustum.fov)).toBeCloseTo(expectedLandscapeVfovAsHfovDeg, 6);
+    expect(RealCesium.Math.toDegrees(shiftFrustum.fov!)).toBeCloseTo(expectedLandscapeVfovAsHfovDeg, 6);
     expect(RealCesium.Cartesian3.distance(poseAfterFullSet, getLastView()!.destination)).toBeLessThan(1e-9);
 
     // 4. Resize back to portrait in VFOV mode -> Cesium max-axis fov === 40 deg
     canvas.clientWidth = 900;
     canvas.clientHeight = 1600;
-    for (const cb of windowListeners.get('resize') ?? []) cb();
-    expect(RealCesium.Math.toDegrees(frustum.fov)).toBeCloseTo(40, 6);
+    emitWindow('resize', {});
+    expect(RealCesium.Math.toDegrees(shiftFrustum.fov!)).toBeCloseTo(40, 6);
 
     controller.dispose();
     expect(windowListeners.get('resize')).toHaveLength(0);
+  });
+
+  it('locks twoPoint pitchRad === 0 across look drag, orbit, setPlanView, setEnuOrigin, and nadir/zenith upEnu fallback', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, rawViewer, emitCanvas, emitWindow } = createInteractiveHarness(1600, 900);
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
+
+    // 1. Enter twoPoint from nadir vector (0, 0, -1) with upEnu = (1, 0, 0) -> heading = pi/2 (East), pitch = 0
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 10, north: 20, up: 15 },
+        forwardEnu: { east: 0, north: 0, up: -1 },
+        upEnu: { east: 1, north: 0, up: 0 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'twoPoint',
+      verticalShiftRad: -0.3,
+      orthoWidthMeters: 50,
+      preservePosition: false
+    });
+
+    expect(controller.getActiveProjection()).toBe('twoPoint');
+    expect(controller.getPose().pitchRad).toBe(0);
+    expect(controller.getPose().headingRad).toBeCloseTo(Math.PI / 2, 9);
+    expect(controller.getVerticalShiftRad()).toBeCloseTo(-0.3, 9);
+    expect(rawViewer.camera.frustum).toBeInstanceOf(ShiftPerspectiveFrustum);
+    const shiftFrustum = rawViewer.camera.frustum as ShiftPerspectiveFrustum;
+    expect(shiftFrustum.near).toBeCloseTo(0.1, 9);
+    expect(shiftFrustum.yOffset).toBeCloseTo(0.1 * Math.tan(-0.3), 9);
+
+    // 2. Right-drag look: vertical drag maps to verticalShiftRad clamped [-pi/4, +pi/4] while pitch stays 0
+    emitCanvas('mousedown', { button: 2, clientX: 400, clientY: 300, preventDefault: vi.fn() });
+    emitWindow('mousemove', { clientX: 450, clientY: 200 }); // dy = -100 -> shift += 0.4 -> +0.1
+    emitWindow('mouseup', {});
+
+    expect(controller.getPose().pitchRad).toBe(0);
+    expect(controller.getVerticalShiftRad()).toBeCloseTo(0.1, 6);
+    expect(shiftFrustum.verticalShiftRad).toBeCloseTo(0.1, 6);
+
+    // Extreme upward drag clamps at +pi/4
+    emitCanvas('mousedown', { button: 2, clientX: 400, clientY: 500, preventDefault: vi.fn() });
+    emitWindow('mousemove', { clientX: 400, clientY: 0 });
+    emitWindow('mouseup', {});
+    expect(controller.getPose().pitchRad).toBe(0);
+    expect(controller.getVerticalShiftRad()).toBeCloseTo(Math.PI / 4, 9);
+
+    // 3. Left-drag orbit: pitch stays strictly 0 despite large vertical dy
+    const headingBeforeOrbit = controller.getPose().headingRad;
+    emitCanvas('mousedown', { button: 0, clientX: 400, clientY: 300, preventDefault: vi.fn() });
+    emitWindow('mousemove', { clientX: 500, clientY: 120 });
+    emitWindow('mouseup', {});
+    expect(controller.getPose().pitchRad).toBe(0);
+    expect(controller.getPose().headingRad).not.toBeCloseTo(headingBeforeOrbit, 3);
+
+    // 4. setPlanView in twoPoint keeps horizon level (pitchRad === 0)
+    controller.setPlanView();
+    expect(controller.getActiveProjection()).toBe('twoPoint');
+    expect(controller.getPose().pitchRad).toBe(0);
+
+    // 5. setEnuOrigin(..., preserveWorldPose: true) preserves pitchRad === 0 and verticalShiftRad
+    controller.setEnuOrigin(42.36206, -71.05705, 25, true);
+    expect(controller.getPose().pitchRad).toBe(0);
+    expect(controller.getVerticalShiftRad()).toBeCloseTo(Math.PI / 4, 9);
+    expect(rawViewer.camera.frustum).toBeInstanceOf(ShiftPerspectiveFrustum);
+
+    controller.dispose();
+  });
+
+  it('implements orthographic frustum width zoom via wheel, W/S keys, and flyToBoundingSphere, and restores near === 0.1 on switch back', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, rawViewer, emitCanvas, emitWindow, stepRaf, getLastView } =
+      createInteractiveHarness(1600, 900);
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
+
+    // 1. Switch to Orthographic (width clamped [1, 50000], near = 0.1, far = 500000000)
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 20, north: -40, up: 30 },
+        forwardEnu: { east: 0, north: 0.8, up: -0.6 },
+        upEnu: { east: 0, north: 0.6, up: 0.8 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'orthographic',
+      verticalShiftRad: 0,
+      orthoWidthMeters: 100,
+      preservePosition: false
+    });
+
+    expect(controller.getActiveProjection()).toBe('orthographic');
+    expect(rawViewer.camera.frustum).toBeInstanceOf(RealCesium.OrthographicFrustum);
+    const orthoFrustum = rawViewer.camera.frustum as RealCesium.OrthographicFrustum;
+    expect(orthoFrustum.near).toBeCloseTo(0.1, 9);
+    expect(orthoFrustum.far).toBeCloseTo(500000000, 3);
+    expect(orthoFrustum.width).toBeCloseTo(100, 9);
+
+    const posBeforeZoom = RealCesium.Cartesian3.clone(getLastView()!.destination);
+
+    // 2. Wheel zoom scales width without dollying position
+    emitCanvas('wheel', { deltaY: -120, preventDefault: vi.fn() });
+    expect(orthoFrustum.width!).toBeLessThan(100);
+    expect(RealCesium.Cartesian3.distance(posBeforeZoom, getLastView()!.destination)).toBeLessThan(1e-9);
+
+    const widthAfterWheelIn = orthoFrustum.width!;
+    emitCanvas('wheel', { deltaY: 120, preventDefault: vi.fn() });
+    expect(orthoFrustum.width!).toBeCloseTo(100, 6);
+    expect(orthoFrustum.width!).toBeGreaterThan(widthAfterWheelIn);
+
+    // 3. W/S keys scale width without dollying position along forward
+    stepRaf(1000);
+    emitWindow('keydown', { code: 'KeyW' });
+    stepRaf(1100); // dt = 0.1 s
+    emitWindow('keyup', { code: 'KeyW' });
+    expect(orthoFrustum.width!).toBeLessThan(100);
+    expect(RealCesium.Cartesian3.distance(posBeforeZoom, getLastView()!.destination)).toBeLessThan(1e-9);
+
+    const widthAfterW = orthoFrustum.width!;
+    emitWindow('keydown', { code: 'KeyS' });
+    stepRaf(1200);
+    emitWindow('keyup', { code: 'KeyS' });
+    expect(orthoFrustum.width!).toBeGreaterThan(widthAfterW);
+    expect(RealCesium.Cartesian3.distance(posBeforeZoom, getLastView()!.destination)).toBeLessThan(1e-9);
+
+    // 4. flyToBoundingSphere scales orthographic width to frame sphere safely without clipping
+    const originEcef = RealCesium.Cartesian3.fromDegrees(-71.0588801, 42.3600825, 10);
+    controller.flyToBoundingSphere(originEcef, 30);
+    expect(orthoFrustum.width!).toBeGreaterThan(60);
+    const distanceFromCenter = RealCesium.Cartesian3.distance(originEcef, getLastView()!.destination);
+    expect(distanceFromCenter).toBeGreaterThan(30 + orthoFrustum.near);
+
+    // 5. Switching orthographic -> twoPoint with preservePosition: true restores ShiftPerspectiveFrustum with near === 0.1
+    const posBeforeSwitchBack = RealCesium.Cartesian3.clone(getLastView()!.destination);
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 999, north: 999, up: 999 },
+        forwardEnu: { east: 1, north: 0, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'twoPoint',
+      verticalShiftRad: 0.2,
+      orthoWidthMeters: 100,
+      preservePosition: true
+    });
+
+    expect(controller.getActiveProjection()).toBe('twoPoint');
+    expect(rawViewer.camera.frustum).toBeInstanceOf(ShiftPerspectiveFrustum);
+    const restoredFrustum = rawViewer.camera.frustum as ShiftPerspectiveFrustum;
+    expect(restoredFrustum.near).toBeCloseTo(0.1, 9);
+    expect(restoredFrustum.verticalShiftRad).toBeCloseTo(0.2, 9);
+    expect(controller.getPose().pitchRad).toBe(0);
+    expect(RealCesium.Cartesian3.distance(posBeforeSwitchBack, getLastView()!.destination)).toBeLessThan(1e-9);
+
+    controller.dispose();
   });
 });

@@ -10,6 +10,48 @@
                 <theme:SyntheticThemeDictionary />
             </ResourceDictionary.MergedDictionaries>
             <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+            <Style x:Key="ProjectionSegmentToggleStyle" TargetType="ToggleButton">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="6,5"/>
+                <Setter Property="FontSize" Value="11"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="SnapsToDevicePixels" Value="True"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="SegmentBorder"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="3"
+                                    Padding="{TemplateBinding Padding}"
+                                    SnapsToDevicePixels="True">
+                                <ContentPresenter HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="SegmentBorder"
+                                            Property="Background"
+                                            Value="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"/>
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="SegmentBorder"
+                                            Property="Background"
+                                            Value="{DynamicResource Synthetic.Brushes.AccentActive}"/>
+                                    <Setter Property="Foreground"
+                                            Value="{DynamicResource Synthetic.Brushes.TextDark}"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Opacity" Value="0.45"/>
+                                    <Setter Property="Cursor" Value="Arrow"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
         </ResourceDictionary>
     </UserControl.Resources>
 
@@ -159,18 +201,33 @@
                     Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
                 <StackPanel Orientation="Vertical">
                     <DockPanel LastChildFill="True" Margin="0,0,0,10">
-                        <Border DockPanel.Dock="Right"
-                                Padding="6,2"
-                                Margin="8,0,0,0"
-                                CornerRadius="3"
-                                BorderThickness="1"
-                                BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
-                                Background="{DynamicResource Synthetic.Brushes.ControlSurface}">
-                            <TextBlock Text="{Binding ActiveProjectionLabel}"
-                                       FontSize="11"
-                                       FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
-                        </Border>
+                        <StackPanel DockPanel.Dock="Right"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Margin="8,0,0,0">
+                            <Border Padding="5,2"
+                                    Margin="0,0,4,0"
+                                    CornerRadius="3"
+                                    BorderThickness="1"
+                                    BorderBrush="{DynamicResource Synthetic.Brushes.Warning}"
+                                    Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                                    Visibility="{Binding IsProjectionOverridden, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <TextBlock Text="Override"
+                                           FontSize="10"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Synthetic.Brushes.Warning}"/>
+                            </Border>
+                            <Border Padding="6,2"
+                                    CornerRadius="3"
+                                    BorderThickness="1"
+                                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                    Background="{DynamicResource Synthetic.Brushes.ControlSurface}">
+                                <TextBlock Text="{Binding ActiveProjectionLabel}"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                            </Border>
+                        </StackPanel>
                         <TextBlock Text="{Binding ActiveViewName}"
                                    FontSize="12"
                                    FontWeight="SemiBold"
@@ -178,6 +235,50 @@
                                    VerticalAlignment="Center"
                                    Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
                     </DockPanel>
+
+                    <!-- Camera Projection Segmented Control -->
+                    <DockPanel LastChildFill="False" Margin="0,0,0,4">
+                        <TextBlock DockPanel.Dock="Left"
+                                   Text="Camera Projection"
+                                   FontSize="12"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        <Button DockPanel.Dock="Right"
+                                Content="Match Revit"
+                                Command="{Binding MatchRevitProjectionCommand}"
+                                Style="{DynamicResource Synthetic.Styles.NeutralButton}"
+                                MinWidth="0"
+                                MinHeight="0"
+                                Padding="4,1"
+                                FontSize="11"
+                                Visibility="{Binding IsProjectionOverridden, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                ToolTip="Reset projection to match native Revit View3D"/>
+                    </DockPanel>
+
+                    <Border CornerRadius="4"
+                            BorderThickness="1"
+                            BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                            Background="{DynamicResource Synthetic.Brushes.BackgroundBase}"
+                            Padding="2"
+                            Margin="0,0,0,12">
+                        <UniformGrid Columns="3">
+                            <ToggleButton Content="3-Point"
+                                          Style="{StaticResource ProjectionSegmentToggleStyle}"
+                                          IsChecked="{Binding IsThreePointSelected, Mode=OneWay}"
+                                          Command="{Binding SelectThreePointCommand}"
+                                          IsEnabled="{Binding CanSelectProjection}"/>
+                            <ToggleButton Content="2-Point"
+                                          Style="{StaticResource ProjectionSegmentToggleStyle}"
+                                          IsChecked="{Binding IsTwoPointSelected, Mode=OneWay}"
+                                          Command="{Binding SelectTwoPointCommand}"
+                                          IsEnabled="{Binding CanSelectProjection}"/>
+                            <ToggleButton Content="Orthographic"
+                                          Style="{StaticResource ProjectionSegmentToggleStyle}"
+                                          IsChecked="{Binding IsOrthographicSelected, Mode=OneWay}"
+                                          Command="{Binding SelectOrthographicCommand}"
+                                          IsEnabled="{Binding CanSelectProjection}"/>
+                        </UniformGrid>
+                    </Border>
 
                     <!-- Field of View (Horizontal) -->
                     <DockPanel LastChildFill="False" Margin="0,0,0,4">

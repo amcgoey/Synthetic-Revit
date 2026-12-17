@@ -1225,7 +1225,7 @@ describe('CesiumViewerApp', () => {
     model.triggerReady();
     expect(cameraControllerSpies.flyToBoundingSphere).not.toHaveBeenCalled();
 
-    // 4. Projection pill reflects twoPoint and orthographic modes cleanly
+    // 4. Projection pill reflects native and override modes cleanly
     fake.emitIncoming({
       schemaVersion: IPC_SCHEMA_VERSION,
       type: 'setCamera',
@@ -1237,10 +1237,34 @@ describe('CesiumViewerApp', () => {
     fake.emitIncoming({
       schemaVersion: IPC_SCHEMA_VERSION,
       type: 'setCamera',
+      payload: { ...setCameraPayload, projection: 'twoPoint', isProjectionOverride: true }
+    });
+    await flushMicrotasks();
+    expect(ui.projectionPill!.textContent).toBe('2-Point (Override)');
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
       payload: { ...setCameraPayload, projection: 'orthographic' }
     });
     await flushMicrotasks();
     expect(ui.projectionPill!.textContent).toBe('Orthographic');
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
+      payload: { ...setCameraPayload, projection: 'orthographic', isProjectionOverride: true }
+    });
+    await flushMicrotasks();
+    expect(ui.projectionPill!.textContent).toBe('Orthographic (Override)');
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
+      payload: { ...setCameraPayload, projection: 'threePoint', isProjectionOverride: true }
+    });
+    await flushMicrotasks();
+    expect(ui.projectionPill!.textContent).toBe('3-Point (Override)');
   });
 
   it('suppresses initial loadModel readyEvent flyToModel when setCamera arrives after loadModel finishes but before readyEvent fires', async () => {
