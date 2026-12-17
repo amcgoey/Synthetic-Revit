@@ -13,3 +13,11 @@
 **Reset North**: Camera orientation reset setting ENU heading to `0` (True North) while preserving target, pitch, and range.
 
 **Browser Mock Host (`dev:mock`)**: Standalone Vite dev harness that simulates the WebView2 C# host (`init`, `loadModel`, `flyToModel`, `setPlanView`, `resetNorth`) in a standard browser.
+
+**`updatePlacement`**: `host -> viewer` IPC message in the **v1 IPC Contract** that updates the glTF model matrix, **ENU Frame** origin, and optional **Lot Boundary** polygons in place without re-exporting `.glb` geometry.
+
+**`setLotBoundaries`**: `host -> viewer` IPC message in the **v1 IPC Contract** carrying the global `enabled` flag and 2D ENU parcel polygons applied to the tileset's **`ClippingPolygonCollection`**.
+
+**Interaction Mode**: Mutually exclusive pointer mode (`navigate`, `moveModel`, `pickStreetGrade`, or `drawLotBoundary`) synchronized between host and viewer via `setInteractionMode` and `interactionModeChanged`, with `Escape` canceling active tool modes back to `navigate`.
+
+**`ClippingPolygonCollection`**: CesiumJS `Cesium3DTileset.clippingPolygons` collection (`inverse: false`) built from active **Lot Boundary** polygons to excise full vertical columns of 3D Tiles geometry across the parcel footprint.
