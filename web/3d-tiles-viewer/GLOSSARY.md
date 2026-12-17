@@ -37,3 +37,11 @@
 **Two-Point Perspective**: Projection mode (`twoPoint`) locking camera pitch to `0°` across orbit, look, pan, **Reset North**, **Plan View**, and `setEnuOrigin` so vertical edges remain strictly parallel, while mapping vertical right-drag look input to **`ShiftPerspectiveFrustum`** `verticalShiftRad` (`[-45°, +45°]`).
 
 **`#hudControls`**: Top-right HTML DOM container in `index.html` positioned outside the WebGL `<canvas>` that hosts the read-only Projection (`#projectionPill`) and Sun (`#sunPill`) status pills alongside the `Plan View` and `Reset North` buttons, avoiding Win32 `HwndHost` airspace clipping over `WebView2` and staying excluded from offscreen canvas captures.
+
+**Safe Frame**: Optional edge-to-edge HTML DOM overlay (`#safeFrameOverlay`, `z-index: 20`) drawing darkened letterbox or pillarbox bars, an accent border, and a compact `{W}×{H}` badge to preview exact WYSIWYG export boundaries while staying excluded from WebGL `<canvas>` captures.
+
+**`setSafeFrame`**: `host -> viewer` IPC message in the **v1 IPC Contract** toggling the **Safe Frame** overlay (`enabled`, `targetWidthPx`, `targetHeightPx`, `preset`), replayed after `ProcessFailed` reloads when active.
+
+**`captureImage`**: `host -> viewer` IPC message in the **v1 IPC Contract** requiring a top-level `requestId` (`widthPx`, `heightPx`, `useViewportSize`, `timeoutMs`) to trigger a veiled offscreen PNG capture on the single active `Cesium.Viewer` and return **`captureResult`** (or `error` `CAPTURE_FAILED`) echoing that `requestId`.
+
+**`captureResult`**: `viewer -> host` IPC response in the **v1 IPC Contract** echoing the top-level `requestId` from **`captureImage`** with Base64 PNG bytes (`pngBase64`), actual rendered `widthPx`/`heightPx`, `tilesTimedOut`, `tilesDegraded`, `attributionText`, and optional `warningMessage` (omitted when absent).
