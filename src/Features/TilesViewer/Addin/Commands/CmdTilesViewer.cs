@@ -65,20 +65,49 @@ namespace Synthetic.Features.TilesViewer.Commands
                             return Result.Succeeded;
                         }
 
-                        bool switchDoc = promptService.ConfirmAction(
-                            $"3D Tiles Viewer is currently open for '{_pinnedDocument.Title}'. Close it and open '{doc.Title}' instead?",
-                            "Switch 3D Tiles Viewer Document");
-
-                        if (!switchDoc)
+                        TilesViewerCoordinator? existingCoordinator = _windowInstance.DataContext as TilesViewerCoordinator;
+                        if (existingCoordinator != null)
                         {
-                            RestoreAndFocusWindow(_windowInstance);
-                            return Result.Succeeded;
+                            bool switched = existingCoordinator.TrySwitchDocument(
+                                _pinnedDocument.Title,
+                                doc.Title,
+                                () =>
+                                {
+                                    _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
+                                    _eventBridge = null;
+                                },
+                                () => _windowInstance.CloseWithoutPrompt());
+
+                            if (!switched)
+                            {
+                                RestoreAndFocusWindow(_windowInstance);
+                                return Result.Succeeded;
+                            }
+                        }
+                        else
+                        {
+                            bool switchDoc = promptService.ConfirmAction(
+                                $"3D Tiles Viewer is currently open for '{_pinnedDocument.Title}'. Close it and open '{doc.Title}' instead?",
+                                "Switch 3D Tiles Viewer Document");
+
+                            if (!switchDoc)
+                            {
+                                RestoreAndFocusWindow(_windowInstance);
+                                return Result.Succeeded;
+                            }
+
+                            _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
+                            _eventBridge = null;
+                            _windowInstance.CloseWithoutPrompt();
                         }
                     }
+                    else
+                    {
+                        _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
+                        _eventBridge = null;
+                        _windowInstance.CloseWithoutPrompt();
+                    }
 
-                    _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
-                    _eventBridge = null;
-                    _windowInstance.Close();
                     _windowInstance = null;
                     _pinnedDocument = null;
                 }

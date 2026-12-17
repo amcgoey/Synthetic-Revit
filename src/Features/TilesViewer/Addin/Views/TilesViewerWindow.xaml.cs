@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Windows;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Platform.UI;
@@ -13,6 +14,9 @@ namespace Synthetic.Features.TilesViewer.Views
         private readonly IntPtr _revitMainWindowHandle;
         private readonly IDisposable? _dispatcherToDispose;
         private TilesViewerCoordinator? _boundCoordinator;
+        private bool _bypassDirtyClosePrompt;
+        private bool _isInsideOnClosing;
+        private bool _isClosed;
 
         public TilesViewerWindow(IntPtr revitMainWindowHandle, IDisposable? dispatcherToDispose = null)
         {
@@ -28,6 +32,67 @@ namespace Synthetic.Features.TilesViewer.Views
         {
             if (content == null) throw new ArgumentNullException(nameof(content));
             ViewerHostContainer.Child = content;
+        }
+
+        /// <summary>
+        /// Closes the viewer window without prompting for unsaved Locate changes.
+        /// Reserved for Revit <c>DocumentClosing</c> teardown, confirmed document switches,
+        /// and post-save close completion.
+        /// </summary>
+        public void CloseWithoutPrompt()
+        {
+            if (_isClosed)
+            {
+                return;
+            }
+
+            _bypassDirtyClosePrompt = true;
+            Close();
+        }
+
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            if (e.Cancel || _bypassDirtyClosePrompt || _isClosed)
+            {
+                return;
+            }
+
+            TilesViewerCoordinator? coordinator = _boundCoordinator ?? (DataContext as TilesViewerCoordinator);
+            if (coordinator == null)
+            {
+                return;
+            }
+
+            _isInsideOnClosing = true;
+            try
+            {
+                if (coordinator.TryHandleManualClose(ScheduleCloseWithoutPrompt, out _))
+                {
+                    e.Cancel = true;
+                }
+            }
+            finally
+            {
+                _isInsideOnClosing = false;
+            }
+        }
+
+        private void ScheduleCloseWithoutPrompt()
+        {
+            if (_isClosed)
+            {
+                return;
+            }
+
+            if (!_isInsideOnClosing && Dispatcher.CheckAccess())
+            {
+                CloseWithoutPrompt();
+            }
+            else
+            {
+                Dispatcher.BeginInvoke(new Action(CloseWithoutPrompt));
+            }
         }
 
         private void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -61,6 +126,7 @@ namespace Synthetic.Features.TilesViewer.Views
 
         private void OnWindowClosed(object? sender, EventArgs e)
         {
+            _isClosed = true;
             TilesViewerCoordinator? coordinatorToDispose = _boundCoordinator ?? (DataContext as TilesViewerCoordinator);
             if (coordinatorToDispose != null)
             {
