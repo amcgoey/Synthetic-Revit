@@ -68,15 +68,20 @@ namespace Synthetic.Features.TilesViewer.Commands
                         TilesViewerCoordinator? existingCoordinator = _windowInstance.DataContext as TilesViewerCoordinator;
                         if (existingCoordinator != null)
                         {
+                            Document pinnedDocToSave = _pinnedDocument;
                             bool switched = existingCoordinator.TrySwitchDocument(
-                                _pinnedDocument.Title,
+                                pinnedDocToSave.Title,
                                 doc.Title,
                                 () =>
                                 {
                                     _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
                                     _eventBridge = null;
                                 },
-                                () => _windowInstance.CloseWithoutPrompt());
+                                () => _windowInstance.CloseWithoutPrompt(),
+                                request => RevitPinnedDocumentSaveHelper.Save(
+                                    pinnedDocToSave,
+                                    request,
+                                    suppressDocumentChanged: () => _eventBridge?.BeginSuppressDocumentChanged() ?? NoOpDisposable.Instance));
 
                             if (!switched)
                             {

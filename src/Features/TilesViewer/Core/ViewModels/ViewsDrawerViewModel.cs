@@ -148,6 +148,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private string _errorBannerMessage = string.Empty;
         private bool _isSharedRevitBusy;
         private bool _isLocalOperationBusy;
+        private CameraChangedPayload? _latestCameraChangedPayload;
+        private CameraProjectionMode? _latestCameraChangedProjection;
 
         public ViewsDrawerViewModel(
             Action<TilesViewerViewOption?> selectViewCallback,
@@ -339,6 +341,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 if (SetProperty(ref _selectedViewItem, value))
                 {
+                    _latestCameraChangedPayload = null;
+                    _latestCameraChangedProjection = null;
                     OnPropertyChanged(nameof(HasSelectedView));
                     OnPropertyChanged(nameof(ActiveViewName));
                     OnPropertyChanged(nameof(CanSelectProjection));
@@ -761,6 +765,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return;
             }
 
+            _latestCameraChangedPayload = CloneCameraChangedPayload(payload);
+            _latestCameraChangedProjection = _effectiveProjection;
             HasCameraPoseDrift = true;
             if (IsOrthographicProjection && payload.OrthoWidthMeters > 0.0)
             {
@@ -774,6 +780,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public void ClearCameraPoseDrift()
         {
             if (_disposed) return;
+            _latestCameraChangedPayload = null;
+            _latestCameraChangedProjection = null;
             HasCameraPoseDrift = false;
         }
 
@@ -985,13 +993,29 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 sidecar.ProjectionOverride = isOverridden ? mode : (CameraProjectionMode?)null;
                 if (mode == CameraProjectionMode.TwoPoint)
                 {
-                    if (!sidecar.VerticalShiftRad.HasValue &&
-                        _snapshotsByViewId.TryGetValue(viewId, out RevitCameraSnapshot? snapshot))
+                    if (!sidecar.VerticalShiftRad.HasValue)
                     {
-                        TwoPointEntryResult entry = CameraFovMath.ComputeTwoPointEntry(
-                            snapshot.PoseEnu.ForwardEnu,
-                            snapshot.PoseEnu.UpEnu);
-                        sidecar.VerticalShiftRad = entry.VerticalShiftRad;
+                        if (_latestCameraChangedPayload?.Pose?.ForwardEnu != null &&
+                            _latestCameraChangedPayload.Pose.UpEnu != null)
+                        {
+                            var latestFwd = new EnuDirection(
+                                _latestCameraChangedPayload.Pose.ForwardEnu.East,
+                                _latestCameraChangedPayload.Pose.ForwardEnu.North,
+                                _latestCameraChangedPayload.Pose.ForwardEnu.Up).Normalized();
+                            var latestUp = new EnuDirection(
+                                _latestCameraChangedPayload.Pose.UpEnu.East,
+                                _latestCameraChangedPayload.Pose.UpEnu.North,
+                                _latestCameraChangedPayload.Pose.UpEnu.Up).Normalized();
+                            TwoPointEntryResult entry = CameraFovMath.ComputeTwoPointEntry(latestFwd, latestUp);
+                            sidecar.VerticalShiftRad = entry.VerticalShiftRad;
+                        }
+                        else if (_snapshotsByViewId.TryGetValue(viewId, out RevitCameraSnapshot? snapshot))
+                        {
+                            TwoPointEntryResult entry = CameraFovMath.ComputeTwoPointEntry(
+                                snapshot.PoseEnu.ForwardEnu,
+                                snapshot.PoseEnu.UpEnu);
+                            sidecar.VerticalShiftRad = entry.VerticalShiftRad;
+                        }
                     }
                 }
                 else
@@ -1051,6 +1075,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 if (!preservePosition)
                 {
+                    _latestCameraChangedPayload = null;
+                    _latestCameraChangedProjection = null;
                     HasCameraPoseDrift = false;
                 }
 
@@ -1111,8 +1137,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         /// <summary>
-        /// Builds a <see cref="SetCameraPayload"/> from the cached snapshot and current sidecar for the active view,
-        /// or returns <c>null</c> if no snapshot has been loaded for the active view yet.
+        /// Builds a <see cref="SetCameraPayload"/> from the cached snapshot, current sidecar, and any latest
+        /// user-navigated pose/shift/orthographic width for the active view, or returns <c>null</c> if no snapshot
+        /// has been loaded for the active view yet.
         /// </summary>
         public SetCameraPayload? BuildCurrentSetCameraPayload(bool preservePosition = false)
         {
@@ -1124,7 +1151,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             ViewCameraSidecar sidecar = GetEffectiveSidecar(snapshot.ViewUniqueId);
             CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
-            return BuildSetCameraPayload(snapshot, sidecar, effectiveProjection, preservePosition);
+            return BuildSetCameraPayload(
+                snapshot,
+                sidecar,
+                effectiveProjection,
+                preservePosition,
+                _latestCameraChangedPayload,
+                _latestCameraChangedProjection,
+                ActiveOrthoWidthMeters);
         }
 
         public static SetCameraPayload BuildSetCameraPayload(
@@ -1133,14 +1167,52 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             CameraProjectionMode effectiveProjection,
             bool preservePosition)
         {
+            return BuildSetCameraPayload(
+                snapshot,
+                sidecar,
+                effectiveProjection,
+                preservePosition,
+                latestCameraChanged: null,
+                latestCameraChangedProjection: null,
+                activeOrthoWidthMeters: null);
+        }
+
+        private static SetCameraPayload BuildSetCameraPayload(
+            RevitCameraSnapshot snapshot,
+            ViewCameraSidecar sidecar,
+            CameraProjectionMode effectiveProjection,
+            bool preservePosition,
+            CameraChangedPayload? latestCameraChanged,
+            CameraProjectionMode? latestCameraChangedProjection,
+            double? activeOrthoWidthMeters)
+        {
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             if (sidecar == null) throw new ArgumentNullException(nameof(sidecar));
 
             CameraProjectionMode nativeProjection = ResolveNativeProjection(snapshot.IsPerspective);
             bool isProjectionOverride = effectiveProjection != nativeProjection;
 
-            EnuDirection forwardEnu = snapshot.PoseEnu.ForwardEnu;
-            EnuDirection upEnu = snapshot.PoseEnu.UpEnu;
+            EnuPointMeters positionEnu = latestCameraChanged?.Pose?.PositionEnu != null
+                ? new EnuPointMeters(
+                    latestCameraChanged.Pose.PositionEnu.East,
+                    latestCameraChanged.Pose.PositionEnu.North,
+                    latestCameraChanged.Pose.PositionEnu.Up)
+                : snapshot.PoseEnu.PositionEnu;
+
+            EnuDirection forwardEnu = latestCameraChanged?.Pose?.ForwardEnu != null
+                ? new EnuDirection(
+                    latestCameraChanged.Pose.ForwardEnu.East,
+                    latestCameraChanged.Pose.ForwardEnu.North,
+                    latestCameraChanged.Pose.ForwardEnu.Up).Normalized()
+                : snapshot.PoseEnu.ForwardEnu;
+
+            EnuDirection upEnu = latestCameraChanged?.Pose?.UpEnu != null
+                ? new EnuDirection(
+                    latestCameraChanged.Pose.UpEnu.East,
+                    latestCameraChanged.Pose.UpEnu.North,
+                    latestCameraChanged.Pose.UpEnu.Up).Normalized()
+                : snapshot.PoseEnu.UpEnu;
+
             double verticalShiftRad = 0.0;
 
             if (effectiveProjection == CameraProjectionMode.TwoPoint)
@@ -1149,7 +1221,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 forwardEnu = entry.HorizontalForwardEnu;
                 upEnu = entry.UpEnu;
 
-                if (sidecar.VerticalShiftRad.HasValue)
+                if (latestCameraChanged != null &&
+                    latestCameraChangedProjection == CameraProjectionMode.TwoPoint)
+                {
+                    verticalShiftRad = CameraFovMath.ClampVerticalShiftRad(latestCameraChanged.VerticalShiftRad);
+                }
+                else if (sidecar.VerticalShiftRad.HasValue)
                 {
                     verticalShiftRad = CameraFovMath.ClampVerticalShiftRad(sidecar.VerticalShiftRad.Value);
                 }
@@ -1164,15 +1241,19 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
             }
 
+            double resolvedOrthoWidth = activeOrthoWidthMeters.HasValue && activeOrthoWidthMeters.Value > 0.0
+                ? activeOrthoWidthMeters.Value
+                : snapshot.OrthoWidthMeters;
+
             return new SetCameraPayload
             {
                 Pose = new CameraPoseEnuPayload
                 {
                     PositionEnu = new EnuVec3Payload
                     {
-                        East = snapshot.PoseEnu.PositionEnu.EastMeters,
-                        North = snapshot.PoseEnu.PositionEnu.NorthMeters,
-                        Up = snapshot.PoseEnu.PositionEnu.UpMeters
+                        East = positionEnu.EastMeters,
+                        North = positionEnu.NorthMeters,
+                        Up = positionEnu.UpMeters
                     },
                     ForwardEnu = new EnuVec3Payload
                     {
@@ -1192,9 +1273,47 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 FovMode = sidecar.SyncRevitVfov ? ViewerCameraFovModes.Vfov : ViewerCameraFovModes.Hfov,
                 Projection = MapProjectionToIpc(effectiveProjection),
                 VerticalShiftRad = verticalShiftRad,
-                OrthoWidthMeters = CameraFovMath.ClampOrthoWidthMeters(snapshot.OrthoWidthMeters),
+                OrthoWidthMeters = CameraFovMath.ClampOrthoWidthMeters(resolvedOrthoWidth),
                 PreservePosition = preservePosition,
                 IsProjectionOverride = isProjectionOverride ? true : (bool?)null
+            };
+        }
+
+        private static CameraChangedPayload CloneCameraChangedPayload(CameraChangedPayload payload)
+        {
+            return new CameraChangedPayload
+            {
+                Pose = payload.Pose == null
+                    ? new CameraPoseEnuPayload()
+                    : new CameraPoseEnuPayload
+                    {
+                        PositionEnu = payload.Pose.PositionEnu == null
+                            ? new EnuVec3Payload()
+                            : new EnuVec3Payload
+                            {
+                                East = payload.Pose.PositionEnu.East,
+                                North = payload.Pose.PositionEnu.North,
+                                Up = payload.Pose.PositionEnu.Up
+                            },
+                        ForwardEnu = payload.Pose.ForwardEnu == null
+                            ? new EnuVec3Payload()
+                            : new EnuVec3Payload
+                            {
+                                East = payload.Pose.ForwardEnu.East,
+                                North = payload.Pose.ForwardEnu.North,
+                                Up = payload.Pose.ForwardEnu.Up
+                            },
+                        UpEnu = payload.Pose.UpEnu == null
+                            ? new EnuVec3Payload()
+                            : new EnuVec3Payload
+                            {
+                                East = payload.Pose.UpEnu.East,
+                                North = payload.Pose.UpEnu.North,
+                                Up = payload.Pose.UpEnu.Up
+                            }
+                    },
+                VerticalShiftRad = payload.VerticalShiftRad,
+                OrthoWidthMeters = payload.OrthoWidthMeters
             };
         }
 
@@ -1214,6 +1333,18 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void PushCameraOverrideToViewer(string viewUniqueId)
         {
+            if (SelectedViewItem != null &&
+                string.Equals(SelectedViewItem.UniqueId, viewUniqueId, StringComparison.Ordinal))
+            {
+                SetCameraPayload? currentPayload = BuildCurrentSetCameraPayload(preservePosition: true);
+                if (currentPayload != null)
+                {
+                    _sendSetCameraCallback(currentPayload);
+                }
+
+                return;
+            }
+
             if (!_snapshotsByViewId.TryGetValue(viewUniqueId, out RevitCameraSnapshot? snapshot))
             {
                 return;
