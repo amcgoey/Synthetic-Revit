@@ -162,6 +162,17 @@
                            FontWeight="SemiBold"
                            Foreground="{DynamicResource Synthetic.Brushes.Warning}"/>
             </Border>
+
+            <Border Padding="12,6"
+                    BorderThickness="0,0,0,1"
+                    BorderBrush="{DynamicResource Synthetic.Brushes.Warning}"
+                    Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"
+                    Visibility="{Binding HasStaleGeometryBanner, Converter={StaticResource BooleanToVisibilityConverter}}">
+                <TextBlock Text="{Binding StaleGeometryBannerMessage}"
+                           TextWrapping="Wrap"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource Synthetic.Brushes.Warning}"/>
+            </Border>
         </StackPanel>
 
         <!-- Main Viewport + Docked Right Inspector Rail -->
