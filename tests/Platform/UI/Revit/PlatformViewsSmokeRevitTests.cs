@@ -190,5 +190,68 @@ namespace SyntheticTests.Platform.UI
             Assert.IsFalse(vm.IsCancellationRequested, "Programmatic close must not trigger cancellation.");
             Assert.IsFalse(cts.IsCancellationRequested, "CancellationTokenSource must remain active on programmatic close.");
         }
+
+        [Test]
+        public void WindowsDialogServices_ResolveOwnerHandleDynamicallyAndFallBackToRevitMainWindow()
+        {
+            Assert.IsNotNull(_uiapp, "Revit UIApplication context should not be null.");
+            IntPtr original = RevitWindowHelper.MainWindowHandle;
+            try
+            {
+                RevitWindowHelper.MainWindowHandle = _uiapp!.MainWindowHandle;
+                var preferredHandle = new IntPtr(0x123456);
+                IntPtr dynamicHandle = preferredHandle;
+
+                var completionService = new WindowsExportCompletionDialogService(() => dynamicHandle);
+                var folderService = new WindowsFolderDialogService(() => dynamicHandle);
+
+                Assert.AreEqual(preferredHandle, completionService.ResolveOwnerHandle());
+                Assert.AreEqual(preferredHandle, folderService.ResolveOwnerHandle());
+
+                dynamicHandle = IntPtr.Zero;
+
+                Assert.AreEqual(_uiapp.MainWindowHandle, completionService.ResolveOwnerHandle());
+                Assert.AreEqual(_uiapp.MainWindowHandle, folderService.ResolveOwnerHandle());
+
+                var nullProviderCompletion = new WindowsExportCompletionDialogService((Func<IntPtr>?)null);
+                var nullProviderFolder = new WindowsFolderDialogService((Func<IntPtr>?)null);
+
+                Assert.AreEqual(_uiapp.MainWindowHandle, nullProviderCompletion.ResolveOwnerHandle());
+                Assert.AreEqual(_uiapp.MainWindowHandle, nullProviderFolder.ResolveOwnerHandle());
+            }
+            finally
+            {
+                RevitWindowHelper.MainWindowHandle = original;
+            }
+        }
+
+        [Test]
+        public void SuppressibleDialogDecorators_RespectSuppressionFlagAndDelegateOtherwise()
+        {
+            bool suppressed = true;
+
+            var fakeCompletion = new FakeExportCompletionDialogService();
+            var suppressibleCompletion = new SuppressibleExportCompletionDialogService(() => suppressed, fakeCompletion);
+            var vm = ExportCompletionViewModel.ForSingleFile(@"C:\Exports\Site.png");
+
+            suppressibleCompletion.Show(vm);
+            Assert.AreEqual(0, fakeCompletion.ShownDialogs.Count);
+
+            suppressed = false;
+            suppressibleCompletion.Show(vm);
+            Assert.AreEqual(1, fakeCompletion.ShownDialogs.Count);
+            Assert.AreSame(vm, fakeCompletion.ShownDialogs[0]);
+
+            suppressed = true;
+            var fakeFolder = new FakeFolderDialogService { NextResult = @"C:\Exports" };
+            var suppressibleFolder = new SuppressibleFolderDialogService(() => suppressed, fakeFolder);
+
+            Assert.IsNull(suppressibleFolder.SelectFolder("Select Folder", @"C:\Initial"));
+            Assert.AreEqual(0, fakeFolder.Calls.Count);
+
+            suppressed = false;
+            Assert.AreEqual(@"C:\Exports", suppressibleFolder.SelectFolder("Select Folder", @"C:\Initial"));
+            Assert.AreEqual(1, fakeFolder.Calls.Count);
+        }
     }
 }
