@@ -217,6 +217,25 @@ const NADIR_ZENITH_EPSILON = 1e-6;
 const MIN_CESIUM_FOV_RAD = 5 * DEG_TO_RAD;
 const MAX_CESIUM_FOV_RAD = 170 * DEG_TO_RAD;
 
+export const DEFAULT_ORTHO_WIDTH_METERS = 50;
+export const MIN_ORTHO_WIDTH_METERS = 1;
+export const MAX_ORTHO_WIDTH_METERS = 50000;
+
+export function clampOrthoWidthMeters(widthMeters: number): number {
+  if (!Number.isFinite(widthMeters) || widthMeters <= 0) {
+    return DEFAULT_ORTHO_WIDTH_METERS;
+  }
+  return Math.max(MIN_ORTHO_WIDTH_METERS, Math.min(MAX_ORTHO_WIDTH_METERS, widthMeters));
+}
+
+export function computeOrthoFlyToWidthMeters(radiusMeters: number, aspectRatio: number): number {
+  const safeRadius = Math.max(radiusMeters, 5);
+  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 16 / 9;
+  const diameter = safeRadius * 2 * 1.15;
+  const requiredWidth = safeAspect >= 1 ? diameter * safeAspect : diameter;
+  return clampOrthoWidthMeters(requiredWidth);
+}
+
 export function computeHeadingPitchFromEnuVectors(
   forwardEnu: EnuVec3,
   upEnu: EnuVec3

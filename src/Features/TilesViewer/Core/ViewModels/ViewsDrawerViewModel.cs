@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Windows.Input;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Platform.Camera;
+using Synthetic.Platform.Geolocation;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.TilesViewer.ViewModels
@@ -24,6 +26,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     public sealed class ViewsDrawerViewItem : ViewModelBase
     {
         private string _projectionLabel;
+        private bool _isProjectionOverridden;
         private double _hfovDegrees;
         private bool _syncRevitVfov;
 
@@ -31,10 +34,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             TilesViewerViewOption option,
             string projectionLabel,
             double hfovDegrees,
-            bool syncRevitVfov)
+            bool syncRevitVfov,
+            bool isProjectionOverridden = false)
         {
             Option = option ?? throw new ArgumentNullException(nameof(option));
             _projectionLabel = projectionLabel ?? "3-Point";
+            _isProjectionOverridden = isProjectionOverridden;
             _hfovDegrees = CameraFovMath.ClampHfovDegrees(hfovDegrees);
             _syncRevitVfov = syncRevitVfov;
         }
@@ -49,6 +54,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             get => _projectionLabel;
             internal set => SetProperty(ref _projectionLabel, value);
+        }
+
+        public bool IsProjectionOverridden
+        {
+            get => _isProjectionOverridden;
+            internal set => SetProperty(ref _isProjectionOverridden, value);
         }
 
         public double HfovDegrees
@@ -104,6 +115,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private double _hfovDegrees = CameraFovMath.DefaultHfovDegrees;
         private bool _syncRevitVfov;
         private CameraProjectionMode _effectiveProjection = CameraProjectionMode.ThreePoint;
+        private double _activeOrthoWidthMeters = CameraFovMath.DefaultOrthoWidthMeters;
         private string _revitAngleSummary = "Select a 3D view to synchronize camera framing.";
 
         public ViewsDrawerViewModel(
@@ -113,9 +125,27 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _selectViewCallback = selectViewCallback ?? throw new ArgumentNullException(nameof(selectViewCallback));
             _sendSetCameraCallback = sendSetCameraCallback ?? throw new ArgumentNullException(nameof(sendSetCameraCallback));
             ViewItems = new ObservableCollection<ViewsDrawerViewItem>();
+
+            SelectThreePointCommand = new RelayCommand(
+                _ => SetProjection(CameraProjectionMode.ThreePoint),
+                _ => CanSelectProjection);
+            SelectTwoPointCommand = new RelayCommand(
+                _ => SetProjection(CameraProjectionMode.TwoPoint),
+                _ => CanSelectProjection);
+            SelectOrthographicCommand = new RelayCommand(
+                _ => SetProjection(CameraProjectionMode.Orthographic),
+                _ => CanSelectProjection);
+            MatchRevitProjectionCommand = new RelayCommand(
+                _ => ResetProjectionToRevit(),
+                _ => CanResetProjectionToRevit);
         }
 
         public ObservableCollection<ViewsDrawerViewItem> ViewItems { get; }
+
+        public ICommand SelectThreePointCommand { get; }
+        public ICommand SelectTwoPointCommand { get; }
+        public ICommand SelectOrthographicCommand { get; }
+        public ICommand MatchRevitProjectionCommand { get; }
 
         public ViewsDrawerViewItem? SelectedViewItem
         {
@@ -126,10 +156,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     OnPropertyChanged(nameof(HasSelectedView));
                     OnPropertyChanged(nameof(ActiveViewName));
+                    OnPropertyChanged(nameof(CanSelectProjection));
                     OnPropertyChanged(nameof(IsHfovSliderEnabled));
                     OnPropertyChanged(nameof(IsMatchRevitAngleEnabled));
+                    OnPropertyChanged(nameof(IsProjectionOverridden));
+                    OnPropertyChanged(nameof(CanResetProjectionToRevit));
+                    OnPropertyChanged(nameof(HfovDisplayLabel));
 
                     LoadActiveViewControlsFromState(value);
+                    CommandManager.InvalidateRequerySuggested();
 
                     if (!_suppressSelectionCallback && !_disposed)
                     {
@@ -145,6 +180,40 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public string ActiveViewName => SelectedViewItem?.Name ?? "No view selected";
         public string ActiveProjectionLabel => FormatProjectionLabel(_effectiveProjection);
         public CameraProjectionMode EffectiveProjection => _effectiveProjection;
+        public bool IsThreePointSelected => _effectiveProjection == CameraProjectionMode.ThreePoint;
+        public bool IsTwoPointSelected => _effectiveProjection == CameraProjectionMode.TwoPoint;
+        public bool IsOrthographicSelected => _effectiveProjection == CameraProjectionMode.Orthographic;
+        public bool IsOrthographicProjection => _effectiveProjection == CameraProjectionMode.Orthographic;
+        public bool CanSelectProjection => HasSelectedView;
+
+        public bool IsProjectionOverridden
+        {
+            get
+            {
+                if (SelectedViewItem == null)
+                {
+                    return false;
+                }
+
+                CameraProjectionMode native = ResolveNativeProjection(SelectedViewItem.IsPerspective);
+                return _effectiveProjection != native;
+            }
+        }
+
+        public bool CanResetProjectionToRevit => HasSelectedView && IsProjectionOverridden;
+
+        public double ActiveOrthoWidthMeters
+        {
+            get => _activeOrthoWidthMeters;
+            private set
+            {
+                double clamped = CameraFovMath.ClampOrthoWidthMeters(value);
+                if (SetProperty(ref _activeOrthoWidthMeters, clamped))
+                {
+                    OnPropertyChanged(nameof(HfovDisplayLabel));
+                }
+            }
+        }
 
         public double HfovDegrees
         {
@@ -161,13 +230,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         sidecar.HfovDegrees = clamped;
                         _sessionEditedSidecarViewIds.Add(SelectedViewItem.UniqueId);
                         SelectedViewItem.HfovDegrees = clamped;
-                        PushFovChangeToViewer(SelectedViewItem.UniqueId);
+                        PushCameraOverrideToViewer(SelectedViewItem.UniqueId);
                     }
                 }
             }
         }
 
-        public string HfovDisplayLabel => $"{Math.Round(HfovDegrees):0}°";
+        public string HfovDisplayLabel => IsOrthographicProjection
+            ? $"Parallel ({ActiveOrthoWidthMeters:0.#} m)"
+            : $"{Math.Round(HfovDegrees):0}°";
 
         public bool SyncRevitVfov
         {
@@ -183,15 +254,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         sidecar.SyncRevitVfov = value;
                         _sessionEditedSidecarViewIds.Add(SelectedViewItem.UniqueId);
                         SelectedViewItem.SyncRevitVfov = value;
-                        PushFovChangeToViewer(SelectedViewItem.UniqueId);
+                        PushCameraOverrideToViewer(SelectedViewItem.UniqueId);
                     }
                 }
             }
         }
 
-        // Ticket #396 will additionally disable HFOV when Orthographic frustum mode is active.
-        public bool IsHfovSliderEnabled => HasSelectedView && !SyncRevitVfov;
-        public bool IsMatchRevitAngleEnabled => HasSelectedView;
+        public bool IsHfovSliderEnabled => HasSelectedView && !SyncRevitVfov && !IsOrthographicProjection;
+        public bool IsMatchRevitAngleEnabled => HasSelectedView && !IsOrthographicProjection;
 
         public string RevitAngleSummary
         {
@@ -229,12 +299,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 foreach (TilesViewerViewOption option in context.EligibleViews)
                 {
                     ViewCameraSidecar sidecar = GetOrCreateSidecar(option.UniqueId);
+                    CameraProjectionMode nativeProjection = ResolveNativeProjection(option.IsPerspective);
                     CameraProjectionMode projection = ResolveEffectiveProjection(option, sidecar);
                     var item = new ViewsDrawerViewItem(
                         option,
                         FormatProjectionLabel(projection),
                         sidecar.HfovDegrees,
-                        sidecar.SyncRevitVfov);
+                        sidecar.SyncRevitVfov,
+                        isProjectionOverridden: projection != nativeProjection);
 
                     ViewItems.Add(item);
                     if (currentSelectedId != null &&
@@ -268,6 +340,70 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         /// <summary>
+        /// Sets the active view's camera projection mode, storing an in-session override when it differs
+        /// from the view's native Revit <c>View3D.IsPerspective</c> projection, and sends <c>setCamera</c>
+        /// with <c>preservePosition: true</c> to CesiumJS.
+        /// </summary>
+        public void SetProjection(CameraProjectionMode mode)
+        {
+            if (_disposed || SelectedViewItem == null)
+            {
+                return;
+            }
+
+            CameraProjectionMode nativeProjection = ResolveNativeProjection(SelectedViewItem.IsPerspective);
+            bool isOverridden = mode != nativeProjection;
+            ViewCameraSidecar sidecar = GetOrCreateSidecar(SelectedViewItem.UniqueId);
+
+            bool stateChanged = _effectiveProjection != mode ||
+                                sidecar.ProjectionOverride != (isOverridden ? mode : (CameraProjectionMode?)null);
+            if (!stateChanged)
+            {
+                return;
+            }
+
+            sidecar.ProjectionOverride = isOverridden ? mode : (CameraProjectionMode?)null;
+            if (mode == CameraProjectionMode.TwoPoint)
+            {
+                if (!sidecar.VerticalShiftRad.HasValue &&
+                    _snapshotsByViewId.TryGetValue(SelectedViewItem.UniqueId, out RevitCameraSnapshot? snapshot))
+                {
+                    TwoPointEntryResult entry = CameraFovMath.ComputeTwoPointEntry(
+                        snapshot.PoseEnu.ForwardEnu,
+                        snapshot.PoseEnu.UpEnu);
+                    sidecar.VerticalShiftRad = entry.VerticalShiftRad;
+                }
+            }
+            else
+            {
+                sidecar.VerticalShiftRad = null;
+            }
+
+            _sessionEditedSidecarViewIds.Add(SelectedViewItem.UniqueId);
+            SelectedViewItem.ProjectionLabel = FormatProjectionLabel(mode);
+            SelectedViewItem.IsProjectionOverridden = isOverridden;
+
+            SetEffectiveProjection(mode);
+            PushCameraOverrideToViewer(SelectedViewItem.UniqueId);
+        }
+
+        /// <summary>
+        /// Clears any per-view projection override on the active view, restoring Revit's native
+        /// <c>View3D.IsPerspective</c> projection (<c>ThreePoint</c> or <c>Orthographic</c>) and
+        /// pushing <c>setCamera</c> with <c>preservePosition: true</c>.
+        /// </summary>
+        public void ResetProjectionToRevit()
+        {
+            if (_disposed || SelectedViewItem == null)
+            {
+                return;
+            }
+
+            CameraProjectionMode nativeProjection = ResolveNativeProjection(SelectedViewItem.IsPerspective);
+            SetProjection(nativeProjection);
+        }
+
+        /// <summary>
         /// Applies a newly probed <see cref="RevitCameraSnapshot"/> to the drawer and builds the corresponding
         /// <see cref="SetCameraPayload"/> for CesiumJS.
         /// </summary>
@@ -277,6 +413,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             _snapshotsByViewId[snapshot.ViewUniqueId] = snapshot;
             ViewCameraSidecar sidecar = GetOrCreateSidecar(snapshot.ViewUniqueId);
+            CameraProjectionMode nativeProjection = ResolveNativeProjection(snapshot.IsPerspective);
             CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
 
             ViewsDrawerViewItem? item = ViewItems.FirstOrDefault(
@@ -284,6 +421,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (item != null)
             {
                 item.ProjectionLabel = FormatProjectionLabel(effectiveProjection);
+                item.IsProjectionOverridden = effectiveProjection != nativeProjection;
                 item.HfovDegrees = sidecar.HfovDegrees;
                 item.SyncRevitVfov = sidecar.SyncRevitVfov;
             }
@@ -293,6 +431,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 WithSuppressedFovPush(() =>
                 {
+                    ActiveOrthoWidthMeters = snapshot.OrthoWidthMeters;
                     SetEffectiveProjection(effectiveProjection);
                     HfovDegrees = sidecar.HfovDegrees;
                     SyncRevitVfov = sidecar.SyncRevitVfov;
@@ -329,6 +468,34 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             if (sidecar == null) throw new ArgumentNullException(nameof(sidecar));
 
+            CameraProjectionMode nativeProjection = ResolveNativeProjection(snapshot.IsPerspective);
+            bool isProjectionOverride = effectiveProjection != nativeProjection;
+
+            EnuDirection forwardEnu = snapshot.PoseEnu.ForwardEnu;
+            EnuDirection upEnu = snapshot.PoseEnu.UpEnu;
+            double verticalShiftRad = 0.0;
+
+            if (effectiveProjection == CameraProjectionMode.TwoPoint)
+            {
+                TwoPointEntryResult entry = CameraFovMath.ComputeTwoPointEntry(forwardEnu, upEnu);
+                forwardEnu = entry.HorizontalForwardEnu;
+                upEnu = entry.UpEnu;
+
+                if (sidecar.VerticalShiftRad.HasValue)
+                {
+                    verticalShiftRad = CameraFovMath.ClampVerticalShiftRad(sidecar.VerticalShiftRad.Value);
+                }
+                else if (snapshot.EffectiveProjection == CameraProjectionMode.TwoPoint &&
+                         Math.Abs(snapshot.PoseEnu.VerticalShiftRad) > 1e-12)
+                {
+                    verticalShiftRad = CameraFovMath.ClampVerticalShiftRad(snapshot.PoseEnu.VerticalShiftRad);
+                }
+                else
+                {
+                    verticalShiftRad = entry.VerticalShiftRad;
+                }
+            }
+
             return new SetCameraPayload
             {
                 Pose = new CameraPoseEnuPayload
@@ -341,24 +508,25 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     },
                     ForwardEnu = new EnuVec3Payload
                     {
-                        East = snapshot.PoseEnu.ForwardEnu.East,
-                        North = snapshot.PoseEnu.ForwardEnu.North,
-                        Up = snapshot.PoseEnu.ForwardEnu.Up
+                        East = forwardEnu.East,
+                        North = forwardEnu.North,
+                        Up = forwardEnu.Up
                     },
                     UpEnu = new EnuVec3Payload
                     {
-                        East = snapshot.PoseEnu.UpEnu.East,
-                        North = snapshot.PoseEnu.UpEnu.North,
-                        Up = snapshot.PoseEnu.UpEnu.Up
+                        East = upEnu.East,
+                        North = upEnu.North,
+                        Up = upEnu.Up
                     }
                 },
                 HfovDeg = CameraFovMath.ClampHfovDegrees(sidecar.HfovDegrees),
                 VfovDeg = snapshot.RevitVfovDegrees,
                 FovMode = sidecar.SyncRevitVfov ? ViewerCameraFovModes.Vfov : ViewerCameraFovModes.Hfov,
                 Projection = MapProjectionToIpc(effectiveProjection),
-                VerticalShiftRad = snapshot.PoseEnu.VerticalShiftRad,
-                OrthoWidthMeters = snapshot.OrthoWidthMeters,
-                PreservePosition = preservePosition
+                VerticalShiftRad = verticalShiftRad,
+                OrthoWidthMeters = CameraFovMath.ClampOrthoWidthMeters(snapshot.OrthoWidthMeters),
+                PreservePosition = preservePosition,
+                IsProjectionOverride = isProjectionOverride ? true : (bool?)null
             };
         }
 
@@ -376,7 +544,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _ => ViewerCameraProjections.ThreePoint
         };
 
-        private void PushFovChangeToViewer(string viewUniqueId)
+        private void PushCameraOverrideToViewer(string viewUniqueId)
         {
             if (!_snapshotsByViewId.TryGetValue(viewUniqueId, out RevitCameraSnapshot? snapshot))
             {
@@ -399,6 +567,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 if (item == null)
                 {
+                    ActiveOrthoWidthMeters = CameraFovMath.DefaultOrthoWidthMeters;
                     SetEffectiveProjection(CameraProjectionMode.ThreePoint);
                     HfovDegrees = CameraFovMath.DefaultHfovDegrees;
                     SyncRevitVfov = false;
@@ -408,18 +577,21 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 ViewCameraSidecar sidecar = GetOrCreateSidecar(item.UniqueId);
                 CameraProjectionMode projection = ResolveEffectiveProjection(item.Option, sidecar);
-                SetEffectiveProjection(projection);
-                HfovDegrees = sidecar.HfovDegrees;
-                SyncRevitVfov = sidecar.SyncRevitVfov;
 
                 if (_snapshotsByViewId.TryGetValue(item.UniqueId, out RevitCameraSnapshot? snapshot))
                 {
+                    ActiveOrthoWidthMeters = snapshot.OrthoWidthMeters;
                     RevitAngleSummary = FormatRevitAngleSummary(snapshot);
                 }
                 else
                 {
+                    ActiveOrthoWidthMeters = CameraFovMath.DefaultOrthoWidthMeters;
                     RevitAngleSummary = "Syncs Cesium camera framing with this Revit 3D view.";
                 }
+
+                SetEffectiveProjection(projection);
+                HfovDegrees = sidecar.HfovDegrees;
+                SyncRevitVfov = sidecar.SyncRevitVfov;
             });
         }
 
@@ -435,6 +607,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             return sidecar;
         }
 
+        private static CameraProjectionMode ResolveNativeProjection(bool isPerspective) =>
+            isPerspective ? CameraProjectionMode.ThreePoint : CameraProjectionMode.Orthographic;
+
         private static CameraProjectionMode ResolveEffectiveProjection(
             TilesViewerViewOption option,
             ViewCameraSidecar sidecar)
@@ -444,9 +619,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return sidecar.ProjectionOverride.Value;
             }
 
-            return option.IsPerspective
-                ? CameraProjectionMode.ThreePoint
-                : CameraProjectionMode.Orthographic;
+            return ResolveNativeProjection(option.IsPerspective);
         }
 
         private static string FormatRevitAngleSummary(RevitCameraSnapshot snapshot)
@@ -466,12 +639,25 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void SetEffectiveProjection(CameraProjectionMode projection)
         {
-            if (_effectiveProjection != projection)
+            bool changed = _effectiveProjection != projection;
+            _effectiveProjection = projection;
+
+            if (changed)
             {
-                _effectiveProjection = projection;
                 OnPropertyChanged(nameof(EffectiveProjection));
                 OnPropertyChanged(nameof(ActiveProjectionLabel));
+                OnPropertyChanged(nameof(IsThreePointSelected));
+                OnPropertyChanged(nameof(IsTwoPointSelected));
+                OnPropertyChanged(nameof(IsOrthographicSelected));
+                OnPropertyChanged(nameof(IsOrthographicProjection));
             }
+
+            OnPropertyChanged(nameof(IsProjectionOverridden));
+            OnPropertyChanged(nameof(CanResetProjectionToRevit));
+            OnPropertyChanged(nameof(IsHfovSliderEnabled));
+            OnPropertyChanged(nameof(IsMatchRevitAngleEnabled));
+            OnPropertyChanged(nameof(HfovDisplayLabel));
+            CommandManager.InvalidateRequerySuggested();
         }
 
         private void WithSuppressedSelectionCallback(Action action)

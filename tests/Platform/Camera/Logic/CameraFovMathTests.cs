@@ -237,5 +237,69 @@ namespace SyntheticTests.Platform.Camera
             Assert.AreEqual(0.25, pose.VerticalShiftRad, 1e-9);
             Assert.AreEqual(42.0, pose.OrthographicWidthMeters, 1e-9);
         }
+
+        [Test]
+        public void ComputeTwoPointEntry_MapsPitch1To1ToVerticalShiftClamped45Deg_AndLevelsHorizonWithNadirZenithFallback()
+        {
+            // 1. Pitched down 20 deg looking Northeast (heading = 45 deg)
+            double pitch20Rad = -20.0 * Math.PI / 180.0;
+            double heading45Rad = 45.0 * Math.PI / 180.0;
+            var fwdDown20 = new EnuDirection(
+                Math.Cos(pitch20Rad) * Math.Sin(heading45Rad),
+                Math.Cos(pitch20Rad) * Math.Cos(heading45Rad),
+                Math.Sin(pitch20Rad));
+            var upDown20 = new EnuDirection(
+                -Math.Sin(pitch20Rad) * Math.Sin(heading45Rad),
+                -Math.Sin(pitch20Rad) * Math.Cos(heading45Rad),
+                Math.Cos(pitch20Rad));
+
+            TwoPointEntryResult entry20 = CameraFovMath.ComputeTwoPointEntry(fwdDown20, upDown20);
+            Assert.AreEqual(pitch20Rad, entry20.VerticalShiftRad, 1e-9);
+            Assert.AreEqual(heading45Rad, entry20.HeadingRad, 1e-9);
+            Assert.AreEqual(0.0, entry20.HorizontalForwardEnu.Up, 1e-12);
+            Assert.AreEqual(Math.Sin(heading45Rad), entry20.HorizontalForwardEnu.East, 1e-9);
+            Assert.AreEqual(Math.Cos(heading45Rad), entry20.HorizontalForwardEnu.North, 1e-9);
+            Assert.AreEqual(0.0, entry20.UpEnu.East, 1e-12);
+            Assert.AreEqual(0.0, entry20.UpEnu.North, 1e-12);
+            Assert.AreEqual(1.0, entry20.UpEnu.Up, 1e-12);
+
+            // Round-trip back via ReconstructForwardUpFromTwoPoint recovers exact 3D forward vector
+            CameraFovMath.ReconstructForwardUpFromTwoPoint(
+                entry20.HorizontalForwardEnu,
+                entry20.VerticalShiftRad,
+                out EnuDirection roundTrippedFwd,
+                out _);
+            Assert.AreEqual(fwdDown20.East, roundTrippedFwd.East, 1e-9);
+            Assert.AreEqual(fwdDown20.North, roundTrippedFwd.North, 1e-9);
+            Assert.AreEqual(fwdDown20.Up, roundTrippedFwd.Up, 1e-9);
+
+            // 2. Steep upward pitch +65 deg clamps verticalShiftRad to +pi/4 while leveling horizon
+            double pitch65Rad = 65.0 * Math.PI / 180.0;
+            var fwdUp65 = new EnuDirection(0.0, Math.Cos(pitch65Rad), Math.Sin(pitch65Rad));
+            TwoPointEntryResult entry65 = CameraFovMath.ComputeTwoPointEntry(fwdUp65, new EnuDirection(0.0, -Math.Sin(pitch65Rad), Math.Cos(pitch65Rad)));
+            Assert.AreEqual(Math.PI / 4.0, entry65.VerticalShiftRad, 1e-9);
+            Assert.AreEqual(0.0, entry65.HorizontalForwardEnu.Up, 1e-12);
+            Assert.AreEqual(1.0, entry65.HorizontalForwardEnu.North, 1e-9);
+
+            // 3. Nadir (0, 0, -1) with Up = (1, 0, 0) -> heading = pi/2 (East), horizontal forward = (1, 0, 0), shift = -pi/4
+            TwoPointEntryResult entryNadir = CameraFovMath.ComputeTwoPointEntry(
+                new EnuDirection(0.0, 0.0, -1.0),
+                new EnuDirection(1.0, 0.0, 0.0));
+            Assert.AreEqual(Math.PI / 2.0, entryNadir.HeadingRad, 1e-9);
+            Assert.AreEqual(-Math.PI / 4.0, entryNadir.VerticalShiftRad, 1e-9);
+            Assert.AreEqual(1.0, entryNadir.HorizontalForwardEnu.East, 1e-9);
+            Assert.AreEqual(0.0, entryNadir.HorizontalForwardEnu.North, 1e-9);
+            Assert.AreEqual(0.0, entryNadir.HorizontalForwardEnu.Up, 1e-12);
+
+            // 4. Zenith (0, 0, +1) with Up = (-1, 0, 0) -> -Up = (+1, 0, 0) -> heading = pi/2 (East), shift = +pi/4
+            TwoPointEntryResult entryZenith = CameraFovMath.ComputeTwoPointEntry(
+                new EnuDirection(0.0, 0.0, 1.0),
+                new EnuDirection(-1.0, 0.0, 0.0));
+            Assert.AreEqual(Math.PI / 2.0, entryZenith.HeadingRad, 1e-9);
+            Assert.AreEqual(Math.PI / 4.0, entryZenith.VerticalShiftRad, 1e-9);
+            Assert.AreEqual(1.0, entryZenith.HorizontalForwardEnu.East, 1e-9);
+            Assert.AreEqual(0.0, entryZenith.HorizontalForwardEnu.North, 1e-9);
+            Assert.AreEqual(0.0, entryZenith.HorizontalForwardEnu.Up, 1e-12);
+        }
     }
 }

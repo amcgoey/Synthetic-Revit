@@ -180,7 +180,10 @@ export class CesiumViewerApp {
 
       if (this.pendingSetCamera) {
         this.cameraController.applySetCamera(this.pendingSetCamera);
-        this.updateProjectionHud(this.pendingSetCamera.projection);
+        this.updateProjectionHud(
+          this.pendingSetCamera.projection,
+          this.pendingSetCamera.isProjectionOverride === true
+        );
         this.pendingSetCamera = null;
       }
 
@@ -327,7 +330,7 @@ export class CesiumViewerApp {
 
   private setCamera(payload: SetCameraPayload): void {
     this.hasReceivedSetCamera = true;
-    this.updateProjectionHud(payload.projection);
+    this.updateProjectionHud(payload.projection, payload.isProjectionOverride === true);
     if (!this.cameraController) {
       this.pendingSetCamera = payload;
       return;
@@ -335,23 +338,27 @@ export class CesiumViewerApp {
     this.cameraController.applySetCamera(payload);
   }
 
-  private updateProjectionHud(projection: CameraProjectionMode): void {
+  private updateProjectionHud(projection: CameraProjectionMode, isOverride = false): void {
     if (!this.ui.projectionPill) {
       return;
     }
 
+    let label: string;
     switch (projection) {
       case 'twoPoint':
-        this.ui.projectionPill.textContent = '2-Point';
+        label = '2-Point';
         break;
       case 'orthographic':
-        this.ui.projectionPill.textContent = 'Orthographic';
+        label = 'Orthographic';
         break;
       case 'threePoint':
       default:
-        this.ui.projectionPill.textContent = '3-Point';
+        label = '3-Point';
         break;
     }
+
+    this.ui.projectionPill.textContent = isOverride ? `${label} (Override)` : label;
+    this.ui.projectionPill.classList?.toggle('hud-pill-override', isOverride);
   }
 
   private updateDrawHud(mode: InteractionMode, vertexCount: number): void {

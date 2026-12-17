@@ -393,5 +393,154 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(95.0, host.SentCameras[2].HfovDeg, 1e-9);
             Assert.AreEqual(false, host.SentCameras[2].PreservePosition);
         }
+
+        [Test]
+        public void ProjectionOverride_DefaultsToNative_TogglesTwoPointAndOrthographicWithPreservePosition_AndResetsViaMatchRevit()
+        {
+            var perspective = new TilesViewerViewOption("view-persp", "Main Entry", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-persp", null, perspective)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            int exportsAfterLoad = adapter.ExportedViewIds.Count;
+
+            // Default native Perspective -> 3-Point, no override, HFOV enabled
+            Assert.AreEqual(CameraProjectionMode.ThreePoint, drawer.EffectiveProjection);
+            Assert.IsTrue(drawer.IsThreePointSelected);
+            Assert.IsFalse(drawer.IsTwoPointSelected);
+            Assert.IsFalse(drawer.IsOrthographicSelected);
+            Assert.IsFalse(drawer.IsProjectionOverridden);
+            Assert.IsFalse(drawer.CanResetProjectionToRevit);
+            Assert.IsTrue(drawer.IsHfovSliderEnabled);
+            Assert.IsTrue(drawer.IsMatchRevitAngleEnabled);
+            Assert.AreEqual("70°", drawer.HfovDisplayLabel);
+            Assert.IsNull(host.SentCameras[0].IsProjectionOverride);
+
+            // Expected 2-Point entry shift from FakeTilesViewerAdapter's default forward (0, 1, -0.15)
+            EnuDirection defaultFwd = new EnuDirection(0.0, 1.0, -0.15).Normalized();
+            double expectedPitchShift = Math.Asin(defaultFwd.Up);
+
+            // Toggle to 2-Point -> preservePosition: true, computed verticalShiftRad, leveled horizon, override flag
+            drawer.SelectTwoPointCommand.Execute(null);
+
+            Assert.AreEqual(exportsAfterLoad, adapter.ExportedViewIds.Count, "Projection toggle must not trigger .glb re-export.");
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, drawer.EffectiveProjection);
+            Assert.IsTrue(drawer.IsTwoPointSelected);
+            Assert.IsTrue(drawer.IsProjectionOverridden);
+            Assert.IsTrue(drawer.CanResetProjectionToRevit);
+            Assert.AreEqual("2-Point", drawer.ActiveProjectionLabel);
+            Assert.AreEqual("2-Point", drawer.SelectedViewItem!.ProjectionLabel);
+            Assert.IsTrue(drawer.IsHfovSliderEnabled);
+
+            SetCameraPayload twoPointPayload = host.SentCameras.Last();
+            Assert.AreEqual(ViewerCameraProjections.TwoPoint, twoPointPayload.Projection);
+            Assert.AreEqual(true, twoPointPayload.PreservePosition);
+            Assert.AreEqual(true, twoPointPayload.IsProjectionOverride);
+            Assert.AreEqual(expectedPitchShift, twoPointPayload.VerticalShiftRad, 1e-9);
+            Assert.AreEqual(0.0, twoPointPayload.Pose.ForwardEnu.Up, 1e-12);
+            Assert.AreEqual(1.0, twoPointPayload.Pose.UpEnu.Up, 1e-12);
+
+            // Toggle to Orthographic -> disables HFOV slider & shows Parallel / width indicator, preservePosition: true
+            drawer.SelectOrthographicCommand.Execute(null);
+
+            Assert.AreEqual(CameraProjectionMode.Orthographic, drawer.EffectiveProjection);
+            Assert.IsTrue(drawer.IsOrthographicSelected);
+            Assert.IsTrue(drawer.IsOrthographicProjection);
+            Assert.IsTrue(drawer.IsProjectionOverridden);
+            Assert.IsFalse(drawer.IsHfovSliderEnabled);
+            Assert.IsFalse(drawer.IsMatchRevitAngleEnabled);
+            Assert.That(drawer.HfovDisplayLabel, Does.Contain("Parallel"));
+            Assert.That(drawer.HfovDisplayLabel, Does.Contain("50 m"));
+
+            SetCameraPayload orthoPayload = host.SentCameras.Last();
+            Assert.AreEqual(ViewerCameraProjections.Orthographic, orthoPayload.Projection);
+            Assert.AreEqual(true, orthoPayload.PreservePosition);
+            Assert.AreEqual(true, orthoPayload.IsProjectionOverride);
+            Assert.AreEqual(50.0, orthoPayload.OrthoWidthMeters, 1e-9);
+            Assert.AreEqual(0.0, orthoPayload.VerticalShiftRad, 1e-12);
+
+            // Match Revit resets back to native 3-Point, clears override, re-enables HFOV slider
+            drawer.MatchRevitProjectionCommand.Execute(null);
+
+            Assert.AreEqual(CameraProjectionMode.ThreePoint, drawer.EffectiveProjection);
+            Assert.IsTrue(drawer.IsThreePointSelected);
+            Assert.IsFalse(drawer.IsProjectionOverridden);
+            Assert.IsFalse(drawer.CanResetProjectionToRevit);
+            Assert.IsTrue(drawer.IsHfovSliderEnabled);
+            Assert.IsTrue(drawer.IsMatchRevitAngleEnabled);
+            Assert.AreEqual("70°", drawer.HfovDisplayLabel);
+
+            SetCameraPayload resetPayload = host.SentCameras.Last();
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, resetPayload.Projection);
+            Assert.AreEqual(true, resetPayload.PreservePosition);
+            Assert.IsNull(resetPayload.IsProjectionOverride);
+            Assert.AreEqual(0.0, resetPayload.VerticalShiftRad, 1e-12);
+        }
+
+        [Test]
+        public void NativeOrthographicView_DisablesHfovWithParallelIndicator_OverridesToPerspective_AndRetainsOverrideAcrossViewSwitches()
+        {
+            var ortho = new TilesViewerViewOption("view-ortho", "Axonometric", isDefault3D: false, isPerspective: false, isActive: true);
+            var persp = new TilesViewerViewOption("view-persp", "Entry Perspective", isDefault3D: false, isPerspective: true, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-ortho", null, ortho, persp)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+
+            // Native Orthographic -> disabled HFOV slider, Parallel width readout, no override
+            Assert.AreEqual(CameraProjectionMode.Orthographic, drawer.EffectiveProjection);
+            Assert.IsFalse(drawer.IsProjectionOverridden);
+            Assert.IsFalse(drawer.IsHfovSliderEnabled);
+            Assert.IsFalse(drawer.IsMatchRevitAngleEnabled);
+            Assert.That(drawer.HfovDisplayLabel, Does.Contain("Parallel"));
+            Assert.IsNull(host.SentCameras[0].IsProjectionOverride);
+
+            // Override native Orthographic view to 3-Point -> enables HFOV slider and marks override
+            drawer.SelectThreePointCommand.Execute(null);
+            Assert.AreEqual(CameraProjectionMode.ThreePoint, drawer.EffectiveProjection);
+            Assert.IsTrue(drawer.IsProjectionOverridden);
+            Assert.IsTrue(drawer.IsHfovSliderEnabled);
+            Assert.AreEqual("70°", drawer.HfovDisplayLabel);
+            Assert.AreEqual(true, host.SentCameras.Last().PreservePosition);
+            Assert.AreEqual(true, host.SentCameras.Last().IsProjectionOverride);
+
+            // Switch to perspective view and back -> retains ortho view's 3-Point override
+            coordinator.SelectedView = persp;
+            Assert.AreEqual(CameraProjectionMode.ThreePoint, drawer.EffectiveProjection);
+            Assert.IsFalse(drawer.IsProjectionOverridden);
+
+            coordinator.SelectedView = ortho;
+            Assert.AreEqual(CameraProjectionMode.ThreePoint, drawer.EffectiveProjection);
+            Assert.IsTrue(drawer.IsProjectionOverridden);
+            Assert.AreEqual(false, host.SentCameras.Last().PreservePosition);
+            Assert.AreEqual(true, host.SentCameras.Last().IsProjectionOverride);
+
+            // Match Revit returns ortho view back to native Orthographic
+            drawer.MatchRevitProjectionCommand.Execute(null);
+            Assert.AreEqual(CameraProjectionMode.Orthographic, drawer.EffectiveProjection);
+            Assert.IsFalse(drawer.IsProjectionOverridden);
+            Assert.IsFalse(drawer.IsHfovSliderEnabled);
+            Assert.That(drawer.HfovDisplayLabel, Does.Contain("Parallel"));
+            Assert.IsNull(host.SentCameras.Last().IsProjectionOverride);
+        }
     }
 }

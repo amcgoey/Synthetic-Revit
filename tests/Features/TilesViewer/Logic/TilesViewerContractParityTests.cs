@@ -149,7 +149,8 @@ namespace SyntheticTests.Features.TilesViewer
                     Projection = ViewerCameraProjections.ThreePoint,
                     VerticalShiftRad = 0.0,
                     OrthoWidthMeters = 50.0,
-                    PreservePosition = true
+                    PreservePosition = true,
+                    IsProjectionOverride = true
                 }
             };
 
@@ -163,6 +164,7 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(ViewerCameraFovModes.Vfov, roundTripped.Payload.FovMode);
             Assert.AreEqual(ViewerCameraProjections.ThreePoint, roundTripped.Payload.Projection);
             Assert.AreEqual(true, roundTripped.Payload.PreservePosition);
+            Assert.AreEqual(true, roundTripped.Payload.IsProjectionOverride);
         }
     }
 }
