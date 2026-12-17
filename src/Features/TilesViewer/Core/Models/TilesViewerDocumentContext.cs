@@ -12,6 +12,7 @@ namespace Synthetic.Features.TilesViewer.Models
         public string DocumentTitle { get; set; } = string.Empty;
         public IReadOnlyList<TilesViewerViewOption> EligibleViews { get; set; } = Array.Empty<TilesViewerViewOption>();
         public string? ActiveViewUniqueId { get; set; }
+        public ViewerDisplayUnit DefaultDisplayUnit { get; set; } = ViewerDisplayUnit.ArchitecturalFeetInches;
         public GeolocationReadContextOutcome GeolocationContext { get; set; } = new GeolocationReadContextOutcome();
     }
 }

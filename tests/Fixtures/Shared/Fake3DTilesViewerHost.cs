@@ -12,6 +12,7 @@ namespace SyntheticTests.Fixtures
         public event Action<string, string?>? TilesStatusReceived;
         public event Action<string>? InteractionModeChangedReceived;
         public event Action<double, double, bool>? ModelMovedReceived;
+        public event Action<double>? StreetGradePickedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
         public event Action<string>? ProcessFailed;
@@ -43,6 +44,8 @@ namespace SyntheticTests.Fixtures
         public void RaiseInteractionModeChanged(string mode) => InteractionModeChangedReceived?.Invoke(mode);
         public void RaiseModelMoved(double deltaEastMeters, double deltaNorthMeters, bool final) =>
             ModelMovedReceived?.Invoke(deltaEastMeters, deltaNorthMeters, final);
+        public void RaiseStreetGradePicked(double wgs84EllipsoidHeightMeters) =>
+            StreetGradePickedReceived?.Invoke(wgs84EllipsoidHeightMeters);
         public void RaiseError(string code, string message) => ErrorReceived?.Invoke(code, message);
         public void RaiseLog(string level, string message) => LogReceived?.Invoke(level, message);
         public void RaiseProcessFailed(string reason = "RenderProcessExited") => ProcessFailed?.Invoke(reason);

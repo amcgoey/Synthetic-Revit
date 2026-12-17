@@ -13,6 +13,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         event Action<string, string?>? TilesStatusReceived;
         event Action<string>? InteractionModeChangedReceived;
         event Action<double, double, bool>? ModelMovedReceived;
+        event Action<double>? StreetGradePickedReceived;
         event Action<string, string>? ErrorReceived;
         event Action<string, string>? LogReceived;
         event Action<string>? ProcessFailed;

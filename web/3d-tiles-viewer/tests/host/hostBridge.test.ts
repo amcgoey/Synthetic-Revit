@@ -43,8 +43,9 @@ describe('HostBridge', () => {
     bridge.sendLog('info', 'Viewer ready');
     bridge.sendInteractionModeChanged('moveModel');
     bridge.sendModelMoved(4.5, -2.0, true);
+    bridge.sendStreetGradePicked(-18.75);
 
-    expect(fake.sent).toHaveLength(7);
+    expect(fake.sent).toHaveLength(8);
     expect(fake.sent[0]).toEqual({ schemaVersion: 1, type: 'ready', payload: {} });
     expect(fake.sent[1]).toEqual({ schemaVersion: 1, type: 'initialized', payload: { cesiumVersion: '1.148.1' } });
     expect(fake.sent[2]).toEqual({ schemaVersion: 1, type: 'tilesStatus', payload: { status: 'loaded' } });
@@ -64,6 +65,11 @@ describe('HostBridge', () => {
       schemaVersion: 1,
       type: 'modelMoved',
       payload: { deltaEastMeters: 4.5, deltaNorthMeters: -2.0, final: true }
+    });
+    expect(fake.sent[7]).toEqual({
+      schemaVersion: 1,
+      type: 'streetGradePicked',
+      payload: { wgs84EllipsoidHeightMeters: -18.75 }
     });
   });
 

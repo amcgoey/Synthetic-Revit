@@ -170,13 +170,27 @@
                 Background="{DynamicResource Synthetic.Brushes.ControlSurface}">
             <DockPanel LastChildFill="False">
                 <TextBlock DockPanel.Dock="Left"
+                           VerticalAlignment="Center"
                            Text="{Binding StatusMessage}"
                            FontSize="12"
                            Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
-                <TextBlock DockPanel.Dock="Right"
-                           Text="{Binding DocumentTitle}"
-                           FontSize="12"
-                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Units:"
+                               VerticalAlignment="Center"
+                               Margin="0,0,6,0"
+                               FontSize="12"
+                               Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                    <ComboBox Width="150"
+                              Margin="0,0,12,0"
+                              ItemsSource="{Binding LocateDrawer.DisplayUnitOptions}"
+                              DisplayMemberPath="Label"
+                              SelectedValuePath="Unit"
+                              SelectedValue="{Binding LocateDrawer.SelectedDisplayUnit, Mode=TwoWay}"/>
+                    <TextBlock VerticalAlignment="Center"
+                               Text="{Binding DocumentTitle}"
+                               FontSize="12"
+                               Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                </StackPanel>
             </DockPanel>
         </Border>
     </Grid>

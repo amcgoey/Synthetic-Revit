@@ -24,6 +24,18 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         NeedsReview = 3
     }
 
+    public sealed class DisplayUnitOption
+    {
+        public DisplayUnitOption(ViewerDisplayUnit unit, string label)
+        {
+            Unit = unit;
+            Label = label;
+        }
+
+        public ViewerDisplayUnit Unit { get; }
+        public string Label { get; }
+    }
+
     /// <summary>
     /// ViewModel for the docked Right Inspector Rail (<c>LocateDrawerView.xaml</c>),
     /// managing draft geolocation edits, online Smart Auto-Seed &amp; address search,
@@ -83,6 +95,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _nativeDrifted;
         private string _driftBannerMessage = string.Empty;
         private string _activeInteractionMode = ViewerInteractionModes.Navigate;
+        private ViewerDisplayUnit _selectedDisplayUnit = ViewerDisplayUnit.ArchitecturalFeetInches;
+        private bool _hasDisplayUnitOverride;
+        private VerticalDatumMode _verticalDatumMode = VerticalDatumMode.LocalReference;
+        private RevitLevelInfo? _selectedLevel;
+        private RevitLevelInfo? _customProjectedLevel;
+        private double _groundElevationAslMeters;
+        private string _groundElevationAslText = "0'-0\"";
+        private string _groundElevationValidationMessage = string.Empty;
+        private double _verticalNudgeMeters;
+        private string _verticalNudgeText = "0'-0\"";
+        private string _verticalNudgeValidationMessage = string.Empty;
 
         public LocateDrawerViewModel(
             ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
@@ -107,6 +130,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             SearchCandidates = new ObservableCollection<GoogleMapsGeocodeCandidate>();
             SearchCandidates.CollectionChanged += (_, __) => OnPropertyChanged(nameof(HasSearchCandidates));
+            AvailableLevels = new ObservableCollection<RevitLevelInfo>();
+            DisplayUnitOptions = new[]
+            {
+                new DisplayUnitOption(ViewerDisplayUnit.ArchitecturalFeetInches, DisplayUnitFormatter.GetDisplayName(ViewerDisplayUnit.ArchitecturalFeetInches)),
+                new DisplayUnitOption(ViewerDisplayUnit.DecimalFeet, DisplayUnitFormatter.GetDisplayName(ViewerDisplayUnit.DecimalFeet)),
+                new DisplayUnitOption(ViewerDisplayUnit.Metric, DisplayUnitFormatter.GetDisplayName(ViewerDisplayUnit.Metric))
+            };
 
             SaveLocationCommand = new RelayCommand(
                 _ => _ = SaveLocationAsync(),
@@ -129,6 +159,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ToggleMoveModelCommand = new RelayCommand(
                 _ => ToggleMoveModel(),
                 _ => (CanEditLocation && !IsRevitBusy) || IsMoveModelActive);
+            TogglePickStreetGradeCommand = new RelayCommand(
+                _ => TogglePickStreetGrade(),
+                _ => (CanEditGroundLevel && !IsRevitBusy) || IsPickStreetGradeActive);
             AcquireFromModelCommand = new RelayCommand(
                 _ => _ = AcquireFromModelAsync(),
                 _ => CanEditLocation && !IsRevitBusy && !IsSearching);
@@ -150,12 +183,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand KeepSyntheticCommand { get; }
         public ICommand AdoptRevitChangesCommand { get; }
         public ICommand ToggleMoveModelCommand { get; }
+        public ICommand TogglePickStreetGradeCommand { get; }
         public ICommand AcquireFromModelCommand { get; }
         public ICommand RedetectLocationCommand { get; }
         public ICommand SearchAddressCommand { get; }
         public ICommand SelectSearchCandidateCommand { get; }
 
         public ObservableCollection<GoogleMapsGeocodeCandidate> SearchCandidates { get; }
+        public ObservableCollection<RevitLevelInfo> AvailableLevels { get; }
+        public IReadOnlyList<DisplayUnitOption> DisplayUnitOptions { get; }
 
         public bool HasSearchCandidates => SearchCandidates.Count > 0;
 
@@ -346,10 +382,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             OnPropertyChanged(nameof(IsReadOnlySchema));
             OnPropertyChanged(nameof(CanEditLocation));
+            OnPropertyChanged(nameof(CanEditGroundLevel));
             OnPropertyChanged(nameof(CanAcquireLocation));
             OnPropertyChanged(nameof(SyncToRevitToolTip));
             CommandManager.InvalidateRequerySuggested();
         }
+
+        public bool CanEditGroundLevel => CanEditLocation && IsGroundLevelMode;
+
+        public bool IsGroundLevelMode => _verticalDatumMode == VerticalDatumMode.LocalReference;
+
+        public bool IsSurveyedElevationMode => _verticalDatumMode == VerticalDatumMode.SurveyedAsl;
 
         public bool NeedsRefinement => _draftAnchor?.NeedsRefinement ?? false;
 
@@ -395,6 +438,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     OnPropertyChanged(nameof(IsMoveModelActive));
                     OnPropertyChanged(nameof(MoveModelButtonText));
+                    OnPropertyChanged(nameof(IsPickStreetGradeActive));
+                    OnPropertyChanged(nameof(PickStreetGradeButtonText));
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
@@ -404,6 +449,213 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             string.Equals(_activeInteractionMode, ViewerInteractionModes.MoveModel, StringComparison.Ordinal);
 
         public string MoveModelButtonText => IsMoveModelActive ? "Done Moving Model" : "Move Model on Map";
+
+        public bool IsPickStreetGradeActive =>
+            string.Equals(_activeInteractionMode, ViewerInteractionModes.PickStreetGrade, StringComparison.Ordinal);
+
+        public string PickStreetGradeButtonText => IsPickStreetGradeActive ? "Done Picking Grade" : "Pick Street Grade on Map";
+
+        public ViewerDisplayUnit SelectedDisplayUnit
+        {
+            get => _selectedDisplayUnit;
+            set
+            {
+                _hasDisplayUnitOverride = true;
+                if (SetProperty(ref _selectedDisplayUnit, value))
+                {
+                    RefreshFormattedLengthFields();
+                }
+            }
+        }
+
+        public VerticalDatumMode VerticalDatumMode
+        {
+            get => _verticalDatumMode;
+            set
+            {
+                if (SetProperty(ref _verticalDatumMode, value))
+                {
+                    OnPropertyChanged(nameof(IsGroundLevelMode));
+                    OnPropertyChanged(nameof(IsSurveyedElevationMode));
+                    OnPropertyChanged(nameof(CanEditGroundLevel));
+                    CommandManager.InvalidateRequerySuggested();
+
+                    if (!_suppressDraftUpdates && _draftAnchor != null && CanEditLocation)
+                    {
+                        _draftGeneration++;
+                        _draftAnchor.VerticalDatumMode = value;
+                        IsDirty = true;
+                        if (value == VerticalDatumMode.SurveyedAsl && IsPickStreetGradeActive)
+                        {
+                            SetInteractionMode(ViewerInteractionModes.Navigate);
+                        }
+
+                        _onDraftPlacementChanged?.Invoke();
+                        PushPlacementUpdate(flyTo: false);
+                    }
+                }
+            }
+        }
+
+        public RevitLevelInfo? SelectedLevel
+        {
+            get => _selectedLevel;
+            set
+            {
+                if (SetProperty(ref _selectedLevel, value) &&
+                    !_suppressDraftUpdates &&
+                    _draftAnchor != null &&
+                    CanEditLocation)
+                {
+                    _draftGeneration++;
+                    _draftAnchor.ReferenceLevelName = value?.Name;
+                    _draftAnchor.ReferenceLevelInternalZFeet = value?.InternalElevationFeet ?? 0.0;
+                    IsDirty = true;
+                    _onDraftPlacementChanged?.Invoke();
+                    PushPlacementUpdate(flyTo: false);
+                }
+            }
+        }
+
+        public double GroundElevationAslMeters
+        {
+            get => _groundElevationAslMeters;
+            set
+            {
+                if (double.IsNaN(value) || double.IsInfinity(value))
+                {
+                    return;
+                }
+
+                bool changed = SetProperty(ref _groundElevationAslMeters, value);
+                SyncGroundElevationText();
+                GroundElevationValidationMessage = string.Empty;
+
+                if (changed && !_suppressDraftUpdates && _draftAnchor != null && CanEditLocation)
+                {
+                    _draftGeneration++;
+                    _draftAnchor.GroundElevationAslMeters = value;
+                    IsDirty = true;
+                    _onDraftPlacementChanged?.Invoke();
+                    PushPlacementUpdate(flyTo: false);
+                }
+            }
+        }
+
+        public string GroundElevationAslText
+        {
+            get => _groundElevationAslText;
+            set
+            {
+                if (string.Equals(_groundElevationAslText, value, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                if (DisplayUnitFormatter.TryParseToMeters(value, _selectedDisplayUnit, out double parsedMeters))
+                {
+                    GroundElevationValidationMessage = string.Empty;
+                    if (Math.Abs(parsedMeters - _groundElevationAslMeters) <= 1e-9)
+                    {
+                        SyncGroundElevationText();
+                    }
+                    else
+                    {
+                        GroundElevationAslMeters = parsedMeters;
+                    }
+                }
+                else
+                {
+                    SyncGroundElevationText();
+                    GroundElevationValidationMessage =
+                        $"Invalid length for {DisplayUnitFormatter.GetDisplayName(_selectedDisplayUnit)}. Reverted to previous value.";
+                }
+            }
+        }
+
+        public string GroundElevationValidationMessage
+        {
+            get => _groundElevationValidationMessage;
+            private set
+            {
+                if (SetProperty(ref _groundElevationValidationMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasGroundElevationValidationError));
+                }
+            }
+        }
+
+        public bool HasGroundElevationValidationError => !string.IsNullOrEmpty(GroundElevationValidationMessage);
+
+        public double VerticalNudgeMeters
+        {
+            get => _verticalNudgeMeters;
+            set
+            {
+                if (double.IsNaN(value) || double.IsInfinity(value))
+                {
+                    return;
+                }
+
+                bool changed = SetProperty(ref _verticalNudgeMeters, value);
+                SyncVerticalNudgeText();
+                VerticalNudgeValidationMessage = string.Empty;
+
+                if (changed && !_suppressDraftUpdates && _draftAnchor != null && CanEditLocation)
+                {
+                    _draftGeneration++;
+                    _draftAnchor.VerticalNudgeMeters = value;
+                    IsDirty = true;
+                    _onDraftPlacementChanged?.Invoke();
+                    PushPlacementUpdate(flyTo: false);
+                }
+            }
+        }
+
+        public string VerticalNudgeText
+        {
+            get => _verticalNudgeText;
+            set
+            {
+                if (string.Equals(_verticalNudgeText, value, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                if (DisplayUnitFormatter.TryParseToMeters(value, _selectedDisplayUnit, out double parsedMeters))
+                {
+                    VerticalNudgeValidationMessage = string.Empty;
+                    if (Math.Abs(parsedMeters - _verticalNudgeMeters) <= 1e-9)
+                    {
+                        SyncVerticalNudgeText();
+                    }
+                    else
+                    {
+                        VerticalNudgeMeters = parsedMeters;
+                    }
+                }
+                else
+                {
+                    SyncVerticalNudgeText();
+                    VerticalNudgeValidationMessage =
+                        $"Invalid length for {DisplayUnitFormatter.GetDisplayName(_selectedDisplayUnit)}. Reverted to previous value.";
+                }
+            }
+        }
+
+        public string VerticalNudgeValidationMessage
+        {
+            get => _verticalNudgeValidationMessage;
+            private set
+            {
+                if (SetProperty(ref _verticalNudgeValidationMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasVerticalNudgeValidationError));
+                }
+            }
+        }
+
+        public bool HasVerticalNudgeValidationError => !string.IsNullOrEmpty(VerticalNudgeValidationMessage);
 
         public void ResetInteractionModeToNavigate()
         {
@@ -494,6 +746,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _latestGeoContext = context.GeolocationContext;
             _hasContext = _latestGeoContext != null && _latestGeoContext.Succeeded;
             OnPropertyChanged(nameof(CanEditLocation));
+            OnPropertyChanged(nameof(CanEditGroundLevel));
+
+            if (!_hasDisplayUnitOverride && SetProperty(ref _selectedDisplayUnit, context.DefaultDisplayUnit, nameof(SelectedDisplayUnit)))
+            {
+                RefreshFormattedLengthFields();
+            }
+
+            RebuildAvailableLevels(_latestGeoContext?.Levels);
 
             if (!_hasContext || _latestGeoContext == null)
             {
@@ -556,6 +816,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (!IsDirty || _draftAnchor == null)
                 {
                     SetDraftAnchor(_savedAnchor.Clone());
+                }
+                else
+                {
+                    SyncSelectedLevelFromAnchor(_draftAnchor);
                 }
             }
             else
@@ -1244,6 +1508,60 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        public void TogglePickStreetGrade()
+        {
+            if (IsPickStreetGradeActive)
+            {
+                SetInteractionMode(ViewerInteractionModes.Navigate);
+            }
+            else if (CanEditGroundLevel && !IsRevitBusy)
+            {
+                SetInteractionMode(ViewerInteractionModes.PickStreetGrade);
+            }
+        }
+
+        public void ApplyStreetGradePicked(double wgs84EllipsoidHeightMeters)
+        {
+            if (_isDisposed() ||
+                !CanEditLocation ||
+                _latestGeoContext == null ||
+                _draftAnchor == null ||
+                !IsGroundLevelMode ||
+                double.IsNaN(wgs84EllipsoidHeightMeters) ||
+                double.IsInfinity(wgs84EllipsoidHeightMeters))
+            {
+                return;
+            }
+
+            _draftGeneration++;
+            CancelPendingLookup();
+            ClearSearchCandidates();
+
+            double undulationMeters = Egm96GeoidGrid.GetUndulationMeters(
+                _draftAnchor.LatitudeDegrees,
+                _draftAnchor.LongitudeDegrees);
+            double groundAslMeters = wgs84EllipsoidHeightMeters - undulationMeters;
+
+            _draftAnchor.GroundElevationAslMeters = groundAslMeters;
+            _draftAnchor.VerticalNudgeMeters = 0.0;
+
+            _suppressDraftUpdates = true;
+            try
+            {
+                GroundElevationAslMeters = groundAslMeters;
+                VerticalNudgeMeters = 0.0;
+            }
+            finally
+            {
+                _suppressDraftUpdates = false;
+            }
+
+            IsDirty = true;
+            _onDraftPlacementChanged?.Invoke();
+            PushPlacementUpdate(flyTo: false);
+            _setStatus?.Invoke($"Picked street grade ({DisplayUnitFormatter.FormatFromMeters(groundAslMeters, _selectedDisplayUnit)} ASL).");
+        }
+
         public void SetInteractionMode(string mode)
         {
             string normalized = NormalizeInteractionMode(mode);
@@ -1348,9 +1666,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private static string NormalizeInteractionMode(string? mode)
         {
-            return string.Equals(mode, ViewerInteractionModes.MoveModel, StringComparison.Ordinal)
-                ? ViewerInteractionModes.MoveModel
-                : ViewerInteractionModes.Navigate;
+            if (string.Equals(mode, ViewerInteractionModes.MoveModel, StringComparison.Ordinal))
+            {
+                return ViewerInteractionModes.MoveModel;
+            }
+
+            if (string.Equals(mode, ViewerInteractionModes.PickStreetGrade, StringComparison.Ordinal))
+            {
+                return ViewerInteractionModes.PickStreetGrade;
+            }
+
+            return ViewerInteractionModes.Navigate;
         }
 
         public async Task<bool> AcquireFromModelAsync()
@@ -1510,6 +1836,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             try
             {
                 TrueNorthAngleDegrees = anchor.TrueNorthAngleDegrees;
+                VerticalDatumMode = anchor.VerticalDatumMode;
+                SyncSelectedLevelFromAnchor(anchor);
+                GroundElevationAslMeters = anchor.GroundElevationAslMeters;
+                VerticalNudgeMeters = anchor.VerticalNudgeMeters;
+                RefreshFormattedLengthFields();
                 OnPropertyChanged(nameof(CoordinatesSummary));
                 OnPropertyChanged(nameof(NeedsRefinement));
                 OnPropertyChanged(nameof(SourceModelTitle));
@@ -1518,6 +1849,83 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 _suppressDraftUpdates = false;
             }
+
+            if (anchor.VerticalDatumMode == VerticalDatumMode.SurveyedAsl && IsPickStreetGradeActive)
+            {
+                SetInteractionMode(ViewerInteractionModes.Navigate);
+            }
+        }
+
+        private void RebuildAvailableLevels(IReadOnlyList<RevitLevelInfo>? levels)
+        {
+            _customProjectedLevel = null;
+            AvailableLevels.Clear();
+            if (levels == null)
+            {
+                return;
+            }
+
+            foreach (RevitLevelInfo level in levels)
+            {
+                AvailableLevels.Add(level);
+            }
+        }
+
+        private void SyncSelectedLevelFromAnchor(GeolocationAnchor anchor)
+        {
+            if (_customProjectedLevel != null)
+            {
+                AvailableLevels.Remove(_customProjectedLevel);
+                _customProjectedLevel = null;
+            }
+
+            RevitLevelInfo? matchedLevel = AvailableLevels.FirstOrDefault(l =>
+                string.Equals(l.Name, anchor.ReferenceLevelName, StringComparison.Ordinal) &&
+                Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet) <= 1e-4);
+
+            if (matchedLevel == null && anchor.VerticalDatumMode == VerticalDatumMode.LocalReference)
+            {
+                if (string.IsNullOrWhiteSpace(anchor.ReferenceLevelName))
+                {
+                    matchedLevel = AvailableLevels
+                        .OrderBy(l => Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet))
+                        .FirstOrDefault(l => Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet) <= 1e-4);
+                }
+
+                if (matchedLevel == null &&
+                    (!string.IsNullOrWhiteSpace(anchor.ReferenceLevelName) || Math.Abs(anchor.ReferenceLevelInternalZFeet) > 1e-4))
+                {
+                    string customName = string.IsNullOrWhiteSpace(anchor.ReferenceLevelName)
+                        ? string.Format(CultureInfo.InvariantCulture, "Custom ({0:F2} ft)", anchor.ReferenceLevelInternalZFeet)
+                        : string.Format(CultureInfo.InvariantCulture, "{0} ({1:F2} ft)", anchor.ReferenceLevelName, anchor.ReferenceLevelInternalZFeet);
+                    _customProjectedLevel = new RevitLevelInfo(customName, anchor.ReferenceLevelInternalZFeet);
+                    AvailableLevels.Add(_customProjectedLevel);
+                    matchedLevel = _customProjectedLevel;
+                }
+            }
+
+            SelectedLevel = matchedLevel
+                ?? AvailableLevels.OrderBy(l => Math.Abs(l.InternalElevationFeet)).FirstOrDefault();
+        }
+
+        private void RefreshFormattedLengthFields()
+        {
+            SyncGroundElevationText();
+            SyncVerticalNudgeText();
+            GroundElevationValidationMessage = string.Empty;
+            VerticalNudgeValidationMessage = string.Empty;
+        }
+
+        private void SyncGroundElevationText()
+        {
+            _groundElevationAslText = DisplayUnitFormatter.FormatFromMeters(_groundElevationAslMeters, _selectedDisplayUnit);
+            OnPropertyChanged(nameof(GroundElevationAslText));
+        }
+
+        private void SyncVerticalNudgeText()
+        {
+            _verticalNudgeText = DisplayUnitFormatter.FormatFromMeters(_verticalNudgeMeters, _selectedDisplayUnit);
+            OnPropertyChanged(nameof(VerticalNudgeText));
         }
 
         private void PushPlacementUpdate(bool flyTo)

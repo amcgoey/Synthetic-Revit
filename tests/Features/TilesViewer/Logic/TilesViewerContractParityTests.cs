@@ -48,6 +48,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("viewer.error.json")]
         [TestCase("viewer.log.json")]
         [TestCase("viewer.modelMoved.json")]
+        [TestCase("viewer.streetGradePicked.json")]
         public void ViewerMessages_DeserializeAndRoundTrip_MatchesGoldenFixture(string fileName)
         {
             string json = File.ReadAllText(Path.Combine(FixturesDir, fileName));
@@ -60,6 +61,15 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsTrue(
                 JToken.DeepEquals(expectedToken, actualToken),
                 $"Round-trip mismatch for {fileName}.\nExpected:\n{expectedToken}\nActual:\n{actualToken}");
+        }
+
+        [Test]
+        public void PickStreetGradeInteractionMode_RoundTripsCleanly()
+        {
+            const string json = "{\"schemaVersion\":1,\"type\":\"setInteractionMode\",\"payload\":{\"mode\":\"pickStreetGrade\"}}";
+            TilesViewerIpcEnvelope? parsed = TilesViewerContractSerializer.DeserializeHostMessage(json);
+            Assert.IsInstanceOf<SetInteractionModeMessage>(parsed);
+            Assert.AreEqual(ViewerInteractionModes.PickStreetGrade, ((SetInteractionModeMessage)parsed!).Payload.Mode);
         }
     }
 }

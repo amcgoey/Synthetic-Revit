@@ -160,6 +160,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
     {
         public const string Navigate = "navigate";
         public const string MoveModel = "moveModel";
+        public const string PickStreetGrade = "pickStreetGrade";
     }
 
     public sealed class SetInteractionModePayload
@@ -217,6 +218,23 @@ namespace Synthetic.Features.TilesViewer.Contracts
 
         [JsonProperty("payload")]
         public ModelMovedPayload Payload { get; set; } = new ModelMovedPayload();
+    }
+
+    public sealed class StreetGradePickedPayload
+    {
+        [JsonProperty("wgs84EllipsoidHeightMeters")]
+        public double Wgs84EllipsoidHeightMeters { get; set; }
+    }
+
+    public sealed class StreetGradePickedMessage : TilesViewerIpcEnvelope
+    {
+        public StreetGradePickedMessage()
+        {
+            Type = "streetGradePicked";
+        }
+
+        [JsonProperty("payload")]
+        public StreetGradePickedPayload Payload { get; set; } = new StreetGradePickedPayload();
     }
 
     public sealed class ReadyMessage : TilesViewerIpcEnvelope
