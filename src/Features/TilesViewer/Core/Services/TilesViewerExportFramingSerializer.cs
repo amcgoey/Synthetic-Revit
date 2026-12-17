@@ -140,13 +140,15 @@ namespace Synthetic.Features.TilesViewer.Services
             return true;
         }
 
-        private static string ToContractPreset(ExportResolutionPreset preset) => preset switch
+        internal static string ToContractPreset(
+            ExportResolutionPreset preset,
+            string fallback = SafeFramePresets.FullHd) => preset switch
         {
             ExportResolutionPreset.Viewport => SafeFramePresets.Viewport,
             ExportResolutionPreset.FullHd => SafeFramePresets.FullHd,
             ExportResolutionPreset.UltraHd => SafeFramePresets.UltraHd,
             ExportResolutionPreset.Custom => SafeFramePresets.Custom,
-            _ => SafeFramePresets.FullHd
+            _ => fallback
         };
 
         private static bool TryParseContractPreset(string? value, out ExportResolutionPreset preset)

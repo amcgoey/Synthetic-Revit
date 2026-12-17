@@ -1,4 +1,7 @@
 export const IPC_SCHEMA_VERSION = 1 as const;
+export const MIN_EXPORT_WIDTH_PX = 320;
+export const MIN_EXPORT_HEIGHT_PX = 240;
+export const MAX_EXPORT_EDGE_PX = 4096;
 
 export interface GeoOrigin {
   latDeg: number;
@@ -488,12 +491,12 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
         typeof payload.enabled !== 'boolean' ||
         typeof payload.targetWidthPx !== 'number' ||
         !Number.isInteger(payload.targetWidthPx) ||
-        payload.targetWidthPx < 320 ||
-        payload.targetWidthPx > 4096 ||
+        payload.targetWidthPx < MIN_EXPORT_WIDTH_PX ||
+        payload.targetWidthPx > MAX_EXPORT_EDGE_PX ||
         typeof payload.targetHeightPx !== 'number' ||
         !Number.isInteger(payload.targetHeightPx) ||
-        payload.targetHeightPx < 240 ||
-        payload.targetHeightPx > 4096 ||
+        payload.targetHeightPx < MIN_EXPORT_HEIGHT_PX ||
+        payload.targetHeightPx > MAX_EXPORT_EDGE_PX ||
         (payload.preset !== 'viewport' &&
           payload.preset !== 'fullHd' &&
           payload.preset !== 'ultraHd' &&
@@ -531,17 +534,17 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
       if (payload.useViewportSize) {
         if (
           payload.widthPx < 0 ||
-          payload.widthPx > 4096 ||
+          payload.widthPx > MAX_EXPORT_EDGE_PX ||
           payload.heightPx < 0 ||
-          payload.heightPx > 4096
+          payload.heightPx > MAX_EXPORT_EDGE_PX
         ) {
           return null;
         }
       } else if (
-        payload.widthPx < 320 ||
-        payload.widthPx > 4096 ||
-        payload.heightPx < 240 ||
-        payload.heightPx > 4096
+        payload.widthPx < MIN_EXPORT_WIDTH_PX ||
+        payload.widthPx > MAX_EXPORT_EDGE_PX ||
+        payload.heightPx < MIN_EXPORT_HEIGHT_PX ||
+        payload.heightPx > MAX_EXPORT_EDGE_PX
       ) {
         return null;
       }

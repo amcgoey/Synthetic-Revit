@@ -1,5 +1,9 @@
 import type * as CesiumNS from 'cesium';
-import type { CaptureImagePayload, CaptureResultPayload } from '../contracts/ipc';
+import {
+  MAX_EXPORT_EDGE_PX,
+  type CaptureImagePayload,
+  type CaptureResultPayload
+} from '../contracts/ipc';
 import type { EnuInputController } from '../camera/enuInputController';
 import {
   computeCaptureFrustumParams,
@@ -10,7 +14,6 @@ import type { InteractionToolController } from './interactionToolController';
 const DEG_TO_RAD = Math.PI / 180;
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 const MAX_BASE64_LENGTH = 64 * 1024 * 1024;
-const MAX_EXPORT_EDGE_PX = 4096;
 const REQUIRED_SETTLED_FRAMES = 10;
 
 export class CaptureError extends Error {
@@ -245,16 +248,23 @@ export class CaptureController {
     let tilesDegraded = false;
     let tilesTimedOut = false;
     let consecutiveSettledFrames = 0;
+    let pendingRequests = 0;
+    let tilesProcessing = 0;
     let attachedTileset: CesiumNS.Cesium3DTileset | null = null;
     let tileFailedUnsubscribe: (() => void) | null = null;
+    let loadProgressUnsubscribe: (() => void) | null = null;
 
-    const attachTileFailed = (tileset: CesiumNS.Cesium3DTileset): void => {
+    const attachTileset = (tileset: CesiumNS.Cesium3DTileset): void => {
       if (tileset === attachedTileset) {
         return;
       }
       tileFailedUnsubscribe?.();
       tileFailedUnsubscribe = null;
+      loadProgressUnsubscribe?.();
+      loadProgressUnsubscribe = null;
       attachedTileset = tileset;
+      pendingRequests = 0;
+      tilesProcessing = 0;
 
       const tileFailedEvent = tileset.tileFailed as
         | {
@@ -272,6 +282,31 @@ export class CaptureController {
             ? unsub
             : () => tileFailedEvent.removeEventListener?.(onTileFailed);
       }
+
+      const loadProgressEvent = tileset.loadProgress as
+        | {
+            addEventListener?: (
+              cb: (numberOfPendingRequests: number, numberOfTilesProcessing: number) => void
+            ) => (() => void) | void;
+            removeEventListener?: (
+              cb: (numberOfPendingRequests: number, numberOfTilesProcessing: number) => void
+            ) => void;
+          }
+        | undefined;
+      if (loadProgressEvent && typeof loadProgressEvent.addEventListener === 'function') {
+        const onLoadProgress = (
+          numberOfPendingRequests: number,
+          numberOfTilesProcessing: number
+        ): void => {
+          pendingRequests = numberOfPendingRequests;
+          tilesProcessing = numberOfTilesProcessing;
+        };
+        const unsub = loadProgressEvent.addEventListener(onLoadProgress);
+        loadProgressUnsubscribe =
+          typeof unsub === 'function'
+            ? unsub
+            : () => loadProgressEvent.removeEventListener?.(onLoadProgress);
+      }
     };
 
     try {
@@ -287,23 +322,18 @@ export class CaptureController {
         }
 
         if (currentTileset) {
-          attachTileFailed(currentTileset);
+          attachTileset(currentTileset);
         }
 
         await this.renderSinglePostRenderFrame();
 
         const postRenderTileset = this.deps.getTileset();
         if (postRenderTileset) {
-          attachTileFailed(postRenderTileset);
-          const stats = (
-            postRenderTileset as unknown as {
-              statistics?: { numberOfPendingRequests?: number; numberOfTilesProcessing?: number };
-            }
-          ).statistics;
-          const pending = stats?.numberOfPendingRequests ?? 0;
-          const processing = stats?.numberOfTilesProcessing ?? 0;
+          attachTileset(postRenderTileset);
           const isSettled =
-            postRenderTileset.tilesLoaded === true && pending === 0 && processing === 0;
+            postRenderTileset.tilesLoaded === true &&
+            pendingRequests === 0 &&
+            tilesProcessing === 0;
           consecutiveSettledFrames = isSettled ? consecutiveSettledFrames + 1 : 0;
         } else {
           consecutiveSettledFrames = 0;
@@ -321,8 +351,10 @@ export class CaptureController {
         await nextFrame();
       }
     } finally {
-      const cleanup = tileFailedUnsubscribe as (() => void) | null;
-      cleanup?.();
+      const cleanupTileFailed = tileFailedUnsubscribe as (() => void) | null;
+      cleanupTileFailed?.();
+      const cleanupLoadProgress = loadProgressUnsubscribe as (() => void) | null;
+      cleanupLoadProgress?.();
     }
 
     return { tilesTimedOut, tilesDegraded };

@@ -1,9 +1,8 @@
-import type { CameraProjectionMode } from '../contracts/ipc';
+import { MAX_EXPORT_EDGE_PX, type CameraProjectionMode } from '../contracts/ipc';
 import { clampVerticalShiftRad } from './shiftPerspectiveFrustum';
 
 const MIN_FOV_RAD = (5 * Math.PI) / 180;
 const MAX_FOV_RAD = (170 * Math.PI) / 180;
-const MAX_EXPORT_EDGE_PX = 4096;
 
 export interface ScaledDimensions {
   widthPx: number;

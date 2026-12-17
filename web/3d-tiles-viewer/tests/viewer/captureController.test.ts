@@ -339,9 +339,12 @@ describe('CaptureController', () => {
 
   it('waits dynamically for null tileset to attach and settles after 10 consecutive post-render frames', async () => {
     const deps = createFakeCaptureDeps();
+    const loadProgressListeners = new Set<(pending: number, processing: number) => void>();
     let tileset: {
       tilesLoaded: boolean;
-      statistics: { numberOfPendingRequests: number; numberOfTilesProcessing: number };
+      loadProgress: {
+        addEventListener: (cb: (pending: number, processing: number) => void) => () => void;
+      };
       tileFailed: { addEventListener: (cb: () => void) => () => void };
     } | null = null;
 
@@ -359,13 +362,24 @@ describe('CaptureController', () => {
       if (renderCount === 3) {
         tileset = {
           tilesLoaded: false,
-          statistics: { numberOfPendingRequests: 2, numberOfTilesProcessing: 1 },
+          loadProgress: {
+            addEventListener: (cb) => {
+              loadProgressListeners.add(cb);
+              return () => loadProgressListeners.delete(cb);
+            }
+          },
           tileFailed: { addEventListener: () => () => {} }
         };
+      } else if (renderCount === 4 && tileset) {
+        tileset.tilesLoaded = true;
+        for (const cb of [...loadProgressListeners]) {
+          cb(2, 1);
+        }
       } else if (renderCount === 5 && tileset) {
         tileset.tilesLoaded = true;
-        tileset.statistics.numberOfPendingRequests = 0;
-        tileset.statistics.numberOfTilesProcessing = 0;
+        for (const cb of [...loadProgressListeners]) {
+          cb(0, 0);
+        }
       }
       for (const cb of [...postRenderListeners]) {
         cb();
@@ -399,6 +413,94 @@ describe('CaptureController', () => {
 
     // Frames 1-4 not settled; frames 5-14 are 10 consecutive settled frames.
     expect(renderCount).toBe(14);
+    expect(loadProgressListeners.size).toBe(0);
+    expect(result.tilesTimedOut).toBe(false);
+    expect(result.tilesDegraded).toBe(false);
+  });
+
+  it('resets loadProgress counts and unsubscribes cleanly when the tileset swaps mid-settle', async () => {
+    const deps = createFakeCaptureDeps();
+    const firstLoadProgressListeners = new Set<(pending: number, processing: number) => void>();
+    const firstTileFailedListeners = new Set<() => void>();
+    const secondLoadProgressListeners = new Set<(pending: number, processing: number) => void>();
+    const secondTileFailedListeners = new Set<() => void>();
+
+    const firstTileset = {
+      tilesLoaded: true,
+      loadProgress: {
+        addEventListener: (cb: (pending: number, processing: number) => void) => {
+          firstLoadProgressListeners.add(cb);
+          return () => firstLoadProgressListeners.delete(cb);
+        }
+      },
+      tileFailed: {
+        addEventListener: (cb: () => void) => {
+          firstTileFailedListeners.add(cb);
+          return () => firstTileFailedListeners.delete(cb);
+        }
+      }
+    };
+
+    const secondTileset = {
+      tilesLoaded: true,
+      loadProgress: {
+        addEventListener: (cb: (pending: number, processing: number) => void) => {
+          secondLoadProgressListeners.add(cb);
+          return () => secondLoadProgressListeners.delete(cb);
+        }
+      },
+      tileFailed: {
+        addEventListener: (cb: () => void) => {
+          secondTileFailedListeners.add(cb);
+          return () => secondTileFailedListeners.delete(cb);
+        }
+      }
+    };
+
+    let activeTileset = firstTileset;
+    let renderCount = 0;
+    deps.viewer.scene.render.mockImplementation(() => {
+      renderCount += 1;
+      if (renderCount === 1) {
+        for (const cb of [...firstLoadProgressListeners]) {
+          cb(3, 1);
+        }
+      } else if (renderCount === 2) {
+        activeTileset = secondTileset;
+      }
+    });
+
+    const controller = new CaptureController({
+      viewer: deps.viewer as never,
+      container: deps.container,
+      captureOverlay: deps.captureOverlay,
+      cameraController: deps.cameraController as never,
+      toolController: deps.toolController as never,
+      getAttributionText: () => 'Map data © Google',
+      setIpcLocked: deps.setIpcLocked,
+      getTileset: () => activeTileset as never,
+      isTilesetLoadError: () => false,
+      nextFrame: () => Promise.resolve(),
+      createOffscreenCanvas: (w, h) => {
+        deps.offscreenCanvas.width = w;
+        deps.offscreenCanvas.height = h;
+        return deps.offscreenCanvas;
+      }
+    });
+
+    const result = await controller.capture({
+      widthPx: 1200,
+      heightPx: 800,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+
+    // Frame 1 had pending requests on firstTileset; frame 2 swapped to secondTileset (resetting pending/processing to 0,0) and settled on frames 2-11.
+    expect(renderCount).toBe(11);
+    expect(firstLoadProgressListeners.size).toBe(0);
+    expect(firstTileFailedListeners.size).toBe(0);
+    expect(secondLoadProgressListeners.size).toBe(0);
+    expect(secondTileFailedListeners.size).toBe(0);
     expect(result.tilesTimedOut).toBe(false);
     expect(result.tilesDegraded).toBe(false);
   });
@@ -442,11 +544,23 @@ describe('CaptureController', () => {
 
   it('stops cleanly at timeoutMs with tilesTimedOut = true and saves best-effort PNG', async () => {
     const deps = createFakeCaptureDeps();
+    const loadProgressListeners = new Set<(pending: number, processing: number) => void>();
     const tileset = {
-      tilesLoaded: false,
-      statistics: { numberOfPendingRequests: 4, numberOfTilesProcessing: 2 },
+      tilesLoaded: true,
+      loadProgress: {
+        addEventListener: (cb: (pending: number, processing: number) => void) => {
+          loadProgressListeners.add(cb);
+          return () => loadProgressListeners.delete(cb);
+        }
+      },
       tileFailed: { addEventListener: () => () => {} }
     };
+
+    deps.viewer.scene.render.mockImplementation(() => {
+      for (const cb of [...loadProgressListeners]) {
+        cb(4, 2);
+      }
+    });
 
     let fakeNow = 1000;
     const controller = new CaptureController({
@@ -480,6 +594,7 @@ describe('CaptureController', () => {
 
     expect(result.tilesTimedOut).toBe(true);
     expect(result.tilesDegraded).toBe(false);
+    expect(loadProgressListeners.size).toBe(0);
     expect(result.pngBase64).toBe('iVBORw0KGgo=');
   });
 
@@ -488,7 +603,7 @@ describe('CaptureController', () => {
     const tileFailedListeners = new Set<() => void>();
     const tileset = {
       tilesLoaded: true,
-      statistics: { numberOfPendingRequests: 0, numberOfTilesProcessing: 0 },
+      loadProgress: { addEventListener: () => () => {} },
       tileFailed: {
         addEventListener: (cb: () => void) => {
           tileFailedListeners.add(cb);

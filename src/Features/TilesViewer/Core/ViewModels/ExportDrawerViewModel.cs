@@ -637,16 +637,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             Enabled = IsSafeFrameActive,
             TargetWidthPx = _widthPx,
             TargetHeightPx = _heightPx,
-            Preset = ToContractPreset(_selectedPreset)
-        };
-
-        private static string ToContractPreset(ExportResolutionPreset preset) => preset switch
-        {
-            ExportResolutionPreset.Viewport => SafeFramePresets.Viewport,
-            ExportResolutionPreset.FullHd => SafeFramePresets.FullHd,
-            ExportResolutionPreset.UltraHd => SafeFramePresets.UltraHd,
-            ExportResolutionPreset.Custom => SafeFramePresets.Custom,
-            _ => SafeFramePresets.Custom
+            Preset = TilesViewerExportFramingSerializer.ToContractPreset(_selectedPreset, SafeFramePresets.Custom)
         };
 
         private void EmitSafeFrameIfChanged()
