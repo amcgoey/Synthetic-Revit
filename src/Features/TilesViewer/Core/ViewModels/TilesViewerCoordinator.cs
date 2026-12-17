@@ -9,6 +9,7 @@ using Synthetic.Features.TilesViewer.Adapters;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.Services;
+using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
 using Synthetic.Platform.GoogleMaps;
 using Synthetic.Platform.UI;
@@ -49,6 +50,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _hasLoadedModel;
         private bool _isModelDirty;
         private bool _pinAboveRevit;
+        private bool _autoSyncViewGeometry = true;
         private bool _suppressSelectionExport;
         private bool _hasPlacementDiagnostic;
         private bool _needsReplayAfterProcessFailed;
@@ -60,6 +62,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private string _lastLogMessage = string.Empty;
         private string _unsavedLocationBannerMessage = string.Empty;
         private string _defaultPreviewBannerMessage = string.Empty;
+        private string _staleGeometryBannerMessage = string.Empty;
         private TilesViewerViewOption? _selectedView;
         private TilesViewerViewOption? _previousSelectedView;
         private TilesViewerViewOption? _lastLoadedView;
@@ -103,7 +106,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 selectionService);
             ViewsDrawer = new ViewsDrawerViewModel(
                 view => SelectedView = view,
-                SendCameraFromViewsDrawer);
+                SendCameraFromViewsDrawer,
+                autoSync => AutoSyncViewGeometry = autoSync);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -166,12 +170,22 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (SetProperty(ref _selectedView, value))
                 {
                     ViewsDrawer.SyncSelectedView(value);
+                    UpdateStaleGeometryIndicator();
                     if (!_suppressSelectionExport)
                     {
                         _previousSelectedView = previous;
                         if (value != null)
                         {
-                            ExportAndLoadView(value);
+                            bool needsGeometryExport = AutoSyncViewGeometry &&
+                                !string.Equals(value.UniqueId, LoadedGeometryViewUniqueId, StringComparison.Ordinal);
+                            if (needsGeometryExport)
+                            {
+                                ExportAndLoadView(value);
+                            }
+                            else
+                            {
+                                ReadCameraSnapshotForView(value);
+                            }
                         }
                         else
                         {
@@ -181,6 +195,43 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
             }
         }
+
+        public bool AutoSyncViewGeometry
+        {
+            get => _autoSyncViewGeometry;
+            set
+            {
+                if (SetProperty(ref _autoSyncViewGeometry, value))
+                {
+                    ViewsDrawer.SyncAutoSyncViewGeometry(value);
+                    if (value &&
+                        !_disposed &&
+                        SelectedView != null &&
+                        !string.Equals(SelectedView.UniqueId, LoadedGeometryViewUniqueId, StringComparison.Ordinal))
+                    {
+                        _previousSelectedView = SelectedView;
+                        ExportAndLoadView(SelectedView);
+                    }
+                }
+            }
+        }
+
+        public string LoadedGeometryViewUniqueId => _lastLoadedView?.UniqueId ?? string.Empty;
+        public string LoadedGeometryViewName => _lastLoadedView?.Name ?? string.Empty;
+
+        public string StaleGeometryBannerMessage
+        {
+            get => _staleGeometryBannerMessage;
+            private set
+            {
+                if (SetProperty(ref _staleGeometryBannerMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasStaleGeometryBanner));
+                }
+            }
+        }
+
+        public bool HasStaleGeometryBanner => !string.IsNullOrEmpty(StaleGeometryBannerMessage);
 
         public string StatusMessage
         {
@@ -571,7 +622,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             if (SelectedView != null)
             {
-                ExportAndLoadView(SelectedView);
+                if (AutoSyncViewGeometry)
+                {
+                    ExportAndLoadView(SelectedView);
+                }
+                else
+                {
+                    ReadCameraSnapshotForView(SelectedView);
+                }
             }
             else
             {
@@ -616,12 +674,43 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ReplaceEligibleViews(context.EligibleViews);
 
             IsModelDirty = false;
-            _lastLoadedView = null;
+            SetLastLoadedView(null);
             _previousSelectedView = null;
             DiagnosticMessage = $"View '{missingViewName}' is no longer available.";
             StatusMessage = EligibleViews.Count == 0
                 ? "No eligible 3D Views found in this project."
                 : "Select a 3D View to load";
+        }
+
+        private void SetLastLoadedView(TilesViewerViewOption? view)
+        {
+            string previousId = LoadedGeometryViewUniqueId;
+            string previousName = LoadedGeometryViewName;
+            _lastLoadedView = view;
+
+            if (!string.Equals(previousId, LoadedGeometryViewUniqueId, StringComparison.Ordinal))
+            {
+                OnPropertyChanged(nameof(LoadedGeometryViewUniqueId));
+            }
+
+            if (!string.Equals(previousName, LoadedGeometryViewName, StringComparison.Ordinal))
+            {
+                OnPropertyChanged(nameof(LoadedGeometryViewName));
+            }
+
+            ViewsDrawer.SyncLoadedGeometryView(view);
+            UpdateStaleGeometryIndicator();
+        }
+
+        private void UpdateStaleGeometryIndicator()
+        {
+            bool isStale = !string.IsNullOrEmpty(LoadedGeometryViewUniqueId) &&
+                           SelectedView != null &&
+                           !string.Equals(SelectedView.UniqueId, LoadedGeometryViewUniqueId, StringComparison.Ordinal);
+
+            StaleGeometryBannerMessage = isStale
+                ? $"Showing geometry from {LoadedGeometryViewName}"
+                : string.Empty;
         }
 
         private void RevertSelectedViewOnRejection()
@@ -717,7 +806,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
 
                 ViewsDrawer.ApplyContext(harvestedCtx);
-                ViewsDrawer.SyncSelectedView(view);
+                ViewsDrawer.SyncSelectedView(SelectedView ?? view);
 
                 UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
                 DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
@@ -742,13 +831,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 _pendingLoadModel = loadPayload;
                 _pendingGlbBytes = exportedGlb.GlbBytes;
-                _lastLoadedView = view;
+                SetLastLoadedView(view);
                 _previousSelectedView = view;
                 IsModelDirty = false;
 
                 if (outcome.Value.CameraSnapshot != null &&
                     outcome.Value.CameraSnapshot.Succeeded &&
-                    outcome.Value.CameraSnapshot.Snapshot != null)
+                    outcome.Value.CameraSnapshot.Snapshot != null &&
+                    SelectedView != null &&
+                    string.Equals(outcome.Value.CameraSnapshot.Snapshot.ViewUniqueId, SelectedView.UniqueId, StringComparison.Ordinal))
                 {
                     _pendingSetCamera = ViewsDrawer.ApplyCameraSnapshot(
                         outcome.Value.CameraSnapshot.Snapshot,
@@ -767,6 +858,100 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     RevertSelectedViewOnRejection();
                     DiagnosticMessage = Scrub(ex.Message);
                     StatusMessage = "Export failed.";
+                }
+            }
+        }
+
+        private async void ReadCameraSnapshotForView(TilesViewerViewOption view)
+        {
+            try
+            {
+                GeolocationFrame? liveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame;
+                if (liveFrame == null)
+                {
+                    DiagnosticMessage = "Geolocation frame is unavailable for camera alignment.";
+                    StatusMessage = "Geolocation required.";
+                    return;
+                }
+
+                StatusMessage = $"Switching camera to '{view.Name}'...";
+
+                RevitDispatchOutcome<CameraSnapshotOutcome> outcome =
+                    await _dispatcher.DispatchAsync<(string ViewId, GeolocationFrame Frame), CameraSnapshotOutcome>(
+                        (view.UniqueId, liveFrame),
+                        (adapter, input, _, __) => adapter.ReadViewCameraSnapshot(input.ViewId, input.Frame),
+                        RevitDispatchMode.CoalesceLatest);
+
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (outcome.Status == DispatchStatus.Superseded || outcome.Status == DispatchStatus.Cancelled)
+                {
+                    return;
+                }
+
+                bool isStillSelected = SelectedView != null &&
+                    string.Equals(SelectedView.UniqueId, view.UniqueId, StringComparison.Ordinal);
+
+                if (!outcome.IsSuccess || outcome.Value == null)
+                {
+                    if (isStillSelected)
+                    {
+                        StatusMessage = FormatDispatchRejectionStatus(outcome.Status);
+                        if (outcome.Status == DispatchStatus.Faulted || outcome.Status == DispatchStatus.NoActiveDocument)
+                        {
+                            _hasPlacementDiagnostic = false;
+                            DiagnosticMessage = Scrub(outcome.ErrorMessage ?? StatusMessage);
+                        }
+                    }
+
+                    return;
+                }
+
+                CameraSnapshotOutcome snapshotOutcome = outcome.Value;
+                if (!snapshotOutcome.Succeeded || snapshotOutcome.Snapshot == null)
+                {
+                    if (isStillSelected)
+                    {
+                        DiagnosticMessage = Scrub(snapshotOutcome.ErrorMessage ?? $"Unable to read camera for '{view.Name}'.");
+                        StatusMessage = snapshotOutcome.IsViewNotFound
+                            ? $"View '{view.Name}' is no longer available."
+                            : "Failed to read view camera.";
+                    }
+
+                    return;
+                }
+
+                RevitCameraSnapshot snapshot = snapshotOutcome.Snapshot;
+
+                // Stale-view currency check: drop out-of-date responses if the active selection has moved on.
+                if (SelectedView == null ||
+                    !string.Equals(snapshot.ViewUniqueId, SelectedView.UniqueId, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                if (!_hasPlacementDiagnostic)
+                {
+                    DiagnosticMessage = string.Empty;
+                }
+
+                SetCameraPayload payload = ViewsDrawer.ApplyCameraSnapshot(snapshot, preservePosition: false);
+                SendCameraFromViewsDrawer(payload);
+                StatusMessage = HasStaleGeometryBanner
+                    ? $"Camera synced to '{view.Name}' ({StaleGeometryBannerMessage})."
+                    : $"Camera synced to '{view.Name}'.";
+            }
+            catch (Exception ex)
+            {
+                if (!_disposed &&
+                    SelectedView != null &&
+                    string.Equals(SelectedView.UniqueId, view.UniqueId, StringComparison.Ordinal))
+                {
+                    DiagnosticMessage = Scrub(ex.Message);
+                    StatusMessage = "Failed to read view camera.";
                 }
             }
         }
@@ -927,7 +1112,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             HasLoadedModel = true;
-            StatusMessage = $"Loaded '{SelectedView?.Name ?? "Model"}' (rev {payload.Revision}).";
+            StatusMessage = $"Loaded '{_lastLoadedView?.Name ?? SelectedView?.Name ?? "Model"}' (rev {payload.Revision}).";
             return sentCamera;
         }
 
