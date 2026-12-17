@@ -50,6 +50,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("viewer.log.json")]
         [TestCase("viewer.lotBoundaryDrawn.json")]
         [TestCase("viewer.modelMoved.json")]
+        [TestCase("viewer.streetGradePicked.json")]
         public void ViewerMessages_DeserializeAndRoundTrip_MatchesGoldenFixture(string fileName)
         {
             string json = File.ReadAllText(Path.Combine(FixturesDir, fileName));
@@ -116,6 +117,15 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(1, roundTripped.Payload.LotBoundaries.Polygons.Count);
             Assert.AreEqual("lot-1", roundTripped.Payload.LotBoundaries.Polygons[0].Id);
             Assert.AreEqual(3, roundTripped.Payload.LotBoundaries.Polygons[0].VerticesEnu.Count);
+        }
+
+        [Test]
+        public void PickStreetGradeInteractionMode_RoundTripsCleanly()
+        {
+            const string json = "{\"schemaVersion\":1,\"type\":\"setInteractionMode\",\"payload\":{\"mode\":\"pickStreetGrade\"}}";
+            TilesViewerIpcEnvelope? parsed = TilesViewerContractSerializer.DeserializeHostMessage(json);
+            Assert.IsInstanceOf<SetInteractionModeMessage>(parsed);
+            Assert.AreEqual(ViewerInteractionModes.PickStreetGrade, ((SetInteractionModeMessage)parsed!).Payload.Mode);
         }
     }
 }

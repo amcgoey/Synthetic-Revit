@@ -76,6 +76,10 @@ document.getElementById('btnMockDrawMode')?.addEventListener('click', () => {
   sendToViewer({ schemaVersion: IPC_SCHEMA_VERSION, type: 'setInteractionMode', payload: { mode: 'drawLotBoundary' } });
 });
 
+document.getElementById('btnMockPickGradeMode')?.addEventListener('click', () => {
+  sendToViewer({ schemaVersion: IPC_SCHEMA_VERSION, type: 'setInteractionMode', payload: { mode: 'pickStreetGrade' } });
+});
+
 document.getElementById('btnMockNavigateMode')?.addEventListener('click', () => {
   sendToViewer({ schemaVersion: IPC_SCHEMA_VERSION, type: 'setInteractionMode', payload: { mode: 'navigate' } });
 });

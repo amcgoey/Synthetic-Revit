@@ -436,4 +436,88 @@ describe('InteractionToolController', () => {
 
     toolController.dispose();
   });
+
+  it('picks street grade excluding activeModel from depth picking, ignores sky hits, preserves camera nav, and exits on Escape', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { canvas, windowStub } = createDomStubEnvironment();
+    vi.stubGlobal('window', windowStub);
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    const activeModel = { show: true } as unknown as RealCesium.Model;
+    const expectedHeightMeters = 27.45;
+    const pickedTerrainPoint = RealCesium.Cartesian3.fromDegrees(-71.0588801, 42.3600825, expectedHeightMeters);
+    const showStatesDuringPick: boolean[] = [];
+
+    const pickPosition = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        showStatesDuringPick.push(activeModel.show);
+        return pickedTerrainPoint;
+      })
+      .mockImplementationOnce(() => {
+        showStatesDuringPick.push(activeModel.show);
+        return undefined; // sky / void hit
+      });
+
+    const viewer = {
+      scene: {
+        screenSpaceCameraController: { enableInputs: true },
+        canvas,
+        pickPositionSupported: true,
+        pickPosition,
+        render: vi.fn()
+      },
+      camera: {
+        frustum: { fov: RealCesium.Math.toRadians(60) },
+        setView: vi.fn(),
+        getPickRay: vi.fn()
+      }
+    } as unknown as RealCesium.Viewer;
+
+    const cameraController = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
+    const pickedHeights: number[] = [];
+    const modes: string[] = [];
+
+    const toolController = new InteractionToolController(viewer, cameraController, {
+      getPlacement: () => makePlacement(),
+      getActiveModel: () => activeModel,
+      onModelMoved: vi.fn(),
+      onStreetGradePicked: (h) => pickedHeights.push(h),
+      onModeChanged: (m) => modes.push(m)
+    });
+
+    toolController.setMode('pickStreetGrade');
+    expect(toolController.mode).toBe('pickStreetGrade');
+    expect(canvas.style.cursor).toBe('crosshair');
+
+    // Terrain click -> hides activeModel during depth pick, restores show=true, emits WGS84 ellipsoid height
+    canvas.dispatch('mousedown', { button: 0, clientX: 300, clientY: 250, preventDefault: vi.fn() });
+    windowStub.dispatch('mouseup', { button: 0 });
+
+    expect(showStatesDuringPick).toEqual([false]);
+    expect(activeModel.show).toBe(true);
+    expect(pickedHeights).toHaveLength(1);
+    expect(pickedHeights[0]).toBeCloseTo(expectedHeightMeters, 4);
+    expect(toolController.mode).toBe('pickStreetGrade');
+
+    // Sky / undefined hit -> ignored cleanly, activeModel restored
+    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 20, preventDefault: vi.fn() });
+    expect(showStatesDuringPick).toEqual([false, false]);
+    expect(activeModel.show).toBe(true);
+    expect(pickedHeights).toHaveLength(1);
+
+    // Right-click must NOT trigger street grade pick
+    canvas.dispatch('mousedown', { button: 2, clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    expect(pickPosition).toHaveBeenCalledTimes(2);
+
+    // Escape exits pickStreetGrade to navigate
+    windowStub.dispatch('keydown', { code: 'Escape', key: 'Escape' });
+    expect(toolController.mode).toBe('navigate');
+    expect(canvas.style.cursor).toBe('');
+    expect(modes).toEqual(['pickStreetGrade', 'navigate']);
+
+    toolController.dispose();
+    cameraController.dispose();
+  });
 });

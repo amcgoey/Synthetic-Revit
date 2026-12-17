@@ -41,6 +41,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'viewer.lotBoundaryDrawn.json',
       'viewer.modelMoved.json',
       'viewer.ready.json',
+      'viewer.streetGradePicked.json',
       'viewer.tilesStatus.error.json',
       'viewer.tilesStatus.loaded.json',
       'viewer.tilesStatus.loading.json'
@@ -96,6 +97,17 @@ describe('v1 IPC contract schema and fixtures', () => {
         payload: { mode: 'drawLotBoundary' }
       })
     ).not.toBeNull();
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setInteractionMode',
+        payload: { mode: 'pickStreetGrade' }
+      })
+    ).toEqual({
+      schemaVersion: 1,
+      type: 'setInteractionMode',
+      payload: { mode: 'pickStreetGrade' }
+    });
 
     const bundledUpdate = {
       schemaVersion: 1,
@@ -147,6 +159,12 @@ describe('v1 IPC contract schema and fixtures', () => {
 
     const modeMsg = createViewerMessage('interactionModeChanged', { mode: 'drawLotBoundary' });
     expect(validate(modeMsg)).toBe(true);
+
+    const pickModeMsg = createViewerMessage('interactionModeChanged', { mode: 'pickStreetGrade' });
+    expect(validate(pickModeMsg)).toBe(true);
+
+    const gradeMsg = createViewerMessage('streetGradePicked', { wgs84EllipsoidHeightMeters: -18.75 });
+    expect(validate(gradeMsg)).toBe(true);
 
     const drawnMsg = createViewerMessage('lotBoundaryDrawn', {
       verticesEnu: [

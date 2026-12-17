@@ -726,4 +726,126 @@ describe('CesiumViewerApp', () => {
 
     app.dispose();
   });
+
+  it('handles pickStreetGrade mode by excluding activeModel during depth pick and emitting streetGradePicked', async () => {
+    const canvasListeners = new Map<string, Set<EventListener>>();
+    const windowListeners = new Map<string, Set<EventListener>>();
+    const canvas = {
+      style: { cursor: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!canvasListeners.has(type)) canvasListeners.set(type, new Set());
+        canvasListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        canvasListeners.get(type)?.delete(fn);
+      })
+    };
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+        windowListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        windowListeners.get(type)?.delete(fn);
+      })
+    });
+
+    const placement = {
+      origin: { latDeg: 42.36, lonDeg: -71.06, ellipsoidHeightMeters: 10 },
+      internalToEnuYawRad: 0,
+      originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+    };
+    const model = createFakeModel(25);
+    const pickedTerrain = RealCesium.Cartesian3.fromDegrees(-71.06, 42.36, 19.25);
+    const modelShowDuringPick: boolean[] = [];
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Cartesian2: RealCesium.Cartesian2,
+      Cartesian3: RealCesium.Cartesian3,
+      Cartographic: RealCesium.Cartographic,
+      Matrix3: RealCesium.Matrix3,
+      Matrix4: RealCesium.Matrix4,
+      Transforms: RealCesium.Transforms,
+      Axis: { Y: 'Y', X: 'X' },
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Model: { fromGltfAsync: vi.fn().mockResolvedValue(model) },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      },
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        scene: {
+          canvas,
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } },
+          pickPositionSupported: true,
+          render: vi.fn(),
+          pickPosition: vi.fn(() => {
+            modelShowDuringPick.push(model.show);
+            return pickedTerrain;
+          })
+        }
+      }))
+    });
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, createFakeUi());
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      payload: {
+        revision: 1,
+        modelUrl: 'https://synthetic-viewer.local/models/model-1.glb',
+        placement
+      }
+    });
+    await flushMicrotasks();
+    expect(model.show).toBe(true);
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setInteractionMode',
+      payload: { mode: 'pickStreetGrade' }
+    });
+    await flushMicrotasks();
+
+    expect(
+      fake.sent.some((m) => m.type === 'interactionModeChanged' && m.payload.mode === 'pickStreetGrade')
+    ).toBe(true);
+
+    for (const fn of canvasListeners.get('mousedown') ?? []) {
+      fn({ button: 0, clientX: 250, clientY: 300, preventDefault: vi.fn() } as unknown as Event);
+    }
+
+    expect(modelShowDuringPick).toEqual([false]);
+    expect(model.show).toBe(true);
+
+    const gradeMsg = fake.sent.find((m) => m.type === 'streetGradePicked');
+    expect(gradeMsg).toBeDefined();
+    if (gradeMsg && gradeMsg.type === 'streetGradePicked') {
+      expect(gradeMsg.payload.wgs84EllipsoidHeightMeters).toBeCloseTo(19.25, 4);
+    }
+
+    app.dispose();
+  });
 });

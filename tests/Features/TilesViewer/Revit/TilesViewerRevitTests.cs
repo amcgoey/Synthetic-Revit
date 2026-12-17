@@ -43,6 +43,7 @@ namespace SyntheticTests.Features.TilesViewer
             public event Action<string>? InteractionModeChangedReceived { add { } remove { } }
             public event Action<double, double, bool>? ModelMovedReceived { add { } remove { } }
             public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived { add { } remove { } }
+            public event Action<double>? StreetGradePickedReceived { add { } remove { } }
             public event Action<string, string>? ErrorReceived { add { } remove { } }
             public event Action<string, string>? LogReceived { add { } remove { } }
             public event Action<string>? ProcessFailed { add { } remove { } }
@@ -144,7 +145,11 @@ namespace SyntheticTests.Features.TilesViewer
                             Succeeded = true,
                             StorageState = Synthetic.Platform.Geolocation.GeolocationStorageState.None,
                             NativeLatitudeDegrees = 0.0,
-                            NativeLongitudeDegrees = 0.0
+                            NativeLongitudeDegrees = 0.0,
+                            Levels = new[]
+                            {
+                                new Synthetic.Platform.Geolocation.RevitLevelInfo("Level 1", 0.0)
+                            }
                         }
                     }
                 };
@@ -597,6 +602,40 @@ namespace SyntheticTests.Features.TilesViewer
                 {
                     window.CloseWithoutPrompt();
                 }
+            }
+        }
+
+        [Test]
+        public void RevitTilesViewerAdapter_DetectsDefaultDisplayUnitFromRevitLengthUnits()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            var adapter = new RevitTilesViewerAdapter(doc);
+
+            var expectedMappings = new[]
+            {
+                (UnitTypeId.FeetFractionalInches, ViewerDisplayUnit.ArchitecturalFeetInches),
+                (UnitTypeId.Feet, ViewerDisplayUnit.DecimalFeet),
+                (UnitTypeId.Inches, ViewerDisplayUnit.DecimalFeet),
+                (UnitTypeId.FractionalInches, ViewerDisplayUnit.DecimalFeet),
+                (UnitTypeId.Meters, ViewerDisplayUnit.Metric),
+                (UnitTypeId.Centimeters, ViewerDisplayUnit.Metric),
+                (UnitTypeId.Millimeters, ViewerDisplayUnit.Metric),
+                (UnitTypeId.Decimeters, ViewerDisplayUnit.Metric)
+            };
+
+            foreach ((ForgeTypeId unitTypeId, ViewerDisplayUnit expected) in expectedMappings)
+            {
+                doc.ExecuteTransaction("Set Length Unit", FailurePipelines.ObserveOnly(), () =>
+                {
+                    Units units = doc.GetUnits();
+                    FormatOptions formatOptions = units.GetFormatOptions(SpecTypeId.Length);
+                    formatOptions.SetUnitTypeId(unitTypeId);
+                    units.SetFormatOptions(SpecTypeId.Length, formatOptions);
+                    doc.SetUnits(units);
+                });
+
+                TilesViewerDocumentContext ctx = adapter.HarvestViewerContext();
+                Assert.AreEqual(expected, ctx.DefaultDisplayUnit, $"Mismatch for {unitTypeId.TypeId}.");
             }
         }
 

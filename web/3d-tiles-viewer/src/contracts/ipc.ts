@@ -54,7 +54,7 @@ export interface UpdatePlacementPayload {
 }
 
 export type EmptyPayload = Record<string, never>;
-export type InteractionMode = 'navigate' | 'moveModel' | 'drawLotBoundary';
+export type InteractionMode = 'navigate' | 'moveModel' | 'pickStreetGrade' | 'drawLotBoundary';
 
 export interface SetInteractionModePayload {
   mode: InteractionMode;
@@ -91,6 +91,7 @@ export interface ViewerMessagePayloads {
   tilesStatus: { status: TilesStatusValue; message?: string };
   interactionModeChanged: { mode: InteractionMode };
   modelMoved: { deltaEastMeters: number; deltaNorthMeters: number; final: boolean };
+  streetGradePicked: { wgs84EllipsoidHeightMeters: number };
   lotBoundaryDrawn: { verticesEnu: EnuPoint2D[] };
   error: { code: string; message: string };
   log: { level: LogLevel; message: string };
@@ -116,7 +117,12 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function isInteractionMode(value: unknown): value is InteractionMode {
-  return value === 'navigate' || value === 'moveModel' || value === 'drawLotBoundary';
+  return (
+    value === 'navigate' ||
+    value === 'moveModel' ||
+    value === 'pickStreetGrade' ||
+    value === 'drawLotBoundary'
+  );
 }
 
 function isEnuPoint2D(value: unknown): value is EnuPoint2D {

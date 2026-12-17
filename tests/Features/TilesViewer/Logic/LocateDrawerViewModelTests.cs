@@ -1962,5 +1962,183 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(0, coordinator.LocateDrawer.LotBoundaries.Count);
             Assert.IsEmpty(host.SentUpdatePlacements.Last().LotBoundaries!.Polygons);
         }
+
+        [Test]
+        public void DefaultDisplayUnit_InitializesFromContextAndAllowsSessionOverrideWithoutMarkingDirty()
+        {
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                GroundElevationAslMeters = 10.0,
+                VerticalNudgeMeters = -0.5
+            };
+            TilesViewerDocumentContext context = BuildContext(GeolocationStorageState.Valid, savedAnchor);
+            context.DefaultDisplayUnit = ViewerDisplayUnit.Metric;
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(ViewerDisplayUnit.Metric, coordinator.LocateDrawer.SelectedDisplayUnit);
+            Assert.AreEqual("10.00 m", coordinator.LocateDrawer.GroundElevationAslText);
+            Assert.AreEqual("-0.50 m", coordinator.LocateDrawer.VerticalNudgeText);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+
+            // Session-level override to DecimalFeet reformats without marking dirty
+            coordinator.LocateDrawer.SelectedDisplayUnit = ViewerDisplayUnit.DecimalFeet;
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.AreEqual("32.81 ft", coordinator.LocateDrawer.GroundElevationAslText);
+            Assert.AreEqual("-1.64 ft", coordinator.LocateDrawer.VerticalNudgeText);
+
+            // Refresh preserves user's session override even though harvested context reports Metric
+            coordinator.RefreshCommand.Execute(null);
+            Assert.AreEqual(ViewerDisplayUnit.DecimalFeet, coordinator.LocateDrawer.SelectedDisplayUnit);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+        }
+
+        [Test]
+        public void ElevationModes_LevelSelectionAndValidationRevert_UpdatePlacementWithoutReExportingGlb()
+        {
+            var level1 = new RevitLevelInfo("Level 1", 0.0);
+            var level2 = new RevitLevelInfo("Level 2", 12.0);
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                ReferenceLevelName = "Level 1",
+                ReferenceLevelInternalZFeet = 0.0,
+                GroundElevationAslMeters = 5.0,
+                VerticalNudgeMeters = 0.0
+            };
+            TilesViewerDocumentContext context = BuildContext(GeolocationStorageState.Valid, savedAnchor);
+            context.DefaultDisplayUnit = ViewerDisplayUnit.Metric;
+            context.GeolocationContext.Levels = new[] { level1, level2 };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsTrue(coordinator.LocateDrawer.IsGroundLevelMode);
+            Assert.IsFalse(coordinator.LocateDrawer.IsSurveyedElevationMode);
+            Assert.IsTrue(coordinator.LocateDrawer.CanEditGroundLevel);
+            Assert.AreEqual("Level 1", coordinator.LocateDrawer.SelectedLevel?.Name);
+            Assert.AreEqual(1, adapter.ExportedViewIds.Count);
+
+            // Select Level 2 -> marks dirty, sends updatePlacement without .glb re-export
+            coordinator.LocateDrawer.SelectedLevel = level2;
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.AreEqual(1, adapter.ExportedViewIds.Count);
+            Assert.AreEqual(1, host.SentUpdatePlacements.Count);
+
+            // Invalid GroundElevationAslText -> reverts to "5.00 m" and sets validation error
+            coordinator.LocateDrawer.GroundElevationAslText = "not-a-length";
+            Assert.AreEqual("5.00 m", coordinator.LocateDrawer.GroundElevationAslText);
+            Assert.IsTrue(coordinator.LocateDrawer.HasGroundElevationValidationError);
+            Assert.AreEqual(1, host.SentUpdatePlacements.Count);
+
+            // Valid GroundElevationAslText -> clears validation error and updates placement
+            coordinator.LocateDrawer.GroundElevationAslText = "12.5";
+            Assert.AreEqual("12.50 m", coordinator.LocateDrawer.GroundElevationAslText);
+            Assert.IsFalse(coordinator.LocateDrawer.HasGroundElevationValidationError);
+            Assert.AreEqual(12.5, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+            Assert.AreEqual(2, host.SentUpdatePlacements.Count);
+
+            // Invalid VerticalNudgeText -> reverts cleanly
+            coordinator.LocateDrawer.VerticalNudgeText = "12'-";
+            Assert.AreEqual("0.00 m", coordinator.LocateDrawer.VerticalNudgeText);
+            Assert.IsTrue(coordinator.LocateDrawer.HasVerticalNudgeValidationError);
+
+            // Valid VerticalNudgeText -> clears validation error and updates placement
+            coordinator.LocateDrawer.VerticalNudgeText = "1.25 m";
+            Assert.AreEqual("1.25 m", coordinator.LocateDrawer.VerticalNudgeText);
+            Assert.IsFalse(coordinator.LocateDrawer.HasVerticalNudgeValidationError);
+            Assert.AreEqual(1.25, coordinator.LocateDrawer.VerticalNudgeMeters, 1e-6);
+            Assert.AreEqual(3, host.SentUpdatePlacements.Count);
+
+            // Switch to SurveyedAsl -> disables GroundLevel controls, keeps Fine Height Offset enabled, updates placement
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.SurveyedAsl;
+            Assert.IsFalse(coordinator.LocateDrawer.IsGroundLevelMode);
+            Assert.IsTrue(coordinator.LocateDrawer.IsSurveyedElevationMode);
+            Assert.IsFalse(coordinator.LocateDrawer.CanEditGroundLevel);
+            Assert.AreEqual(4, host.SentUpdatePlacements.Count);
+
+            double expectedUndulation = Egm96GeoidGrid.GetUndulationMeters(42.3601, -71.0589);
+            Assert.AreEqual(
+                expectedUndulation + 1.25,
+                host.SentUpdatePlacements[3].Placement.Origin.EllipsoidHeightMeters,
+                1e-6);
+        }
+
+        [Test]
+        public void PickStreetGrade_AppliesOrthometricGroundElevation_ResetsNudge_AndAutoExitsOnSurveyedElevation()
+        {
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                GroundElevationAslMeters = 5.0,
+                VerticalNudgeMeters = 2.5
+            };
+            TilesViewerDocumentContext context = BuildContext(GeolocationStorageState.Valid, savedAnchor);
+            context.DefaultDisplayUnit = ViewerDisplayUnit.Metric;
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsTrue(coordinator.LocateDrawer.TogglePickStreetGradeCommand.CanExecute(null));
+            coordinator.LocateDrawer.TogglePickStreetGradeCommand.Execute(null);
+            Assert.IsTrue(coordinator.LocateDrawer.IsPickStreetGradeActive);
+            Assert.AreEqual(1, host.SentInteractionModes.Count);
+            Assert.AreEqual(ViewerInteractionModes.PickStreetGrade, host.SentInteractionModes[0].Mode);
+
+            // Pick terrain point -> GroundElevationAslMeters = wgs84 - undulation, VerticalNudgeMeters = 0
+            const double pickedWgs84Meters = 18.4;
+            double undulation = Egm96GeoidGrid.GetUndulationMeters(42.3601, -71.0589);
+            double expectedGroundAsl = pickedWgs84Meters - undulation;
+
+            host.RaiseStreetGradePicked(pickedWgs84Meters);
+
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.AreEqual(expectedGroundAsl, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+            Assert.AreEqual(0.0, coordinator.LocateDrawer.VerticalNudgeMeters, 1e-9);
+            Assert.AreEqual("0.00 m", coordinator.LocateDrawer.VerticalNudgeText);
+            Assert.AreEqual(1, host.SentUpdatePlacements.Count);
+            Assert.AreEqual(pickedWgs84Meters, host.SentUpdatePlacements[0].Placement.Origin.EllipsoidHeightMeters, 1e-6);
+
+            // Switching to SurveyedAsl automatically exits pickStreetGrade -> navigate
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.SurveyedAsl;
+            Assert.IsFalse(coordinator.LocateDrawer.IsPickStreetGradeActive);
+            Assert.AreEqual(ViewerInteractionModes.Navigate, coordinator.LocateDrawer.ActiveInteractionMode);
+            Assert.AreEqual(2, host.SentInteractionModes.Count);
+            Assert.AreEqual(ViewerInteractionModes.Navigate, host.SentInteractionModes[1].Mode);
+            Assert.IsFalse(coordinator.LocateDrawer.TogglePickStreetGradeCommand.CanExecute(null));
+
+            // Late streetGradePicked while in SurveyedAsl is ignored
+            host.RaiseStreetGradePicked(99.0);
+            Assert.AreEqual(expectedGroundAsl, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+        }
     }
 }

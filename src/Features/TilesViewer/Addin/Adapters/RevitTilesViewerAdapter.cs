@@ -63,8 +63,53 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 DocumentTitle = _document.Title,
                 EligibleViews = eligibleViews,
                 ActiveViewUniqueId = activeViewUniqueId,
+                DefaultDisplayUnit = DetectDefaultDisplayUnit(_document),
                 GeolocationContext = geoContext
             };
+        }
+
+        internal static ViewerDisplayUnit DetectDefaultDisplayUnit(Document document)
+        {
+            try
+            {
+                Units units = document.GetUnits();
+                ForgeTypeId unitTypeId = units.GetFormatOptions(SpecTypeId.Length).GetUnitTypeId();
+                return MapRevitLengthUnit(unitTypeId);
+            }
+            catch
+            {
+                return ViewerDisplayUnit.ArchitecturalFeetInches;
+            }
+        }
+
+        internal static ViewerDisplayUnit MapRevitLengthUnit(ForgeTypeId? unitTypeId)
+        {
+            if (unitTypeId == null)
+            {
+                return ViewerDisplayUnit.ArchitecturalFeetInches;
+            }
+
+            if (unitTypeId.Equals(UnitTypeId.FeetFractionalInches))
+            {
+                return ViewerDisplayUnit.ArchitecturalFeetInches;
+            }
+
+            if (unitTypeId.Equals(UnitTypeId.Feet) ||
+                unitTypeId.Equals(UnitTypeId.Inches) ||
+                unitTypeId.Equals(UnitTypeId.FractionalInches))
+            {
+                return ViewerDisplayUnit.DecimalFeet;
+            }
+
+            if (unitTypeId.Equals(UnitTypeId.Meters) ||
+                unitTypeId.Equals(UnitTypeId.Centimeters) ||
+                unitTypeId.Equals(UnitTypeId.Millimeters) ||
+                unitTypeId.Equals(UnitTypeId.Decimeters))
+            {
+                return ViewerDisplayUnit.Metric;
+            }
+
+            return ViewerDisplayUnit.ArchitecturalFeetInches;
         }
 
         public GlbExportResult ExportViewToGlb(string viewUniqueId, CancellationToken cancellationToken)

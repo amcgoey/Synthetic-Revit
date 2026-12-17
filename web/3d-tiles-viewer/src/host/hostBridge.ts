@@ -65,6 +65,7 @@ export function createBrowserHostTransport(): HostTransport {
             data.type === 'tilesStatus' ||
             data.type === 'interactionModeChanged' ||
             data.type === 'modelMoved' ||
+            data.type === 'streetGradePicked' ||
             data.type === 'lotBoundaryDrawn' ||
             data.type === 'error' ||
             data.type === 'log')
@@ -138,6 +139,12 @@ export class HostBridge {
   ): void {
     this.transport.postMessage(
       createViewerMessage('modelMoved', { deltaEastMeters, deltaNorthMeters, final }, requestId)
+    );
+  }
+
+  public sendStreetGradePicked(wgs84EllipsoidHeightMeters: number, requestId?: string): void {
+    this.transport.postMessage(
+      createViewerMessage('streetGradePicked', { wgs84EllipsoidHeightMeters }, requestId)
     );
   }
 

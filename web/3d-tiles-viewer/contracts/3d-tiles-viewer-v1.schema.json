@@ -17,6 +17,7 @@
     { "$ref": "#/definitions/TilesStatusMessage" },
     { "$ref": "#/definitions/InteractionModeChangedMessage" },
     { "$ref": "#/definitions/ModelMovedMessage" },
+    { "$ref": "#/definitions/StreetGradePickedMessage" },
     { "$ref": "#/definitions/LotBoundaryDrawnMessage" },
     { "$ref": "#/definitions/ErrorMessage" },
     { "$ref": "#/definitions/LogMessage" }
@@ -32,7 +33,7 @@
     },
     "InteractionMode": {
       "type": "string",
-      "enum": ["navigate", "moveModel", "drawLotBoundary"]
+      "enum": ["navigate", "moveModel", "pickStreetGrade", "drawLotBoundary"]
     },
     "EnuPoint2D": {
       "type": "object",
@@ -308,6 +309,24 @@
             "deltaEastMeters": { "type": "number" },
             "deltaNorthMeters": { "type": "number" },
             "final": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "StreetGradePickedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "streetGradePicked" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["wgs84EllipsoidHeightMeters"],
+          "properties": {
+            "wgs84EllipsoidHeightMeters": { "type": "number" }
           }
         }
       }

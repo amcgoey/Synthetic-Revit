@@ -21,7 +21,9 @@ const DUPLICATE_VERTEX_TOLERANCE_METERS = 1e-3;
 
 export interface InteractionToolCallbacks {
   getPlacement: () => ModelPlacement | null;
+  getActiveModel?: () => CesiumNS.Model | null;
   onModelMoved: (deltaEastMeters: number, deltaNorthMeters: number, final: boolean) => void;
+  onStreetGradePicked?: (wgs84EllipsoidHeightMeters: number) => void;
   onModeChanged: (mode: InteractionMode) => void;
   onLotBoundaryDrawn?: (verticesEnu: EnuPoint2D[]) => void;
   onDrawPreviewChanged?: (verticesEnu: EnuPoint2D[], hoverPointEnu: EnuPoint2D | null) => void;
@@ -179,7 +181,16 @@ export class InteractionToolController {
       return;
     }
 
-    if (this._mode !== 'moveModel' || e.button !== 0) {
+    if (e.button !== 0) {
+      return;
+    }
+
+    if (this._mode === 'pickStreetGrade') {
+      this.handleStreetGradeMouseDown(e);
+      return;
+    }
+
+    if (this._mode !== 'moveModel') {
       return;
     }
 
@@ -232,6 +243,49 @@ export class InteractionToolController {
       hasMoved: false
     };
     this.updateCursor();
+  }
+
+  private handleStreetGradeMouseDown(e: MouseEvent): void {
+    const scene = this.viewer.scene;
+    if (!scene || scene.pickPositionSupported === false || typeof scene.pickPosition !== 'function') {
+      return;
+    }
+
+    const windowPos = this.toCanvasPosition(e);
+    const activeModel = this.callbacks.getActiveModel?.() ?? null;
+    const wasShown = activeModel ? activeModel.show : false;
+    let didRender = false;
+
+    if (activeModel && wasShown) {
+      activeModel.show = false;
+      if (typeof scene.render === 'function') {
+        scene.render();
+        didRender = true;
+      }
+    }
+
+    try {
+      const pickedEcef = scene.pickPosition(windowPos);
+      if (!pickedEcef) {
+        return;
+      }
+
+      const cartographic = Cesium.Cartographic.fromCartesian(pickedEcef);
+      if (!cartographic || !Number.isFinite(cartographic.height)) {
+        return;
+      }
+
+      this.callbacks.onStreetGradePicked?.(cartographic.height);
+    } catch {
+      // Ignore pick failures when depth buffer picking is unavailable.
+    } finally {
+      if (activeModel && wasShown) {
+        activeModel.show = true;
+        if (didRender && typeof scene.render === 'function') {
+          scene.render();
+        }
+      }
+    }
   }
 
   private handleMouseMove(e: MouseEvent): void {
@@ -442,7 +496,7 @@ export class InteractionToolController {
   private updateCursor(): void {
     if (this._mode === 'moveModel') {
       this.setCanvasCursor(this.activeDrag ? 'grabbing' : 'grab');
-    } else if (this._mode === 'drawLotBoundary') {
+    } else if (this._mode === 'drawLotBoundary' || this._mode === 'pickStreetGrade') {
       this.setCanvasCursor('crosshair');
     } else {
       this.setCanvasCursor('');

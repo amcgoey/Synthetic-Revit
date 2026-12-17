@@ -2,6 +2,8 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:theme="clr-namespace:Synthetic.Platform.UI"
+             xmlns:ui="clr-namespace:Synthetic.Platform.UI;assembly=Synthetic.Core"
+             xmlns:geo="clr-namespace:Synthetic.Platform.Geolocation;assembly=Synthetic.Core"
              Background="{DynamicResource Synthetic.Brushes.ControlSurface}">
     <UserControl.Resources>
         <ResourceDictionary>
@@ -9,6 +11,7 @@
                 <theme:SyntheticThemeDictionary />
             </ResourceDictionary.MergedDictionaries>
             <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+            <ui:EnumToBooleanConverter x:Key="EnumToBooleanConverter"/>
         </ResourceDictionary>
     </UserControl.Resources>
 
@@ -360,6 +363,94 @@
                             <TextBlock Grid.Column="3" Text="W (270°)" FontSize="10" Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
                             <TextBlock Grid.Column="4" Text="N" FontSize="10" Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
                         </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Vertical Datum & Elevation -->
+                <Border Padding="10,8"
+                        Margin="0,0,0,12"
+                        CornerRadius="4"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="Elevation &amp; Vertical Datum"
+                                   FontWeight="SemiBold"
+                                   FontSize="12"
+                                   Margin="0,0,0,6"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <RadioButton Content="Ground Level"
+                                         Margin="0,0,12,0"
+                                         IsEnabled="{Binding CanEditLocation}"
+                                         IsChecked="{Binding VerticalDatumMode, Converter={StaticResource EnumToBooleanConverter}, ConverterParameter={x:Static geo:VerticalDatumMode.LocalReference}}"/>
+                            <RadioButton Content="Surveyed Elevation"
+                                         IsEnabled="{Binding CanEditLocation}"
+                                         IsChecked="{Binding VerticalDatumMode, Converter={StaticResource EnumToBooleanConverter}, ConverterParameter={x:Static geo:VerticalDatumMode.SurveyedAsl}}"/>
+                        </StackPanel>
+
+                        <TextBlock Text="Reference Level"
+                                   FontSize="11"
+                                   Margin="0,0,0,3"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        <ComboBox Margin="0,0,0,8"
+                                  ItemsSource="{Binding AvailableLevels}"
+                                  SelectedItem="{Binding SelectedLevel, Mode=TwoWay}"
+                                  DisplayMemberPath="Name"
+                                  IsEnabled="{Binding CanEditGroundLevel}"/>
+
+                        <TextBlock Text="Ground Elevation (ASL)"
+                                   FontSize="11"
+                                   Margin="0,0,0,3"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        <TextBox Padding="6,4"
+                                 Margin="0,0,0,4"
+                                 IsEnabled="{Binding CanEditGroundLevel}"
+                                 Text="{Binding GroundElevationAslText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"/>
+                        <TextBlock Text="{Binding GroundElevationValidationMessage}"
+                                   TextWrapping="Wrap"
+                                   FontSize="10"
+                                   Margin="0,0,0,6"
+                                   Foreground="{DynamicResource Synthetic.Brushes.Error}"
+                                   Visibility="{Binding HasGroundElevationValidationError, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+
+                        <Button Content="{Binding PickStreetGradeButtonText}"
+                                Command="{Binding TogglePickStreetGradeCommand}"
+                                Padding="10,4"
+                                Margin="0,2,0,6"
+                                HorizontalAlignment="Stretch">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsPickStreetGradeActive}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.AccentActive}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <TextBlock Text="Click street or terrain on the map to sample grade. Press Esc or click Done Picking Grade to finish."
+                                   TextWrapping="Wrap"
+                                   FontSize="11"
+                                   Margin="0,0,0,8"
+                                   Foreground="{DynamicResource Synthetic.Brushes.AccentActive}"
+                                   Visibility="{Binding IsPickStreetGradeActive, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+
+                        <TextBlock Text="Fine Height Offset"
+                                   FontSize="11"
+                                   Margin="0,2,0,3"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        <TextBox Padding="6,4"
+                                 IsEnabled="{Binding CanEditLocation}"
+                                 Text="{Binding VerticalNudgeText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"/>
+                        <TextBlock Text="{Binding VerticalNudgeValidationMessage}"
+                                   TextWrapping="Wrap"
+                                   FontSize="10"
+                                   Margin="0,4,0,0"
+                                   Foreground="{DynamicResource Synthetic.Brushes.Error}"
+                                   Visibility="{Binding HasVerticalNudgeValidationError, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                     </StackPanel>
                 </Border>
 

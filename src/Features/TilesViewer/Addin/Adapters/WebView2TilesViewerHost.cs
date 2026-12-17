@@ -43,6 +43,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         public event Action<string>? InteractionModeChangedReceived;
         public event Action<double, double, bool>? ModelMovedReceived;
         public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
+        public event Action<double>? StreetGradePickedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
         public event Action<string>? ProcessFailed;
@@ -452,6 +453,9 @@ namespace Synthetic.Features.TilesViewer.Adapters
                         break;
                     case LotBoundaryDrawnMessage drawnMsg:
                         LotBoundaryDrawnReceived?.Invoke(drawnMsg.Payload.VerticesEnu);
+                        break;
+                    case StreetGradePickedMessage gradeMsg:
+                        StreetGradePickedReceived?.Invoke(gradeMsg.Payload.Wgs84EllipsoidHeightMeters);
                         break;
                     case ErrorMessage errMsg:
                         ErrorReceived?.Invoke(errMsg.Payload.Code, errMsg.Payload.Message);

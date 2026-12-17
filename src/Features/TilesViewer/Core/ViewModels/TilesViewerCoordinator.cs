@@ -111,6 +111,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.InteractionModeChangedReceived += OnHostInteractionModeChanged;
             _host.ModelMovedReceived += OnHostModelMoved;
             _host.LotBoundaryDrawnReceived += OnHostLotBoundaryDrawn;
+            _host.StreetGradePickedReceived += OnHostStreetGradePicked;
             _host.ErrorReceived += OnHostError;
             _host.LogReceived += OnHostLog;
             _host.ProcessFailed += OnHostProcessFailed;
@@ -880,6 +881,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             LocateDrawer.ApplyLotBoundaryDrawn(verticesEnu);
         }
 
+        private void OnHostStreetGradePicked(double wgs84EllipsoidHeightMeters)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            LocateDrawer.ApplyStreetGradePicked(wgs84EllipsoidHeightMeters);
+        }
+
         private void OnHostError(string code, string message)
         {
             if (_disposed)
@@ -1038,6 +1049,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.InteractionModeChangedReceived -= OnHostInteractionModeChanged;
             _host.ModelMovedReceived -= OnHostModelMoved;
             _host.LotBoundaryDrawnReceived -= OnHostLotBoundaryDrawn;
+            _host.StreetGradePickedReceived -= OnHostStreetGradePicked;
             _host.ErrorReceived -= OnHostError;
             _host.LogReceived -= OnHostLog;
             _host.ProcessFailed -= OnHostProcessFailed;
