@@ -14,10 +14,14 @@ namespace Synthetic.Features.TilesViewer.Adapters
     public sealed class RevitTilesViewerAdapter : IRevitTilesViewerAdapter
     {
         private readonly Document _document;
+        private readonly Func<IDisposable>? _suppressDocumentChanged;
 
-        public RevitTilesViewerAdapter(Document document)
+        public RevitTilesViewerAdapter(
+            Document document,
+            Func<IDisposable>? suppressDocumentChanged = null)
         {
             _document = document ?? throw new ArgumentNullException(nameof(document));
+            _suppressDocumentChanged = suppressDocumentChanged;
         }
 
         public TilesViewerDocumentContext HarvestViewerContext()
@@ -72,6 +76,36 @@ namespace Synthetic.Features.TilesViewer.Adapters
 
             View3D? view = _document.GetElement(viewUniqueId) as View3D;
             return RevitGlbExportContext.ExportView(_document, view, cancellationToken);
+        }
+
+        public TilesViewerGeolocationMutationOutcome SaveGeolocationAnchor(GeolocationAnchor anchor)
+        {
+            if (anchor == null) throw new ArgumentNullException(nameof(anchor));
+
+            using (_suppressDocumentChanged?.Invoke())
+            {
+                var geoAdapter = new RevitGeolocationAdapter(_document);
+                GeolocationMutationOutcome mutation = geoAdapter.SaveAnchor(anchor);
+                return new TilesViewerGeolocationMutationOutcome
+                {
+                    Mutation = mutation,
+                    RefreshedContext = HarvestViewerContext()
+                };
+            }
+        }
+
+        public TilesViewerGeolocationMutationOutcome DeleteGeolocationAnchor()
+        {
+            using (_suppressDocumentChanged?.Invoke())
+            {
+                var geoAdapter = new RevitGeolocationAdapter(_document);
+                GeolocationMutationOutcome mutation = geoAdapter.DeleteAnchor();
+                return new TilesViewerGeolocationMutationOutcome
+                {
+                    Mutation = mutation,
+                    RefreshedContext = HarvestViewerContext()
+                };
+            }
         }
     }
 }

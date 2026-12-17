@@ -18,6 +18,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         void Start();
         void SendInit(InitPayload payload);
         void SendLoadModel(LoadModelPayload payload, byte[] glbBytes);
+        void SendUpdatePlacement(UpdatePlacementPayload payload);
         void SendFlyToModel();
         void Reload();
         void Recreate();

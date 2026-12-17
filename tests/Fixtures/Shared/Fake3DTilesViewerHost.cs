@@ -22,10 +22,12 @@ namespace SyntheticTests.Fixtures
 
         public List<InitPayload> SentInits { get; } = new List<InitPayload>();
         public List<(LoadModelPayload Payload, byte[] Bytes)> SentLoadModels { get; } = new List<(LoadModelPayload, byte[])>();
+        public List<UpdatePlacementPayload> SentUpdatePlacements { get; } = new List<UpdatePlacementPayload>();
 
         public void Start() => StartCount++;
         public void SendInit(InitPayload payload) => SentInits.Add(payload);
         public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) => SentLoadModels.Add((payload, glbBytes));
+        public void SendUpdatePlacement(UpdatePlacementPayload payload) => SentUpdatePlacements.Add(payload);
         public void SendFlyToModel() => FlyToModelCount++;
         public void Reload() => ReloadCount++;
         public void Recreate() => RecreateCount++;

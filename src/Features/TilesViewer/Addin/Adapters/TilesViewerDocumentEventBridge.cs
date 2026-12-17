@@ -19,6 +19,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         private Document? _pinnedDocument;
         private bool _isClosed;
         private bool _isSubscribed;
+        private int _suppressDocumentChangedDepth;
 
         public TilesViewerDocumentEventBridge(
             TilesViewerWindow window,
@@ -76,8 +77,45 @@ namespace Synthetic.Features.TilesViewer.Adapters
             _pinnedDocument = null;
         }
 
+        /// <summary>
+        /// Temporarily suppresses <c>DocumentChanged</c> dirty notifications while viewer-initiated
+        /// geolocation persistence transactions execute on the Revit API thread.
+        /// </summary>
+        public IDisposable BeginSuppressDocumentChanged()
+        {
+            _suppressDocumentChangedDepth++;
+            return new SuppressionScope(this);
+        }
+
+        private sealed class SuppressionScope : IDisposable
+        {
+            private TilesViewerDocumentEventBridge? _owner;
+
+            public SuppressionScope(TilesViewerDocumentEventBridge owner)
+            {
+                _owner = owner;
+            }
+
+            public void Dispose()
+            {
+                if (_owner != null)
+                {
+                    if (_owner._suppressDocumentChangedDepth > 0)
+                    {
+                        _owner._suppressDocumentChangedDepth--;
+                    }
+
+                    _owner = null;
+                }
+            }
+        }
+
         private void OnDocumentChanged(object? sender, DocumentChangedEventArgs e)
         {
+            if (_suppressDocumentChangedDepth > 0)
+            {
+                return;
+            }
             if (_isClosed)
             {
                 if (sender is RevitApplication app)

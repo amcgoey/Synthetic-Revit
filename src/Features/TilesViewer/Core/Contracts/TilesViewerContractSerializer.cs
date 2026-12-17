@@ -43,6 +43,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
             {
                 "init" => obj.ToObject<InitMessage>(),
                 "loadModel" => obj.ToObject<LoadModelMessage>(),
+                "updatePlacement" => obj.ToObject<UpdatePlacementMessage>(),
                 "flyToModel" => obj.ToObject<FlyToModelMessage>(),
                 "setPlanView" => obj.ToObject<SetPlanViewMessage>(),
                 "resetNorth" => obj.ToObject<ResetNorthMessage>(),

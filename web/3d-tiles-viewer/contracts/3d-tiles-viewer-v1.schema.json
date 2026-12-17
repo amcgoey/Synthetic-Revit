@@ -6,6 +6,7 @@
   "oneOf": [
     { "$ref": "#/definitions/InitMessage" },
     { "$ref": "#/definitions/LoadModelMessage" },
+    { "$ref": "#/definitions/UpdatePlacementMessage" },
     { "$ref": "#/definitions/FlyToModelMessage" },
     { "$ref": "#/definitions/SetPlanViewMessage" },
     { "$ref": "#/definitions/ResetNorthMessage" },
@@ -94,6 +95,25 @@
             "revision": { "type": "integer", "minimum": 1 },
             "modelUrl": { "type": "string", "minLength": 1 },
             "placement": { "$ref": "#/definitions/ModelPlacement" }
+          }
+        }
+      }
+    },
+    "UpdatePlacementMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "updatePlacement" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["placement"],
+          "properties": {
+            "placement": { "$ref": "#/definitions/ModelPlacement" },
+            "flyTo": { "type": "boolean" }
           }
         }
       }

@@ -85,8 +85,11 @@ namespace Synthetic.Features.TilesViewer.Commands
                 _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
                 _eventBridge = null;
 
+                TilesViewerDocumentEventBridge? bridge = null;
                 var dispatcher = new CoalescedExternalEventDispatcher<IRevitTilesViewerAdapter>(
-                    (app, pinnedDoc) => new RevitTilesViewerAdapter(pinnedDoc),
+                    (app, pinnedDoc) => new RevitTilesViewerAdapter(
+                        pinnedDoc,
+                        suppressDocumentChanged: () => bridge?.BeginSuppressDocumentChanged() ?? NoOpDisposable.Instance),
                     pinnedDocument: doc,
                     bindingMode: DocumentBindingMode.PinnedDocument,
                     handlerName: "3D Tiles Viewer",
@@ -96,14 +99,18 @@ namespace Synthetic.Features.TilesViewer.Commands
 
                 TilesViewerWindow? window = null;
                 var host = new WebView2TilesViewerHost(element => window?.SetHostContent(element));
-                var coordinator = new TilesViewerCoordinator(dispatcher, host, WorkstationGoogleMapsConfigProvider.Shared);
+                var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    WorkstationGoogleMapsConfigProvider.Shared,
+                    promptService: promptService);
 
                 window = new TilesViewerWindow(uiapp.MainWindowHandle, dispatcher)
                 {
                     DataContext = coordinator
                 };
 
-                var bridge = new TilesViewerDocumentEventBridge(window, coordinator, doc);
+                bridge = new TilesViewerDocumentEventBridge(window, coordinator, doc);
                 bridge.Subscribe(uiapp.Application);
 
                 window.Closed += (_, __) =>
@@ -136,6 +143,12 @@ namespace Synthetic.Features.TilesViewer.Commands
 
             window.Activate();
             window.Focus();
+        }
+
+        private sealed class NoOpDisposable : IDisposable
+        {
+            public static readonly NoOpDisposable Instance = new NoOpDisposable();
+            public void Dispose() { }
         }
     }
 }

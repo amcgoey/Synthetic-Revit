@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Synthetic.Platform.UI;assembly=Synthetic.Core"
         xmlns:theme="clr-namespace:Synthetic.Platform.UI"
+        xmlns:views="clr-namespace:Synthetic.Features.TilesViewer.Views"
         Title="3D Tiles Viewer"
         Height="760" Width="1200" MinHeight="520" MinWidth="820"
         WindowStartupLocation="CenterScreen"
@@ -123,10 +124,43 @@
             </Border>
         </StackPanel>
 
-        <!-- WebView2 Host Container -->
-        <Border x:Name="ViewerHostContainer"
-                Grid.Row="2"
-                Background="{DynamicResource Synthetic.Brushes.BackgroundBase}"/>
+        <!-- Main Viewport + Docked Right Inspector Rail -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="340" MinWidth="300"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- WebView2 Host Container -->
+            <Border x:Name="ViewerHostContainer"
+                    Grid.Column="0"
+                    Background="{DynamicResource Synthetic.Brushes.BackgroundBase}"/>
+
+            <!-- Docked Right Inspector Rail (Locate only in Spec 3; Views & Export hidden until Specs 4-5) -->
+            <Border Grid.Column="1"
+                    BorderThickness="1,0,0,0"
+                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                    Background="{DynamicResource Synthetic.Brushes.ControlSurface}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0"
+                            Padding="12,8"
+                            BorderThickness="0,0,0,1"
+                            BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                            Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                        <TextBlock Text="Locate"
+                                   FontWeight="SemiBold"
+                                   FontSize="13"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                    </Border>
+                    <views:LocateDrawerView Grid.Row="1"
+                                            DataContext="{Binding LocateDrawer}"/>
+                </Grid>
+            </Border>
+        </Grid>
 
         <!-- Status Bar -->
         <Border Grid.Row="3"

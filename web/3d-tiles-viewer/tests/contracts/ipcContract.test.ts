@@ -31,6 +31,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.loadModel.json',
       'host.resetNorth.json',
       'host.setPlanView.json',
+      'host.updatePlacement.json',
       'viewer.error.json',
       'viewer.initialized.json',
       'viewer.log.json',

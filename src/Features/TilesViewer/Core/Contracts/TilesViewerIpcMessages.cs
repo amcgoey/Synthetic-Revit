@@ -103,6 +103,26 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public LoadModelPayload Payload { get; set; } = new LoadModelPayload();
     }
 
+    public sealed class UpdatePlacementPayload
+    {
+        [JsonProperty("placement")]
+        public ModelPlacementPayload Placement { get; set; } = new ModelPlacementPayload();
+
+        [JsonProperty("flyTo", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? FlyTo { get; set; }
+    }
+
+    public sealed class UpdatePlacementMessage : TilesViewerIpcEnvelope
+    {
+        public UpdatePlacementMessage()
+        {
+            Type = "updatePlacement";
+        }
+
+        [JsonProperty("payload")]
+        public UpdatePlacementPayload Payload { get; set; } = new UpdatePlacementPayload();
+    }
+
     public sealed class FlyToModelMessage : TilesViewerIpcEnvelope
     {
         public FlyToModelMessage()

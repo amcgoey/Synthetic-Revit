@@ -90,6 +90,16 @@ namespace Synthetic.Features.TilesViewer.Adapters
             PostEnvelope(new FlyToModelMessage { RequestId = Guid.NewGuid().ToString("N") });
         }
 
+        public void SendUpdatePlacement(UpdatePlacementPayload payload)
+        {
+            if (payload == null) throw new ArgumentNullException(nameof(payload));
+            PostEnvelope(new UpdatePlacementMessage
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Payload = payload
+            });
+        }
+
         public void Reload()
         {
             if (_disposed || _webView?.CoreWebView2 == null)
