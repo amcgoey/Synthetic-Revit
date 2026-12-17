@@ -243,6 +243,18 @@ _Avoid_: Copy coordinates, import site pin, clone geolocation
 The modeless, interactive 3D viewport that renders exported Revit model geometry inside Google Maps Photorealistic 3D Tiles using the project's **Geolocation Anchor** and optional **Lot Boundary**, supporting live 3D navigation, bidirectional saved camera views, and image export.
 _Avoid_: Map Viewer, Cesium window, external renderer
 
+**View Camera Sidecar**:
+Per-view project-stored camera framing and lighting preferences (horizontal field of view, projection mode override, optional vertical lens shift, and optional time-of-day override) keyed to a Revit `View3D` without mutating native Revit solar studies or **Firmwide Settings**.
+_Avoid_: Camera preset, view metadata blob
+
+**Two-Point Perspective**:
+An architectural camera projection that levels the horizon so vertical building edges remain strictly parallel while shifting the frame vertically, matching Enscape Two-Point Perspective framing for downstream rendering backgrounds.
+_Avoid_: Vertical lock, tilt-shift hack
+
+**Auto-Sync View Geometry**:
+The **3D Tiles Viewer** toggle controlling whether switching the active saved Revit `View3D` automatically re-exports model geometry (honoring `SectionBox`, phases, and visibility) or updates only camera, projection, and solar state until refreshed manually.
+_Avoid_: Live geometry sync, view re-export flag
+
 **Drift Banner**:
 A non-blocking warning banner in the **3D Tiles Viewer** Locate drawer displayed when live native Revit site location, active project location, survey point, or coordinate system diverges from the stored **Geolocation Anchor** baseline, offering *Re-sync to Revit*, *Keep Synthetic*, or *Adopt Revit Changes*.
 _Avoid_: Sync popup, coordinate conflict modal, location alert
