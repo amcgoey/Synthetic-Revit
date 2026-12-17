@@ -1,5 +1,6 @@
 import * as RealCesium from 'cesium';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CameraChangedPayload } from '../../src/contracts/ipc';
 import { EnuInputController } from '../../src/camera/enuInputController';
 import { ShiftPerspectiveFrustum } from '../../src/camera/shiftPerspectiveFrustum';
 
@@ -97,6 +98,7 @@ function createInteractiveHarness(width = 1600, height = 900) {
 
 describe('EnuInputController', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -354,6 +356,129 @@ describe('EnuInputController', () => {
     expect(restoredFrustum.verticalShiftRad).toBeCloseTo(0.2, 9);
     expect(controller.getPose().pitchRad).toBe(0);
     expect(RealCesium.Cartesian3.distance(posBeforeSwitchBack, getLastView()!.destination)).toBeLessThan(1e-9);
+
+    controller.dispose();
+  });
+
+  it('debounces user-input cameraChanged (~150ms) across drag, wheel, and WASD keys with verticalShiftRad and orthoWidthMeters', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, emitCanvas, emitWindow, stepRaf } = createInteractiveHarness(1600, 900);
+    const emitted: CameraChangedPayload[] = [];
+
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10, {
+      onUserCameraChanged: (payload) => emitted.push(payload)
+    });
+
+    // No emission on construction
+    vi.advanceTimersByTime(500);
+    expect(emitted).toHaveLength(0);
+
+    // Rapid mouse orbit events coalesce into a single debounced cameraChanged after 150ms
+    emitCanvas('mousedown', { button: 0, clientX: 400, clientY: 300, preventDefault: vi.fn() });
+    emitWindow('mousemove', { clientX: 420, clientY: 290 });
+    vi.advanceTimersByTime(80);
+    expect(emitted).toHaveLength(0);
+    emitWindow('mousemove', { clientX: 460, clientY: 270 });
+    emitWindow('mouseup', {});
+    vi.advanceTimersByTime(100);
+    expect(emitted).toHaveLength(0);
+    vi.advanceTimersByTime(60);
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].verticalShiftRad).toBe(0);
+    expect(emitted[0].orthoWidthMeters).toBeGreaterThan(0);
+
+    // Wheel zoom in orthographic mode emits debounced cameraChanged with updated orthoWidthMeters
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 0, north: -40, up: 20 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'orthographic',
+      verticalShiftRad: 0,
+      orthoWidthMeters: 100,
+      preservePosition: false
+    });
+    vi.advanceTimersByTime(300);
+    expect(emitted).toHaveLength(1);
+
+    emitCanvas('wheel', { deltaY: -120, preventDefault: vi.fn() });
+    vi.advanceTimersByTime(150);
+    expect(emitted).toHaveLength(2);
+    expect(emitted[1].orthoWidthMeters).toBeLessThan(100);
+
+    // WASD movement triggers debounced cameraChanged
+    stepRaf(1000);
+    emitWindow('keydown', { code: 'KeyD' });
+    stepRaf(1100);
+    emitWindow('keyup', { code: 'KeyD' });
+    vi.advanceTimersByTime(150);
+    expect(emitted).toHaveLength(3);
+
+    controller.dispose();
+  });
+
+  it('suppresses cameraChanged on programmatic setCamera, setEnuOrigin, flyToBoundingSphere, setPlanView, and resetNorth and cancels pending debounce', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, emitCanvas, emitWindow } = createInteractiveHarness(1600, 900);
+    const emitted: CameraChangedPayload[] = [];
+
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10, {
+      onUserCameraChanged: (payload) => emitted.push(payload)
+    });
+
+    // Programmatic operations must emit 0 cameraChanged events
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 10, north: -25, up: 8 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'threePoint',
+      verticalShiftRad: 0,
+      orthoWidthMeters: 50,
+      preservePosition: false
+    });
+    controller.setEnuOrigin(42.362, -71.057, 15, true);
+    const originEcef = RealCesium.Cartesian3.fromDegrees(-71.057, 42.362, 15);
+    controller.flyToBoundingSphere(originEcef, 25);
+    controller.setPlanView();
+    controller.resetNorth();
+
+    vi.advanceTimersByTime(500);
+    expect(emitted).toHaveLength(0);
+
+    // Pending user-input debounce is cancelled when programmatic Reset (setCamera) arrives before debounce elapses
+    emitCanvas('mousedown', { button: 0, clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    emitWindow('mousemove', { clientX: 260, clientY: 180 });
+    emitWindow('mouseup', {});
+    vi.advanceTimersByTime(50);
+
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 10, north: -25, up: 8 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'threePoint',
+      verticalShiftRad: 0,
+      orthoWidthMeters: 50,
+      preservePosition: false
+    });
+
+    vi.advanceTimersByTime(500);
+    expect(emitted).toHaveLength(0);
 
     controller.dispose();
   });

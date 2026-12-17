@@ -1,6 +1,7 @@
 import {
   createViewerMessage,
   parseHostMessage,
+  type CameraChangedPayload,
   type EnuPoint2D,
   type HostMessage,
   type InteractionMode,
@@ -67,6 +68,7 @@ export function createBrowserHostTransport(): HostTransport {
             data.type === 'modelMoved' ||
             data.type === 'streetGradePicked' ||
             data.type === 'lotBoundaryDrawn' ||
+            data.type === 'cameraChanged' ||
             data.type === 'error' ||
             data.type === 'log')
         ) {
@@ -152,6 +154,10 @@ export class HostBridge {
     this.transport.postMessage(
       createViewerMessage('lotBoundaryDrawn', { verticesEnu }, requestId)
     );
+  }
+
+  public sendCameraChanged(payload: CameraChangedPayload, requestId?: string): void {
+    this.transport.postMessage(createViewerMessage('cameraChanged', payload, requestId));
   }
 
   public dispose(): void {

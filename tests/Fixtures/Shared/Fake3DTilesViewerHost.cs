@@ -14,6 +14,7 @@ namespace SyntheticTests.Fixtures
         public event Action<double, double, bool>? ModelMovedReceived;
         public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
         public event Action<double>? StreetGradePickedReceived;
+        public event EventHandler<CameraChangedPayload>? CameraChangedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
         public event Action<string>? ProcessFailed;
@@ -55,6 +56,8 @@ namespace SyntheticTests.Fixtures
             LotBoundaryDrawnReceived?.Invoke(verticesEnu);
         public void RaiseStreetGradePicked(double wgs84EllipsoidHeightMeters) =>
             StreetGradePickedReceived?.Invoke(wgs84EllipsoidHeightMeters);
+        public void RaiseCameraChanged(CameraChangedPayload payload) =>
+            CameraChangedReceived?.Invoke(this, payload);
         public void RaiseError(string code, string message) => ErrorReceived?.Invoke(code, message);
         public void RaiseLog(string level, string message) => LogReceived?.Invoke(level, message);
         public void RaiseProcessFailed(string reason = "RenderProcessExited") => ProcessFailed?.Invoke(reason);

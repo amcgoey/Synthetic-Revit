@@ -16,6 +16,7 @@ using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Features.TilesViewer.Views;
+using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
 using Synthetic.Platform.GoogleMaps;
 using Synthetic.Platform.Revit;
@@ -46,6 +47,7 @@ namespace SyntheticTests.Features.TilesViewer
             public event Action<double, double, bool>? ModelMovedReceived { add { } remove { } }
             public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived { add { } remove { } }
             public event Action<double>? StreetGradePickedReceived { add { } remove { } }
+            public event EventHandler<CameraChangedPayload>? CameraChangedReceived { add { } remove { } }
             public event Action<string, string>? ErrorReceived { add { } remove { } }
             public event Action<string, string>? LogReceived { add { } remove { } }
             public event Action<string>? ProcessFailed { add { } remove { } }
@@ -189,10 +191,25 @@ namespace SyntheticTests.Features.TilesViewer
                     Assert.IsTrue(coordinator.IsViewsTabActive);
                     Assert.IsFalse(coordinator.IsLocateTabActive);
                     coordinator.ViewsDrawer.HfovDegrees = 82.0;
+                    coordinator.ViewsDrawer.ApplyCameraChanged(new CameraChangedPayload
+                    {
+                        Pose = new CameraPoseEnuPayload
+                        {
+                            PositionEnu = new EnuVec3Payload { East = 1.0, North = 2.0, Up = 3.0 },
+                            ForwardEnu = new EnuVec3Payload { East = 0.0, North = 1.0, Up = 0.0 },
+                            UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                        },
+                        VerticalShiftRad = 0.0,
+                        OrthoWidthMeters = 50.0
+                    });
+                    Assert.IsTrue(coordinator.ViewsDrawer.ShowUnsavedSidecarIndicator);
+                    Assert.IsTrue(coordinator.ViewsDrawer.HasCameraPoseDrift);
                     coordinator.ViewsDrawer.SyncRevitVfov = true;
                     coordinator.ViewsDrawer.SyncRevitVfov = false;
                     coordinator.ViewsDrawer.TimeOfDayMinutes = 15 * 60 + 30;
                     coordinator.ViewsDrawer.UseRevitSunCommand.Execute(null);
+                    coordinator.ViewsDrawer.SetReadOnlySchemaState(true, 2);
+                    coordinator.ViewsDrawer.SetReadOnlySchemaState(false, 1);
                     coordinator.ActiveInspectorTab = TilesViewerInspectorTab.Locate;
 
                     coordinator.PinAboveRevit = true;
@@ -390,6 +407,96 @@ namespace SyntheticTests.Features.TilesViewer
                 if (window.IsLoaded)
                 {
                     window.Close();
+                }
+            }
+        }
+
+        [Test]
+        public void RevitTilesViewerAdapter_SaveViewSidecars_SuppressesDocumentChangedAndKeepsIsModelDirtyFalse(UIApplication uiapp)
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            var noOpHost = new NoOpHost();
+            var fakeConfig = new FakeConfigProvider
+            {
+                Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+            };
+
+            TilesViewerDocumentEventBridge? bridge = null;
+            var realAdapter = new RevitTilesViewerAdapter(
+                doc,
+                suppressDocumentChanged: () => bridge?.BeginSuppressDocumentChanged() ?? new NoOpDisposable());
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(realAdapter);
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                noOpHost,
+                fakeConfig,
+                scheduleDebounce: (_, callback) =>
+                {
+                    callback();
+                    return new NoOpDisposable();
+                });
+
+            var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+            {
+                DataContext = coordinator
+            };
+
+            bridge = new TilesViewerDocumentEventBridge(window, coordinator, doc);
+            window.Closed += (_, __) => bridge.MarkWindowClosed();
+            bridge.Subscribe(uiapp.Application);
+
+            try
+            {
+                coordinator.InitializeSession();
+                if (coordinator.SelectedView == null && coordinator.EligibleViews.Count > 0)
+                {
+                    coordinator.SelectedView = coordinator.EligibleViews[0];
+                }
+
+                Assert.IsNotNull(coordinator.SelectedView, "Expected at least one eligible 3D view in template.");
+                Assert.IsFalse(coordinator.IsModelDirty);
+
+                string activeViewId = coordinator.SelectedView!.UniqueId;
+                var store = new ViewCameraSidecarStore();
+                store.Sidecars[activeViewId] = new ViewCameraSidecar
+                {
+                    HfovDegrees = 84.0,
+                    SyncRevitVfov = false,
+                    ProjectionOverride = CameraProjectionMode.TwoPoint,
+                    VerticalShiftRad = 0.12,
+                    TimeOfDayOverrideIso = "2026-06-21T19:30:00Z",
+                    Extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [ViewsDrawerViewModel.TilesViewerExtensionKey] = "{\"preset\":\"revit-test\"}"
+                    }
+                };
+
+                CameraSidecarSaveOutcome saveOutcome = realAdapter.SaveViewSidecars(store);
+                Assert.IsTrue(saveOutcome.Succeeded, saveOutcome.ErrorMessage);
+
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
+                Assert.IsFalse(
+                    coordinator.IsModelDirty,
+                    "Viewer-initiated SaveViewSidecars must suppress DocumentChanged and keep IsModelDirty false.");
+
+                CameraViewsAndSidecarsOutcome reloaded = realAdapter.ReadCameraContext();
+                Assert.IsTrue(reloaded.Succeeded, reloaded.ErrorMessage);
+                Assert.AreEqual(ViewCameraSidecarStorageState.Valid, reloaded.StorageState);
+                Assert.IsTrue(reloaded.SidecarStore.Sidecars.ContainsKey(activeViewId));
+                ViewCameraSidecar persisted = reloaded.SidecarStore.Sidecars[activeViewId];
+                Assert.AreEqual(84.0, persisted.HfovDegrees, 1e-6);
+                Assert.AreEqual(CameraProjectionMode.TwoPoint, persisted.ProjectionOverride);
+                Assert.AreEqual(0.12, persisted.VerticalShiftRad!.Value, 1e-6);
+                Assert.AreEqual("2026-06-21T19:30:00Z", persisted.TimeOfDayOverrideIso);
+                Assert.AreEqual("{\"preset\":\"revit-test\"}", persisted.Extensions[ViewsDrawerViewModel.TilesViewerExtensionKey]);
+            }
+            finally
+            {
+                bridge.UnsubscribeInRevitContext(uiapp.Application);
+                if (window.IsLoaded)
+                {
+                    window.CloseWithoutPrompt();
                 }
             }
         }

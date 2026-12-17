@@ -16,6 +16,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         event Action<double, double, bool>? ModelMovedReceived;
         event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
         event Action<double>? StreetGradePickedReceived;
+        event EventHandler<CameraChangedPayload>? CameraChangedReceived;
         event Action<string, string>? ErrorReceived;
         event Action<string, string>? LogReceived;
         event Action<string>? ProcessFailed;

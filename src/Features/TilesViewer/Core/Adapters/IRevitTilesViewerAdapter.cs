@@ -27,6 +27,12 @@ namespace Synthetic.Features.TilesViewer.Adapters
         CameraSnapshotOutcome ReadViewCameraSnapshot(string viewUniqueId, GeolocationFrame frame);
 
         /// <summary>
+        /// Persists the project-only <see cref="ViewCameraSidecarStore"/> without mutating native Revit <c>View3D</c>
+        /// orientation, suppressing <c>DocumentChanged</c> for Synthetic's own transaction.
+        /// </summary>
+        CameraSidecarSaveOutcome SaveViewSidecars(ViewCameraSidecarStore store);
+
+        /// <summary>
         /// Executes a single serialized Revit turn that refreshes context, probes the selected <c>View3D</c>'s camera snapshot
         /// aligned to <paramref name="frame"/> (falling back to the harvested placement frame), and exports its <c>.glb</c> geometry.
         /// </summary>

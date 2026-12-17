@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Input;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
@@ -99,14 +100,20 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     /// </summary>
     public sealed class ViewsDrawerViewModel : ViewModelBase, IDisposable
     {
+        public const string TilesViewerExtensionKey = "tilesViewer";
+
+        private static readonly ViewCameraSidecar DefaultBaselineSidecar = CreateDefaultSidecar();
+
         private readonly Action<TilesViewerViewOption?> _selectViewCallback;
         private readonly Action<SetCameraPayload> _sendSetCameraCallback;
         private readonly Action<bool>? _autoSyncViewGeometryChangedCallback;
         private readonly Action<SetSunPayload> _sendSetSunCallback;
-        private readonly Dictionary<string, ViewCameraSidecar> _sidecarsByViewId =
+        private readonly Func<Task<bool>>? _saveViewSettingsCallback;
+        private readonly Action? _resetToRevitViewCallback;
+        private readonly Dictionary<string, ViewCameraSidecar> _baselineSidecarsByViewId =
             new Dictionary<string, ViewCameraSidecar>(StringComparer.Ordinal);
-        private readonly HashSet<string> _sessionEditedSidecarViewIds =
-            new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, ViewCameraSidecar> _draftSidecarsByViewId =
+            new Dictionary<string, ViewCameraSidecar>(StringComparer.Ordinal);
         private readonly Dictionary<string, RevitCameraSnapshot> _snapshotsByViewId =
             new Dictionary<string, RevitCameraSnapshot>(StringComparer.Ordinal);
 
@@ -133,17 +140,29 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private int _timeOfDayMinutes = 12 * 60;
         private string _timeOfDayText = "12:00";
         private DateTime? _overrideDate;
+        private bool _hasUnsavedSidecarChanges;
+        private bool _hasCameraPoseDrift;
+        private bool _isReadOnlySchema;
+        private int _storedSchemaVersion;
+        private string _readOnlySchemaWarningMessage = string.Empty;
+        private string _errorBannerMessage = string.Empty;
+        private bool _isSharedRevitBusy;
+        private bool _isLocalOperationBusy;
 
         public ViewsDrawerViewModel(
             Action<TilesViewerViewOption?> selectViewCallback,
             Action<SetCameraPayload> sendSetCameraCallback,
             Action<bool>? autoSyncViewGeometryChangedCallback = null,
-            Action<SetSunPayload>? sendSetSunCallback = null)
+            Action<SetSunPayload>? sendSetSunCallback = null,
+            Func<Task<bool>>? saveViewSettingsCallback = null,
+            Action? resetToRevitViewCallback = null)
         {
             _selectViewCallback = selectViewCallback ?? throw new ArgumentNullException(nameof(selectViewCallback));
             _sendSetCameraCallback = sendSetCameraCallback ?? throw new ArgumentNullException(nameof(sendSetCameraCallback));
             _autoSyncViewGeometryChangedCallback = autoSyncViewGeometryChangedCallback;
             _sendSetSunCallback = sendSetSunCallback ?? (_ => { });
+            _saveViewSettingsCallback = saveViewSettingsCallback;
+            _resetToRevitViewCallback = resetToRevitViewCallback;
             ViewItems = new ObservableCollection<ViewsDrawerViewItem>();
             UseRevitSunCommand = new RelayCommand(
                 _ => ResetToRevitSun(),
@@ -161,6 +180,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             MatchRevitProjectionCommand = new RelayCommand(
                 _ => ResetProjectionToRevit(),
                 _ => CanResetProjectionToRevit);
+            SaveViewSettingsCommand = new RelayCommand(
+                _ => _ = SaveViewSettingsAsync(),
+                _ => CanSaveViewSettings);
+            ResetToRevitViewCommand = new RelayCommand(
+                _ => _resetToRevitViewCallback?.Invoke(),
+                _ => CanResetToRevitView);
         }
 
         public ObservableCollection<ViewsDrawerViewItem> ViewItems { get; }
@@ -170,6 +195,142 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand SelectTwoPointCommand { get; }
         public ICommand SelectOrthographicCommand { get; }
         public ICommand MatchRevitProjectionCommand { get; }
+        public ICommand SaveViewSettingsCommand { get; }
+        public ICommand ResetToRevitViewCommand { get; }
+
+        public event EventHandler? LocalOperationBusyChanged;
+
+        /// <summary>
+        /// True when any view's in-memory sidecar draft differs from the last-saved baseline store.
+        /// </summary>
+        public bool HasUnsavedSidecarChanges
+        {
+            get => _hasUnsavedSidecarChanges;
+            private set
+            {
+                if (SetProperty(ref _hasUnsavedSidecarChanges, value))
+                {
+                    OnPropertyChanged(nameof(IsDirty));
+                    OnPropertyChanged(nameof(ShowUnsavedSidecarIndicator));
+                    OnPropertyChanged(nameof(CanSaveViewSettings));
+                    OnPropertyChanged(nameof(SaveViewSettingsToolTip));
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Drawer dirty contract backed by <see cref="HasUnsavedSidecarChanges"/> (distinct from free-orbit camera pose drift).
+        /// </summary>
+        public bool IsDirty => HasUnsavedSidecarChanges;
+
+        /// <summary>
+        /// Controls the Views Action Bar unsaved indicator dot; suppressed when stored sidecars use a newer read-only schema.
+        /// </summary>
+        public bool ShowUnsavedSidecarIndicator => HasUnsavedSidecarChanges && !IsReadOnlySchema;
+
+        /// <summary>
+        /// True when user navigation in CesiumJS (<c>cameraChanged</c>) has moved the viewport camera away from the loaded Revit view pose.
+        /// </summary>
+        public bool HasCameraPoseDrift
+        {
+            get => _hasCameraPoseDrift;
+            private set
+            {
+                if (SetProperty(ref _hasCameraPoseDrift, value))
+                {
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        /// <summary>
+        /// True when project <c>SyntheticCameraStorage</c> uses <c>SchemaVersion &gt; 1</c> and must not be overwritten.
+        /// </summary>
+        public bool IsReadOnlySchema
+        {
+            get => _isReadOnlySchema;
+            private set
+            {
+                if (SetProperty(ref _isReadOnlySchema, value))
+                {
+                    OnPropertyChanged(nameof(HasReadOnlySchemaWarning));
+                    OnPropertyChanged(nameof(ShowUnsavedSidecarIndicator));
+                    OnPropertyChanged(nameof(CanSaveViewSettings));
+                    OnPropertyChanged(nameof(SaveViewSettingsToolTip));
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Schema version detected in project <c>SyntheticCameraStorage</c> (<c>0</c> if none exists yet).
+        /// </summary>
+        public int StoredSchemaVersion
+        {
+            get => _storedSchemaVersion;
+            private set
+            {
+                if (SetProperty(ref _storedSchemaVersion, value))
+                {
+                    OnPropertyChanged(nameof(SaveViewSettingsToolTip));
+                }
+            }
+        }
+
+        public string ReadOnlySchemaWarningMessage
+        {
+            get => _readOnlySchemaWarningMessage;
+            private set
+            {
+                if (SetProperty(ref _readOnlySchemaWarningMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasReadOnlySchemaWarning));
+                }
+            }
+        }
+
+        public bool HasReadOnlySchemaWarning => IsReadOnlySchema && !string.IsNullOrEmpty(ReadOnlySchemaWarningMessage);
+
+        public string ErrorBannerMessage
+        {
+            get => _errorBannerMessage;
+            private set
+            {
+                if (SetProperty(ref _errorBannerMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasErrorBanner));
+                }
+            }
+        }
+
+        public bool HasErrorBanner => !string.IsNullOrEmpty(ErrorBannerMessage);
+
+        public bool IsLocalOperationBusy => _isLocalOperationBusy;
+
+        public bool IsBusy => _isSharedRevitBusy || _isLocalOperationBusy;
+
+        public bool CanSaveViewSettings => HasUnsavedSidecarChanges && !IsReadOnlySchema && !IsBusy;
+
+        public bool CanResetToRevitView => HasSelectedView && !IsBusy;
+
+        public string SaveViewSettingsToolTip
+        {
+            get
+            {
+                if (IsReadOnlySchema)
+                {
+                    return $"Disabled: saved camera view settings use schema v{StoredSchemaVersion} from a newer version of Synthetic and are read-only.";
+                }
+
+                if (HasUnsavedSidecarChanges)
+                {
+                    return "Save per-view camera settings (FOV, projection, time of day) to the project without changing Revit 3D view orientations.";
+                }
+
+                return "No unsaved view settings to save.";
+            }
+        }
 
         public ViewsDrawerViewItem? SelectedViewItem
         {
@@ -186,6 +347,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(IsTimeOfDayControlEnabled));
                     OnPropertyChanged(nameof(IsProjectionOverridden));
                     OnPropertyChanged(nameof(CanResetProjectionToRevit));
+                    OnPropertyChanged(nameof(CanResetToRevitView));
                     OnPropertyChanged(nameof(HfovDisplayLabel));
 
                     LoadActiveViewControlsFromState(value);
@@ -283,9 +445,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(HfovDisplayLabel));
                     if (!_suppressFovCameraPush && !_disposed && SelectedViewItem != null)
                     {
-                        ViewCameraSidecar sidecar = GetOrCreateSidecar(SelectedViewItem.UniqueId);
-                        sidecar.HfovDegrees = clamped;
-                        _sessionEditedSidecarViewIds.Add(SelectedViewItem.UniqueId);
+                        MutateDraftSidecar(SelectedViewItem.UniqueId, sidecar => sidecar.HfovDegrees = clamped);
                         SelectedViewItem.HfovDegrees = clamped;
                         PushCameraOverrideToViewer(SelectedViewItem.UniqueId);
                     }
@@ -307,9 +467,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(IsHfovSliderEnabled));
                     if (!_suppressFovCameraPush && !_disposed && SelectedViewItem != null)
                     {
-                        ViewCameraSidecar sidecar = GetOrCreateSidecar(SelectedViewItem.UniqueId);
-                        sidecar.SyncRevitVfov = value;
-                        _sessionEditedSidecarViewIds.Add(SelectedViewItem.UniqueId);
+                        MutateDraftSidecar(SelectedViewItem.UniqueId, sidecar => sidecar.SyncRevitVfov = value);
                         SelectedViewItem.SyncRevitVfov = value;
                         PushCameraOverrideToViewer(SelectedViewItem.UniqueId);
                     }
@@ -468,32 +626,55 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return;
             }
 
-            ViewCameraSidecar sidecar = GetOrCreateSidecar(SelectedViewItem.UniqueId);
-            sidecar.TimeOfDayOverrideIso = null;
-            _sessionEditedSidecarViewIds.Add(SelectedViewItem.UniqueId);
+            ViewCameraSidecar sidecar = MutateDraftSidecar(
+                SelectedViewItem.UniqueId,
+                draft => draft.TimeOfDayOverrideIso = null);
 
             LoadSunControlsFromState(_activeSunState, sidecar);
             _sendSetSunCallback(BuildSetSunPayload(_activeSunState, sidecar));
         }
 
         /// <summary>
-        /// Refreshes the list of eligible non-template Revit <c>View3D</c> items and seeds stored sidecars
-        /// without overwriting in-session edits.
+        /// Refreshes the list of eligible non-template Revit <c>View3D</c> items, updates stored sidecar baselines
+        /// and schema gating metadata, and preserves any in-memory per-view drafts across view switches.
         /// </summary>
         public void ApplyContext(TilesViewerDocumentContext context)
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (_disposed) return;
 
-            if (context.CameraContext?.SidecarStore?.Sidecars != null)
+            if (context.CameraContext != null)
             {
-                foreach (KeyValuePair<string, ViewCameraSidecar> kvp in context.CameraContext.SidecarStore.Sidecars)
+                CameraViewsAndSidecarsOutcome cameraCtx = context.CameraContext;
+                ViewCameraSidecarStore? store = cameraCtx.SidecarStore;
+                int rawVersion = store != null
+                    ? Math.Max(store.StoredSchemaVersion, store.SchemaVersion)
+                    : 0;
+                bool isReadOnly = cameraCtx.StorageState == ViewCameraSidecarStorageState.NewerSchemaVersion ||
+                                  (store?.IsReadOnlySchema ?? false) ||
+                                  rawVersion > ViewCameraSidecarStore.CurrentSchemaVersion;
+                int effectiveStoredVersion = isReadOnly
+                    ? Math.Max(rawVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1)
+                    : (cameraCtx.StorageState == ViewCameraSidecarStorageState.None ? 0 : rawVersion);
+
+                SetReadOnlySchemaState(
+                    isReadOnly,
+                    effectiveStoredVersion,
+                    isReadOnly ? cameraCtx.ErrorMessage : null);
+
+                _baselineSidecarsByViewId.Clear();
+                if (store?.Sidecars != null)
                 {
-                    if (!_sessionEditedSidecarViewIds.Contains(kvp.Key) && kvp.Value != null)
+                    foreach (KeyValuePair<string, ViewCameraSidecar> kvp in store.Sidecars)
                     {
-                        _sidecarsByViewId[kvp.Key] = kvp.Value.Clone();
+                        if (!string.IsNullOrWhiteSpace(kvp.Key) && kvp.Value != null)
+                        {
+                            _baselineSidecarsByViewId[kvp.Key] = kvp.Value.Clone();
+                        }
                     }
                 }
+
+                ReconcileDraftsAgainstBaseline();
             }
 
             string? currentSelectedId = SelectedViewItem?.UniqueId;
@@ -505,7 +686,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 foreach (TilesViewerViewOption option in context.EligibleViews)
                 {
-                    ViewCameraSidecar sidecar = GetOrCreateSidecar(option.UniqueId);
+                    ViewCameraSidecar sidecar = GetEffectiveSidecar(option.UniqueId);
                     CameraProjectionMode nativeProjection = ResolveNativeProjection(option.IsPerspective);
                     CameraProjectionMode projection = ResolveEffectiveProjection(option, sidecar);
                     var item = new ViewsDrawerViewItem(
@@ -528,6 +709,191 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             OnPropertyChanged(nameof(HasViews));
             OnPropertyChanged(nameof(HasNoViews));
+        }
+
+        /// <summary>
+        /// Reads a feature-owned extension value (for example <c>Extensions["tilesViewer"]</c>) from the
+        /// effective sidecar (draft or saved baseline) for <paramref name="viewUniqueId"/>.
+        /// </summary>
+        public string? GetViewExtension(string viewUniqueId, string extensionKey = TilesViewerExtensionKey)
+        {
+            if (string.IsNullOrWhiteSpace(viewUniqueId) || string.IsNullOrWhiteSpace(extensionKey))
+            {
+                return null;
+            }
+
+            ViewCameraSidecar sidecar = GetEffectiveSidecar(viewUniqueId);
+            return sidecar.Extensions.TryGetValue(extensionKey, out string? value) ? value : null;
+        }
+
+        /// <summary>
+        /// Updates a feature-owned extension value (for example <c>Extensions["tilesViewer"]</c>) in the
+        /// per-view in-memory draft dictionary without touching Revit until explicitly saved.
+        /// </summary>
+        public void SetViewExtension(string viewUniqueId, string? value, string extensionKey = TilesViewerExtensionKey)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(viewUniqueId) || string.IsNullOrWhiteSpace(extensionKey))
+            {
+                return;
+            }
+
+            MutateDraftSidecar(viewUniqueId, draft =>
+            {
+                if (value == null)
+                {
+                    draft.Extensions.Remove(extensionKey);
+                }
+                else
+                {
+                    draft.Extensions[extensionKey] = value;
+                }
+            });
+        }
+
+        /// <summary>
+        /// Records user camera navigation (<c>cameraChanged</c>) as viewport pose drift without marking
+        /// sidecar settings dirty.
+        /// </summary>
+        public void ApplyCameraChanged(CameraChangedPayload payload)
+        {
+            if (_disposed || payload == null || SelectedViewItem == null)
+            {
+                return;
+            }
+
+            HasCameraPoseDrift = true;
+            if (IsOrthographicProjection && payload.OrthoWidthMeters > 0.0)
+            {
+                ActiveOrthoWidthMeters = payload.OrthoWidthMeters;
+            }
+        }
+
+        /// <summary>
+        /// Clears unsaved viewport camera pose drift (for example after Reset to Revit View or view switch).
+        /// </summary>
+        public void ClearCameraPoseDrift()
+        {
+            if (_disposed) return;
+            HasCameraPoseDrift = false;
+        }
+
+        /// <summary>
+        /// Builds a normalized <see cref="ViewCameraSidecarStore"/> merging saved baselines with all pending
+        /// per-view in-memory drafts (including feature-owned <c>Extensions</c>).
+        /// </summary>
+        public ViewCameraSidecarStore BuildSidecarStoreForSave()
+        {
+            var merged = new ViewCameraSidecarStore
+            {
+                SchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion,
+                IsReadOnlySchema = IsReadOnlySchema,
+                StoredSchemaVersion = StoredSchemaVersion
+            };
+
+            foreach (KeyValuePair<string, ViewCameraSidecar> kvp in _baselineSidecarsByViewId)
+            {
+                merged.Sidecars[kvp.Key] = kvp.Value.Clone();
+            }
+
+            foreach (KeyValuePair<string, ViewCameraSidecar> kvp in _draftSidecarsByViewId)
+            {
+                merged.Sidecars[kvp.Key] = kvp.Value.Clone();
+            }
+
+            return merged.CloneNormalized();
+        }
+
+        /// <summary>
+        /// Promotes the saved sidecar store into the baseline and clears all unsaved sidecar draft flags.
+        /// </summary>
+        public void MarkSidecarsSaved(ViewCameraSidecarStore? savedStore = null)
+        {
+            if (_disposed) return;
+
+            ViewCameraSidecarStore baseline = savedStore != null
+                ? savedStore.CloneNormalized()
+                : BuildSidecarStoreForSave();
+
+            _baselineSidecarsByViewId.Clear();
+            foreach (KeyValuePair<string, ViewCameraSidecar> kvp in baseline.Sidecars)
+            {
+                _baselineSidecarsByViewId[kvp.Key] = kvp.Value.Clone();
+            }
+
+            _draftSidecarsByViewId.Clear();
+            ErrorBannerMessage = string.Empty;
+            if (!IsReadOnlySchema)
+            {
+                StoredSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion;
+            }
+
+            UpdateUnsavedSidecarChangesState();
+            RefreshViewItemSummaries();
+        }
+
+        /// <summary>
+        /// Discards all unsaved in-memory sidecar drafts across all views and restores controls from the last-saved baseline.
+        /// </summary>
+        public void DiscardUnsavedSidecars()
+        {
+            if (_disposed) return;
+
+            _draftSidecarsByViewId.Clear();
+            ErrorBannerMessage = string.Empty;
+            UpdateUnsavedSidecarChangesState();
+            RefreshViewItemSummaries();
+            LoadActiveViewControlsFromState(SelectedViewItem);
+        }
+
+        /// <summary>
+        /// Persists all pending sidecar drafts through the wired coordinator save callback.
+        /// </summary>
+        public Task<bool> SaveViewSettingsAsync()
+        {
+            if (_disposed || !CanSaveViewSettings || _saveViewSettingsCallback == null)
+            {
+                return Task.FromResult(false);
+            }
+
+            return _saveViewSettingsCallback();
+        }
+
+        public void SetSharedRevitBusy(bool isBusy)
+        {
+            if (_isSharedRevitBusy != isBusy)
+            {
+                _isSharedRevitBusy = isBusy;
+                NotifyBusyStateChanged();
+            }
+        }
+
+        public void SetLocalOperationBusy(bool isBusy)
+        {
+            if (_isLocalOperationBusy != isBusy)
+            {
+                _isLocalOperationBusy = isBusy;
+                NotifyBusyStateChanged();
+                LocalOperationBusyChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        public void SetErrorBanner(string? message)
+        {
+            if (_disposed) return;
+            ErrorBannerMessage = message ?? string.Empty;
+        }
+
+        public void SetReadOnlySchemaState(bool isReadOnlySchema, int storedSchemaVersion, string? warningMessage = null)
+        {
+            if (_disposed) return;
+
+            StoredSchemaVersion = storedSchemaVersion;
+            IsReadOnlySchema = isReadOnlySchema;
+            ReadOnlySchemaWarningMessage = isReadOnlySchema
+                ? (!string.IsNullOrWhiteSpace(warningMessage)
+                    ? warningMessage!
+                    : $"Saved camera view settings use SchemaVersion {storedSchemaVersion}, which is newer than supported SchemaVersion {ViewCameraSidecarStore.CurrentSchemaVersion}. Saving view settings is disabled to prevent overwriting newer data.")
+                : string.Empty;
         }
 
         /// <summary>
@@ -604,38 +970,41 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             CameraProjectionMode nativeProjection = ResolveNativeProjection(SelectedViewItem.IsPerspective);
             bool isOverridden = mode != nativeProjection;
-            ViewCameraSidecar sidecar = GetOrCreateSidecar(SelectedViewItem.UniqueId);
+            ViewCameraSidecar current = GetEffectiveSidecar(SelectedViewItem.UniqueId);
 
             bool stateChanged = _effectiveProjection != mode ||
-                                sidecar.ProjectionOverride != (isOverridden ? mode : (CameraProjectionMode?)null);
+                                current.ProjectionOverride != (isOverridden ? mode : (CameraProjectionMode?)null);
             if (!stateChanged)
             {
                 return;
             }
 
-            sidecar.ProjectionOverride = isOverridden ? mode : (CameraProjectionMode?)null;
-            if (mode == CameraProjectionMode.TwoPoint)
+            string viewId = SelectedViewItem.UniqueId;
+            MutateDraftSidecar(viewId, sidecar =>
             {
-                if (!sidecar.VerticalShiftRad.HasValue &&
-                    _snapshotsByViewId.TryGetValue(SelectedViewItem.UniqueId, out RevitCameraSnapshot? snapshot))
+                sidecar.ProjectionOverride = isOverridden ? mode : (CameraProjectionMode?)null;
+                if (mode == CameraProjectionMode.TwoPoint)
                 {
-                    TwoPointEntryResult entry = CameraFovMath.ComputeTwoPointEntry(
-                        snapshot.PoseEnu.ForwardEnu,
-                        snapshot.PoseEnu.UpEnu);
-                    sidecar.VerticalShiftRad = entry.VerticalShiftRad;
+                    if (!sidecar.VerticalShiftRad.HasValue &&
+                        _snapshotsByViewId.TryGetValue(viewId, out RevitCameraSnapshot? snapshot))
+                    {
+                        TwoPointEntryResult entry = CameraFovMath.ComputeTwoPointEntry(
+                            snapshot.PoseEnu.ForwardEnu,
+                            snapshot.PoseEnu.UpEnu);
+                        sidecar.VerticalShiftRad = entry.VerticalShiftRad;
+                    }
                 }
-            }
-            else
-            {
-                sidecar.VerticalShiftRad = null;
-            }
+                else
+                {
+                    sidecar.VerticalShiftRad = null;
+                }
+            });
 
-            _sessionEditedSidecarViewIds.Add(SelectedViewItem.UniqueId);
             SelectedViewItem.ProjectionLabel = FormatProjectionLabel(mode);
             SelectedViewItem.IsProjectionOverridden = isOverridden;
 
             SetEffectiveProjection(mode);
-            PushCameraOverrideToViewer(SelectedViewItem.UniqueId);
+            PushCameraOverrideToViewer(viewId);
         }
 
         /// <summary>
@@ -663,7 +1032,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
 
             _snapshotsByViewId[snapshot.ViewUniqueId] = snapshot;
-            ViewCameraSidecar sidecar = GetOrCreateSidecar(snapshot.ViewUniqueId);
+            ViewCameraSidecar sidecar = GetEffectiveSidecar(snapshot.ViewUniqueId);
             CameraProjectionMode nativeProjection = ResolveNativeProjection(snapshot.IsPerspective);
             CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
 
@@ -680,6 +1049,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (SelectedViewItem != null &&
                 string.Equals(SelectedViewItem.UniqueId, snapshot.ViewUniqueId, StringComparison.Ordinal))
             {
+                if (!preservePosition)
+                {
+                    HasCameraPoseDrift = false;
+                }
+
                 WithSuppressedFovPush(() =>
                 {
                     ActiveOrthoWidthMeters = snapshot.OrthoWidthMeters;
@@ -707,7 +1081,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return null;
             }
 
-            ViewCameraSidecar sidecar = GetOrCreateSidecar(snapshot.ViewUniqueId);
+            ViewCameraSidecar sidecar = GetEffectiveSidecar(snapshot.ViewUniqueId);
             return BuildSetSunPayload(snapshot.SunState, sidecar);
         }
 
@@ -748,7 +1122,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return null;
             }
 
-            ViewCameraSidecar sidecar = GetOrCreateSidecar(snapshot.ViewUniqueId);
+            ViewCameraSidecar sidecar = GetEffectiveSidecar(snapshot.ViewUniqueId);
             CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
             return BuildSetCameraPayload(snapshot, sidecar, effectiveProjection, preservePosition);
         }
@@ -845,7 +1219,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return;
             }
 
-            ViewCameraSidecar sidecar = GetOrCreateSidecar(viewUniqueId);
+            ViewCameraSidecar sidecar = GetEffectiveSidecar(viewUniqueId);
             CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
             SetCameraPayload payload = BuildSetCameraPayload(
                 snapshot,
@@ -870,7 +1244,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     return;
                 }
 
-                ViewCameraSidecar sidecar = GetOrCreateSidecar(item.UniqueId);
+                ViewCameraSidecar sidecar = GetEffectiveSidecar(item.UniqueId);
                 CameraProjectionMode projection = ResolveEffectiveProjection(item.Option, sidecar);
 
                 if (_snapshotsByViewId.TryGetValue(item.UniqueId, out RevitCameraSnapshot? snapshot))
@@ -892,16 +1266,156 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             });
         }
 
-        private ViewCameraSidecar GetOrCreateSidecar(string viewUniqueId)
+        private static ViewCameraSidecar CreateDefaultSidecar()
         {
-            if (!_sidecarsByViewId.TryGetValue(viewUniqueId, out ViewCameraSidecar? sidecar))
+            var sidecar = new ViewCameraSidecar();
+            sidecar.Normalize();
+            return sidecar;
+        }
+
+        private ViewCameraSidecar GetBaselineSidecar(string viewUniqueId)
+        {
+            return _baselineSidecarsByViewId.TryGetValue(viewUniqueId, out ViewCameraSidecar? baseline)
+                ? baseline
+                : DefaultBaselineSidecar;
+        }
+
+        private ViewCameraSidecar GetEffectiveSidecar(string viewUniqueId)
+        {
+            if (_draftSidecarsByViewId.TryGetValue(viewUniqueId, out ViewCameraSidecar? draft))
             {
-                sidecar = new ViewCameraSidecar();
-                sidecar.Normalize();
-                _sidecarsByViewId[viewUniqueId] = sidecar;
+                return draft;
             }
 
-            return sidecar;
+            return GetBaselineSidecar(viewUniqueId);
+        }
+
+        private ViewCameraSidecar MutateDraftSidecar(string viewUniqueId, Action<ViewCameraSidecar> mutate)
+        {
+            if (!_draftSidecarsByViewId.TryGetValue(viewUniqueId, out ViewCameraSidecar? draft))
+            {
+                draft = GetBaselineSidecar(viewUniqueId).Clone();
+            }
+
+            mutate(draft);
+            draft.Normalize();
+
+            ViewCameraSidecar baseline = GetBaselineSidecar(viewUniqueId);
+            if (AreSidecarsEquivalent(draft, baseline))
+            {
+                _draftSidecarsByViewId.Remove(viewUniqueId);
+                UpdateUnsavedSidecarChangesState();
+                return baseline;
+            }
+
+            _draftSidecarsByViewId[viewUniqueId] = draft;
+            UpdateUnsavedSidecarChangesState();
+            return draft;
+        }
+
+        private void ReconcileDraftsAgainstBaseline()
+        {
+            if (_draftSidecarsByViewId.Count > 0)
+            {
+                var matchedKeys = new List<string>();
+                foreach (KeyValuePair<string, ViewCameraSidecar> kvp in _draftSidecarsByViewId)
+                {
+                    if (AreSidecarsEquivalent(kvp.Value, GetBaselineSidecar(kvp.Key)))
+                    {
+                        matchedKeys.Add(kvp.Key);
+                    }
+                }
+
+                foreach (string key in matchedKeys)
+                {
+                    _draftSidecarsByViewId.Remove(key);
+                }
+            }
+
+            UpdateUnsavedSidecarChangesState();
+        }
+
+        private void UpdateUnsavedSidecarChangesState()
+        {
+            HasUnsavedSidecarChanges = _draftSidecarsByViewId.Count > 0;
+        }
+
+        private void NotifyBusyStateChanged()
+        {
+            OnPropertyChanged(nameof(IsBusy));
+            OnPropertyChanged(nameof(IsLocalOperationBusy));
+            OnPropertyChanged(nameof(CanSaveViewSettings));
+            OnPropertyChanged(nameof(CanResetToRevitView));
+            CommandManager.InvalidateRequerySuggested();
+        }
+
+        private void RefreshViewItemSummaries()
+        {
+            foreach (ViewsDrawerViewItem item in ViewItems)
+            {
+                ViewCameraSidecar sidecar = GetEffectiveSidecar(item.UniqueId);
+                CameraProjectionMode nativeProjection = ResolveNativeProjection(item.IsPerspective);
+                CameraProjectionMode effectiveProjection = ResolveEffectiveProjection(item.Option, sidecar);
+                item.ProjectionLabel = FormatProjectionLabel(effectiveProjection);
+                item.IsProjectionOverridden = effectiveProjection != nativeProjection;
+                item.HfovDegrees = sidecar.HfovDegrees;
+                item.SyncRevitVfov = sidecar.SyncRevitVfov;
+            }
+        }
+
+        private static bool AreSidecarsEquivalent(ViewCameraSidecar a, ViewCameraSidecar b)
+        {
+            if (Math.Abs(a.HfovDegrees - b.HfovDegrees) > 1e-9)
+            {
+                return false;
+            }
+
+            if (a.SyncRevitVfov != b.SyncRevitVfov)
+            {
+                return false;
+            }
+
+            if (a.ProjectionOverride != b.ProjectionOverride)
+            {
+                return false;
+            }
+
+            if (a.VerticalShiftRad.HasValue != b.VerticalShiftRad.HasValue)
+            {
+                return false;
+            }
+
+            if (a.VerticalShiftRad.HasValue &&
+                Math.Abs(a.VerticalShiftRad.Value - b.VerticalShiftRad!.Value) > 1e-9)
+            {
+                return false;
+            }
+
+            if (!string.Equals(a.TimeOfDayOverrideIso, b.TimeOfDayOverrideIso, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            int aCount = a.Extensions?.Count ?? 0;
+            int bCount = b.Extensions?.Count ?? 0;
+            if (aCount != bCount)
+            {
+                return false;
+            }
+
+            if (aCount > 0 && a.Extensions != null && b.Extensions != null)
+            {
+                foreach (KeyValuePair<string, string> kvp in a.Extensions)
+                {
+                    if (!b.Extensions.TryGetValue(kvp.Key, out string? otherValue) ||
+                        !string.Equals(kvp.Value, otherValue, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         private static CameraProjectionMode ResolveNativeProjection(bool isPerspective) =>
@@ -1002,12 +1516,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             DateTime localDate,
             int minutesOfDay)
         {
-            ViewCameraSidecar sidecar = GetOrCreateSidecar(viewUniqueId);
-            sidecar.TimeOfDayOverrideIso = CameraSunMath.LocalDateAndMinutesToUtcIso8601(
+            string overrideIso = CameraSunMath.LocalDateAndMinutesToUtcIso8601(
                 localDate,
                 minutesOfDay,
                 sunState.EffectiveUtcOffsetHours);
-            _sessionEditedSidecarViewIds.Add(viewUniqueId);
+            ViewCameraSidecar sidecar = MutateDraftSidecar(
+                viewUniqueId,
+                draft => draft.TimeOfDayOverrideIso = overrideIso);
 
             SetSunPayload payload = BuildSetSunPayload(sunState, sidecar);
             HasTimeOfDayOverride = payload.IsOverride;
@@ -1084,8 +1599,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _disposed = true;
             _activeSunState = null;
             _snapshotsByViewId.Clear();
-            _sidecarsByViewId.Clear();
-            _sessionEditedSidecarViewIds.Clear();
+            _baselineSidecarsByViewId.Clear();
+            _draftSidecarsByViewId.Clear();
         }
     }
 }

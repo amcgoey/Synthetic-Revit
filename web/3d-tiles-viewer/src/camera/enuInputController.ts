@@ -1,5 +1,10 @@
 import type * as CesiumNS from 'cesium';
-import type { CameraFovMode, CameraProjectionMode, SetCameraPayload } from '../contracts/ipc';
+import type {
+  CameraChangedPayload,
+  CameraFovMode,
+  CameraProjectionMode,
+  SetCameraPayload
+} from '../contracts/ipc';
 import {
   DEFAULT_ORTHO_WIDTH_METERS,
   SHIFT_SPEED_MULTIPLIER,
@@ -36,6 +41,12 @@ const ORTHO_FAR_METERS = 500000000;
 const ORTHO_WHEEL_ZOOM_FACTOR = 0.9;
 const ORTHO_KEY_ZOOM_RATE_PER_SEC = 1.0;
 const LOOK_SENSITIVITY_RAD_PER_PX = 0.004;
+const DEFAULT_CAMERA_CHANGED_DEBOUNCE_MS = 150;
+
+export interface EnuInputControllerOptions {
+  onUserCameraChanged?: (payload: CameraChangedPayload) => void;
+  cameraChangedDebounceMs?: number;
+}
 
 export class EnuInputController {
   private readonly viewer: CesiumNS.Viewer;
@@ -73,14 +84,20 @@ export class EnuInputController {
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
   private readonly onResizeBound: () => void;
+  private readonly onUserCameraChanged?: (payload: CameraChangedPayload) => void;
+  private readonly cameraChangedDebounceMs: number;
+  private cameraChangedTimer: ReturnType<typeof setTimeout> | null = null;
 
   public constructor(
     viewer: CesiumNS.Viewer,
     originLatDeg = 42.3600825,
     originLonDeg = -71.0588801,
-    originHeightMeters = 0
+    originHeightMeters = 0,
+    options?: EnuInputControllerOptions
   ) {
     this.viewer = viewer;
+    this.onUserCameraChanged = options?.onUserCameraChanged;
+    this.cameraChangedDebounceMs = options?.cameraChangedDebounceMs ?? DEFAULT_CAMERA_CHANGED_DEBOUNCE_MS;
     this.viewer.scene.screenSpaceCameraController.enableInputs = false;
 
     const origin = Cesium.Cartesian3.fromDegrees(originLonDeg, originLatDeg, originHeightMeters);
@@ -167,11 +184,13 @@ export class EnuInputController {
 
     this.enuToFixed = nextEnuToFixed;
     this.fixedToEnu = nextFixedToEnu;
+    this.cancelPendingCameraChanged();
     this.syncFrustumForProjection();
     this.applyPoseToCesium();
   }
 
   public flyToBoundingSphere(centerWorld: CesiumNS.Cartesian3, radiusMeters: number): void {
+    this.cancelPendingCameraChanged();
     const centerEnuCart = Cesium.Matrix4.multiplyByPoint(
       this.fixedToEnu,
       centerWorld,
@@ -229,6 +248,7 @@ export class EnuInputController {
   }
 
   public setPlanView(): void {
+    this.cancelPendingCameraChanged();
     this.syncTargetFromPose();
     if (this.activeProjection === 'twoPoint') {
       // Two-Point mode enforces a strictly level horizon (pitch = 0 deg).
@@ -246,6 +266,7 @@ export class EnuInputController {
   }
 
   public resetNorth(): void {
+    this.cancelPendingCameraChanged();
     this.syncTargetFromPose();
     const targetPitch = this.activeProjection === 'twoPoint' ? 0 : this.pose.pitchRad;
     this.pose = computeResetNorthPose(this.targetEnu, targetPitch, this.rangeMeters);
@@ -260,6 +281,7 @@ export class EnuInputController {
   }
 
   public applySetCamera(payload: SetCameraPayload): void {
+    this.cancelPendingCameraChanged();
     const previousProjection = this.activeProjection;
     const previousPitchRad = this.pose.pitchRad;
 
@@ -349,6 +371,7 @@ export class EnuInputController {
   }
 
   public dispose(): void {
+    this.cancelPendingCameraChanged();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -539,6 +562,9 @@ export class EnuInputController {
     }
 
     this.applyPoseToCesium();
+    if (dx !== 0 || dy !== 0) {
+      this.scheduleUserCameraChanged();
+    }
   }
 
   private handleMouseUp(): void {
@@ -547,10 +573,14 @@ export class EnuInputController {
 
   private handleWheel(e: WheelEvent): void {
     e.preventDefault();
+    if (e.deltaY === 0) {
+      return;
+    }
     if (this.activeProjection === 'orthographic') {
       const scale = e.deltaY < 0 ? ORTHO_WHEEL_ZOOM_FACTOR : 1 / ORTHO_WHEEL_ZOOM_FACTOR;
       this.orthoWidthMeters = clampOrthoWidthMeters(this.orthoWidthMeters * scale);
       this.syncFrustumForProjection();
+      this.scheduleUserCameraChanged();
       return;
     }
 
@@ -559,6 +589,7 @@ export class EnuInputController {
     this.pose = dollyAlongView(this.pose, delta, step);
     this.rangeMeters = Math.max(1.0, this.rangeMeters - delta * step);
     this.applyPoseToCesium();
+    this.scheduleUserCameraChanged();
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -581,6 +612,7 @@ export class EnuInputController {
 
       if (forward !== 0 || right !== 0 || up !== 0) {
         const shift = this.keysPressed.has('ShiftLeft') || this.keysPressed.has('ShiftRight');
+        let changed = false;
 
         if (this.activeProjection === 'orthographic') {
           if (forward !== 0 && dt > 0) {
@@ -588,9 +620,10 @@ export class EnuInputController {
             const scale = Math.exp(-forward * zoomRate * dt);
             this.orthoWidthMeters = clampOrthoWidthMeters(this.orthoWidthMeters * scale);
             this.syncFrustumForProjection();
+            changed = true;
           }
 
-          if (right !== 0 || up !== 0) {
+          if ((right !== 0 || up !== 0) && dt > 0) {
             this.pose = flyStepEnu(
               this.pose,
               { forward: 0, right, up, shift },
@@ -599,8 +632,9 @@ export class EnuInputController {
             );
             this.syncTargetFromPose();
             this.applyPoseToCesium();
+            changed = true;
           }
-        } else {
+        } else if (dt > 0) {
           this.pose = flyStepEnu(
             this.pose,
             { forward, right, up, shift },
@@ -609,11 +643,63 @@ export class EnuInputController {
           );
           this.syncTargetFromPose();
           this.applyPoseToCesium();
+          changed = true;
+        }
+
+        if (changed) {
+          this.scheduleUserCameraChanged();
         }
       }
 
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
+  }
+
+  private cancelPendingCameraChanged(): void {
+    if (this.cameraChangedTimer !== null) {
+      clearTimeout(this.cameraChangedTimer);
+      this.cameraChangedTimer = null;
+    }
+  }
+
+  private scheduleUserCameraChanged(): void {
+    if (!this.onUserCameraChanged) {
+      return;
+    }
+
+    this.cancelPendingCameraChanged();
+    this.cameraChangedTimer = setTimeout(() => {
+      this.cameraChangedTimer = null;
+      this.onUserCameraChanged?.(this.buildCameraChangedPayload());
+    }, this.cameraChangedDebounceMs);
+  }
+
+  private buildCameraChangedPayload(): CameraChangedPayload {
+    const forward = forwardFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
+    const up = cameraUpFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
+
+    return {
+      pose: {
+        positionEnu: {
+          east: this.pose.position.east,
+          north: this.pose.position.north,
+          up: this.pose.position.up
+        },
+        forwardEnu: {
+          east: forward.east,
+          north: forward.north,
+          up: forward.up
+        },
+        upEnu: {
+          east: up.east,
+          north: up.north,
+          up: up.up
+        }
+      },
+      verticalShiftRad:
+        this.activeProjection === 'twoPoint' ? clampVerticalShiftRad(this.verticalShiftRad) : 0,
+      orthoWidthMeters: clampOrthoWidthMeters(this.orthoWidthMeters)
+    };
   }
 }

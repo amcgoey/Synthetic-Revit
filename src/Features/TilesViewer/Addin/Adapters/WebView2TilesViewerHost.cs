@@ -44,6 +44,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         public event Action<double, double, bool>? ModelMovedReceived;
         public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
         public event Action<double>? StreetGradePickedReceived;
+        public event EventHandler<CameraChangedPayload>? CameraChangedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
         public event Action<string>? ProcessFailed;
@@ -476,6 +477,9 @@ namespace Synthetic.Features.TilesViewer.Adapters
                         break;
                     case StreetGradePickedMessage gradeMsg:
                         StreetGradePickedReceived?.Invoke(gradeMsg.Payload.Wgs84EllipsoidHeightMeters);
+                        break;
+                    case CameraChangedMessage cameraChangedMsg:
+                        CameraChangedReceived?.Invoke(this, cameraChangedMsg.Payload);
                         break;
                     case ErrorMessage errMsg:
                         ErrorReceived?.Invoke(errMsg.Payload.Code, errMsg.Payload.Message);

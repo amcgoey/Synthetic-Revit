@@ -87,6 +87,12 @@ export interface SetSunPayload {
   isOverride: boolean;
 }
 
+export interface CameraChangedPayload {
+  pose: CameraPoseEnuPayload;
+  verticalShiftRad: number;
+  orthoWidthMeters: number;
+}
+
 export interface HostMessagePayloads {
   init: InitPayload;
   loadModel: LoadModelPayload;
@@ -122,6 +128,7 @@ export interface ViewerMessagePayloads {
   modelMoved: { deltaEastMeters: number; deltaNorthMeters: number; final: boolean };
   streetGradePicked: { wgs84EllipsoidHeightMeters: number };
   lotBoundaryDrawn: { verticesEnu: EnuPoint2D[] };
+  cameraChanged: CameraChangedPayload;
   error: { code: string; message: string };
   log: { level: LogLevel; message: string };
 }

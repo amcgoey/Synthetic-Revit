@@ -27,6 +27,8 @@ namespace SyntheticTests.Fixtures
             new List<(string, GeolocationFrame?)>();
         public List<GeolocationAnchor> SavedAnchors { get; } = new List<GeolocationAnchor>();
         public List<GeolocationAnchor> SyncedAnchors { get; } = new List<GeolocationAnchor>();
+        public List<ViewCameraSidecarStore> SavedSidecarStores { get; } = new List<ViewCameraSidecarStore>();
+        public CameraSidecarSaveOutcome? SidecarSaveOutcomeOverride { get; set; }
         public int HarvestCallCount { get; private set; }
         public int ReadCameraContextCallCount { get; private set; }
         public int DeleteAnchorCallCount { get; private set; }
@@ -113,6 +115,67 @@ namespace SyntheticTests.Fixtures
                     poseEnu: pose,
                     effectiveProjection: effectiveProjection,
                     sunState: sunState)
+            };
+        }
+
+        public CameraSidecarSaveOutcome SaveViewSidecars(ViewCameraSidecarStore store)
+        {
+            if (store == null) throw new ArgumentNullException(nameof(store));
+
+            if (store.IsReadOnlySchema || store.StoredSchemaVersion > ViewCameraSidecarStore.CurrentSchemaVersion)
+            {
+                int ver = Math.Max(store.StoredSchemaVersion, store.SchemaVersion);
+                return new CameraSidecarSaveOutcome
+                {
+                    Succeeded = false,
+                    IsReadOnlySchema = true,
+                    StoredSchemaVersion = ver,
+                    ErrorMessage = $"Camera view sidecar storage uses newer SchemaVersion {ver} and is read-only."
+                };
+            }
+
+            CameraViewsAndSidecarsOutcome? existingCtx = CameraContextOverride ?? ContextToReturn.CameraContext;
+            if (existingCtx != null &&
+                (existingCtx.StorageState == ViewCameraSidecarStorageState.NewerSchemaVersion ||
+                 existingCtx.SidecarStore.IsReadOnlySchema ||
+                 existingCtx.SidecarStore.StoredSchemaVersion > ViewCameraSidecarStore.CurrentSchemaVersion))
+            {
+                int ver = Math.Max(existingCtx.SidecarStore.StoredSchemaVersion, existingCtx.SidecarStore.SchemaVersion);
+                return new CameraSidecarSaveOutcome
+                {
+                    Succeeded = false,
+                    IsReadOnlySchema = true,
+                    StoredSchemaVersion = ver,
+                    ErrorMessage = existingCtx.ErrorMessage ?? $"Camera view sidecar storage uses newer SchemaVersion {ver} and is read-only."
+                };
+            }
+
+            if (SidecarSaveOutcomeOverride != null && !SidecarSaveOutcomeOverride.Succeeded)
+            {
+                return SidecarSaveOutcomeOverride;
+            }
+
+            ViewCameraSidecarStore toPersist = store.CloneNormalized();
+            int pruned = toPersist.PruneOrphans(ContextToReturn.EligibleViews.Select(v => v.UniqueId));
+            toPersist.SchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion;
+            toPersist.StoredSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion;
+            toPersist.IsReadOnlySchema = false;
+
+            SavedSidecarStores.Add(toPersist.CloneNormalized());
+
+            if (ContextToReturn.CameraContext == null)
+            {
+                ContextToReturn.CameraContext = BuildDefaultCameraContext();
+            }
+
+            ContextToReturn.CameraContext.StorageState = ViewCameraSidecarStorageState.Valid;
+            ContextToReturn.CameraContext.SidecarStore = toPersist.CloneNormalized();
+
+            return SidecarSaveOutcomeOverride ?? new CameraSidecarSaveOutcome
+            {
+                Succeeded = true,
+                StoredSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion,
+                PrunedOrphanCount = pruned
             };
         }
 

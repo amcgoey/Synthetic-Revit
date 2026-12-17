@@ -55,11 +55,120 @@
         </ResourceDictionary>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto"
-                  HorizontalScrollBarVisibility="Disabled"
-                  Padding="12">
-        <StackPanel Orientation="Vertical">
-            <!-- Saved Revit 3D Views Section -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Top-pinned Views Action Bar -->
+        <Border Grid.Row="0"
+                Padding="12,10"
+                BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+            <StackPanel Orientation="Vertical">
+                <DockPanel LastChildFill="False" Margin="0,0,0,8">
+                    <StackPanel DockPanel.Dock="Left"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center">
+                        <TextBlock Text="View Settings"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+
+                        <!-- Unsaved Sidecar Indicator Dot & Badge -->
+                        <Border Padding="6,2"
+                                Margin="8,0,0,0"
+                                CornerRadius="3"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource Synthetic.Brushes.Warning}"
+                                Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                                Visibility="{Binding ShowUnsavedSidecarIndicator, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                ToolTip="Unsaved per-view camera settings (FOV, projection, or time of day)">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="7"
+                                         Height="7"
+                                         Margin="0,0,5,0"
+                                         VerticalAlignment="Center"
+                                         Fill="{DynamicResource Synthetic.Brushes.Warning}"/>
+                                <TextBlock Text="Unsaved"
+                                           FontSize="10.5"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Synthetic.Brushes.Warning}"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Camera Pose Drift Indicator -->
+                        <Border Padding="6,2"
+                                Margin="6,0,0,0"
+                                CornerRadius="3"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource Synthetic.Brushes.AccentActive}"
+                                Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                                Visibility="{Binding HasCameraPoseDrift, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                ToolTip="Viewport camera moved from saved Revit view pose">
+                            <TextBlock Text="Camera moved"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        </Border>
+                    </StackPanel>
+                </DockPanel>
+
+                <WrapPanel Orientation="Horizontal">
+                    <Button Content="Save View Settings"
+                            Padding="10,4"
+                            Margin="0,0,6,4"
+                            Command="{Binding SaveViewSettingsCommand}"
+                            ToolTip="{Binding SaveViewSettingsToolTip}"
+                            ToolTipService.ShowOnDisabled="True"/>
+                    <Button Content="Reset to Revit View"
+                            Padding="10,4"
+                            Margin="0,0,6,4"
+                            Command="{Binding ResetToRevitViewCommand}"
+                            ToolTip="Discard viewer camera drift and restore canonical Revit 3D view pose and sun"
+                            ToolTipService.ShowOnDisabled="True"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <ScrollViewer Grid.Row="1"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Padding="12">
+            <StackPanel Orientation="Vertical">
+                <!-- Error Banner -->
+                <Border Padding="8,6"
+                        Margin="0,0,0,10"
+                        CornerRadius="3"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.Error}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"
+                        Visibility="{Binding HasErrorBanner, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <TextBlock Text="{Binding ErrorBannerMessage}"
+                               TextWrapping="Wrap"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource Synthetic.Brushes.Error}"/>
+                </Border>
+
+                <!-- Non-Blocking Read-Only Schema Warning Banner (SchemaVersion > 1) -->
+                <Border Padding="10,8"
+                        Margin="0,0,0,12"
+                        CornerRadius="4"
+                        BorderThickness="1.5"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.Warning}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"
+                        Visibility="{Binding HasReadOnlySchemaWarning, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <TextBlock Text="{Binding ReadOnlySchemaWarningMessage}"
+                               TextWrapping="Wrap"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource Synthetic.Brushes.Warning}"/>
+                </Border>
+
+                <!-- Saved Revit 3D Views Section -->
             <TextBlock Text="Saved Revit 3D Views"
                        FontSize="12"
                        FontWeight="SemiBold"
@@ -412,5 +521,6 @@
                 </StackPanel>
             </Border>
         </StackPanel>
-    </ScrollViewer>
+        </ScrollViewer>
+    </Grid>
 </UserControl>
