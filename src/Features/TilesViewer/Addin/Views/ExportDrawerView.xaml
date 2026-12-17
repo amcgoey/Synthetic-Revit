@@ -70,8 +70,69 @@
                       IsEnabled="{Binding CanShowSafeFrame}"
                       ToolTip="{Binding SafeFrameToolTip}"
                       ToolTipService.ShowOnDisabled="True"
-                      Margin="0,0,0,10"
+                      Margin="0,0,0,14"
                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+
+            <!-- Output Folder -->
+            <TextBlock Text="Output Folder"
+                       FontSize="11"
+                       Margin="0,0,0,4"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+            <Grid Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="6"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox Grid.Column="0"
+                         Text="{Binding OutputFolder, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         IsReadOnly="{Binding IsExporting}"/>
+                <Button Grid.Column="2"
+                        Content="Browse..."
+                        Padding="10,4"
+                        Command="{Binding BrowseOutputFolderCommand}"/>
+            </Grid>
+
+            <!-- Export PNG Action -->
+            <Button Content="Export PNG"
+                    Command="{Binding ExportPngCommand}"
+                    IsEnabled="{Binding CanExport}"
+                    Padding="12,8"
+                    FontWeight="SemiBold"
+                    Margin="0,0,0,8"/>
+
+            <TextBlock Text="{Binding ExportStatusMessage}"
+                       TextWrapping="Wrap"
+                       FontSize="11"
+                       Margin="0,0,0,4"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasExportStatus}" Value="True">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+
+            <TextBlock Text="{Binding ExportErrorMessage}"
+                       TextWrapping="Wrap"
+                       FontSize="11"
+                       Foreground="{DynamicResource Synthetic.Brushes.Error}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasExportError}" Value="True">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

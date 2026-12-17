@@ -63,6 +63,7 @@ export class EnuInputController {
 
   private dragMode: 'none' | 'orbit' | 'look' | 'pan' = 'none';
   private leftDragEnabled = true;
+  private captureLocked = false;
   private lastX = 0;
   private lastY = 0;
   private readonly keysPressed = new Set<string>();
@@ -348,6 +349,24 @@ export class EnuInputController {
   }
 
   public updateViewportAspect(): void {
+    if (this.captureLocked) {
+      return;
+    }
+    this.syncFrustumForProjection();
+  }
+
+  public setCaptureLocked(locked: boolean): void {
+    this.captureLocked = locked;
+    if (locked) {
+      this.keysPressed.clear();
+      this.dragMode = 'none';
+      this.cancelPendingCameraChanged();
+    } else {
+      this.lastFrameMs = 0;
+    }
+  }
+
+  public restoreAfterCapture(): void {
     this.syncFrustumForProjection();
   }
 
@@ -553,6 +572,9 @@ export class EnuInputController {
   }
 
   private handleMouseDown(e: MouseEvent): void {
+    if (this.captureLocked) {
+      return;
+    }
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     if (e.button === 0) {
@@ -570,7 +592,7 @@ export class EnuInputController {
   }
 
   private handleMouseMove(e: MouseEvent): void {
-    if (this.dragMode === 'none') return;
+    if (this.captureLocked || this.dragMode === 'none') return;
     const dx = e.clientX - this.lastX;
     const dy = e.clientY - this.lastY;
     this.lastX = e.clientX;
@@ -631,7 +653,7 @@ export class EnuInputController {
 
   private handleWheel(e: WheelEvent): void {
     e.preventDefault();
-    if (e.deltaY === 0) {
+    if (this.captureLocked || e.deltaY === 0) {
       return;
     }
     if (this.activeProjection === 'orthographic') {
@@ -651,6 +673,9 @@ export class EnuInputController {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    if (this.captureLocked) {
+      return;
+    }
     this.keysPressed.add(e.code);
   }
 
@@ -660,6 +685,11 @@ export class EnuInputController {
 
   private startLoop(): void {
     const tick = (nowMs: number) => {
+      if (this.captureLocked) {
+        this.lastFrameMs = nowMs;
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
       if (this.lastFrameMs === 0) this.lastFrameMs = nowMs;
       const dt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
       this.lastFrameMs = nowMs;

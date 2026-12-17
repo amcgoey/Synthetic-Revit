@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Windows.Input;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.Services;
@@ -28,6 +30,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     {
         private readonly Action<SetSafeFramePayload> _sendSetSafeFrame;
         private readonly TilesViewerUserPrefsStore? _userPrefsStore;
+        private readonly Func<string?>? _browseOutputFolder;
+        private readonly Func<Task>? _exportPngAsync;
 
         private ExportResolutionPreset _selectedPreset;
         private int _widthPx;
@@ -37,13 +41,24 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private string _outputFolder;
         private double _lockedAspectRatio;
         private SetSafeFramePayload _lastEmittedPayload;
+        private bool _isExporting;
+        private bool _canExportFromCoordinator;
+        private string _exportStatusMessage = string.Empty;
+        private string _exportErrorMessage = string.Empty;
 
         public ExportDrawerViewModel(
             Action<SetSafeFramePayload> sendSetSafeFrame,
-            TilesViewerUserPrefsStore? userPrefsStore = null)
+            TilesViewerUserPrefsStore? userPrefsStore = null,
+            Func<string?>? browseOutputFolder = null,
+            Func<Task>? exportPngAsync = null)
         {
             _sendSetSafeFrame = sendSetSafeFrame ?? throw new ArgumentNullException(nameof(sendSetSafeFrame));
             _userPrefsStore = userPrefsStore;
+            _browseOutputFolder = browseOutputFolder;
+            _exportPngAsync = exportPngAsync;
+
+            BrowseOutputFolderCommand = new RelayCommand(_ => ExecuteBrowseOutputFolder(), _ => !IsExporting && _browseOutputFolder != null);
+            ExportPngCommand = new RelayCommand(_ => ExecuteExportPng(), _ => CanExport && _exportPngAsync != null);
 
             PresetOptions = new[]
             {
@@ -80,6 +95,21 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         public IReadOnlyList<ExportResolutionPresetOption> PresetOptions { get; }
+        public ICommand BrowseOutputFolderCommand { get; }
+        public ICommand ExportPngCommand { get; }
+
+        public bool IsExporting => _isExporting;
+
+        public bool CanExport =>
+            _canExportFromCoordinator &&
+            !_isExporting &&
+            !string.IsNullOrWhiteSpace(_outputFolder);
+
+        public string ExportStatusMessage => _exportStatusMessage;
+        public bool HasExportStatus => !string.IsNullOrEmpty(_exportStatusMessage);
+
+        public string ExportErrorMessage => _exportErrorMessage;
+        public bool HasExportError => !string.IsNullOrEmpty(_exportErrorMessage);
 
         public ExportResolutionPreset SelectedPreset
         {
@@ -273,6 +303,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 string normalized = value ?? string.Empty;
                 if (SetProperty(ref _outputFolder, normalized))
                 {
+                    OnPropertyChanged(nameof(CanExport));
+                    CommandManager.InvalidateRequerySuggested();
                     PersistPrefs();
                 }
             }
@@ -290,6 +322,88 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public SetSafeFramePayload? BuildActiveSafeFramePayload() =>
             IsSafeFrameActive ? BuildSafeFramePayload() : null;
+
+        public void SetIsExporting(bool isExporting)
+        {
+            if (SetProperty(ref _isExporting, isExporting, nameof(IsExporting)))
+            {
+                OnPropertyChanged(nameof(CanExport));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+
+        public void UpdateExportPreconditions(
+            bool isCoordinatorExporting,
+            bool isRevitBusy,
+            bool isHostInitialized,
+            bool isHostFaulted,
+            bool hasLoadedModel)
+        {
+            bool next = !isCoordinatorExporting &&
+                        !isRevitBusy &&
+                        isHostInitialized &&
+                        !isHostFaulted &&
+                        hasLoadedModel;
+            if (_canExportFromCoordinator != next)
+            {
+                _canExportFromCoordinator = next;
+                OnPropertyChanged(nameof(CanExport));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+
+        public void SetExportStatus(string? message)
+        {
+            string normalized = message ?? string.Empty;
+            if (SetProperty(ref _exportStatusMessage, normalized, nameof(ExportStatusMessage)))
+            {
+                OnPropertyChanged(nameof(HasExportStatus));
+            }
+        }
+
+        public void SetExportError(string? message)
+        {
+            string normalized = message ?? string.Empty;
+            if (SetProperty(ref _exportErrorMessage, normalized, nameof(ExportErrorMessage)))
+            {
+                OnPropertyChanged(nameof(HasExportError));
+            }
+        }
+
+        public void ClearMessages()
+        {
+            SetExportStatus(string.Empty);
+            SetExportError(string.Empty);
+        }
+
+        public void PersistCurrentPrefs() => PersistPrefs();
+
+        private void ExecuteBrowseOutputFolder()
+        {
+            string? selected = _browseOutputFolder?.Invoke();
+            if (!string.IsNullOrWhiteSpace(selected))
+            {
+                ClearMessages();
+                OutputFolder = selected!;
+            }
+        }
+
+        private async void ExecuteExportPng()
+        {
+            if (_exportPngAsync == null)
+            {
+                return;
+            }
+
+            try
+            {
+                await _exportPngAsync();
+            }
+            catch (Exception ex)
+            {
+                SetExportError(ex.Message);
+            }
+        }
 
         public SetSafeFramePayload BuildSafeFramePayload() => new SetSafeFramePayload
         {

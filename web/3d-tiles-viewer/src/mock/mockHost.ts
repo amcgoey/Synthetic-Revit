@@ -4,6 +4,7 @@ const frame = document.getElementById('viewerFrame') as HTMLIFrameElement;
 const apiKeyInput = document.getElementById('apiKeyInput') as HTMLInputElement;
 const modelUrlInput = document.getElementById('modelUrlInput') as HTMLInputElement;
 const logOutput = document.getElementById('logOutput') as HTMLPreElement;
+const capturePreview = document.getElementById('capturePreview') as HTMLImageElement | null;
 
 let revision = 0;
 
@@ -18,6 +19,13 @@ function sendToViewer(msg: HostMessage): void {
 }
 
 window.addEventListener('message', (event) => {
+  const data = event.data as { type?: string; payload?: { pngBase64?: string } } | null;
+  if (data?.type === 'captureResult' && data.payload?.pngBase64 && capturePreview) {
+    capturePreview.src = `data:image/png;base64,${data.payload.pngBase64}`;
+    capturePreview.style.display = 'block';
+    appendLog('VIEWER -> HOST', { ...data, payload: { ...data.payload, pngBase64: `<${data.payload.pngBase64.length} chars>` } });
+    return;
+  }
   appendLog('VIEWER -> HOST', event.data);
 });
 
@@ -103,6 +111,47 @@ document.getElementById('btnMockSetLots')?.addEventListener('click', () => {
           ]
         }
       ]
+    }
+  });
+});
+
+document.getElementById('btnMockSafeFrame')?.addEventListener('click', () => {
+  sendToViewer({
+    schemaVersion: IPC_SCHEMA_VERSION,
+    type: 'setSafeFrame',
+    payload: {
+      enabled: true,
+      targetWidthPx: 1920,
+      targetHeightPx: 1080,
+      preset: 'fullHd'
+    }
+  });
+});
+
+document.getElementById('btnMockCaptureViewport')?.addEventListener('click', () => {
+  sendToViewer({
+    schemaVersion: IPC_SCHEMA_VERSION,
+    type: 'captureImage',
+    requestId: `mock-cap-vp-${Date.now()}`,
+    payload: {
+      widthPx: 0,
+      heightPx: 0,
+      useViewportSize: true,
+      timeoutMs: 15000
+    }
+  });
+});
+
+document.getElementById('btnMockCapture1080')?.addEventListener('click', () => {
+  sendToViewer({
+    schemaVersion: IPC_SCHEMA_VERSION,
+    type: 'captureImage',
+    requestId: `mock-cap-1080-${Date.now()}`,
+    payload: {
+      widthPx: 1920,
+      heightPx: 1080,
+      useViewportSize: false,
+      timeoutMs: 15000
     }
   });
 });

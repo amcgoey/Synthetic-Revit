@@ -26,6 +26,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("host.setCamera.json")]
         [TestCase("host.setSun.json")]
         [TestCase("host.setSafeFrame.json")]
+        [TestCase("host.captureImage.json")]
         [TestCase("host.setInteractionMode.json")]
         [TestCase("host.setLotBoundaries.json")]
         [TestCase("host.setPlanView.json")]
@@ -57,6 +58,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("viewer.streetGradePicked.json")]
         [TestCase("viewer.cameraState.json")]
         [TestCase("viewer.cameraChanged.json")]
+        [TestCase("viewer.captureResult.json")]
         public void ViewerMessages_DeserializeAndRoundTrip_MatchesGoldenFixture(string fileName)
         {
             string json = File.ReadAllText(Path.Combine(FixturesDir, fileName));
@@ -237,6 +239,18 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(ViewerCameraProjections.TwoPoint, typedResp.Payload.Projection);
             Assert.AreEqual(0.18, typedResp.Payload.VerticalShiftRad, 1e-9);
             Assert.AreEqual(62.5, typedResp.Payload.OrthoWidthMeters, 1e-9);
+        }
+
+        [Test]
+        public void CaptureResult_ExceedingMaxBase64Length_ThrowsInvalidOperationException()
+        {
+            string oversized = new string('A', TilesViewerContractSerializer.MaxCaptureBase64Length + 1);
+            string json = "{\"schemaVersion\":1,\"type\":\"captureResult\",\"requestId\":\"req-big\",\"payload\":{\"pngBase64\":\"" +
+                          oversized +
+                          "\",\"widthPx\":1920,\"heightPx\":1080,\"tilesTimedOut\":false,\"tilesDegraded\":false,\"attributionText\":\"Map data © Google\"}}";
+
+            Assert.Throws<InvalidOperationException>(() =>
+                TilesViewerContractSerializer.DeserializeViewerMessage(json));
         }
     }
 }

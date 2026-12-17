@@ -173,11 +173,25 @@ describe('HostBridge', () => {
       'req-echo-cam-state'
     );
 
+    bridge.sendCaptureResult(
+      {
+        pngBase64: 'iVBORw0KGgo=',
+        widthPx: 1920,
+        heightPx: 1080,
+        tilesTimedOut: false,
+        tilesDegraded: false,
+        attributionText: 'Map data © Google'
+      },
+      'req-echo-capture'
+    );
+
     expect(received).toHaveLength(0);
-    expect(posted).toHaveLength(2);
+    expect(posted).toHaveLength(3);
     expect((posted[0] as ViewerMessage).type).toBe('cameraChanged');
     expect((posted[1] as ViewerMessage).type).toBe('cameraState');
     expect((posted[1] as ViewerMessage).requestId).toBe('req-echo-cam-state');
+    expect((posted[2] as ViewerMessage).type).toBe('captureResult');
+    expect((posted[2] as ViewerMessage).requestId).toBe('req-echo-capture');
     expect(posted.some((m) => (m as ViewerMessage).type === 'error')).toBe(false);
 
     bridge.dispose();

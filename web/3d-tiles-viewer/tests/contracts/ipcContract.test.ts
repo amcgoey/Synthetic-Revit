@@ -26,6 +26,7 @@ describe('v1 IPC contract schema and fixtures', () => {
 
   it('includes all required host and viewer golden fixtures', () => {
     expect(fixtureFiles).toEqual([
+      'host.captureImage.json',
       'host.flyToModel.json',
       'host.init.json',
       'host.loadModel.json',
@@ -40,6 +41,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.updatePlacement.json',
       'viewer.cameraChanged.json',
       'viewer.cameraState.json',
+      'viewer.captureResult.json',
       'viewer.error.json',
       'viewer.initialized.json',
       'viewer.interactionModeChanged.json',
@@ -405,5 +407,46 @@ describe('v1 IPC contract schema and fixtures', () => {
         payload: { enabled: true, targetWidthPx: 1920, targetHeightPx: 1080, preset: 'invalidPreset' }
       })
     ).toBeNull();
+  });
+
+  it('validates captureImage and captureResult payloads and rejects invalid captureImage bounds', () => {
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'captureImage',
+        payload: { widthPx: 1920, heightPx: 1080, useViewportSize: false, timeoutMs: 15000 }
+      })
+    ).toBeNull();
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'captureImage',
+        requestId: 'req-cap-bad-w',
+        payload: { widthPx: 100, heightPx: 1080, useViewportSize: false, timeoutMs: 15000 }
+      })
+    ).toBeNull();
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'captureImage',
+        requestId: 'req-cap-viewport',
+        payload: { widthPx: 0, heightPx: 0, useViewportSize: true, timeoutMs: 15000 }
+      })
+    ).not.toBeNull();
+
+    const captureResultWithWarning = createViewerMessage(
+      'captureResult',
+      {
+        pngBase64: 'iVBORw0KGgo=',
+        widthPx: 1920,
+        heightPx: 1080,
+        tilesTimedOut: true,
+        tilesDegraded: false,
+        attributionText: 'Map data © Google',
+        warningMessage: '3D Tiles timed out; saved best-effort capture.'
+      },
+      'req-cap-warn'
+    );
+    expect(validate(captureResultWithWarning)).toBe(true);
   });
 });

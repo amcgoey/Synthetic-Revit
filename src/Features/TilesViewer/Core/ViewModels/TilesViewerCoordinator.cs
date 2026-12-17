@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -33,6 +34,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly IGoogleMapsConfigProvider _configProvider;
         private readonly IUserPromptService? _promptService;
         private readonly ITextInputPromptService? _textInputPromptService;
+        private readonly IFolderDialogService? _folderDialogService;
+        private readonly IExportCompletionDialogService? _exportCompletionDialogService;
+        private readonly Func<DateTime> _localNow;
         private readonly Func<DateTimeOffset> _utcNow;
         private readonly Func<TimeSpan, Action, IDisposable> _scheduleDebounce;
         private readonly Queue<DateTimeOffset> _crashTimestamps = new Queue<DateTimeOffset>();
@@ -80,6 +84,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private SetSafeFramePayload? _pendingSetSafeFrame;
         private IDisposable? _dirtyDebounceTimer;
         private Task<bool>? _saveAndCloseTask;
+        private CancellationTokenSource? _activePngCaptureCts;
 
         public TilesViewerCoordinator(
             ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
@@ -91,13 +96,19 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             GoogleMapsQuotaGuard? quotaGuard = null,
             ISingleItemSelectionService? selectionService = null,
             ITextInputPromptService? textInputPromptService = null,
-            TilesViewerUserPrefsStore? userPrefsStore = null)
+            TilesViewerUserPrefsStore? userPrefsStore = null,
+            IFolderDialogService? folderDialogService = null,
+            IExportCompletionDialogService? exportCompletionDialogService = null,
+            Func<DateTime>? localNow = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
             _configProvider = configProvider ?? throw new ArgumentNullException(nameof(configProvider));
             _promptService = promptService;
             _textInputPromptService = textInputPromptService;
+            _folderDialogService = folderDialogService;
+            _exportCompletionDialogService = exportCompletionDialogService;
+            _localNow = localNow ?? (() => DateTime.Now);
             _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
             _scheduleDebounce = scheduleDebounce ?? CreateDispatcherDebounceTimer;
 
@@ -121,7 +132,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 ResetToRevitView,
                 UpdateRevitViewAsync,
                 SaveAsNewViewAsync);
-            ExportDrawer = new ExportDrawerViewModel(SendSafeFrameFromExportDrawer, userPrefsStore);
+            ExportDrawer = new ExportDrawerViewModel(
+                SendSafeFrameFromExportDrawer,
+                userPrefsStore,
+                BrowseExportOutputFolder,
+                ExportPngAsync);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -339,6 +354,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 if (SetProperty(ref _hasLoadedModel, value))
                 {
+                    UpdateExportDrawerPreconditions();
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
@@ -1227,6 +1243,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             bool hasDirtyViews = HasWritableDirtyViews();
             if (!hasDirtyLocate && !hasDirtyViews)
             {
+                CancelActivePngCapture();
                 completion = Task.FromResult(true);
                 return false;
             }
@@ -1255,6 +1272,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 default:
                     LocateDrawer.DiscardUnsavedChanges();
                     ViewsDrawer.DiscardUnsavedSidecars();
+                    CancelActivePngCapture();
                     completion = Task.FromResult(true);
                     return false;
             }
@@ -1395,6 +1413,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
             }
 
+            CancelActivePngCapture();
             unsubscribeEventBridge();
             closeWithoutPrompt();
             return true;
@@ -2050,6 +2069,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             _isInitialized = true;
+            UpdateExportDrawerPreconditions();
             CommandManager.InvalidateRequerySuggested();
 
             bool wasCrashReplay = _needsReplayAfterProcessFailed;
@@ -2428,12 +2448,170 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private void UpdateSharedRevitBusy()
         {
             bool busy = IsExporting ||
+                        ExportDrawer.IsExporting ||
                         _dispatcher.IsBusy ||
                         LocateDrawer.IsLocalOperationBusy ||
                         ViewsDrawer.IsLocalOperationBusy;
             IsRevitBusy = busy;
             LocateDrawer.SetSharedRevitBusy(busy);
             ViewsDrawer.SetSharedRevitBusy(busy);
+            UpdateExportDrawerPreconditions();
+        }
+
+        private void UpdateExportDrawerPreconditions()
+        {
+            ExportDrawer.UpdateExportPreconditions(
+                isCoordinatorExporting: IsExporting,
+                isRevitBusy: IsRevitBusy,
+                isHostInitialized: _isInitialized,
+                isHostFaulted: _pendingRecoveryAction != ViewerRecoveryAction.None,
+                hasLoadedModel: HasLoadedModel);
+        }
+
+        private string? BrowseExportOutputFolder()
+        {
+            if (_folderDialogService == null)
+            {
+                return null;
+            }
+
+            string? initialPath = !string.IsNullOrWhiteSpace(ExportDrawer.OutputFolder) &&
+                                  Directory.Exists(ExportDrawer.OutputFolder)
+                ? ExportDrawer.OutputFolder
+                : null;
+            return _folderDialogService.SelectFolder("Select 3D Tiles Viewer Export Folder", initialPath);
+        }
+
+        public async Task ExportPngAsync()
+        {
+            if (_disposed || !ExportDrawer.CanExport)
+            {
+                return;
+            }
+
+            string projectTitle = DocumentTitle;
+            string? viewName = SelectedView?.Name;
+            string outputFolder = ExportDrawer.OutputFolder;
+            ExportResolutionPreset preset = ExportDrawer.SelectedPreset;
+            int widthPx = ExportDrawer.WidthPx;
+            int heightPx = ExportDrawer.HeightPx;
+
+            var cts = new CancellationTokenSource();
+            _activePngCaptureCts = cts;
+
+            ExportDrawer.ClearMessages();
+            ExportDrawer.SetIsExporting(true);
+            UpdateSharedRevitBusy();
+            StatusMessage = "Capturing PNG...";
+
+            try
+            {
+                var request = new CaptureImageRequest
+                {
+                    WidthPx = preset == ExportResolutionPreset.Viewport ? 0 : widthPx,
+                    HeightPx = preset == ExportResolutionPreset.Viewport ? 0 : heightPx,
+                    UseViewportSize = preset == ExportResolutionPreset.Viewport,
+                    TimeoutMs = 15000
+                };
+
+                CaptureImageResult result = await _host.CaptureImageAsync(request, cts.Token);
+                if (_disposed || cts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                Directory.CreateDirectory(outputFolder);
+                string filePath = TilesViewerExportFileNaming.ResolveUniqueFilePath(
+                    outputFolder,
+                    projectTitle,
+                    viewName,
+                    result.WidthPx,
+                    result.HeightPx,
+                    _localNow);
+
+                File.WriteAllBytes(filePath, result.PngBytes);
+
+                ExportDrawer.PersistCurrentPrefs();
+                string fileName = Path.GetFileName(filePath);
+                ExportDrawer.SetExportStatus($"Saved {fileName} ({result.WidthPx}\u00D7{result.HeightPx}).");
+                StatusMessage = $"Exported {fileName}.";
+
+                List<string>? warnings = null;
+                if (result.TilesTimedOut || result.TilesDegraded || !string.IsNullOrWhiteSpace(result.WarningMessage))
+                {
+                    warnings = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(result.WarningMessage))
+                    {
+                        warnings.Add(result.WarningMessage!);
+                    }
+                    else if (result.TilesTimedOut)
+                    {
+                        warnings.Add("3D Tiles timed out before settling; saved best-effort capture.");
+                    }
+                    else if (result.TilesDegraded)
+                    {
+                        warnings.Add("Some 3D Tiles failed to load; saved best-effort capture.");
+                    }
+                }
+
+                var completionVm = ExportCompletionViewModel.ForSingleFile(
+                    filePath,
+                    headerTitle: null,
+                    warningNotices: warnings);
+                _exportCompletionDialogService?.Show(completionVm);
+            }
+            catch (OperationCanceledException)
+            {
+                // Clean cancellation on close/dispose/switch
+            }
+            catch (Exception ex) when (
+                ex is IOException ||
+                ex is UnauthorizedAccessException ||
+                ex is PathTooLongException ||
+                ex is NotSupportedException ||
+                ex is ArgumentException ||
+                ex is InvalidOperationException ||
+                ex is TimeoutException)
+            {
+                if (!_disposed && !cts.IsCancellationRequested)
+                {
+                    ExportDrawer.SetExportError(Scrub(ex.Message));
+                    StatusMessage = "PNG export failed.";
+                }
+            }
+            finally
+            {
+                if (ReferenceEquals(_activePngCaptureCts, cts))
+                {
+                    _activePngCaptureCts = null;
+                }
+
+                cts.Dispose();
+
+                if (!_disposed)
+                {
+                    ExportDrawer.SetIsExporting(false);
+                    UpdateSharedRevitBusy();
+                }
+            }
+        }
+
+        private void CancelActivePngCapture()
+        {
+            CancellationTokenSource? cts = _activePngCaptureCts;
+            if (cts == null)
+            {
+                return;
+            }
+
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Already disposed
+            }
         }
 
         private void OnLocatePlacementUpdated(TilesViewerPlacementOutcome placement)
@@ -2471,6 +2649,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             _disposed = true;
+            CancelActivePngCapture();
             LocateDrawer.Dispose();
             ViewsDrawer.Dispose();
             _dirtyDebounceTimer?.Dispose();

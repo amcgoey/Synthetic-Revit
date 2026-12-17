@@ -1,6 +1,7 @@
 import type * as CesiumNS from 'cesium';
 import type {
   CameraProjectionMode,
+  CaptureImagePayload,
   GeoOrigin,
   HostMessage,
   InitPayload,
@@ -15,6 +16,7 @@ import type {
 } from '../contracts/ipc';
 import type { HostBridge } from '../host/hostBridge';
 import { EnuInputController } from '../camera/enuInputController';
+import { CaptureController, CaptureError } from './captureController';
 import { InteractionToolController } from './interactionToolController';
 import { LotBoundaryClipper } from './lotBoundaryClipper';
 import { ModelRevisionState } from './modelRevisionState';
@@ -50,6 +52,7 @@ export interface ViewerUiElements {
   finishDrawButton?: HTMLButtonElement;
   cancelDrawButton?: HTMLButtonElement;
   safeFrame?: SafeFrameUiElements;
+  captureOverlay?: HTMLElement;
 }
 
 export class CesiumViewerApp {
@@ -63,6 +66,9 @@ export class CesiumViewerApp {
   private cameraController: EnuInputController | null = null;
   private toolController: InteractionToolController | null = null;
   private lotBoundaryClipper: LotBoundaryClipper | null = null;
+  private captureController: CaptureController | null = null;
+  private captureIpcLocked = false;
+  private deferredCaptureMessages: HostMessage[] = [];
   private creditPollTimer: number | null = null;
   private latestPlacement: ModelPlacement | null = null;
   private pendingInteractionMode: InteractionMode | null = null;
@@ -96,6 +102,16 @@ export class CesiumViewerApp {
   }
 
   private async handleMessage(msg: HostMessage): Promise<void> {
+    if (
+      this.captureIpcLocked &&
+      msg.type !== 'captureImage' &&
+      msg.type !== 'requestCameraState' &&
+      msg.type !== 'setSafeFrame'
+    ) {
+      this.deferredCaptureMessages.push(msg);
+      return;
+    }
+
     switch (msg.type) {
       case 'init':
         await this.initialize(msg.payload, msg.requestId);
@@ -133,6 +149,9 @@ export class CesiumViewerApp {
       case 'setSafeFrame':
         this.setSafeFrame(msg.payload);
         break;
+      case 'captureImage':
+        await this.handleCaptureImage(msg.payload, msg.requestId);
+        break;
     }
   }
 
@@ -158,7 +177,12 @@ export class CesiumViewerApp {
         navigationHelpButton: false,
         baseLayerPicker: false,
         shadows: true,
-        msaaSamples: 4
+        msaaSamples: 4,
+        contextOptions: {
+          webgl: {
+            preserveDrawingBuffer: true
+          }
+        }
       });
 
       this.viewer.scene.highDynamicRange = true;
@@ -204,6 +228,16 @@ export class CesiumViewerApp {
             this.latestPlacement?.origin ?? DEFAULT_ORIGIN
           );
         }
+      });
+
+      this.captureController = new CaptureController({
+        viewer: this.viewer,
+        container: this.ui.container,
+        captureOverlay: this.ui.captureOverlay,
+        cameraController: this.cameraController,
+        toolController: this.toolController,
+        getAttributionText: () => this.getAttributionText(),
+        setIpcLocked: (locked) => this.setCaptureIpcLocked(locked)
       });
 
       if (this.pendingLotBoundaries) {
@@ -582,10 +616,49 @@ export class CesiumViewerApp {
     sf.badge.textContent = layout.badgeText;
   }
 
-  private updateAttribution(): void {
+  private setCaptureIpcLocked(locked: boolean): void {
+    this.captureIpcLocked = locked;
+    if (!locked && this.deferredCaptureMessages.length > 0) {
+      const pending = this.deferredCaptureMessages.splice(0, this.deferredCaptureMessages.length);
+      for (const msg of pending) {
+        void this.handleMessage(msg);
+      }
+    }
+  }
+
+  private async handleCaptureImage(payload: CaptureImagePayload, requestId?: string): Promise<void> {
+    if (!requestId) {
+      this.bridge.sendError('INVALID_MESSAGE', 'captureImage requires a top-level requestId.');
+      return;
+    }
+
+    if (!this.captureController) {
+      this.bridge.sendError(
+        'CAPTURE_FAILED',
+        'Viewer must be initialized before captureImage.',
+        requestId
+      );
+      return;
+    }
+
+    try {
+      const result = await this.captureController.capture(payload);
+      this.bridge.sendCaptureResult(result, requestId);
+    } catch (err) {
+      const code = err instanceof CaptureError ? err.code : 'CAPTURE_FAILED';
+      const message = err instanceof Error ? err.message : String(err);
+      this.bridge.sendError(code, message, requestId);
+    }
+  }
+
+  private getAttributionText(): string {
     const copyright = this.tileset?.asset?.copyright;
     const trimmed = typeof copyright === 'string' ? copyright.trim() : '';
-    this.ui.copyrightText.textContent = trimmed.length > 0 ? trimmed : 'Map data © Google';
+    return trimmed.length > 0 ? trimmed : 'Map data © Google';
+  }
+
+  private updateAttribution(): void {
+    this.ui.copyrightText.textContent = this.getAttributionText();
   }
 
   public dispose(): void {
