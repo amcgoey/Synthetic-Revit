@@ -22,6 +22,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("host.loadModel.json")]
         [TestCase("host.updatePlacement.json")]
         [TestCase("host.flyToModel.json")]
+        [TestCase("host.setInteractionMode.json")]
         [TestCase("host.setPlanView.json")]
         [TestCase("host.resetNorth.json")]
         public void HostMessages_RoundTrip_MatchesGoldenFixture(string fileName)
@@ -40,11 +41,13 @@ namespace SyntheticTests.Features.TilesViewer
 
         [TestCase("viewer.ready.json")]
         [TestCase("viewer.initialized.json")]
+        [TestCase("viewer.interactionModeChanged.json")]
         [TestCase("viewer.tilesStatus.loading.json")]
         [TestCase("viewer.tilesStatus.loaded.json")]
         [TestCase("viewer.tilesStatus.error.json")]
         [TestCase("viewer.error.json")]
         [TestCase("viewer.log.json")]
+        [TestCase("viewer.modelMoved.json")]
         public void ViewerMessages_DeserializeAndRoundTrip_MatchesGoldenFixture(string fileName)
         {
             string json = File.ReadAllText(Path.Combine(FixturesDir, fileName));

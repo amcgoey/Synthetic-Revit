@@ -92,6 +92,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.ReadyReceived += OnHostReady;
             _host.InitializedReceived += OnHostInitialized;
             _host.TilesStatusReceived += OnHostTilesStatus;
+            _host.InteractionModeChangedReceived += OnHostInteractionModeChanged;
+            _host.ModelMovedReceived += OnHostModelMoved;
             _host.ErrorReceived += OnHostError;
             _host.LogReceived += OnHostLog;
             _host.ProcessFailed += OnHostProcessFailed;
@@ -318,6 +320,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _isReady = false;
             _isInitialized = false;
             HasLoadedModel = false;
+            LocateDrawer.ResetInteractionModeOnViewerReload();
             StatusMessage = action == ViewerRecoveryAction.Recreate
                 ? "Recreating 3D Tiles Viewer..."
                 : "Reloading 3D Tiles Viewer...";
@@ -623,6 +626,26 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        private void OnHostInteractionModeChanged(string mode)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            LocateDrawer.ApplyInteractionModeChanged(mode);
+        }
+
+        private void OnHostModelMoved(double deltaEastMeters, double deltaNorthMeters, bool final)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            LocateDrawer.ApplyModelMoved(deltaEastMeters, deltaNorthMeters, final);
+        }
+
         private void OnHostError(string code, string message)
         {
             if (_disposed)
@@ -675,6 +698,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _isReady = false;
             _isInitialized = false;
             HasLoadedModel = false;
+            LocateDrawer.ResetInteractionModeOnViewerReload();
             CommandManager.InvalidateRequerySuggested();
 
             if (string.Equals(reason, "BrowserProcessExited", StringComparison.OrdinalIgnoreCase))
@@ -728,6 +752,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.ReadyReceived -= OnHostReady;
             _host.InitializedReceived -= OnHostInitialized;
             _host.TilesStatusReceived -= OnHostTilesStatus;
+            _host.InteractionModeChangedReceived -= OnHostInteractionModeChanged;
+            _host.ModelMovedReceived -= OnHostModelMoved;
             _host.ErrorReceived -= OnHostError;
             _host.LogReceived -= OnHostLog;
             _host.ProcessFailed -= OnHostProcessFailed;

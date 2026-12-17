@@ -41,8 +41,10 @@ describe('HostBridge', () => {
     bridge.sendTilesStatus('loaded');
     bridge.sendError('TILE_FAIL', '403 Forbidden', 'req-1');
     bridge.sendLog('info', 'Viewer ready');
+    bridge.sendInteractionModeChanged('moveModel');
+    bridge.sendModelMoved(4.5, -2.0, true);
 
-    expect(fake.sent).toHaveLength(5);
+    expect(fake.sent).toHaveLength(7);
     expect(fake.sent[0]).toEqual({ schemaVersion: 1, type: 'ready', payload: {} });
     expect(fake.sent[1]).toEqual({ schemaVersion: 1, type: 'initialized', payload: { cesiumVersion: '1.148.1' } });
     expect(fake.sent[2]).toEqual({ schemaVersion: 1, type: 'tilesStatus', payload: { status: 'loaded' } });
@@ -53,6 +55,16 @@ describe('HostBridge', () => {
       payload: { code: 'TILE_FAIL', message: '403 Forbidden' }
     });
     expect(fake.sent[4]).toEqual({ schemaVersion: 1, type: 'log', payload: { level: 'info', message: 'Viewer ready' } });
+    expect(fake.sent[5]).toEqual({
+      schemaVersion: 1,
+      type: 'interactionModeChanged',
+      payload: { mode: 'moveModel' }
+    });
+    expect(fake.sent[6]).toEqual({
+      schemaVersion: 1,
+      type: 'modelMoved',
+      payload: { deltaEastMeters: 4.5, deltaNorthMeters: -2.0, final: true }
+    });
   });
 
   it('dispatches valid host messages and reports INVALID_MESSAGE on malformed input', () => {

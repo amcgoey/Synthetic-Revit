@@ -28,6 +28,7 @@ export class EnuInputController {
   };
 
   private dragMode: 'none' | 'orbit' | 'look' | 'pan' = 'none';
+  private leftDragEnabled = true;
   private lastX = 0;
   private lastY = 0;
   private readonly keysPressed = new Set<string>();
@@ -151,6 +152,13 @@ export class EnuInputController {
     this.applyPoseToCesium();
   }
 
+  public setPrimaryDragEnabled(enabled: boolean): void {
+    this.leftDragEnabled = enabled;
+    if (!enabled && this.dragMode === 'orbit') {
+      this.dragMode = 'none';
+    }
+  }
+
   public dispose(): void {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
@@ -209,6 +217,9 @@ export class EnuInputController {
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     if (e.button === 0) {
+      if (!this.leftDragEnabled) {
+        return;
+      }
       this.syncTargetFromPose();
       this.dragMode = 'orbit';
     } else if (e.button === 2) {

@@ -156,6 +156,69 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public EmptyIpcPayload Payload { get; set; } = new EmptyIpcPayload();
     }
 
+    public static class ViewerInteractionModes
+    {
+        public const string Navigate = "navigate";
+        public const string MoveModel = "moveModel";
+    }
+
+    public sealed class SetInteractionModePayload
+    {
+        [JsonProperty("mode")]
+        public string Mode { get; set; } = ViewerInteractionModes.Navigate;
+    }
+
+    public sealed class SetInteractionModeMessage : TilesViewerIpcEnvelope
+    {
+        public SetInteractionModeMessage()
+        {
+            Type = "setInteractionMode";
+        }
+
+        [JsonProperty("payload")]
+        public SetInteractionModePayload Payload { get; set; } = new SetInteractionModePayload();
+    }
+
+    public sealed class InteractionModeChangedPayload
+    {
+        [JsonProperty("mode")]
+        public string Mode { get; set; } = ViewerInteractionModes.Navigate;
+    }
+
+    public sealed class InteractionModeChangedMessage : TilesViewerIpcEnvelope
+    {
+        public InteractionModeChangedMessage()
+        {
+            Type = "interactionModeChanged";
+        }
+
+        [JsonProperty("payload")]
+        public InteractionModeChangedPayload Payload { get; set; } = new InteractionModeChangedPayload();
+    }
+
+    public sealed class ModelMovedPayload
+    {
+        [JsonProperty("deltaEastMeters")]
+        public double DeltaEastMeters { get; set; }
+
+        [JsonProperty("deltaNorthMeters")]
+        public double DeltaNorthMeters { get; set; }
+
+        [JsonProperty("final")]
+        public bool Final { get; set; }
+    }
+
+    public sealed class ModelMovedMessage : TilesViewerIpcEnvelope
+    {
+        public ModelMovedMessage()
+        {
+            Type = "modelMoved";
+        }
+
+        [JsonProperty("payload")]
+        public ModelMovedPayload Payload { get; set; } = new ModelMovedPayload();
+    }
+
     public sealed class ReadyMessage : TilesViewerIpcEnvelope
     {
         public ReadyMessage()

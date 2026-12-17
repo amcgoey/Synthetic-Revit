@@ -10,9 +10,12 @@
     { "$ref": "#/definitions/FlyToModelMessage" },
     { "$ref": "#/definitions/SetPlanViewMessage" },
     { "$ref": "#/definitions/ResetNorthMessage" },
+    { "$ref": "#/definitions/SetInteractionModeMessage" },
     { "$ref": "#/definitions/ReadyMessage" },
     { "$ref": "#/definitions/InitializedMessage" },
     { "$ref": "#/definitions/TilesStatusMessage" },
+    { "$ref": "#/definitions/InteractionModeChangedMessage" },
+    { "$ref": "#/definitions/ModelMovedMessage" },
     { "$ref": "#/definitions/ErrorMessage" },
     { "$ref": "#/definitions/LogMessage" }
   ],
@@ -24,6 +27,10 @@
     "RequestId": {
       "type": "string",
       "minLength": 1
+    },
+    "InteractionMode": {
+      "type": "string",
+      "enum": ["navigate", "moveModel"]
     },
     "EmptyPayload": {
       "type": "object",
@@ -151,6 +158,24 @@
         "payload": { "$ref": "#/definitions/EmptyPayload" }
       }
     },
+    "SetInteractionModeMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setInteractionMode" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "$ref": "#/definitions/InteractionMode" }
+          }
+        }
+      }
+    },
     "ReadyMessage": {
       "type": "object",
       "additionalProperties": false,
@@ -195,6 +220,44 @@
           "properties": {
             "status": { "enum": ["loading", "loaded", "error"] },
             "message": { "type": "string" }
+          }
+        }
+      }
+    },
+    "InteractionModeChangedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "interactionModeChanged" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "$ref": "#/definitions/InteractionMode" }
+          }
+        }
+      }
+    },
+    "ModelMovedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "modelMoved" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["deltaEastMeters", "deltaNorthMeters", "final"],
+          "properties": {
+            "deltaEastMeters": { "type": "number" },
+            "deltaNorthMeters": { "type": "number" },
+            "final": { "type": "boolean" }
           }
         }
       }

@@ -11,6 +11,8 @@ namespace Synthetic.Features.TilesViewer.Adapters
         event Action? ReadyReceived;
         event Action<string>? InitializedReceived;
         event Action<string, string?>? TilesStatusReceived;
+        event Action<string>? InteractionModeChangedReceived;
+        event Action<double, double, bool>? ModelMovedReceived;
         event Action<string, string>? ErrorReceived;
         event Action<string, string>? LogReceived;
         event Action<string>? ProcessFailed;
@@ -19,6 +21,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         void SendInit(InitPayload payload);
         void SendLoadModel(LoadModelPayload payload, byte[] glbBytes);
         void SendUpdatePlacement(UpdatePlacementPayload payload);
+        void SendSetInteractionMode(SetInteractionModePayload payload);
         void SendFlyToModel();
         void Reload();
         void Recreate();

@@ -1,7 +1,15 @@
 import type * as CesiumNS from 'cesium';
-import type { HostMessage, InitPayload, LoadModelPayload, ModelPlacement, UpdatePlacementPayload } from '../contracts/ipc';
+import type {
+  HostMessage,
+  InitPayload,
+  InteractionMode,
+  LoadModelPayload,
+  ModelPlacement,
+  UpdatePlacementPayload
+} from '../contracts/ipc';
 import type { HostBridge } from '../host/hostBridge';
 import { EnuInputController } from '../camera/enuInputController';
+import { InteractionToolController } from './interactionToolController';
 import { ModelRevisionState } from './modelRevisionState';
 
 declare const Cesium: typeof CesiumNS & { VERSION?: string };
@@ -23,8 +31,10 @@ export class CesiumViewerApp {
   private tileset: CesiumNS.Cesium3DTileset | null = null;
   private activeModel: CesiumNS.Model | null = null;
   private cameraController: EnuInputController | null = null;
+  private toolController: InteractionToolController | null = null;
   private creditPollTimer: number | null = null;
   private latestPlacement: ModelPlacement | null = null;
+  private pendingInteractionMode: InteractionMode | null = null;
 
   public constructor(bridge: HostBridge, ui: ViewerUiElements) {
     this.bridge = bridge;
@@ -59,6 +69,9 @@ export class CesiumViewerApp {
       case 'resetNorth':
         this.cameraController?.resetNorth();
         break;
+      case 'setInteractionMode':
+        this.setInteractionMode(msg.payload.mode);
+        break;
     }
   }
 
@@ -91,6 +104,20 @@ export class CesiumViewerApp {
       this.viewer.scene.postProcessStages.tonemapper = Cesium.Tonemapper.PBR_NEUTRAL;
 
       this.cameraController = new EnuInputController(this.viewer);
+      this.toolController = new InteractionToolController(this.viewer, this.cameraController, {
+        getPlacement: () => this.latestPlacement,
+        onModelMoved: (deltaEastMeters, deltaNorthMeters, final) => {
+          this.bridge.sendModelMoved(deltaEastMeters, deltaNorthMeters, final);
+        },
+        onModeChanged: (mode) => {
+          this.bridge.sendInteractionModeChanged(mode);
+        }
+      });
+
+      if (this.pendingInteractionMode) {
+        this.toolController.setMode(this.pendingInteractionMode);
+        this.pendingInteractionMode = null;
+      }
 
       this.creditPollTimer = window.setInterval(() => this.updateAttribution(), 1000);
       this.bridge.sendInitialized(Cesium.VERSION ?? '1.148.1', requestId);
@@ -200,9 +227,19 @@ export class CesiumViewerApp {
     this.applyPlacementToActiveModel(payload.placement, payload.flyTo === true);
   }
 
+  private setInteractionMode(mode: InteractionMode): void {
+    if (!this.toolController) {
+      this.pendingInteractionMode = mode;
+      return;
+    }
+    this.toolController.setMode(mode);
+  }
+
   private applyPlacementToActiveModel(placement: ModelPlacement, flyTo: boolean): void {
     const { origin } = placement;
-    this.cameraController?.setEnuOrigin(origin.latDeg, origin.lonDeg, origin.ellipsoidHeightMeters, true);
+    if (!this.toolController?.isDraggingModel) {
+      this.cameraController?.setEnuOrigin(origin.latDeg, origin.lonDeg, origin.ellipsoidHeightMeters, true);
+    }
 
     if (this.activeModel) {
       this.activeModel.modelMatrix = this.buildModelMatrix(placement);
@@ -284,6 +321,8 @@ export class CesiumViewerApp {
       clearInterval(this.creditPollTimer);
       this.creditPollTimer = null;
     }
+    this.toolController?.dispose();
+    this.toolController = null;
     this.cameraController?.dispose();
     if (this.activeModel) {
       this.activeModel.destroy();
