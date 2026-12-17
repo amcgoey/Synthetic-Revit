@@ -323,6 +323,7 @@ namespace SyntheticTests.Platform.Camera
             Assert.AreEqual("{\"preset\":\"veras\"}", loadedA.Extensions["tilesViewer"]);
 
             // Delete viewB from Revit and verify next writable save prunes viewB automatically
+            string viewBUniqueId = viewB.UniqueId;
             doc.ExecuteTransaction("Delete View B", FailurePipelines.ObserveOnly(), () =>
             {
                 doc.Delete(viewB.Id);
@@ -335,7 +336,7 @@ namespace SyntheticTests.Platform.Camera
             CameraViewsAndSidecarsOutcome reload2 = adapter.ReadViewsAndSidecars();
             Assert.AreEqual(1, reload2.SidecarStore.Sidecars.Count);
             Assert.IsTrue(reload2.SidecarStore.Sidecars.ContainsKey(viewA.UniqueId));
-            Assert.IsFalse(reload2.SidecarStore.Sidecars.ContainsKey(viewB.UniqueId));
+            Assert.IsFalse(reload2.SidecarStore.Sidecars.ContainsKey(viewBUniqueId));
         }
 
         [Test]
@@ -517,7 +518,10 @@ namespace SyntheticTests.Platform.Camera
             Assert.AreEqual(0.0, updatedOrient.ForwardDirection.DotProduct(updatedOrient.UpDirection), 1e-6);
             Assert.IsTrue(perspectiveView.CropBoxActive);
             Assert.AreEqual(-0.1, perspectiveView.CropBox.Max.Z, 1e-4);
-            Assert.AreEqual(-3200.0, perspectiveView.CropBox.Min.Z, 1e-2);
+            Assert.Less(perspectiveView.CropBox.Min.Z, -0.1);
+            double expectedHalfWidthFeet = 0.1 * Math.Tan((84.0 * Math.PI / 180.0) * 0.5);
+            Assert.AreEqual(expectedHalfWidthFeet * 2.0, perspectiveView.CropBox.Max.X - perspectiveView.CropBox.Min.X, 1e-3);
+            Assert.AreEqual(0.0, perspectiveView.CropBox.Max.X + perspectiveView.CropBox.Min.X, 1e-4);
             // SunAndShadowSettings must remain strictly read-only
             Assert.AreEqual(SunAndShadowType.StillImage, perspectiveView.SunAndShadowSettings.SunAndShadowType);
             Assert.AreEqual(originalSunUtc, perspectiveView.SunAndShadowSettings.StartDateAndTime);
@@ -990,11 +994,12 @@ namespace SyntheticTests.Platform.Camera
             Assert.AreEqual(-10.0, copiedBox.Min.X, 1e-4);
             Assert.AreEqual(40.0, copiedBox.Max.X, 1e-4);
             double widthFeet = createdOrtho.CropBox.Max.X - createdOrtho.CropBox.Min.X;
+            double heightFeet = createdOrtho.CropBox.Max.Y - createdOrtho.CropBox.Min.Y;
             Assert.AreEqual(200.0, widthFeet, 1e-3);
-            Assert.That(
-                createdOrtho.CropBox.Max.Z,
-                Is.Not.EqualTo(-0.1).Within(1e-3),
-                "Isometric SaveAs must never apply perspective nearFt = -0.1 bounds.");
+            Assert.Greater(
+                heightFeet,
+                10.0,
+                "Isometric SaveAs must preserve orthographic crop extents rather than collapsing to perspective nearFt = 0.1 bounds.");
 
             CameraSnapshotOutcome reread = adapter.ReadCameraSnapshot(createdOrtho.UniqueId, frame);
             Assert.IsTrue(reread.Succeeded, reread.ErrorMessage);

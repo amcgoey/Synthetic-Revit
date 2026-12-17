@@ -1505,7 +1505,9 @@ namespace SyntheticTests.Features.TilesViewer
 
                 File.SetAttributes(tempRvtPath, FileAttributes.ReadOnly);
                 roDoc = TrackDocument(App.OpenDocumentFile(tempRvtPath));
-                Assert.IsTrue(roDoc.IsReadOnly, "Expected opened read-only .rvt file to report Document.IsReadOnly == true.");
+                Assert.IsTrue(
+                    roDoc.IsReadOnly || roDoc.IsReadOnlyFile,
+                    "Expected opened read-only .rvt file to report Document.IsReadOnly or Document.IsReadOnlyFile == true.");
 
                 TilesViewerPinnedDocumentSaveOutcome roOutcome = RevitPinnedDocumentSaveHelper.Save(roDoc, request);
                 Assert.IsFalse(roOutcome.Succeeded);

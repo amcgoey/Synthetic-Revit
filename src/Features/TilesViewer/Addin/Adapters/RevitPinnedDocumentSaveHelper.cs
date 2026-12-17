@@ -48,7 +48,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 return outcome;
             }
 
-            if (pinnedDocument.IsReadOnly)
+            if (pinnedDocument.IsReadOnly || pinnedDocument.IsReadOnlyFile)
             {
                 outcome.Succeeded = false;
                 outcome.ErrorMessage = $"Document '{pinnedDocument.Title}' is read-only and cannot be saved.";
