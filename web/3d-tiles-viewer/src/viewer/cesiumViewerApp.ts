@@ -16,6 +16,7 @@ import type {
 } from '../contracts/ipc';
 import type { HostBridge } from '../host/hostBridge';
 import { EnuInputController } from '../camera/enuInputController';
+import { extractAttributionText } from './attribution';
 import { CaptureController, CaptureError } from './captureController';
 import { InteractionToolController } from './interactionToolController';
 import { LotBoundaryClipper } from './lotBoundaryClipper';
@@ -62,6 +63,7 @@ export class CesiumViewerApp {
 
   private viewer: CesiumNS.Viewer | null = null;
   private tileset: CesiumNS.Cesium3DTileset | null = null;
+  private hasPermanentTilesetError = false;
   private activeModel: CesiumNS.Model | null = null;
   private cameraController: EnuInputController | null = null;
   private toolController: InteractionToolController | null = null;
@@ -237,7 +239,9 @@ export class CesiumViewerApp {
         cameraController: this.cameraController,
         toolController: this.toolController,
         getAttributionText: () => this.getAttributionText(),
-        setIpcLocked: (locked) => this.setCaptureIpcLocked(locked)
+        setIpcLocked: (locked) => this.setCaptureIpcLocked(locked),
+        getTileset: () => this.tileset,
+        isTilesetLoadError: () => this.hasPermanentTilesetError
       });
 
       if (this.pendingLotBoundaries) {
@@ -281,6 +285,7 @@ export class CesiumViewerApp {
   private async loadGoogleTileset(payload: InitPayload): Promise<void> {
     if (!this.viewer) return;
 
+    this.hasPermanentTilesetError = false;
     this.updateTilesStatus('loading');
 
     try {
@@ -309,6 +314,7 @@ export class CesiumViewerApp {
 
       this.updateTilesStatus('loaded');
     } catch (err) {
+      this.hasPermanentTilesetError = true;
       const rawMsg = err instanceof Error ? err.message : String(err);
       const safeMsg = rawMsg.replace(/key=[^&\s]+/gi, 'key=REDACTED');
       this.updateTilesStatus('error', safeMsg);
@@ -652,9 +658,12 @@ export class CesiumViewerApp {
   }
 
   private getAttributionText(): string {
-    const copyright = this.tileset?.asset?.copyright;
-    const trimmed = typeof copyright === 'string' ? copyright.trim() : '';
-    return trimmed.length > 0 ? trimmed : 'Map data © Google';
+    const creditDisplay = (
+      this.viewer as unknown as {
+        creditDisplay?: { container?: { innerHTML?: string; textContent?: string } };
+      } | null
+    )?.creditDisplay;
+    return extractAttributionText(creditDisplay?.container, this.tileset?.asset?.copyright);
   }
 
   private updateAttribution(): void {

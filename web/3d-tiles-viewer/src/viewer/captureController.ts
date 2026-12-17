@@ -2,7 +2,7 @@ import type * as CesiumNS from 'cesium';
 import type { CaptureImagePayload, CaptureResultPayload } from '../contracts/ipc';
 import type { EnuInputController } from '../camera/enuInputController';
 import {
-  computeThreePointCaptureFovRad,
+  computeCaptureFrustumParams,
   scaleTargetToMaxEdge
 } from '../camera/captureFrustumMath';
 import type { InteractionToolController } from './interactionToolController';
@@ -11,6 +11,7 @@ const DEG_TO_RAD = Math.PI / 180;
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 const MAX_BASE64_LENGTH = 64 * 1024 * 1024;
 const MAX_EXPORT_EDGE_PX = 4096;
+const REQUIRED_SETTLED_FRAMES = 10;
 
 export class CaptureError extends Error {
   public readonly code: string;
@@ -30,7 +31,22 @@ export interface CaptureControllerDeps {
   toolController?: InteractionToolController | null;
   getAttributionText: () => string;
   setIpcLocked: (locked: boolean) => void;
+  getTileset?: () => CesiumNS.Cesium3DTileset | null;
+  isTilesetLoadError?: () => boolean;
+  now?: () => number;
+  nextFrame?: () => Promise<void>;
   createOffscreenCanvas?: (width: number, height: number) => HTMLCanvasElement | null;
+}
+
+function defaultNextFrame(): Promise<void> {
+  if (typeof requestAnimationFrame === 'function') {
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+  }
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
 }
 
 function defaultCreateOffscreenCanvas(width: number, height: number): HTMLCanvasElement | null {
@@ -104,20 +120,48 @@ export class CaptureController {
       this.deps.viewer.resize();
 
       const frustum = this.deps.viewer.camera?.frustum as
-        | { fov?: number; aspectRatio?: number }
+        | {
+            fov?: number;
+            aspectRatio?: number;
+            width?: number;
+            verticalShiftRad?: number;
+            syncYOffset?: () => void;
+          }
         | undefined;
-      if (frustum && typeof frustum.fov === 'number') {
+      if (frustum) {
         const targetAspect = widthPx / heightPx;
-        frustum.aspectRatio = targetAspect;
-        frustum.fov = computeThreePointCaptureFovRad(
-          cameraState.hfovDeg * DEG_TO_RAD,
-          cameraState.vfovDeg * DEG_TO_RAD,
+        const frustumParams = computeCaptureFrustumParams({
+          projection: cameraState.projection,
+          liveHfovRad: cameraState.hfovDeg * DEG_TO_RAD,
+          liveVfovRad: cameraState.vfovDeg * DEG_TO_RAD,
+          verticalShiftRad: cameraState.verticalShiftRad,
+          orthoWidthMeters: cameraState.orthoWidthMeters,
           targetAspect,
           viewportAspect
-        );
+        });
+
+        frustum.aspectRatio = frustumParams.aspectRatio;
+        if (frustumParams.projection === 'orthographic') {
+          if (typeof frustum.width === 'number' && frustumParams.orthoWidthMeters !== undefined) {
+            frustum.width = frustumParams.orthoWidthMeters;
+          }
+        } else {
+          if (typeof frustum.fov === 'number' && frustumParams.fovRad !== undefined) {
+            frustum.fov = frustumParams.fovRad;
+          }
+          if (
+            typeof frustum.verticalShiftRad === 'number' &&
+            frustumParams.verticalShiftRad !== undefined
+          ) {
+            frustum.verticalShiftRad = frustumParams.verticalShiftRad;
+          }
+          if (typeof frustum.syncYOffset === 'function') {
+            frustum.syncYOffset();
+          }
+        }
       }
 
-      this.deps.viewer.scene.render();
+      const { tilesTimedOut, tilesDegraded } = await this.settleTileset(payload.timeoutMs, gl);
 
       if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) {
         throw new CaptureError('CAPTURE_FAILED', 'WebGL context lost during capture render.');
@@ -135,6 +179,8 @@ export class CaptureController {
       }
 
       ctx2d.drawImage(this.deps.viewer.canvas, 0, 0, widthPx, heightPx);
+      const attributionText = this.deps.getAttributionText();
+      this.compositeAttributionOverlay(ctx2d, widthPx, heightPx, attributionText);
 
       const dataUrl = exportCanvas.toDataURL('image/png');
       if (!dataUrl || !dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
@@ -149,13 +195,16 @@ export class CaptureController {
         );
       }
 
+      const warningMessage = this.buildWarningMessage(tilesTimedOut, tilesDegraded);
+
       return {
         pngBase64,
         widthPx,
         heightPx,
-        tilesTimedOut: false,
-        tilesDegraded: false,
-        attributionText: this.deps.getAttributionText()
+        tilesTimedOut,
+        tilesDegraded,
+        attributionText,
+        ...(warningMessage ? { warningMessage } : {})
       };
     } catch (err) {
       if (err instanceof CaptureError) {
@@ -177,6 +226,226 @@ export class CaptureController {
       }
       this.isCapturing = false;
     }
+  }
+
+  private async settleTileset(
+    timeoutMs: number,
+    gl: WebGLRenderingContext | null
+  ): Promise<{ tilesTimedOut: boolean; tilesDegraded: boolean }> {
+    if (!this.deps.getTileset) {
+      this.deps.viewer.scene.render();
+      return { tilesTimedOut: false, tilesDegraded: false };
+    }
+
+    const now = this.deps.now ?? (() => Date.now());
+    const nextFrame = this.deps.nextFrame ?? defaultNextFrame;
+    const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+    const startMs = now();
+
+    let tilesDegraded = false;
+    let tilesTimedOut = false;
+    let consecutiveSettledFrames = 0;
+    let attachedTileset: CesiumNS.Cesium3DTileset | null = null;
+    let tileFailedUnsubscribe: (() => void) | null = null;
+
+    const attachTileFailed = (tileset: CesiumNS.Cesium3DTileset): void => {
+      if (tileset === attachedTileset) {
+        return;
+      }
+      tileFailedUnsubscribe?.();
+      tileFailedUnsubscribe = null;
+      attachedTileset = tileset;
+
+      const tileFailedEvent = tileset.tileFailed as
+        | {
+            addEventListener?: (cb: () => void) => (() => void) | void;
+            removeEventListener?: (cb: () => void) => void;
+          }
+        | undefined;
+      if (tileFailedEvent && typeof tileFailedEvent.addEventListener === 'function') {
+        const onTileFailed = (): void => {
+          tilesDegraded = true;
+        };
+        const unsub = tileFailedEvent.addEventListener(onTileFailed);
+        tileFailedUnsubscribe =
+          typeof unsub === 'function'
+            ? unsub
+            : () => tileFailedEvent.removeEventListener?.(onTileFailed);
+      }
+    };
+
+    try {
+      while (true) {
+        if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+          throw new CaptureError('CAPTURE_FAILED', 'WebGL context lost during capture render.');
+        }
+
+        const currentTileset = this.deps.getTileset();
+        if (!currentTileset && this.deps.isTilesetLoadError?.()) {
+          this.deps.viewer.scene.render();
+          return { tilesTimedOut: false, tilesDegraded: true };
+        }
+
+        if (currentTileset) {
+          attachTileFailed(currentTileset);
+        }
+
+        await this.renderSinglePostRenderFrame();
+
+        const postRenderTileset = this.deps.getTileset();
+        if (postRenderTileset) {
+          attachTileFailed(postRenderTileset);
+          const stats = (
+            postRenderTileset as unknown as {
+              statistics?: { numberOfPendingRequests?: number; numberOfTilesProcessing?: number };
+            }
+          ).statistics;
+          const pending = stats?.numberOfPendingRequests ?? 0;
+          const processing = stats?.numberOfTilesProcessing ?? 0;
+          const isSettled =
+            postRenderTileset.tilesLoaded === true && pending === 0 && processing === 0;
+          consecutiveSettledFrames = isSettled ? consecutiveSettledFrames + 1 : 0;
+        } else {
+          consecutiveSettledFrames = 0;
+        }
+
+        if (consecutiveSettledFrames >= REQUIRED_SETTLED_FRAMES) {
+          break;
+        }
+
+        if (now() - startMs >= effectiveTimeoutMs) {
+          tilesTimedOut = true;
+          break;
+        }
+
+        await nextFrame();
+      }
+    } finally {
+      const cleanup = tileFailedUnsubscribe as (() => void) | null;
+      cleanup?.();
+    }
+
+    return { tilesTimedOut, tilesDegraded };
+  }
+
+  private renderSinglePostRenderFrame(): Promise<void> {
+    const postRender = (
+      this.deps.viewer.scene as unknown as {
+        postRender?: {
+          addEventListener?: (cb: () => void) => (() => void) | void;
+          removeEventListener?: (cb: () => void) => void;
+        };
+      }
+    ).postRender;
+
+    if (!postRender || typeof postRender.addEventListener !== 'function') {
+      this.deps.viewer.scene.render();
+      return Promise.resolve();
+    }
+
+    let fired = false;
+    let unsub: (() => void) | void;
+    const onPostRender = (): void => {
+      fired = true;
+    };
+
+    unsub = postRender.addEventListener(onPostRender);
+    try {
+      this.deps.viewer.scene.render();
+    } finally {
+      if (typeof unsub === 'function') {
+        unsub();
+      } else if (typeof postRender.removeEventListener === 'function') {
+        postRender.removeEventListener(onPostRender);
+      }
+    }
+
+    if (!fired) {
+      return Promise.resolve();
+    }
+    return Promise.resolve();
+  }
+
+  private compositeAttributionOverlay(
+    ctx2d: CanvasRenderingContext2D,
+    widthPx: number,
+    heightPx: number,
+    attributionText: string
+  ): void {
+    if (typeof ctx2d.fillRect !== 'function' || typeof ctx2d.fillText !== 'function') {
+      return;
+    }
+
+    const scale = Math.max(0.85, Math.min(2, widthPx / 1280));
+    const marginX = Math.round(12 * scale);
+    const marginY = Math.round(10 * scale);
+    const barHeight = Math.round(24 * scale);
+    const padX = Math.round(8 * scale);
+    const gap = Math.round(8 * scale);
+    const wordmarkFontSize = Math.round(14 * scale);
+    const copyrightFontSize = Math.round(11 * scale);
+
+    ctx2d.save?.();
+    ctx2d.textBaseline = 'middle';
+
+    const wordmarkText = 'Google Maps';
+    ctx2d.font = `700 ${wordmarkFontSize}px "Segoe UI", system-ui, sans-serif`;
+    const wordmarkWidth =
+      typeof ctx2d.measureText === 'function'
+        ? ctx2d.measureText(wordmarkText).width
+        : wordmarkText.length * wordmarkFontSize * 0.6;
+
+    ctx2d.font = `400 ${copyrightFontSize}px "Segoe UI", system-ui, sans-serif`;
+    const maxCopyWidth = Math.max(
+      40,
+      widthPx - marginX * 2 - wordmarkWidth - gap - padX * 2
+    );
+    let displayText = attributionText;
+    if (typeof ctx2d.measureText === 'function') {
+      while (
+        displayText.length > 1 &&
+        ctx2d.measureText(displayText).width > maxCopyWidth
+      ) {
+        displayText = `${displayText.slice(0, -2)}\u2026`;
+      }
+    }
+    const copyWidth =
+      typeof ctx2d.measureText === 'function'
+        ? Math.min(maxCopyWidth, ctx2d.measureText(displayText).width)
+        : displayText.length * copyrightFontSize * 0.55;
+
+    const totalBarWidth = Math.min(
+      widthPx - marginX * 2,
+      Math.round(wordmarkWidth + gap + copyWidth + padX * 2)
+    );
+    const barY = Math.max(0, heightPx - marginY - barHeight);
+    const textCenterY = barY + barHeight / 2;
+
+    ctx2d.fillStyle = 'rgba(0, 0, 0, 0.62)';
+    ctx2d.fillRect(marginX, barY, totalBarWidth, barHeight);
+
+    ctx2d.fillStyle = '#ffffff';
+    ctx2d.font = `700 ${wordmarkFontSize}px "Segoe UI", system-ui, sans-serif`;
+    ctx2d.fillText(wordmarkText, marginX + padX, textCenterY);
+
+    ctx2d.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx2d.font = `400 ${copyrightFontSize}px "Segoe UI", system-ui, sans-serif`;
+    ctx2d.fillText(displayText, marginX + padX + wordmarkWidth + gap, textCenterY);
+
+    ctx2d.restore?.();
+  }
+
+  private buildWarningMessage(tilesTimedOut: boolean, tilesDegraded: boolean): string | undefined {
+    if (tilesTimedOut && tilesDegraded) {
+      return '3D Tiles timed out and some tiles failed to load; saved best-effort capture.';
+    }
+    if (tilesTimedOut) {
+      return '3D Tiles timed out before settling; saved best-effort capture.';
+    }
+    if (tilesDegraded) {
+      return 'Some 3D Tiles failed to load; saved best-effort capture.';
+    }
+    return undefined;
   }
 
   private getWebGlContext(): WebGLRenderingContext | null {
