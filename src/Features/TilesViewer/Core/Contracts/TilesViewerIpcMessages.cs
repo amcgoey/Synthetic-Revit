@@ -405,6 +405,29 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public StreetGradePickedPayload Payload { get; set; } = new StreetGradePickedPayload();
     }
 
+    public sealed class CameraChangedPayload
+    {
+        [JsonProperty("pose")]
+        public CameraPoseEnuPayload Pose { get; set; } = new CameraPoseEnuPayload();
+
+        [JsonProperty("verticalShiftRad")]
+        public double VerticalShiftRad { get; set; }
+
+        [JsonProperty("orthoWidthMeters")]
+        public double OrthoWidthMeters { get; set; } = 50.0;
+    }
+
+    public sealed class CameraChangedMessage : TilesViewerIpcEnvelope
+    {
+        public CameraChangedMessage()
+        {
+            Type = "cameraChanged";
+        }
+
+        [JsonProperty("payload")]
+        public CameraChangedPayload Payload { get; set; } = new CameraChangedPayload();
+    }
+
     public sealed class ReadyMessage : TilesViewerIpcEnvelope
     {
         public ReadyMessage()

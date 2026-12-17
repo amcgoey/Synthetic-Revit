@@ -1451,4 +1451,73 @@ describe('CesiumViewerApp', () => {
 
     app.dispose();
   });
+
+  it('forwards EnuInputController user cameraChanged callbacks to HostBridge.sendCameraChanged', async () => {
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1)
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        scene: {
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } }
+        }
+      })),
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      }
+    });
+
+    const { EnuInputController } = await import('../../src/camera/enuInputController');
+    const controllerCtor = vi.mocked(EnuInputController);
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, createFakeUi());
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      requestId: 'req-init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    expect(controllerCtor).toHaveBeenCalledTimes(1);
+    const options = controllerCtor.mock.calls[0]?.[4] as
+      | { onUserCameraChanged?: (payload: unknown) => void }
+      | undefined;
+    expect(options?.onUserCameraChanged).toBeTypeOf('function');
+
+    options!.onUserCameraChanged!({
+      pose: {
+        positionEnu: { east: 12, north: -15, up: 8 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      verticalShiftRad: 0.15,
+      orthoWidthMeters: 60
+    });
+
+    const sentMsg = fake.sent.find((m) => m.type === 'cameraChanged');
+    expect(sentMsg).toBeDefined();
+    if (sentMsg && sentMsg.type === 'cameraChanged') {
+      expect(sentMsg.payload.pose.positionEnu).toEqual({ east: 12, north: -15, up: 8 });
+      expect(sentMsg.payload.verticalShiftRad).toBeCloseTo(0.15, 9);
+      expect(sentMsg.payload.orthoWidthMeters).toBeCloseTo(60, 9);
+    }
+
+    app.dispose();
+  });
 });

@@ -21,6 +21,7 @@
     { "$ref": "#/definitions/ModelMovedMessage" },
     { "$ref": "#/definitions/StreetGradePickedMessage" },
     { "$ref": "#/definitions/LotBoundaryDrawnMessage" },
+    { "$ref": "#/definitions/CameraChangedMessage" },
     { "$ref": "#/definitions/ErrorMessage" },
     { "$ref": "#/definitions/LogMessage" }
   ],
@@ -433,6 +434,26 @@
               "minItems": 3,
               "items": { "$ref": "#/definitions/EnuPoint2D" }
             }
+          }
+        }
+      }
+    },
+    "CameraChangedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "cameraChanged" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pose", "verticalShiftRad", "orthoWidthMeters"],
+          "properties": {
+            "pose": { "$ref": "#/definitions/CameraPoseEnu" },
+            "verticalShiftRad": { "type": "number" },
+            "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 }
           }
         }
       }

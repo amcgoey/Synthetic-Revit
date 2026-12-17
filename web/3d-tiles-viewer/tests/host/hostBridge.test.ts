@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { HostBridge, type HostTransport } from '../../src/host/hostBridge';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createBrowserHostTransport, HostBridge, type HostTransport } from '../../src/host/hostBridge';
 import type { HostMessage, ViewerMessage } from '../../src/contracts/ipc';
 
 function createFakeTransport(): {
@@ -49,8 +49,17 @@ describe('HostBridge', () => {
       { east: 10, north: 0 },
       { east: 10, north: 10 }
     ]);
+    bridge.sendCameraChanged({
+      pose: {
+        positionEnu: { east: 1, north: 2, up: 3 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      verticalShiftRad: 0.1,
+      orthoWidthMeters: 50
+    });
 
-    expect(fake.sent).toHaveLength(9);
+    expect(fake.sent).toHaveLength(10);
     expect(fake.sent[0]).toEqual({ schemaVersion: 1, type: 'ready', payload: {} });
     expect(fake.sent[1]).toEqual({ schemaVersion: 1, type: 'initialized', payload: { cesiumVersion: '1.148.1' } });
     expect(fake.sent[2]).toEqual({ schemaVersion: 1, type: 'tilesStatus', payload: { status: 'loaded' } });
@@ -87,6 +96,73 @@ describe('HostBridge', () => {
         ]
       }
     });
+    expect(fake.sent[9]).toEqual({
+      schemaVersion: 1,
+      type: 'cameraChanged',
+      payload: {
+        pose: {
+          positionEnu: { east: 1, north: 2, up: 3 },
+          forwardEnu: { east: 0, north: 1, up: 0 },
+          upEnu: { east: 0, north: 0, up: 1 }
+        },
+        verticalShiftRad: 0.1,
+        orthoWidthMeters: 50
+      }
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('filters echoed outbound cameraChanged messages in browser transport with zero echo errors', () => {
+    const messageListeners: Array<(event: MessageEvent) => void> = [];
+    const posted: unknown[] = [];
+
+    const mockWindow: Record<string, unknown> = {
+      postMessage: vi.fn((message: unknown) => {
+        posted.push(message);
+        // Simulate same-window echo back into window message listeners
+        for (const listener of [...messageListeners]) {
+          listener({ data: message } as MessageEvent);
+        }
+      }),
+      addEventListener: vi.fn((type: string, listener: (event: MessageEvent) => void) => {
+        if (type === 'message') {
+          messageListeners.push(listener);
+        }
+      }),
+      removeEventListener: vi.fn((type: string, listener: (event: MessageEvent) => void) => {
+        if (type === 'message') {
+          const idx = messageListeners.indexOf(listener);
+          if (idx >= 0) messageListeners.splice(idx, 1);
+        }
+      })
+    };
+    mockWindow.parent = mockWindow;
+    vi.stubGlobal('window', mockWindow);
+
+    const transport = createBrowserHostTransport();
+    const bridge = new HostBridge(transport);
+    const received: HostMessage[] = [];
+    bridge.onMessage((msg) => received.push(msg));
+
+    bridge.sendCameraChanged({
+      pose: {
+        positionEnu: { east: 10, north: 20, up: 5 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      verticalShiftRad: 0,
+      orthoWidthMeters: 50
+    });
+
+    expect(received).toHaveLength(0);
+    expect(posted).toHaveLength(1);
+    expect((posted[0] as ViewerMessage).type).toBe('cameraChanged');
+    expect(posted.some((m) => (m as ViewerMessage).type === 'error')).toBe(false);
+
+    bridge.dispose();
   });
 
   it('dispatches valid host messages and reports INVALID_MESSAGE on malformed input', () => {

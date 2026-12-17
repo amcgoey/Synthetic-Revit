@@ -137,7 +137,15 @@ export class CesiumViewerApp {
       this.viewer.scene.highDynamicRange = true;
       this.viewer.scene.postProcessStages.tonemapper = Cesium.Tonemapper.PBR_NEUTRAL;
 
-      this.cameraController = new EnuInputController(this.viewer);
+      this.cameraController = new EnuInputController(
+        this.viewer,
+        undefined,
+        undefined,
+        undefined,
+        {
+          onUserCameraChanged: (cameraPayload) => this.bridge.sendCameraChanged(cameraPayload)
+        }
+      );
       this.lotBoundaryClipper = new LotBoundaryClipper(this.viewer);
       this.toolController = new InteractionToolController(this.viewer, this.cameraController, {
         getPlacement: () => this.latestPlacement,

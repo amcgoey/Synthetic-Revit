@@ -36,6 +36,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.setPlanView.json',
       'host.setSun.json',
       'host.updatePlacement.json',
+      'viewer.cameraChanged.json',
       'viewer.error.json',
       'viewer.initialized.json',
       'viewer.interactionModeChanged.json',
@@ -323,5 +324,16 @@ describe('v1 IPC contract schema and fixtures', () => {
       ]
     });
     expect(validate(drawnMsg)).toBe(true);
+
+    const cameraChangedMsg = createViewerMessage('cameraChanged', {
+      pose: {
+        positionEnu: { east: 21.5, north: -28.0, up: 14.25 },
+        forwardEnu: { east: 0.25881904510252074, north: 0.9330127018922193, up: -0.25 },
+        upEnu: { east: 0.06698729810778066, north: 0.24148145657226705, up: 0.9682458365518543 }
+      },
+      verticalShiftRad: 0.0,
+      orthoWidthMeters: 50.0
+    });
+    expect(validate(cameraChangedMsg)).toBe(true);
   });
 });

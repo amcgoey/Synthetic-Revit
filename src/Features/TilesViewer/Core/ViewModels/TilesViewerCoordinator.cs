@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
@@ -110,7 +111,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 view => SelectedView = view,
                 SendCameraFromViewsDrawer,
                 autoSync => AutoSyncViewGeometry = autoSync,
-                SendSunFromViewsDrawer);
+                SendSunFromViewsDrawer,
+                SaveViewSettingsAsync,
+                ResetToRevitView);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -118,6 +121,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             _dispatcher.IsBusyChanged += OnDispatcherIsBusyChanged;
             LocateDrawer.LocalOperationBusyChanged += OnLocateLocalBusyChanged;
+            ViewsDrawer.LocalOperationBusyChanged += OnViewsLocalBusyChanged;
             LocateDrawer.PlacementUpdated += OnLocatePlacementUpdated;
 
             _host.ReadyReceived += OnHostReady;
@@ -127,6 +131,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.ModelMovedReceived += OnHostModelMoved;
             _host.LotBoundaryDrawnReceived += OnHostLotBoundaryDrawn;
             _host.StreetGradePickedReceived += OnHostStreetGradePicked;
+            _host.CameraChangedReceived += OnHostCameraChanged;
             _host.ErrorReceived += OnHostError;
             _host.LogReceived += OnHostLog;
             _host.ProcessFailed += OnHostProcessFailed;
@@ -420,6 +425,204 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (HasLoadedModel && _isInitialized)
             {
                 _host.SendFlyToModel();
+            }
+        }
+
+        /// <summary>
+        /// Explicitly saves pending <see cref="ViewCameraSidecar"/> drafts to project-only <c>SyntheticCameraStorage</c>
+        /// through the single <c>PinnedDocument</c> dispatcher (<see cref="RevitDispatchMode.RejectIfBusy"/>) without
+        /// modifying native Revit <c>View3D</c> orientations.
+        /// </summary>
+        public async Task<bool> SaveViewSettingsAsync()
+        {
+            if (_disposed ||
+                ViewsDrawer.IsReadOnlySchema ||
+                !ViewsDrawer.HasUnsavedSidecarChanges ||
+                IsRevitBusy)
+            {
+                return false;
+            }
+
+            ViewsDrawer.SetErrorBanner(string.Empty);
+            ViewCameraSidecarStore storeToSave = ViewsDrawer.BuildSidecarStoreForSave();
+
+            ViewsDrawer.SetLocalOperationBusy(true);
+            try
+            {
+                StatusMessage = "Saving view settings...";
+                RevitDispatchOutcome<CameraSidecarSaveOutcome> dispatchOutcome =
+                    await _dispatcher.DispatchAsync<ViewCameraSidecarStore, CameraSidecarSaveOutcome>(
+                        storeToSave,
+                        (adapter, store, _, __) => adapter.SaveViewSidecars(store),
+                        RevitDispatchMode.RejectIfBusy);
+
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
+                {
+                    string reason = dispatchOutcome.Status == DispatchStatus.BusyRejected
+                        ? "Revit is busy; try Save View Settings again."
+                        : (dispatchOutcome.ErrorMessage ?? FormatDispatchRejectionStatus(dispatchOutcome.Status));
+                    string scrubbed = Scrub(reason);
+                    ViewsDrawer.SetErrorBanner(scrubbed);
+                    StatusMessage = "Failed to save view settings.";
+                    return false;
+                }
+
+                CameraSidecarSaveOutcome saveOutcome = dispatchOutcome.Value;
+                if (saveOutcome.IsReadOnlySchema)
+                {
+                    int version = Math.Max(saveOutcome.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
+                    ViewsDrawer.SetReadOnlySchemaState(true, version, Scrub(saveOutcome.ErrorMessage));
+                    StatusMessage = "Camera sidecars are read-only (newer schema).";
+                    return false;
+                }
+
+                if (!saveOutcome.Succeeded)
+                {
+                    string scrubbed = Scrub(saveOutcome.ErrorMessage ?? "Failed to save view settings.");
+                    ViewsDrawer.SetErrorBanner(scrubbed);
+                    StatusMessage = "Failed to save view settings.";
+                    return false;
+                }
+
+                storeToSave.PruneOrphans(EligibleViews.Select(v => v.UniqueId));
+                ViewsDrawer.MarkSidecarsSaved(storeToSave);
+                StatusMessage = "Saved view settings.";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_disposed)
+                {
+                    ViewsDrawer.SetErrorBanner(Scrub(ex.Message));
+                    StatusMessage = "Failed to save view settings.";
+                }
+
+                return false;
+            }
+            finally
+            {
+                ViewsDrawer.SetLocalOperationBusy(false);
+            }
+        }
+
+        /// <summary>
+        /// Discards unsaved camera pose drift and re-reads canonical Revit <c>View3D</c> pose and
+        /// <c>SunAndShadowSettings</c> into CesiumJS without mutating the Revit model, preserving
+        /// saved or draft sidecar overrides unless explicitly reset.
+        /// </summary>
+        public void ResetToRevitView()
+        {
+            _ = ResetToRevitViewAsync();
+        }
+
+        public async Task<bool> ResetToRevitViewAsync()
+        {
+            if (_disposed || SelectedView == null || IsRevitBusy)
+            {
+                return false;
+            }
+
+            TilesViewerViewOption view = SelectedView;
+            GeolocationFrame? liveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame;
+            if (liveFrame == null)
+            {
+                string message = "Geolocation frame is unavailable for camera alignment.";
+                ViewsDrawer.SetErrorBanner(message);
+                DiagnosticMessage = message;
+                StatusMessage = "Geolocation required.";
+                return false;
+            }
+
+            ViewsDrawer.SetErrorBanner(string.Empty);
+            StatusMessage = $"Resetting camera to '{view.Name}'...";
+
+            try
+            {
+                RevitDispatchOutcome<CameraSnapshotOutcome> outcome =
+                    await _dispatcher.DispatchAsync<(string ViewId, GeolocationFrame Frame), CameraSnapshotOutcome>(
+                        (view.UniqueId, liveFrame),
+                        (adapter, input, _, __) => adapter.ReadViewCameraSnapshot(input.ViewId, input.Frame),
+                        RevitDispatchMode.CoalesceLatest);
+
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                if (outcome.Status == DispatchStatus.Superseded || outcome.Status == DispatchStatus.Cancelled)
+                {
+                    return false;
+                }
+
+                bool isStillSelected = SelectedView != null &&
+                    string.Equals(SelectedView.UniqueId, view.UniqueId, StringComparison.Ordinal);
+                if (!isStillSelected)
+                {
+                    return false;
+                }
+
+                if (!outcome.IsSuccess || outcome.Value == null)
+                {
+                    string reason = outcome.ErrorMessage ?? FormatDispatchRejectionStatus(outcome.Status);
+                    ViewsDrawer.SetErrorBanner(Scrub(reason));
+                    StatusMessage = "Failed to reset view camera.";
+                    return false;
+                }
+
+                CameraSnapshotOutcome snapshotOutcome = outcome.Value;
+                if (!snapshotOutcome.Succeeded || snapshotOutcome.Snapshot == null)
+                {
+                    string err = Scrub(snapshotOutcome.ErrorMessage ?? $"Unable to read camera for '{view.Name}'.");
+                    ViewsDrawer.SetErrorBanner(err);
+                    DiagnosticMessage = err;
+                    StatusMessage = snapshotOutcome.IsViewNotFound
+                        ? $"View '{view.Name}' is no longer available."
+                        : "Failed to reset view camera.";
+                    return false;
+                }
+
+                RevitCameraSnapshot snapshot = snapshotOutcome.Snapshot;
+                if (SelectedView == null ||
+                    !string.Equals(snapshot.ViewUniqueId, SelectedView.UniqueId, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (!_hasPlacementDiagnostic)
+                {
+                    DiagnosticMessage = string.Empty;
+                }
+
+                ViewsDrawer.ClearCameraPoseDrift();
+                SetCameraPayload cameraPayload = ViewsDrawer.ApplyCameraSnapshot(snapshot, preservePosition: false);
+                SendCameraFromViewsDrawer(cameraPayload);
+                SetSunPayload? sunPayload = ViewsDrawer.BuildCurrentSetSunPayload();
+                if (sunPayload != null)
+                {
+                    SendSunFromViewsDrawer(sunPayload);
+                }
+
+                StatusMessage = $"Reset camera to Revit view '{view.Name}'.";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_disposed &&
+                    SelectedView != null &&
+                    string.Equals(SelectedView.UniqueId, view.UniqueId, StringComparison.Ordinal))
+                {
+                    string scrubbed = Scrub(ex.Message);
+                    ViewsDrawer.SetErrorBanner(scrubbed);
+                    DiagnosticMessage = scrubbed;
+                    StatusMessage = "Failed to reset view camera.";
+                }
+
+                return false;
             }
         }
 
@@ -1234,6 +1437,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             LocateDrawer.ApplyStreetGradePicked(wgs84EllipsoidHeightMeters);
         }
 
+        private void OnHostCameraChanged(object? sender, CameraChangedPayload payload)
+        {
+            if (_disposed || payload == null)
+            {
+                return;
+            }
+
+            ViewsDrawer.ApplyCameraChanged(payload);
+        }
+
         private void OnHostError(string code, string message)
         {
             if (_disposed)
@@ -1334,11 +1547,23 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        private void OnViewsLocalBusyChanged(object? sender, EventArgs e)
+        {
+            if (!_disposed)
+            {
+                UpdateSharedRevitBusy();
+            }
+        }
+
         private void UpdateSharedRevitBusy()
         {
-            bool busy = IsExporting || _dispatcher.IsBusy || LocateDrawer.IsLocalOperationBusy;
+            bool busy = IsExporting ||
+                        _dispatcher.IsBusy ||
+                        LocateDrawer.IsLocalOperationBusy ||
+                        ViewsDrawer.IsLocalOperationBusy;
             IsRevitBusy = busy;
             LocateDrawer.SetSharedRevitBusy(busy);
+            ViewsDrawer.SetSharedRevitBusy(busy);
         }
 
         private void OnLocatePlacementUpdated(TilesViewerPlacementOutcome placement)
@@ -1390,6 +1615,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _lastSentSetSun = null;
             _dispatcher.IsBusyChanged -= OnDispatcherIsBusyChanged;
             LocateDrawer.LocalOperationBusyChanged -= OnLocateLocalBusyChanged;
+            ViewsDrawer.LocalOperationBusyChanged -= OnViewsLocalBusyChanged;
             LocateDrawer.PlacementUpdated -= OnLocatePlacementUpdated;
             _host.ReadyReceived -= OnHostReady;
             _host.InitializedReceived -= OnHostInitialized;
@@ -1398,6 +1624,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.ModelMovedReceived -= OnHostModelMoved;
             _host.LotBoundaryDrawnReceived -= OnHostLotBoundaryDrawn;
             _host.StreetGradePickedReceived -= OnHostStreetGradePicked;
+            _host.CameraChangedReceived -= OnHostCameraChanged;
             _host.ErrorReceived -= OnHostError;
             _host.LogReceived -= OnHostLog;
             _host.ProcessFailed -= OnHostProcessFailed;

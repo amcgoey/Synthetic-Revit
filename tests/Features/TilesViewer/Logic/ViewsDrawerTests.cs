@@ -1027,5 +1027,413 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.That(drawer.HfovDisplayLabel, Does.Contain("Parallel"));
             Assert.IsNull(host.SentCameras.Last().IsProjectionOverride);
         }
+
+        [Test]
+        public async Task PerViewDraftRetention_PreservesAllSidecarFieldsAndExtensionsAcrossSwitches_WithZeroWritesUntilExplicitSave()
+        {
+            var viewA = new TilesViewerViewOption("view-a", "Perspective A", isDefault3D: false, isPerspective: true, isActive: true);
+            var viewB = new TilesViewerViewOption("view-b", "Perspective B", isDefault3D: false, isPerspective: true, isActive: false);
+
+            var baselineStore = new ViewCameraSidecarStore();
+            baselineStore.Sidecars["view-a"] = new ViewCameraSidecar
+            {
+                HfovDegrees = 70.0,
+                SyncRevitVfov = false,
+                Extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [ViewsDrawerViewModel.TilesViewerExtensionKey] = "{\"preset\":\"initial\"}"
+                }
+            };
+
+            TilesViewerDocumentContext context = BuildContext("view-a", null, viewA, viewB);
+            context.CameraContext = new CameraViewsAndSidecarsOutcome
+            {
+                Succeeded = true,
+                DocumentTitle = context.DocumentTitle,
+                ActiveViewUniqueId = "view-a",
+                StorageState = ViewCameraSidecarStorageState.Valid,
+                SidecarStore = baselineStore
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new DeferredCameraReadDispatcher(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            Assert.IsFalse(drawer.HasUnsavedSidecarChanges);
+            Assert.IsFalse(drawer.IsDirty);
+            Assert.IsFalse(drawer.ShowUnsavedSidecarIndicator);
+            Assert.IsFalse(drawer.SaveViewSettingsCommand.CanExecute(null));
+            Assert.AreEqual("{\"preset\":\"initial\"}", drawer.GetViewExtension("view-a"));
+
+            // Mutate all sidecar fields + feature-owned Extensions["tilesViewer"] on viewA
+            drawer.HfovDegrees = 88.0;
+            drawer.SyncRevitVfov = true;
+            drawer.SelectTwoPointCommand.Execute(null);
+            drawer.TimeOfDayMinutes = 16 * 60 + 30;
+            drawer.SetViewExtension("view-a", "{\"preset\":\"ultra\"}");
+
+            Assert.IsTrue(drawer.HasUnsavedSidecarChanges);
+            Assert.IsTrue(drawer.IsDirty);
+            Assert.IsTrue(drawer.ShowUnsavedSidecarIndicator);
+            Assert.IsTrue(drawer.SaveViewSettingsCommand.CanExecute(null));
+            Assert.IsEmpty(adapter.SavedSidecarStores, "Draft edits must incur zero Revit writes until explicitly saved.");
+
+            // Switch to viewB and edit viewB independently -> still zero Revit writes
+            coordinator.SelectedView = viewB;
+            Assert.AreEqual(70.0, drawer.HfovDegrees, 1e-9);
+            drawer.HfovDegrees = 55.0;
+            Assert.IsTrue(drawer.HasUnsavedSidecarChanges);
+            Assert.IsEmpty(adapter.SavedSidecarStores);
+
+            // Switch back to viewA -> all unsaved drafts and Extensions["tilesViewer"] survive view switch
+            coordinator.SelectedView = viewA;
+            Assert.AreEqual(88.0, drawer.HfovDegrees, 1e-9);
+            Assert.IsTrue(drawer.SyncRevitVfov);
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, drawer.EffectiveProjection);
+            Assert.IsTrue(drawer.HasTimeOfDayOverride);
+            Assert.AreEqual("16:30", drawer.TimeOfDayText);
+            Assert.AreEqual("{\"preset\":\"ultra\"}", drawer.GetViewExtension("view-a"));
+
+            // Verify merged store ready for save contains both views + verticalShiftRad + Extensions
+            ViewCameraSidecarStore pendingStore = drawer.BuildSidecarStoreForSave();
+            Assert.IsTrue(pendingStore.Sidecars.ContainsKey("view-a"));
+            Assert.IsTrue(pendingStore.Sidecars.ContainsKey("view-b"));
+            Assert.AreEqual(88.0, pendingStore.Sidecars["view-a"].HfovDegrees, 1e-9);
+            Assert.IsTrue(pendingStore.Sidecars["view-a"].SyncRevitVfov);
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, pendingStore.Sidecars["view-a"].ProjectionOverride);
+            Assert.IsTrue(pendingStore.Sidecars["view-a"].VerticalShiftRad.HasValue);
+            Assert.AreEqual("2026-06-21T20:30:00Z", pendingStore.Sidecars["view-a"].TimeOfDayOverrideIso);
+            Assert.AreEqual("{\"preset\":\"ultra\"}", pendingStore.Sidecars["view-a"].Extensions[ViewsDrawerViewModel.TilesViewerExtensionKey]);
+            Assert.AreEqual(55.0, pendingStore.Sidecars["view-b"].HfovDegrees, 1e-9);
+
+            // Explicit Save View Settings dispatches with RejectIfBusy and clears dirty state
+            bool saved = await coordinator.SaveViewSettingsAsync();
+            Assert.IsTrue(saved);
+            Assert.AreEqual(1, adapter.SavedSidecarStores.Count);
+            Assert.IsTrue(
+                dispatcher.RecordedDispatches.Any(
+                    d => d.OutcomeType == typeof(CameraSidecarSaveOutcome) && d.Mode == RevitDispatchMode.RejectIfBusy),
+                "SaveViewSidecars must dispatch with RevitDispatchMode.RejectIfBusy.");
+            Assert.IsFalse(drawer.HasUnsavedSidecarChanges);
+            Assert.IsFalse(drawer.IsDirty);
+            Assert.IsFalse(drawer.ShowUnsavedSidecarIndicator);
+            Assert.IsFalse(drawer.SaveViewSettingsCommand.CanExecute(null));
+            Assert.AreEqual(
+                "{\"preset\":\"ultra\"}",
+                adapter.SavedSidecarStores[0].Sidecars["view-a"].Extensions[ViewsDrawerViewModel.TilesViewerExtensionKey]);
+
+            // Further draft edit followed by DiscardUnsavedSidecars restores last-saved baseline cleanly
+            drawer.HfovDegrees = 110.0;
+            Assert.IsTrue(drawer.HasUnsavedSidecarChanges);
+            drawer.DiscardUnsavedSidecars();
+            Assert.IsFalse(drawer.HasUnsavedSidecarChanges);
+            Assert.AreEqual(88.0, drawer.HfovDegrees, 1e-9);
+        }
+
+        [Test]
+        public async Task DirtyVsDriftSeparation_CameraChangedSetsDriftOnly_AndDefault3DAndLockedViewsRemainSaveable()
+        {
+            var default3D = new TilesViewerViewOption("view-default-3d", "{3D}", isDefault3D: true, isPerspective: false, isActive: false);
+            var lockedView = new TilesViewerViewOption("view-locked", "Locked Perspective", isDefault3D: false, isPerspective: true, isActive: true);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-locked", null, default3D, lockedView)
+            };
+            adapter.CameraSnapshotFactory = (viewId, frame) =>
+            {
+                bool isDefault = string.Equals(viewId, "view-default-3d", StringComparison.Ordinal);
+                EnuPointMeters eyeEnu = frame.RevitInternalToEnu(new GeoPoint3D(0.0, -50.0, 15.0));
+                EnuDirection fwdEnu = frame.RevitInternalDirectionToEnu(0.0, 1.0, -0.15).Normalized();
+                EnuDirection upEnu = frame.RevitInternalDirectionToEnu(0.0, 0.15, 1.0).Normalized();
+                CameraPoseEnu pose = CameraFovMath.BuildPoseFromRevitOrientation(eyeEnu, fwdEnu, upEnu);
+                RevitSunState sun = CameraSunMath.CreateFromRevitSunSettings(
+                    RevitSunMode.StillImage,
+                    new DateTime(2026, 6, 21, 18, 0, 0, DateTimeKind.Utc),
+                    timeZoneHours: -5.0,
+                    usesDst: true);
+
+                return new CameraSnapshotOutcome
+                {
+                    Succeeded = true,
+                    Snapshot = new RevitCameraSnapshot(
+                        viewUniqueId: viewId,
+                        viewName: isDefault ? "{3D}" : "Locked Perspective",
+                        isDefault3D: isDefault,
+                        isPerspective: !isDefault,
+                        isLocked: !isDefault,
+                        canSaveOrientation: false,
+                        hasSectionBox: false,
+                        revitHfovDegrees: 62.0,
+                        revitVfovDegrees: 38.0,
+                        orthoWidthMeters: 50.0,
+                        usedFovFallback: false,
+                        poseEnu: pose,
+                        effectiveProjection: isDefault ? CameraProjectionMode.Orthographic : CameraProjectionMode.ThreePoint,
+                        sunState: sun)
+                };
+            };
+
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            Assert.AreEqual("view-locked", coordinator.SelectedView!.UniqueId);
+            Assert.IsFalse(drawer.HasCameraPoseDrift);
+            Assert.IsFalse(drawer.HasUnsavedSidecarChanges);
+
+            // Free-orbit navigation on locked view sets HasCameraPoseDrift WITHOUT trapping view in sidecar-dirty state
+            host.RaiseCameraChanged(new CameraChangedPayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 25.0, North = -10.0, Up = 18.0 },
+                    ForwardEnu = new EnuVec3Payload { East = 0.0, North = 1.0, Up = 0.0 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                },
+                VerticalShiftRad = 0.0,
+                OrthoWidthMeters = 50.0
+            });
+
+            Assert.IsTrue(drawer.HasCameraPoseDrift);
+            Assert.IsFalse(drawer.HasUnsavedSidecarChanges);
+            Assert.IsFalse(drawer.IsDirty);
+            Assert.IsFalse(drawer.ShowUnsavedSidecarIndicator);
+            Assert.IsFalse(drawer.SaveViewSettingsCommand.CanExecute(null));
+            Assert.IsTrue(drawer.ResetToRevitViewCommand.CanExecute(null));
+
+            // Editing sidecar on locked view enables Save View Settings and persists without mutating Revit View3D
+            drawer.HfovDegrees = 92.0;
+            Assert.IsTrue(drawer.HasUnsavedSidecarChanges);
+            Assert.IsTrue(drawer.SaveViewSettingsCommand.CanExecute(null));
+            Assert.IsTrue(await coordinator.SaveViewSettingsAsync());
+            Assert.AreEqual(1, adapter.SavedSidecarStores.Count);
+            Assert.AreEqual(92.0, adapter.SavedSidecarStores[0].Sidecars["view-locked"].HfovDegrees, 1e-9);
+            Assert.IsFalse(drawer.HasUnsavedSidecarChanges);
+
+            // Switch to {3D} -> drift clears; orbiting {3D} sets drift only; sidecar override on {3D} is saveable
+            coordinator.SelectedView = default3D;
+            Assert.IsFalse(drawer.HasCameraPoseDrift);
+            host.RaiseCameraChanged(new CameraChangedPayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 5.0, North = -5.0, Up = 20.0 },
+                    ForwardEnu = new EnuVec3Payload { East = 0.0, North = 1.0, Up = 0.0 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                },
+                VerticalShiftRad = 0.0,
+                OrthoWidthMeters = 75.0
+            });
+            Assert.IsTrue(drawer.HasCameraPoseDrift);
+            Assert.IsFalse(drawer.HasUnsavedSidecarChanges);
+
+            drawer.TimeOfDayMinutes = 10 * 60;
+            Assert.IsTrue(drawer.HasUnsavedSidecarChanges);
+            Assert.IsTrue(drawer.SaveViewSettingsCommand.CanExecute(null));
+            Assert.IsTrue(await coordinator.SaveViewSettingsAsync());
+            Assert.AreEqual(2, adapter.SavedSidecarStores.Count);
+            Assert.AreEqual("2026-06-21T14:00:00Z", adapter.SavedSidecarStores[1].Sidecars["view-default-3d"].TimeOfDayOverrideIso);
+        }
+
+        [Test]
+        public async Task ResetToRevitView_ClearsCameraPoseDrift_RestoresCanonicalPoseAndSun_AndPreservesSidecarOverrides()
+        {
+            var view = new TilesViewerViewOption("view-1", "Main Entry", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-1", null, view)
+            };
+
+            double canonicalEyeY = -50.0;
+            DateTime canonicalSunUtc = new DateTime(2026, 6, 21, 18, 0, 0, DateTimeKind.Utc);
+            adapter.CameraSnapshotFactory = (viewId, frame) =>
+            {
+                EnuPointMeters eyeEnu = frame.RevitInternalToEnu(new GeoPoint3D(0.0, canonicalEyeY, 15.0));
+                EnuDirection fwdEnu = frame.RevitInternalDirectionToEnu(0.0, 1.0, -0.15).Normalized();
+                EnuDirection upEnu = frame.RevitInternalDirectionToEnu(0.0, 0.15, 1.0).Normalized();
+                CameraPoseEnu pose = CameraFovMath.BuildPoseFromRevitOrientation(eyeEnu, fwdEnu, upEnu);
+                RevitSunState sun = CameraSunMath.CreateFromRevitSunSettings(
+                    RevitSunMode.StillImage,
+                    canonicalSunUtc,
+                    timeZoneHours: -5.0,
+                    usesDst: true);
+
+                return new CameraSnapshotOutcome
+                {
+                    Succeeded = true,
+                    Snapshot = new RevitCameraSnapshot(
+                        viewUniqueId: viewId,
+                        viewName: "Main Entry",
+                        isDefault3D: false,
+                        isPerspective: true,
+                        isLocked: false,
+                        canSaveOrientation: true,
+                        hasSectionBox: false,
+                        revitHfovDegrees: 62.0,
+                        revitVfovDegrees: 38.0,
+                        orthoWidthMeters: 50.0,
+                        usedFovFallback: false,
+                        poseEnu: pose,
+                        effectiveProjection: CameraProjectionMode.ThreePoint,
+                        sunState: sun)
+                };
+            };
+
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+
+            // Apply sidecar overrides (HFOV, 2-Point projection, manual time override)
+            drawer.HfovDegrees = 85.0;
+            drawer.SelectTwoPointCommand.Execute(null);
+            drawer.TimeOfDayMinutes = 16 * 60;
+
+            // User orbits camera in CesiumJS -> HasCameraPoseDrift = true
+            host.RaiseCameraChanged(new CameraChangedPayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 40.0, North = -10.0, Up = 25.0 },
+                    ForwardEnu = new EnuVec3Payload { East = -1.0, North = 0.0, Up = 0.0 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                },
+                VerticalShiftRad = 0.2,
+                OrthoWidthMeters = 50.0
+            });
+            Assert.IsTrue(drawer.HasCameraPoseDrift);
+
+            // Simulate canonical Revit view pose and sun having updated in Revit
+            canonicalEyeY = -80.0;
+            canonicalSunUtc = new DateTime(2026, 6, 21, 15, 0, 0, DateTimeKind.Utc);
+            int camerasBeforeReset = host.SentCameras.Count;
+            int sunsBeforeReset = host.SentSuns.Count;
+
+            bool resetResult = await coordinator.ResetToRevitViewAsync();
+            Assert.IsTrue(resetResult);
+            Assert.IsFalse(drawer.HasCameraPoseDrift, "Reset to Revit View must clear HasCameraPoseDrift.");
+            Assert.IsEmpty(adapter.SavedSidecarStores, "Reset to Revit View must not mutate Revit.");
+
+            // Fresh canonical Revit pose pushed with preservePosition = false while preserving sidecar overrides
+            Assert.AreEqual(camerasBeforeReset + 1, host.SentCameras.Count);
+            SetCameraPayload resetCam = host.SentCameras.Last();
+            Assert.AreEqual(false, resetCam.PreservePosition);
+            Assert.AreEqual(-80.0 * 0.3048, resetCam.Pose.PositionEnu.North, 1e-6);
+            Assert.AreEqual(85.0, resetCam.HfovDeg, 1e-9);
+            Assert.AreEqual(ViewerCameraProjections.TwoPoint, resetCam.Projection);
+
+            // Manual time override preserved until Use Revit Sun is clicked
+            Assert.AreEqual(sunsBeforeReset + 1, host.SentSuns.Count);
+            Assert.IsTrue(host.SentSuns.Last().IsOverride);
+            Assert.AreEqual("2026-06-21T20:00:00Z", host.SentSuns.Last().IsoUtc);
+
+            // Clicking Use Revit Sun restores the freshly re-read canonical Revit sun (15:00 UTC)
+            drawer.UseRevitSunCommand.Execute(null);
+            Assert.IsFalse(host.SentSuns.Last().IsOverride);
+            Assert.AreEqual("2026-06-21T15:00:00Z", host.SentSuns.Last().IsoUtc);
+        }
+
+        [Test]
+        public async Task ReadOnlyNewerSchema_ShowsWarningBanner_DisablesSaveViewSettings_AndBlocksOverwrite()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext context = BuildContext("view-1", null, view);
+            context.CameraContext = new CameraViewsAndSidecarsOutcome
+            {
+                Succeeded = true,
+                DocumentTitle = context.DocumentTitle,
+                ActiveViewUniqueId = "view-1",
+                StorageState = ViewCameraSidecarStorageState.NewerSchemaVersion,
+                SidecarStore = new ViewCameraSidecarStore
+                {
+                    SchemaVersion = 2,
+                    StoredSchemaVersion = 2,
+                    IsReadOnlySchema = true
+                },
+                ErrorMessage = "Stored camera view sidecars use SchemaVersion 2, which is newer than supported SchemaVersion 1."
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            Assert.IsTrue(drawer.IsReadOnlySchema);
+            Assert.AreEqual(2, drawer.StoredSchemaVersion);
+            Assert.IsTrue(drawer.HasReadOnlySchemaWarning);
+            Assert.That(drawer.ReadOnlySchemaWarningMessage, Does.Contain("SchemaVersion 2"));
+            Assert.IsFalse(drawer.SaveViewSettingsCommand.CanExecute(null));
+
+            // User can still explore HFOV/projection live in memory without blocking viewer updates
+            int camerasBefore = host.SentCameras.Count;
+            drawer.HfovDegrees = 96.0;
+            Assert.AreEqual(camerasBefore + 1, host.SentCameras.Count);
+            Assert.AreEqual(96.0, host.SentCameras.Last().HfovDeg, 1e-9);
+
+            // Save View Settings and unsaved indicator remain disabled/suppressed so newer schema is never overwritten
+            Assert.IsFalse(drawer.ShowUnsavedSidecarIndicator);
+            Assert.IsFalse(drawer.SaveViewSettingsCommand.CanExecute(null));
+            Assert.That(drawer.SaveViewSettingsToolTip, Does.Contain("v2"));
+
+            bool saved = await coordinator.SaveViewSettingsAsync();
+            Assert.IsFalse(saved);
+            Assert.IsEmpty(adapter.SavedSidecarStores);
+        }
+
+        [Test]
+        public async Task SaveViewSettings_OnAdapterFailure_ShowsErrorBannerAndRetainsUnsavedDrafts()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-1", null, view),
+                SidecarSaveOutcomeOverride = new CameraSidecarSaveOutcome
+                {
+                    Succeeded = false,
+                    IsReadOnlyDocument = true,
+                    ErrorMessage = "Document is read-only."
+                }
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            drawer.HfovDegrees = 90.0;
+            Assert.IsTrue(drawer.HasUnsavedSidecarChanges);
+
+            bool saved = await coordinator.SaveViewSettingsAsync();
+            Assert.IsFalse(saved);
+            Assert.IsTrue(drawer.HasErrorBanner);
+            Assert.That(drawer.ErrorBannerMessage, Does.Contain("read-only"));
+            Assert.IsTrue(drawer.HasUnsavedSidecarChanges, "Failed save must preserve unsaved drafts.");
+            Assert.AreEqual(90.0, drawer.HfovDegrees, 1e-9);
+        }
     }
 }

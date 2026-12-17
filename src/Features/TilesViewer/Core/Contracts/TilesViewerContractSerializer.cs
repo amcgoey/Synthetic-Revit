@@ -82,6 +82,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "modelMoved" => obj.ToObject<ModelMovedMessage>(serializer),
                 "lotBoundaryDrawn" => obj.ToObject<LotBoundaryDrawnMessage>(serializer),
                 "streetGradePicked" => obj.ToObject<StreetGradePickedMessage>(serializer),
+                "cameraChanged" => obj.ToObject<CameraChangedMessage>(serializer),
                 "error" => obj.ToObject<ErrorMessage>(serializer),
                 "log" => obj.ToObject<LogMessage>(serializer),
                 _ => null

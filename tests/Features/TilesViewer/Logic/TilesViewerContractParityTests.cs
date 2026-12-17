@@ -53,6 +53,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("viewer.lotBoundaryDrawn.json")]
         [TestCase("viewer.modelMoved.json")]
         [TestCase("viewer.streetGradePicked.json")]
+        [TestCase("viewer.cameraChanged.json")]
         public void ViewerMessages_DeserializeAndRoundTrip_MatchesGoldenFixture(string fileName)
         {
             string json = File.ReadAllText(Path.Combine(FixturesDir, fileName));

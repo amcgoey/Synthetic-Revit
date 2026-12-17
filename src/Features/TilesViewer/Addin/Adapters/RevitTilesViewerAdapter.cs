@@ -93,6 +93,16 @@ namespace Synthetic.Features.TilesViewer.Adapters
             return _cameraAdapter.ReadCameraSnapshot(viewUniqueId, frame);
         }
 
+        public CameraSidecarSaveOutcome SaveViewSidecars(ViewCameraSidecarStore store)
+        {
+            if (store == null) throw new ArgumentNullException(nameof(store));
+
+            using (_suppressDocumentChanged?.Invoke())
+            {
+                return _cameraAdapter.SaveViewSidecars(store);
+            }
+        }
+
         public TilesViewerCameraAndExportOutcome ReadViewCameraSnapshotAndExportGlb(
             string viewUniqueId,
             GeolocationFrame? frame,
