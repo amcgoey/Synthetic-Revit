@@ -23,3 +23,10 @@ The `#343` spike (`prototype/3d-tiles-viewer-spike`) validated the end-to-end ru
 - **In-memory `.glb` streaming over `WebResourceRequested`:** Serving `/models/model-<rev>.glb` directly from memory via `CoreWebView2.WebResourceRequested` eliminates `%TEMP%` disk churn and lock contention while keeping `https://synthetic-viewer.local` as the single Virtual Host origin.
 - **Unowned-by-default modeless window (`HwndHost` `WebView2`):** Hosting `WebView2` inside a `AllowsTransparency="False"` `SyntheticThemeDictionary` window with explicit `RevitWindowHelper.SetOwner` / `ClearOwner` **Pin above Revit** toggle avoids WPF airspace corruption and lets the viewer minimize/maximize independently.
 - **`1.0.1264.42` API surface compatibility:** Restricting all `CoreWebView2` calls to the `1.0.1264.42` surface compiles cleanly across per-host NuGet pins (`1.0.1264.42` on `2023–2024`, `1.0.2045.28` on `2025`, `1.0.2478.35` on `2026–2027`).
+
+## Spec 3 (#379) Addendum
+
+Spec 3 ([#379](https://github.com/amcgoey/Synthetic-Revit/issues/379)) finalized the **Locate** placement contract and parcel clipping architecture:
+- **Docked Right Inspector Rail:** Houses the **Locate** drawer (`LocateDrawerView.xaml`) beside `WebView2`, keeping the `Views` and `Export` tabs hidden until Specs 4–5.
+- **Matrix-only `updatePlacement` and unconditional `LevelOfDetail = 8`:** Live placement, origin, and vertical-datum edits update the glTF model matrix and **ENU Frame** in place via `updatePlacement` without re-exporting `.glb` geometry, keeping `RevitGlbExportContext` export unconditionally at `ViewNode.LevelOfDetail = 8` (superseding the original `LevelOfDetail = 2` Locate re-export note above).
+- **Native CesiumJS `ClippingPolygonCollection` parcel excision:** `LotBoundaryClipper` applies active **Lot Boundary** polygons to `Cesium3DTileset.clippingPolygons` (`inverse: false`, throttled at `75 ms` during drag edits and flushed on drag end), replacing the planned 5-plane ENU above-street clipping and avoiding `CustomShader` conflicts.

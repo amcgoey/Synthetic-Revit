@@ -232,7 +232,7 @@ The pure coordinate and vertical-datum transformation model converting positions
 _Avoid_: Geo converter, coordinate helper, projection service
 
 **Lot Boundary**:
-One or more optional closed 2D parcel polygons defined in Revit Shared Coordinates used to excise surrounding 3D Tiles context above street grade.
+One or more optional closed 2D parcel polygons defined in Revit Shared Coordinates used to excise the full vertical column of surrounding 3D Tiles context via `ClippingPolygonCollection`.
 _Avoid_: Site outline, clip box, parcel mask
 
 **Acquire Geolocation Anchor**:
@@ -242,3 +242,7 @@ _Avoid_: Copy coordinates, import site pin, clone geolocation
 **3D Tiles Viewer**:
 The modeless, interactive 3D viewport that renders exported Revit model geometry inside Google Maps Photorealistic 3D Tiles using the project's **Geolocation Anchor** and optional **Lot Boundary**, supporting live 3D navigation, bidirectional saved camera views, and image export.
 _Avoid_: Map Viewer, Cesium window, external renderer
+
+**Drift Banner**:
+A non-blocking warning banner in the **3D Tiles Viewer** Locate drawer displayed when live native Revit site location, active project location, survey point, or coordinate system diverges from the stored **Geolocation Anchor** baseline, offering *Re-sync to Revit*, *Keep Synthetic*, or *Adopt Revit Changes*.
+_Avoid_: Sync popup, coordinate conflict modal, location alert

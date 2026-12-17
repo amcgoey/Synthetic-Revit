@@ -16,3 +16,9 @@ We store studio Google Maps API credentials and optional guardrail overrides in 
 - **Zero `.rvt` secret leakage by construction:** Credentials never enter `SettingsManager`, `DataStorage`, or `ExportAllToFile`, verified continuously by **Architecture Fitness Tests**.
 - **Fleet-safe MSI lifecycle & redacted diagnostics:** `Hidden="yes"` keeps keys out of MSI logs, `MajorUpgrade` preserves existing studio keys when omitted, full uninstall cleans `HKLM\SOFTWARE\Synthetic\GoogleMaps`, and `SecretRedactor` keeps keys out of **Revit Journal** and UI telemetry.
 - **Reusable third-party credential pattern:** Establishes `HKLM\SOFTWARE\Synthetic\<Service>` + `Core/` provider **Seam** as the studio convention for future non-project external service integrations.
+
+## Spec 3 (#379) Addendum
+
+Spec 3 ([#379](https://github.com/amcgoey/Synthetic-Revit/issues/379)) authorizes bounded one-shot launch Smart Auto-Seed (`_hasAttemptedLaunchAutoSeed` in `LocateDrawerViewModel`) when opening an unanchored project:
+- **Bounded launch auto-seed rules:** When no saved **Geolocation Anchor** exists, an `Unlocated` or `BostonDefaultFiltered` context with a non-empty `ProjectInfo.Address` performs at most one Geocoding + one Elevation lookup (`AutoSeeded`), while a non-default `NativeSiteLocation` context in `LocalReference` mode with zero `GroundElevationAslMeters` performs at most one Elevation lookup to seed ground elevation.
+- **Revit-session-scoped shared quota guard:** All launch auto-seed and interactive Locate lookups route through the process-wide `WorkstationGoogleMapsServices.SharedQuotaGuard` (`GoogleMapsQuotaGuard` shared across viewer sessions and document switches, preserving per-session caps, cooldowns, caching, and `SecretRedactor` scrubbing).
