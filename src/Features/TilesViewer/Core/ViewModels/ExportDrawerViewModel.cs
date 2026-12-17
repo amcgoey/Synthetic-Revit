@@ -5,6 +5,7 @@ using System.Windows.Input;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.Services;
+using Synthetic.Platform.Camera;
 using Synthetic.Platform.UI;
 
 namespace Synthetic.Features.TilesViewer.ViewModels
@@ -32,6 +33,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly TilesViewerUserPrefsStore? _userPrefsStore;
         private readonly Func<string?>? _browseOutputFolder;
         private readonly Func<Task>? _exportPngAsync;
+        private readonly Func<Task<bool>>? _saveFramingToViewAsync;
+        private readonly Action? _resetFramingToView;
+        private readonly Dictionary<string, TilesViewerExportFraming> _baselineFramingByViewId =
+            new Dictionary<string, TilesViewerExportFraming>(StringComparer.Ordinal);
+        private readonly Dictionary<string, TilesViewerExportFraming> _draftFramingByViewId =
+            new Dictionary<string, TilesViewerExportFraming>(StringComparer.Ordinal);
 
         private ExportResolutionPreset _selectedPreset;
         private int _widthPx;
@@ -42,6 +49,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private double _lockedAspectRatio;
         private SetSafeFramePayload _lastEmittedPayload;
         private bool _isExporting;
+        private bool _isOperationBusy;
+        private bool _isReadOnlySchema;
+        private string? _activeViewUniqueId;
         private bool _canExportFromCoordinator;
         private string _exportStatusMessage = string.Empty;
         private string _exportErrorMessage = string.Empty;
@@ -50,15 +60,21 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             Action<SetSafeFramePayload> sendSetSafeFrame,
             TilesViewerUserPrefsStore? userPrefsStore = null,
             Func<string?>? browseOutputFolder = null,
-            Func<Task>? exportPngAsync = null)
+            Func<Task>? exportPngAsync = null,
+            Func<Task<bool>>? saveFramingToViewAsync = null,
+            Action? resetFramingToView = null)
         {
             _sendSetSafeFrame = sendSetSafeFrame ?? throw new ArgumentNullException(nameof(sendSetSafeFrame));
             _userPrefsStore = userPrefsStore;
             _browseOutputFolder = browseOutputFolder;
             _exportPngAsync = exportPngAsync;
+            _saveFramingToViewAsync = saveFramingToViewAsync;
+            _resetFramingToView = resetFramingToView;
 
             BrowseOutputFolderCommand = new RelayCommand(_ => ExecuteBrowseOutputFolder(), _ => !IsExporting && _browseOutputFolder != null);
             ExportPngCommand = new RelayCommand(_ => ExecuteExportPng(), _ => CanExport && _exportPngAsync != null);
+            SaveFramingToViewCommand = new RelayCommand(_ => ExecuteSaveFramingToView(), _ => CanSaveFramingToView && _saveFramingToViewAsync != null);
+            ResetFramingToViewCommand = new RelayCommand(_ => ExecuteResetFramingToView(), _ => CanResetFramingToView);
 
             PresetOptions = new[]
             {
@@ -97,8 +113,81 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public IReadOnlyList<ExportResolutionPresetOption> PresetOptions { get; }
         public ICommand BrowseOutputFolderCommand { get; }
         public ICommand ExportPngCommand { get; }
+        public ICommand SaveFramingToViewCommand { get; }
+        public ICommand ResetFramingToViewCommand { get; }
 
         public bool IsExporting => _isExporting;
+        public bool IsAdHocMode => string.IsNullOrEmpty(_activeViewUniqueId);
+        public string? ActiveViewUniqueId => _activeViewUniqueId;
+        public bool IsReadOnlySchema => _isReadOnlySchema;
+        public bool HasUnsavedFramingChanges => _draftFramingByViewId.Count > 0;
+        public bool HasActiveViewFramingChanges =>
+            !IsAdHocMode && _draftFramingByViewId.ContainsKey(_activeViewUniqueId!);
+        public bool ShowUnsavedFramingIndicator => HasUnsavedFramingChanges && !_isReadOnlySchema;
+
+        public bool CanSaveFramingToView =>
+            !IsAdHocMode &&
+            !_isReadOnlySchema &&
+            !_isExporting &&
+            !_isOperationBusy &&
+            HasActiveViewFramingChanges;
+
+        public bool CanResetFramingToView =>
+            !IsAdHocMode &&
+            !_isReadOnlySchema &&
+            !_isExporting &&
+            !_isOperationBusy &&
+            HasActiveViewFramingChanges;
+
+        public string SaveFramingToViewToolTip
+        {
+            get
+            {
+                if (IsAdHocMode)
+                {
+                    return "Select a saved Revit 3D View to save export framing.";
+                }
+
+                if (_isReadOnlySchema)
+                {
+                    return "Camera sidecars use a newer read-only schema and cannot be modified.";
+                }
+
+                if (_isExporting || _isOperationBusy)
+                {
+                    return "Wait for the active operation or capture to finish.";
+                }
+
+                return HasActiveViewFramingChanges
+                    ? "Save export framing (preset, dimensions, aspect lock) to the selected view without committing camera or sun edits."
+                    : "No unsaved framing changes on the selected view.";
+            }
+        }
+
+        public string ResetFramingToViewToolTip
+        {
+            get
+            {
+                if (IsAdHocMode)
+                {
+                    return "Select a saved Revit 3D View to reset export framing.";
+                }
+
+                if (_isReadOnlySchema)
+                {
+                    return "Camera sidecars use a newer read-only schema.";
+                }
+
+                if (_isExporting || _isOperationBusy)
+                {
+                    return "Wait for the active operation or capture to finish.";
+                }
+
+                return HasActiveViewFramingChanges
+                    ? "Revert export framing to this view's saved baseline and update Safe Frame."
+                    : "Export framing matches this view's saved baseline.";
+            }
+        }
 
         public bool CanExport =>
             _canExportFromCoordinator &&
@@ -149,8 +238,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 OnPropertyChanged(nameof(SafeFrameToolTip));
                 OnPropertyChanged(nameof(IsSafeFrameActive));
 
-                PersistPrefs();
-                EmitSafeFrameIfChanged();
+                CommitFramingEdit();
             }
         }
 
@@ -204,8 +292,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 OnPropertyChanged(nameof(WidthPx));
                 OnPropertyChanged(nameof(HeightPx));
 
-                PersistPrefs();
-                EmitSafeFrameIfChanged();
+                CommitFramingEdit();
             }
         }
 
@@ -259,8 +346,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 OnPropertyChanged(nameof(WidthPx));
                 OnPropertyChanged(nameof(HeightPx));
 
-                PersistPrefs();
-                EmitSafeFrameIfChanged();
+                CommitFramingEdit();
             }
         }
 
@@ -276,7 +362,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         _lockedAspectRatio = (double)_widthPx / _heightPx;
                     }
 
-                    PersistPrefs();
+                    CommitFramingEdit();
                 }
             }
         }
@@ -328,8 +414,145 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (SetProperty(ref _isExporting, isExporting, nameof(IsExporting)))
             {
                 OnPropertyChanged(nameof(CanExport));
-                CommandManager.InvalidateRequerySuggested();
+                NotifyFramingCommandStates();
             }
+        }
+
+        public void SetOperationBusy(bool isOperationBusy)
+        {
+            if (_isOperationBusy != isOperationBusy)
+            {
+                _isOperationBusy = isOperationBusy;
+                NotifyFramingCommandStates();
+            }
+        }
+
+        public void SetReadOnlySchema(bool isReadOnlySchema)
+        {
+            if (_isReadOnlySchema != isReadOnlySchema)
+            {
+                _isReadOnlySchema = isReadOnlySchema;
+                OnPropertyChanged(nameof(IsReadOnlySchema));
+                OnPropertyChanged(nameof(ShowUnsavedFramingIndicator));
+                NotifyFramingCommandStates();
+            }
+        }
+
+        public TilesViewerExportFraming BuildCurrentFraming() =>
+            new TilesViewerExportFraming(_selectedPreset, _widthPx, _heightPx, _lockAspectRatio).Normalize();
+
+        public void ApplyCameraContext(CameraViewsAndSidecarsOutcome? cameraContext)
+        {
+            if (cameraContext != null)
+            {
+                ViewCameraSidecarStore? store = cameraContext.SidecarStore;
+                int rawVersion = store != null
+                    ? Math.Max(store.StoredSchemaVersion, store.SchemaVersion)
+                    : 0;
+                bool isReadOnly = cameraContext.StorageState == ViewCameraSidecarStorageState.NewerSchemaVersion ||
+                                  (store?.IsReadOnlySchema ?? false) ||
+                                  rawVersion > ViewCameraSidecarStore.CurrentSchemaVersion;
+                SetReadOnlySchema(isReadOnly);
+
+                PopulateBaselinesFromStore(store);
+                ReconcileDraftsAgainstBaselines();
+            }
+
+            if (!IsAdHocMode)
+            {
+                ApplyActiveViewFramingFromState();
+            }
+
+            NotifyFramingStateChanged();
+        }
+
+        public void SyncActiveView(string? viewUniqueId)
+        {
+            string? normalized = string.IsNullOrWhiteSpace(viewUniqueId) ? null : viewUniqueId;
+            if (string.Equals(_activeViewUniqueId, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _activeViewUniqueId = normalized;
+            OnPropertyChanged(nameof(ActiveViewUniqueId));
+            OnPropertyChanged(nameof(IsAdHocMode));
+
+            ApplyActiveViewFramingFromState();
+            NotifyFramingStateChanged();
+        }
+
+        public void ResetActiveViewFramingToBaseline()
+        {
+            if (IsAdHocMode || _isReadOnlySchema || _isExporting || _isOperationBusy)
+            {
+                return;
+            }
+
+            _draftFramingByViewId.Remove(_activeViewUniqueId!);
+            ApplyActiveViewFramingFromState();
+            NotifyFramingStateChanged();
+        }
+
+        public void DiscardUnsavedFramingChanges()
+        {
+            _draftFramingByViewId.Clear();
+            ApplyActiveViewFramingFromState();
+            NotifyFramingStateChanged();
+        }
+
+        public void ApplyFramingDraftsToStore(ViewCameraSidecarStore store)
+        {
+            if (store == null)
+            {
+                throw new ArgumentNullException(nameof(store));
+            }
+
+            foreach (KeyValuePair<string, TilesViewerExportFraming> kvp in _draftFramingByViewId)
+            {
+                if (!store.Sidecars.TryGetValue(kvp.Key, out ViewCameraSidecar? sidecar) || sidecar == null)
+                {
+                    sidecar = new ViewCameraSidecar();
+                    store.Sidecars[kvp.Key] = sidecar;
+                }
+
+                sidecar.Extensions[ViewsDrawerViewModel.TilesViewerExtensionKey] =
+                    TilesViewerExportFramingSerializer.Serialize(kvp.Value);
+            }
+        }
+
+        public void MarkViewFramingSaved(string viewUniqueId, TilesViewerExportFraming savedFraming)
+        {
+            if (string.IsNullOrWhiteSpace(viewUniqueId) || savedFraming == null)
+            {
+                return;
+            }
+
+            _baselineFramingByViewId[viewUniqueId] = savedFraming.Normalize();
+            _draftFramingByViewId.Remove(viewUniqueId);
+            if (string.Equals(_activeViewUniqueId, viewUniqueId, StringComparison.Ordinal))
+            {
+                ApplyActiveViewFramingFromState();
+            }
+
+            NotifyFramingStateChanged();
+        }
+
+        public void MarkFramingSaved(ViewCameraSidecarStore savedStore)
+        {
+            if (savedStore == null)
+            {
+                throw new ArgumentNullException(nameof(savedStore));
+            }
+
+            PopulateBaselinesFromStore(savedStore);
+            _draftFramingByViewId.Clear();
+            if (!IsAdHocMode)
+            {
+                ApplyActiveViewFramingFromState();
+            }
+
+            NotifyFramingStateChanged();
         }
 
         public void UpdateExportPreconditions(
@@ -405,6 +628,40 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        private async void ExecuteSaveFramingToView()
+        {
+            if (_saveFramingToViewAsync == null || !CanSaveFramingToView)
+            {
+                return;
+            }
+
+            try
+            {
+                await _saveFramingToViewAsync();
+            }
+            catch (Exception ex)
+            {
+                SetExportError(ex.Message);
+            }
+        }
+
+        private void ExecuteResetFramingToView()
+        {
+            if (!CanResetFramingToView)
+            {
+                return;
+            }
+
+            if (_resetFramingToView != null)
+            {
+                _resetFramingToView();
+            }
+            else
+            {
+                ResetActiveViewFramingToBaseline();
+            }
+        }
+
         public SetSafeFramePayload BuildSafeFramePayload() => new SetSafeFramePayload
         {
             Enabled = IsSafeFrameActive,
@@ -442,17 +699,168 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _sendSetSafeFrame(next);
         }
 
+        private void PopulateBaselinesFromStore(ViewCameraSidecarStore? store)
+        {
+            _baselineFramingByViewId.Clear();
+            if (store?.Sidecars == null)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<string, ViewCameraSidecar> kvp in store.Sidecars)
+            {
+                if (string.IsNullOrWhiteSpace(kvp.Key) || kvp.Value?.Extensions == null)
+                {
+                    continue;
+                }
+
+                if (kvp.Value.Extensions.TryGetValue(ViewsDrawerViewModel.TilesViewerExtensionKey, out string? rawJson) &&
+                    TilesViewerExportFramingSerializer.TryDeserialize(rawJson, out TilesViewerExportFraming? framing, out _) &&
+                    framing != null)
+                {
+                    _baselineFramingByViewId[kvp.Key] = framing;
+                }
+            }
+        }
+
+        private void ReconcileDraftsAgainstBaselines()
+        {
+            if (_draftFramingByViewId.Count == 0)
+            {
+                return;
+            }
+
+            var toRemove = new List<string>();
+            foreach (KeyValuePair<string, TilesViewerExportFraming> kvp in _draftFramingByViewId)
+            {
+                if (TilesViewerExportFraming.AreEquivalent(kvp.Value, GetEffectiveBaselineFraming(kvp.Key)))
+                {
+                    toRemove.Add(kvp.Key);
+                }
+            }
+
+            foreach (string key in toRemove)
+            {
+                _draftFramingByViewId.Remove(key);
+            }
+        }
+
+        private TilesViewerExportFraming GetEffectiveBaselineFraming(string viewUniqueId)
+        {
+            if (_baselineFramingByViewId.TryGetValue(viewUniqueId, out TilesViewerExportFraming? baseline))
+            {
+                return baseline.Normalize();
+            }
+
+            return TilesViewerExportFraming.FromUserPrefs(_userPrefsStore?.Load());
+        }
+
+        private void ApplyActiveViewFramingFromState()
+        {
+            TilesViewerExportFraming target;
+            if (IsAdHocMode)
+            {
+                target = TilesViewerExportFraming.FromUserPrefs(_userPrefsStore?.Load());
+            }
+            else if (_draftFramingByViewId.TryGetValue(_activeViewUniqueId!, out TilesViewerExportFraming? draft))
+            {
+                target = draft.Normalize();
+            }
+            else
+            {
+                target = GetEffectiveBaselineFraming(_activeViewUniqueId!);
+            }
+
+            ApplyFramingValues(target);
+            EmitSafeFrameIfChanged();
+        }
+
+        private void ApplyFramingValues(TilesViewerExportFraming framing)
+        {
+            TilesViewerExportFraming normalized = framing.Normalize();
+            _selectedPreset = normalized.Preset;
+            _widthPx = normalized.WidthPx;
+            _heightPx = normalized.HeightPx;
+            _lockAspectRatio = normalized.LockAspectRatio;
+            _lockedAspectRatio = (double)_widthPx / _heightPx;
+
+            OnPropertyChanged(nameof(SelectedPreset));
+            OnPropertyChanged(nameof(WidthPx));
+            OnPropertyChanged(nameof(HeightPx));
+            OnPropertyChanged(nameof(LockAspectRatio));
+            OnPropertyChanged(nameof(AreDimensionsEditable));
+            OnPropertyChanged(nameof(CanShowSafeFrame));
+            OnPropertyChanged(nameof(SafeFrameToolTip));
+            OnPropertyChanged(nameof(IsSafeFrameActive));
+        }
+
+        private void CommitFramingEdit()
+        {
+            if (IsAdHocMode)
+            {
+                PersistPrefs();
+            }
+            else
+            {
+                TilesViewerExportFraming current = BuildCurrentFraming();
+                TilesViewerExportFraming baseline = GetEffectiveBaselineFraming(_activeViewUniqueId!);
+                if (TilesViewerExportFraming.AreEquivalent(current, baseline))
+                {
+                    _draftFramingByViewId.Remove(_activeViewUniqueId!);
+                }
+                else
+                {
+                    _draftFramingByViewId[_activeViewUniqueId!] = current;
+                }
+
+                NotifyFramingStateChanged();
+            }
+
+            EmitSafeFrameIfChanged();
+        }
+
+        private void NotifyFramingStateChanged()
+        {
+            OnPropertyChanged(nameof(HasUnsavedFramingChanges));
+            OnPropertyChanged(nameof(HasActiveViewFramingChanges));
+            OnPropertyChanged(nameof(ShowUnsavedFramingIndicator));
+            NotifyFramingCommandStates();
+        }
+
+        private void NotifyFramingCommandStates()
+        {
+            OnPropertyChanged(nameof(CanSaveFramingToView));
+            OnPropertyChanged(nameof(CanResetFramingToView));
+            OnPropertyChanged(nameof(SaveFramingToViewToolTip));
+            OnPropertyChanged(nameof(ResetFramingToViewToolTip));
+            CommandManager.InvalidateRequerySuggested();
+        }
+
         private void PersistPrefs()
         {
-            _userPrefsStore?.TrySave(new TilesViewerUserPrefs
+            if (_userPrefsStore == null)
             {
-                LastOutputFolder = _outputFolder,
-                DefaultPreset = _selectedPreset,
-                CustomWidthPx = _widthPx,
-                CustomHeightPx = _heightPx,
-                LockAspectRatio = _lockAspectRatio,
-                ShowSafeFrame = _showSafeFrame
-            });
+                return;
+            }
+
+            if (IsAdHocMode)
+            {
+                _userPrefsStore.TrySave(new TilesViewerUserPrefs
+                {
+                    LastOutputFolder = _outputFolder,
+                    DefaultPreset = _selectedPreset,
+                    CustomWidthPx = _widthPx,
+                    CustomHeightPx = _heightPx,
+                    LockAspectRatio = _lockAspectRatio,
+                    ShowSafeFrame = _showSafeFrame
+                });
+                return;
+            }
+
+            TilesViewerUserPrefs existing = _userPrefsStore.Load();
+            existing.LastOutputFolder = _outputFolder;
+            existing.ShowSafeFrame = _showSafeFrame;
+            _userPrefsStore.TrySave(existing);
         }
     }
 }

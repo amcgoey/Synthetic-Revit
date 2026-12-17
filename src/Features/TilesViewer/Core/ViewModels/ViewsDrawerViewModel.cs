@@ -986,6 +986,72 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         /// <summary>
+        /// Builds a normalized <see cref="ViewCameraSidecarStore"/> from saved baselines only (excluding
+        /// uncommitted camera/sun drafts) with a single view's extension key updated.
+        /// </summary>
+        public ViewCameraSidecarStore BuildBaselineSidecarStoreWithExtension(
+            string viewUniqueId,
+            string extensionKey,
+            string extensionValue)
+        {
+            if (string.IsNullOrWhiteSpace(viewUniqueId)) throw new ArgumentNullException(nameof(viewUniqueId));
+            if (string.IsNullOrWhiteSpace(extensionKey)) throw new ArgumentNullException(nameof(extensionKey));
+
+            var baselineStore = new ViewCameraSidecarStore
+            {
+                SchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion,
+                IsReadOnlySchema = IsReadOnlySchema,
+                StoredSchemaVersion = StoredSchemaVersion
+            };
+
+            foreach (KeyValuePair<string, ViewCameraSidecar> kvp in _baselineSidecarsByViewId)
+            {
+                baselineStore.Sidecars[kvp.Key] = kvp.Value.Clone();
+            }
+
+            if (!baselineStore.Sidecars.TryGetValue(viewUniqueId, out ViewCameraSidecar? target) || target == null)
+            {
+                target = CreateDefaultSidecar();
+                baselineStore.Sidecars[viewUniqueId] = target;
+            }
+
+            target.Extensions[extensionKey] = extensionValue;
+            return baselineStore.CloneNormalized();
+        }
+
+        /// <summary>
+        /// Promotes a single view's saved extension value into the baseline (and syncs any active draft's
+        /// extension value) without committing or discarding unrelated camera/sun drafts.
+        /// </summary>
+        public void MarkViewBaselineExtensionSaved(
+            string viewUniqueId,
+            string extensionKey,
+            string extensionValue)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(viewUniqueId) || string.IsNullOrWhiteSpace(extensionKey))
+            {
+                return;
+            }
+
+            ViewCameraSidecar baseline = GetBaselineSidecar(viewUniqueId).Clone();
+            baseline.Extensions[extensionKey] = extensionValue;
+            baseline.Normalize();
+            _baselineSidecarsByViewId[viewUniqueId] = baseline;
+
+            if (_draftSidecarsByViewId.TryGetValue(viewUniqueId, out ViewCameraSidecar? draft))
+            {
+                draft.Extensions[extensionKey] = extensionValue;
+                draft.Normalize();
+                ReconcileDraftsAgainstBaseline();
+            }
+
+            if (!IsReadOnlySchema)
+            {
+                StoredSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion;
+            }
+        }
+
+        /// <summary>
         /// Promotes the saved sidecar store into the baseline and clears all unsaved sidecar draft flags.
         /// </summary>
         public void MarkSidecarsSaved(ViewCameraSidecarStore? savedStore = null)

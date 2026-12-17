@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.Services;
 using Synthetic.Features.TilesViewer.ViewModels;
+using Synthetic.Platform.Camera;
 
 namespace SyntheticTests.Features.TilesViewer
 {
@@ -166,6 +168,200 @@ namespace SyntheticTests.Features.TilesViewer
                 isHostFaulted: false,
                 hasLoadedModel: true);
             Assert.IsFalse(vm.CanExport);
+        }
+
+        [Test]
+        public void SyncActiveView_LoadsConfiguredSidecarFraming_AndFallsBackCleanlyForUnconfiguredAndMalformed()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"ExportDrawerSidecarTests_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var store = new TilesViewerUserPrefsStore(Path.Combine(tempDir, "prefs.json"));
+                store.Save(new TilesViewerUserPrefs
+                {
+                    DefaultPreset = ExportResolutionPreset.FullHd,
+                    CustomWidthPx = 1920,
+                    CustomHeightPx = 1080,
+                    LockAspectRatio = true,
+                    ShowSafeFrame = true
+                });
+
+                var sent = new List<SetSafeFramePayload>();
+                var vm = new ExportDrawerViewModel(p => sent.Add(p), store);
+
+                var cameraContext = new CameraViewsAndSidecarsOutcome
+                {
+                    Succeeded = true,
+                    StorageState = ViewCameraSidecarStorageState.Valid,
+                    SidecarStore = new ViewCameraSidecarStore
+                    {
+                        SchemaVersion = 1,
+                        StoredSchemaVersion = 1
+                    }
+                };
+                cameraContext.SidecarStore.Sidecars["view-configured"] = new ViewCameraSidecar
+                {
+                    Extensions =
+                    {
+                        [ViewsDrawerViewModel.TilesViewerExtensionKey] =
+                            TilesViewerExportFramingSerializer.Serialize(
+                                new TilesViewerExportFraming(ExportResolutionPreset.Custom, 2560, 1440, false))
+                    }
+                };
+                cameraContext.SidecarStore.Sidecars["view-malformed"] = new ViewCameraSidecar
+                {
+                    Extensions =
+                    {
+                        [ViewsDrawerViewModel.TilesViewerExtensionKey] = "{not-valid-json"
+                    }
+                };
+
+                vm.ApplyCameraContext(cameraContext);
+                sent.Clear();
+
+                // Configured view loads sidecar framing and updates Safe Frame
+                vm.SyncActiveView("view-configured");
+                Assert.IsFalse(vm.IsAdHocMode);
+                Assert.IsFalse(vm.HasUnsavedFramingChanges);
+                Assert.AreEqual(ExportResolutionPreset.Custom, vm.SelectedPreset);
+                Assert.AreEqual(2560, vm.WidthPx);
+                Assert.AreEqual(1440, vm.HeightPx);
+                Assert.IsFalse(vm.LockAspectRatio);
+                Assert.AreEqual(1, sent.Count);
+                Assert.AreEqual(2560, sent[0].TargetWidthPx);
+                Assert.AreEqual(1440, sent[0].TargetHeightPx);
+
+                // Unconfigured view falls back to UserPrefs without marking dirty
+                vm.SyncActiveView("view-unconfigured");
+                Assert.IsFalse(vm.HasUnsavedFramingChanges);
+                Assert.AreEqual(ExportResolutionPreset.FullHd, vm.SelectedPreset);
+                Assert.AreEqual(1920, vm.WidthPx);
+                Assert.AreEqual(1080, vm.HeightPx);
+                Assert.IsTrue(vm.LockAspectRatio);
+
+                // Malformed view degrades to UserPrefs without marking dirty
+                vm.SyncActiveView("view-malformed");
+                Assert.IsFalse(vm.HasUnsavedFramingChanges);
+                Assert.AreEqual(ExportResolutionPreset.FullHd, vm.SelectedPreset);
+                Assert.AreEqual(1920, vm.WidthPx);
+                Assert.AreEqual(1080, vm.HeightPx);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public void PerViewFramingDrafts_SurviveViewSwitches_DoNotPolluteUserPrefs_AndResetUpdatesSafeFrame()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"ExportDrawerDraftTests_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var store = new TilesViewerUserPrefsStore(Path.Combine(tempDir, "prefs.json"));
+                store.Save(new TilesViewerUserPrefs
+                {
+                    DefaultPreset = ExportResolutionPreset.FullHd,
+                    CustomWidthPx = 1920,
+                    CustomHeightPx = 1080,
+                    LockAspectRatio = true,
+                    ShowSafeFrame = true
+                });
+
+                var sent = new List<SetSafeFramePayload>();
+                var vm = new ExportDrawerViewModel(p => sent.Add(p), store);
+                vm.SyncActiveView("view-a");
+                sent.Clear();
+
+                // Edit view-a framing -> draft created, UserPrefs framing untouched
+                vm.SelectedPreset = ExportResolutionPreset.UltraHd;
+                Assert.IsTrue(vm.HasUnsavedFramingChanges);
+                Assert.IsTrue(vm.HasActiveViewFramingChanges);
+                Assert.AreEqual(ExportResolutionPreset.FullHd, store.Load().DefaultPreset);
+                Assert.AreEqual(1, sent.Count);
+                Assert.AreEqual(3840, sent[0].TargetWidthPx);
+
+                // Switch to view-b -> view-b uses fallback, view-a draft preserved
+                vm.SyncActiveView("view-b");
+                Assert.AreEqual(ExportResolutionPreset.FullHd, vm.SelectedPreset);
+                Assert.IsFalse(vm.HasActiveViewFramingChanges);
+                Assert.IsTrue(vm.HasUnsavedFramingChanges);
+
+                // Switch back to view-a -> draft restored
+                vm.SyncActiveView("view-a");
+                Assert.AreEqual(ExportResolutionPreset.UltraHd, vm.SelectedPreset);
+                Assert.IsTrue(vm.HasActiveViewFramingChanges);
+
+                // Reset to View -> reverts view-a framing and updates Safe Frame
+                sent.Clear();
+                Assert.IsTrue(vm.CanResetFramingToView);
+                vm.ResetFramingToViewCommand.Execute(null);
+                Assert.AreEqual(ExportResolutionPreset.FullHd, vm.SelectedPreset);
+                Assert.AreEqual(1920, vm.WidthPx);
+                Assert.AreEqual(1080, vm.HeightPx);
+                Assert.IsFalse(vm.HasUnsavedFramingChanges);
+                Assert.IsFalse(vm.HasActiveViewFramingChanges);
+                Assert.AreEqual(1, sent.Count);
+                Assert.AreEqual(1920, sent[0].TargetWidthPx);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public void SaveAndResetFramingCommands_DisabledInAdHoc_ReadOnlySchema_AndBusyOrExporting()
+        {
+            var sent = new List<SetSafeFramePayload>();
+            var vm = new ExportDrawerViewModel(
+                p => sent.Add(p),
+                saveFramingToViewAsync: () => Task.FromResult(true),
+                resetFramingToView: null);
+
+            // AdHoc mode -> disabled
+            Assert.IsTrue(vm.IsAdHocMode);
+            Assert.IsFalse(vm.CanSaveFramingToView);
+            Assert.IsFalse(vm.CanResetFramingToView);
+            Assert.IsFalse(vm.SaveFramingToViewCommand.CanExecute(null));
+            Assert.IsFalse(vm.ResetFramingToViewCommand.CanExecute(null));
+
+            // Select saved view + create framing draft -> enabled
+            vm.SyncActiveView("view-1");
+            vm.SelectedPreset = ExportResolutionPreset.UltraHd;
+            Assert.IsTrue(vm.CanSaveFramingToView);
+            Assert.IsTrue(vm.CanResetFramingToView);
+
+            // Read-only schema -> both disabled
+            vm.SetReadOnlySchema(true);
+            Assert.IsFalse(vm.CanSaveFramingToView);
+            Assert.IsFalse(vm.CanResetFramingToView);
+            Assert.IsFalse(vm.ShowUnsavedFramingIndicator);
+            vm.SetReadOnlySchema(false);
+            Assert.IsTrue(vm.CanSaveFramingToView);
+            Assert.IsTrue(vm.CanResetFramingToView);
+
+            // Active capture -> both disabled
+            vm.SetIsExporting(true);
+            Assert.IsFalse(vm.CanSaveFramingToView);
+            Assert.IsFalse(vm.CanResetFramingToView);
+            vm.SetIsExporting(false);
+
+            // Active operation -> both disabled
+            vm.SetOperationBusy(true);
+            Assert.IsFalse(vm.CanSaveFramingToView);
+            Assert.IsFalse(vm.CanResetFramingToView);
+            vm.SetOperationBusy(false);
+            Assert.IsTrue(vm.CanSaveFramingToView);
+            Assert.IsTrue(vm.CanResetFramingToView);
         }
     }
 }
