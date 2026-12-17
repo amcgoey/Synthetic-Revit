@@ -241,4 +241,367 @@ describe('CaptureController', () => {
     ).rejects.toThrowError(CaptureError);
     expect(oversized.viewer.resolutionScale).toBe(1.5);
   });
+
+  it('configures 2-Point ShiftPerspectiveFrustum preserving verticalShiftRad and calls syncYOffset', async () => {
+    const deps = createFakeCaptureDeps({ clientWidth: 1600, clientHeight: 900 });
+    const shiftFrustum = {
+      fov: (70 * Math.PI) / 180,
+      aspectRatio: 16 / 9,
+      verticalShiftRad: 0.22,
+      syncYOffset: vi.fn()
+    };
+    deps.viewer.camera.frustum = shiftFrustum as never;
+    deps.cameraController.getCameraState.mockReturnValue({
+      pose: {
+        positionEnu: { east: 0, north: 0, up: 10 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 42.98,
+      projection: 'twoPoint' as never,
+      verticalShiftRad: 0.22,
+      orthoWidthMeters: 50
+    });
+
+    let capturedFov = 0;
+    let capturedAspect = 0;
+    let capturedShift = 0;
+    deps.viewer.scene.render.mockImplementation(() => {
+      capturedFov = shiftFrustum.fov;
+      capturedAspect = shiftFrustum.aspectRatio;
+      capturedShift = shiftFrustum.verticalShiftRad;
+    });
+
+    const result = await deps.controller.capture({
+      widthPx: 900,
+      heightPx: 1600,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+
+    expect(result.widthPx).toBe(900);
+    expect(result.heightPx).toBe(1600);
+    expect(capturedAspect).toBeCloseTo(9 / 16, 6);
+    expect(capturedFov * (180 / Math.PI)).toBeCloseTo(42.98, 2);
+    expect(capturedShift).toBeCloseTo(0.22, 6);
+    expect(shiftFrustum.syncYOffset).toHaveBeenCalled();
+    expect(deps.cameraController.restoreAfterCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('configures OrthographicFrustum width proportionally for portrait targets and preserves it for wider targets', async () => {
+    const deps = createFakeCaptureDeps({ clientWidth: 1600, clientHeight: 900 });
+    const orthoFrustum = {
+      width: 120,
+      aspectRatio: 16 / 9
+    };
+    deps.viewer.camera.frustum = orthoFrustum as never;
+    deps.cameraController.getCameraState.mockReturnValue({
+      pose: {
+        positionEnu: { east: 0, north: 0, up: 10 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 42.98,
+      projection: 'orthographic' as never,
+      verticalShiftRad: 0,
+      orthoWidthMeters: 120
+    });
+
+    let capturedWidth = 0;
+    let capturedAspect = 0;
+    deps.viewer.scene.render.mockImplementation(() => {
+      capturedWidth = orthoFrustum.width;
+      capturedAspect = orthoFrustum.aspectRatio;
+    });
+
+    await deps.controller.capture({
+      widthPx: 900,
+      heightPx: 1600,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+
+    expect(capturedAspect).toBeCloseTo(9 / 16, 6);
+    expect(capturedWidth).toBeCloseTo(120 * ((9 / 16) / (16 / 9)), 6);
+
+    // Wider target (21:9 >= 16:9): preserves orthoWidthMeters = 120
+    await deps.controller.capture({
+      widthPx: 2100,
+      heightPx: 900,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+    expect(capturedAspect).toBeCloseTo(21 / 9, 6);
+    expect(capturedWidth).toBeCloseTo(120, 6);
+  });
+
+  it('waits dynamically for null tileset to attach and settles after 10 consecutive post-render frames', async () => {
+    const deps = createFakeCaptureDeps();
+    let tileset: {
+      tilesLoaded: boolean;
+      statistics: { numberOfPendingRequests: number; numberOfTilesProcessing: number };
+      tileFailed: { addEventListener: (cb: () => void) => () => void };
+    } | null = null;
+
+    const postRenderListeners = new Set<() => void>();
+    (deps.viewer.scene as unknown as Record<string, unknown>).postRender = {
+      addEventListener: (cb: () => void) => {
+        postRenderListeners.add(cb);
+        return () => postRenderListeners.delete(cb);
+      }
+    };
+
+    let renderCount = 0;
+    deps.viewer.scene.render.mockImplementation(() => {
+      renderCount += 1;
+      if (renderCount === 3) {
+        tileset = {
+          tilesLoaded: false,
+          statistics: { numberOfPendingRequests: 2, numberOfTilesProcessing: 1 },
+          tileFailed: { addEventListener: () => () => {} }
+        };
+      } else if (renderCount === 5 && tileset) {
+        tileset.tilesLoaded = true;
+        tileset.statistics.numberOfPendingRequests = 0;
+        tileset.statistics.numberOfTilesProcessing = 0;
+      }
+      for (const cb of [...postRenderListeners]) {
+        cb();
+      }
+    });
+
+    const controller = new CaptureController({
+      viewer: deps.viewer as never,
+      container: deps.container,
+      captureOverlay: deps.captureOverlay,
+      cameraController: deps.cameraController as never,
+      toolController: deps.toolController as never,
+      getAttributionText: () => 'Map data © Google',
+      setIpcLocked: deps.setIpcLocked,
+      getTileset: () => tileset as never,
+      isTilesetLoadError: () => false,
+      nextFrame: () => Promise.resolve(),
+      createOffscreenCanvas: (w, h) => {
+        deps.offscreenCanvas.width = w;
+        deps.offscreenCanvas.height = h;
+        return deps.offscreenCanvas;
+      }
+    });
+
+    const result = await controller.capture({
+      widthPx: 1200,
+      heightPx: 800,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+
+    // Frames 1-4 not settled; frames 5-14 are 10 consecutive settled frames.
+    expect(renderCount).toBe(14);
+    expect(result.tilesTimedOut).toBe(false);
+    expect(result.tilesDegraded).toBe(false);
+  });
+
+  it('short-circuits immediately as degraded only on permanent tileset load error', async () => {
+    const deps = createFakeCaptureDeps();
+    let renderCount = 0;
+    deps.viewer.scene.render.mockImplementation(() => {
+      renderCount += 1;
+    });
+
+    const controller = new CaptureController({
+      viewer: deps.viewer as never,
+      container: deps.container,
+      captureOverlay: deps.captureOverlay,
+      cameraController: deps.cameraController as never,
+      toolController: deps.toolController as never,
+      getAttributionText: () => 'Map data © Google',
+      setIpcLocked: deps.setIpcLocked,
+      getTileset: () => null,
+      isTilesetLoadError: () => true,
+      nextFrame: () => Promise.resolve(),
+      createOffscreenCanvas: (w, h) => {
+        deps.offscreenCanvas.width = w;
+        deps.offscreenCanvas.height = h;
+        return deps.offscreenCanvas;
+      }
+    });
+
+    const result = await controller.capture({
+      widthPx: 1200,
+      heightPx: 800,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+
+    expect(renderCount).toBe(1);
+    expect(result.tilesDegraded).toBe(true);
+    expect(result.tilesTimedOut).toBe(false);
+  });
+
+  it('stops cleanly at timeoutMs with tilesTimedOut = true and saves best-effort PNG', async () => {
+    const deps = createFakeCaptureDeps();
+    const tileset = {
+      tilesLoaded: false,
+      statistics: { numberOfPendingRequests: 4, numberOfTilesProcessing: 2 },
+      tileFailed: { addEventListener: () => () => {} }
+    };
+
+    let fakeNow = 1000;
+    const controller = new CaptureController({
+      viewer: deps.viewer as never,
+      container: deps.container,
+      captureOverlay: deps.captureOverlay,
+      cameraController: deps.cameraController as never,
+      toolController: deps.toolController as never,
+      getAttributionText: () => 'Map data © Google',
+      setIpcLocked: deps.setIpcLocked,
+      getTileset: () => tileset as never,
+      isTilesetLoadError: () => false,
+      now: () => fakeNow,
+      nextFrame: () => {
+        fakeNow += 50;
+        return Promise.resolve();
+      },
+      createOffscreenCanvas: (w, h) => {
+        deps.offscreenCanvas.width = w;
+        deps.offscreenCanvas.height = h;
+        return deps.offscreenCanvas;
+      }
+    });
+
+    const result = await controller.capture({
+      widthPx: 1200,
+      heightPx: 800,
+      useViewportSize: false,
+      timeoutMs: 150
+    });
+
+    expect(result.tilesTimedOut).toBe(true);
+    expect(result.tilesDegraded).toBe(false);
+    expect(result.pngBase64).toBe('iVBORw0KGgo=');
+  });
+
+  it('tracks per-capture tileFailed degradation without poisoning subsequent exports', async () => {
+    const deps = createFakeCaptureDeps();
+    const tileFailedListeners = new Set<() => void>();
+    const tileset = {
+      tilesLoaded: true,
+      statistics: { numberOfPendingRequests: 0, numberOfTilesProcessing: 0 },
+      tileFailed: {
+        addEventListener: (cb: () => void) => {
+          tileFailedListeners.add(cb);
+          return () => tileFailedListeners.delete(cb);
+        }
+      }
+    };
+
+    let failOnFirstCapture = true;
+    deps.viewer.scene.render.mockImplementation(() => {
+      if (failOnFirstCapture) {
+        failOnFirstCapture = false;
+        for (const cb of [...tileFailedListeners]) {
+          cb();
+        }
+      }
+    });
+
+    const controller = new CaptureController({
+      viewer: deps.viewer as never,
+      container: deps.container,
+      captureOverlay: deps.captureOverlay,
+      cameraController: deps.cameraController as never,
+      toolController: deps.toolController as never,
+      getAttributionText: () => 'Map data © Google',
+      setIpcLocked: deps.setIpcLocked,
+      getTileset: () => tileset as never,
+      isTilesetLoadError: () => false,
+      nextFrame: () => Promise.resolve(),
+      createOffscreenCanvas: (w, h) => {
+        deps.offscreenCanvas.width = w;
+        deps.offscreenCanvas.height = h;
+        return deps.offscreenCanvas;
+      }
+    });
+
+    const first = await controller.capture({
+      widthPx: 1200,
+      heightPx: 800,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+    expect(first.tilesDegraded).toBe(true);
+    expect(first.tilesTimedOut).toBe(false);
+    expect(tileFailedListeners.size).toBe(0);
+
+    const second = await controller.capture({
+      widthPx: 1200,
+      heightPx: 800,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+    expect(second.tilesDegraded).toBe(false);
+    expect(second.tilesTimedOut).toBe(false);
+  });
+
+  it('composites Google Maps wordmark and dark copyright bar in the bottom-left corner of exported PNGs', async () => {
+    const deps = createFakeCaptureDeps({ clientWidth: 1920, clientHeight: 1080 });
+    const fillRect = vi.fn();
+    const fillText = vi.fn();
+    const save = vi.fn();
+    const restore = vi.fn();
+    const measureText = vi.fn((text: string) => ({ width: text.length * 7 }));
+
+    const richCtx2d = {
+      drawImage: deps.ctx2d.drawImage,
+      fillRect,
+      fillText,
+      save,
+      restore,
+      measureText,
+      fillStyle: '',
+      font: '',
+      textBaseline: '',
+      shadowColor: '',
+      shadowBlur: 0,
+      shadowOffsetY: 0
+    };
+    (deps.offscreenCanvas.getContext as ReturnType<typeof vi.fn>).mockReturnValue(richCtx2d);
+
+    const controller = new CaptureController({
+      viewer: deps.viewer as never,
+      container: deps.container,
+      captureOverlay: deps.captureOverlay,
+      cameraController: deps.cameraController as never,
+      toolController: deps.toolController as never,
+      getAttributionText: () => '© Google • Airbus',
+      setIpcLocked: deps.setIpcLocked,
+      createOffscreenCanvas: (w, h) => {
+        deps.offscreenCanvas.width = w;
+        deps.offscreenCanvas.height = h;
+        return deps.offscreenCanvas;
+      }
+    });
+
+    const result = await controller.capture({
+      widthPx: 1920,
+      heightPx: 1080,
+      useViewportSize: false,
+      timeoutMs: 15000
+    });
+
+    expect(result.attributionText).toBe('© Google • Airbus');
+    expect(fillRect).toHaveBeenCalled();
+    const rectCall = fillRect.mock.calls[0];
+    // Bottom-left corner: x near left edge, y near bottom edge (1080)
+    expect(rectCall[0]).toBeLessThan(100);
+    expect(rectCall[1]).toBeGreaterThan(950);
+
+    const drawnTexts = fillText.mock.calls.map((c) => c[0]);
+    expect(drawnTexts).toContain('Google Maps');
+    expect(drawnTexts.some((t) => typeof t === 'string' && t.includes('© Google • Airbus'))).toBe(
+      true
+    );
+  });
 });
