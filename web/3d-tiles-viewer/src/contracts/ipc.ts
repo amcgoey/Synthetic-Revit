@@ -87,6 +87,15 @@ export interface SetSunPayload {
   isOverride: boolean;
 }
 
+export type SafeFramePreset = 'viewport' | 'fullHd' | 'ultraHd' | 'custom';
+
+export interface SetSafeFramePayload {
+  enabled: boolean;
+  targetWidthPx: number;
+  targetHeightPx: number;
+  preset: SafeFramePreset;
+}
+
 export interface CameraChangedPayload {
   pose: CameraPoseEnuPayload;
   verticalShiftRad: number;
@@ -114,6 +123,7 @@ export interface HostMessagePayloads {
   setCamera: SetCameraPayload;
   requestCameraState: EmptyPayload;
   setSun: SetSunPayload;
+  setSafeFrame: SetSafeFramePayload;
 }
 
 export type HostMessageType = keyof HostMessagePayloads;
@@ -450,6 +460,37 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
           isoUtc: payload.isoUtc,
           sourceLabel: payload.sourceLabel,
           isOverride: payload.isOverride
+        }
+      };
+    }
+    case 'setSafeFrame': {
+      if (!isRecord(payload)) return null;
+      if (
+        typeof payload.enabled !== 'boolean' ||
+        typeof payload.targetWidthPx !== 'number' ||
+        !Number.isInteger(payload.targetWidthPx) ||
+        payload.targetWidthPx < 320 ||
+        payload.targetWidthPx > 4096 ||
+        typeof payload.targetHeightPx !== 'number' ||
+        !Number.isInteger(payload.targetHeightPx) ||
+        payload.targetHeightPx < 240 ||
+        payload.targetHeightPx > 4096 ||
+        (payload.preset !== 'viewport' &&
+          payload.preset !== 'fullHd' &&
+          payload.preset !== 'ultraHd' &&
+          payload.preset !== 'custom')
+      ) {
+        return null;
+      }
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'setSafeFrame',
+        ...(requestId ? { requestId } : {}),
+        payload: {
+          enabled: payload.enabled,
+          targetWidthPx: payload.targetWidthPx,
+          targetHeightPx: payload.targetHeightPx,
+          preset: payload.preset
         }
       };
     }

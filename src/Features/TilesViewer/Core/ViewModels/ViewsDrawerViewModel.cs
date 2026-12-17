@@ -18,7 +18,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     public enum TilesViewerInspectorTab
     {
         Locate = 0,
-        Views = 1
+        Views = 1,
+        Export = 2
     }
 
     /// <summary>

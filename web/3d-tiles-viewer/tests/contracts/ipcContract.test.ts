@@ -35,6 +35,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.setInteractionMode.json',
       'host.setLotBoundaries.json',
       'host.setPlanView.json',
+      'host.setSafeFrame.json',
       'host.setSun.json',
       'host.updatePlacement.json',
       'viewer.cameraChanged.json',
@@ -387,5 +388,22 @@ describe('v1 IPC contract schema and fixtures', () => {
       'req-state-echo'
     );
     expect(validate(cameraStateMsg)).toBe(true);
+  });
+
+  it('rejects invalid setSafeFrame payloads', () => {
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setSafeFrame',
+        payload: { enabled: true, targetWidthPx: 100, targetHeightPx: 1080, preset: 'custom' }
+      })
+    ).toBeNull();
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setSafeFrame',
+        payload: { enabled: true, targetWidthPx: 1920, targetHeightPx: 1080, preset: 'invalidPreset' }
+      })
+    ).toBeNull();
   });
 });

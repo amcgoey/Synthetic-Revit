@@ -77,6 +77,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private SetCameraPayload? _lastSentSetCamera;
         private SetSunPayload? _pendingSetSun;
         private SetSunPayload? _lastSentSetSun;
+        private SetSafeFramePayload? _pendingSetSafeFrame;
         private IDisposable? _dirtyDebounceTimer;
         private Task<bool>? _saveAndCloseTask;
 
@@ -89,7 +90,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             IUserPromptService? promptService = null,
             GoogleMapsQuotaGuard? quotaGuard = null,
             ISingleItemSelectionService? selectionService = null,
-            ITextInputPromptService? textInputPromptService = null)
+            ITextInputPromptService? textInputPromptService = null,
+            TilesViewerUserPrefsStore? userPrefsStore = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -119,6 +121,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 ResetToRevitView,
                 UpdateRevitViewAsync,
                 SaveAsNewViewAsync);
+            ExportDrawer = new ExportDrawerViewModel(SendSafeFrameFromExportDrawer, userPrefsStore);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -145,6 +148,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ObservableCollection<TilesViewerViewOption> EligibleViews { get; }
         public LocateDrawerViewModel LocateDrawer { get; }
         public ViewsDrawerViewModel ViewsDrawer { get; }
+        public ExportDrawerViewModel ExportDrawer { get; }
 
         public TilesViewerInspectorTab ActiveInspectorTab
         {
@@ -155,12 +159,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     OnPropertyChanged(nameof(IsLocateTabActive));
                     OnPropertyChanged(nameof(IsViewsTabActive));
+                    OnPropertyChanged(nameof(IsExportTabActive));
                 }
             }
         }
 
         public bool IsLocateTabActive => ActiveInspectorTab == TilesViewerInspectorTab.Locate;
         public bool IsViewsTabActive => ActiveInspectorTab == TilesViewerInspectorTab.Views;
+        public bool IsExportTabActive => ActiveInspectorTab == TilesViewerInspectorTab.Export;
 
         public ICommand FlyToModelCommand { get; }
         public ICommand RefreshCommand { get; }
@@ -2122,6 +2128,36 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     _lastSentSetSun = replaySun;
                     _host.SendSetSun(replaySun);
                 }
+            }
+
+            // 5. Replay active Safe Frame (without altering init order when inactive)
+            SetSafeFramePayload? pendingSafeFrame = _pendingSetSafeFrame;
+            _pendingSetSafeFrame = null;
+            SetSafeFramePayload? activeSafeFrame = ExportDrawer.BuildActiveSafeFramePayload();
+            if (activeSafeFrame != null)
+            {
+                _host.SendSetSafeFrame(activeSafeFrame);
+            }
+            else if (pendingSafeFrame != null)
+            {
+                _host.SendSetSafeFrame(pendingSafeFrame);
+            }
+        }
+
+        private void SendSafeFrameFromExportDrawer(SetSafeFramePayload payload)
+        {
+            if (_disposed || payload == null)
+            {
+                return;
+            }
+
+            if (_isInitialized)
+            {
+                _host.SendSetSafeFrame(payload);
+            }
+            else
+            {
+                _pendingSetSafeFrame = payload;
             }
         }
 

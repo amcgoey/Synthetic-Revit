@@ -150,6 +150,16 @@ namespace Synthetic.Features.TilesViewer.Adapters
             });
         }
 
+        public void SendSetSafeFrame(SetSafeFramePayload payload)
+        {
+            if (payload == null) throw new ArgumentNullException(nameof(payload));
+            PostEnvelope(new SetSafeFrameMessage
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Payload = payload
+            });
+        }
+
         public Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default)
         {
             if (_disposed || _webView?.CoreWebView2 == null)

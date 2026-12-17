@@ -187,7 +187,7 @@
                     Grid.Column="0"
                     Background="{DynamicResource Synthetic.Brushes.BackgroundBase}"/>
 
-            <!-- Docked Right Inspector Rail (Locate | Views; Export hidden until Spec 5) -->
+            <!-- Docked Right Inspector Rail (Locate | Views | Export) -->
             <Border Grid.Column="1"
                     BorderThickness="1,0,0,0"
                     BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
@@ -201,7 +201,7 @@
                             BorderThickness="0,0,0,1"
                             BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
                             Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
-                        <UniformGrid Columns="2">
+                        <UniformGrid Columns="3">
                             <RadioButton GroupName="TilesViewerInspectorTabs"
                                          Content="Locate"
                                          Style="{StaticResource InspectorRailTabRadioButtonStyle}"
@@ -210,6 +210,10 @@
                                          Content="Views"
                                          Style="{StaticResource InspectorRailTabRadioButtonStyle}"
                                          IsChecked="{Binding ActiveInspectorTab, Mode=TwoWay, Converter={StaticResource EnumToBooleanConverter}, ConverterParameter={x:Static vm:TilesViewerInspectorTab.Views}}"/>
+                            <RadioButton GroupName="TilesViewerInspectorTabs"
+                                         Content="Export"
+                                         Style="{StaticResource InspectorRailTabRadioButtonStyle}"
+                                         IsChecked="{Binding ActiveInspectorTab, Mode=TwoWay, Converter={StaticResource EnumToBooleanConverter}, ConverterParameter={x:Static vm:TilesViewerInspectorTab.Export}}"/>
                         </UniformGrid>
                     </Border>
                     <Grid Grid.Row="1">
@@ -218,6 +222,9 @@
                         </Border>
                         <Border Visibility="{Binding IsViewsTabActive, Converter={StaticResource BooleanToVisibilityConverter}}">
                             <views:ViewsDrawerView DataContext="{Binding ViewsDrawer}"/>
+                        </Border>
+                        <Border Visibility="{Binding IsExportTabActive, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <views:ExportDrawerView DataContext="{Binding ExportDrawer}"/>
                         </Border>
                     </Grid>
                 </Grid>

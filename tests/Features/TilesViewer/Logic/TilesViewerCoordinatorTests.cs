@@ -2064,6 +2064,49 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreNotEqual(25.0, replayedAfterReset.Pose.PositionEnu.East);
         }
 
+        [Test]
+        public void ExportTab_AndActiveSafeFrame_ReplayAfterProcessFailed_WithoutAlteringInitOrderWhenInactive()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.ActiveInspectorTab = TilesViewerInspectorTab.Export;
+            Assert.IsTrue(coordinator.IsExportTabActive);
+            Assert.IsFalse(coordinator.IsLocateTabActive);
+            Assert.IsFalse(coordinator.IsViewsTabActive);
+
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.CallLog.Clear();
+            host.RaiseInitialized();
+            Assert.AreEqual(
+                new[] { "loadModel", "setLotBoundaries", "setCamera", "setSun" },
+                host.CallLog,
+                "Inactive Safe Frame must not alter initial OnHostInitialized call order.");
+
+            // Enable Safe Frame -> emits setSafeFrame immediately
+            coordinator.ExportDrawer.ShowSafeFrame = true;
+            Assert.AreEqual(1, host.SentSafeFrames.Count);
+            Assert.IsTrue(host.SentSafeFrames[0].Enabled);
+            Assert.AreEqual(1920, host.SentSafeFrames[0].TargetWidthPx);
+            Assert.AreEqual(1080, host.SentSafeFrames[0].TargetHeightPx);
+
+            // Crash & reload -> replays active Safe Frame after setSun
+            host.RaiseProcessFailed("RenderProcessExited");
+            host.RaiseReady();
+            host.CallLog.Clear();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(
+                new[] { "loadModel", "setLotBoundaries", "setCamera", "setSun", "setSafeFrame" },
+                host.CallLog);
+            Assert.AreEqual(2, host.SentSafeFrames.Count);
+            Assert.IsTrue(host.SentSafeFrames[1].Enabled);
+        }
+
         private sealed class RecordingPromptService : IUserPromptService
         {
             private readonly Func<bool> _onConfirm;

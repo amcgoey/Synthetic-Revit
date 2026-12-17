@@ -25,6 +25,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("host.requestCameraState.json")]
         [TestCase("host.setCamera.json")]
         [TestCase("host.setSun.json")]
+        [TestCase("host.setSafeFrame.json")]
         [TestCase("host.setInteractionMode.json")]
         [TestCase("host.setLotBoundaries.json")]
         [TestCase("host.setPlanView.json")]

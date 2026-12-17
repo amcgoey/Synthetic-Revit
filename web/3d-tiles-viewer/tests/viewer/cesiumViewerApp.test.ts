@@ -1608,4 +1608,59 @@ describe('CesiumViewerApp', () => {
 
     app.dispose();
   });
+
+  it('renders and updates Safe Frame DOM overlay on setSafeFrame and hides when disabled or viewport', async () => {
+    const ui = createFakeUi();
+    (ui.container as unknown as { clientWidth: number; clientHeight: number }).clientWidth = 800;
+    (ui.container as unknown as { clientWidth: number; clientHeight: number }).clientHeight = 600;
+    const makeDiv = () => ({ style: {} as CSSStyleDeclaration, textContent: '' }) as unknown as HTMLElement;
+    ui.safeFrame = {
+      overlay: makeDiv(),
+      topBar: makeDiv(),
+      bottomBar: makeDiv(),
+      leftBar: makeDiv(),
+      rightBar: makeDiv(),
+      frameBox: makeDiv(),
+      badge: makeDiv()
+    };
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, ui);
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSafeFrame',
+      payload: { enabled: true, targetWidthPx: 1920, targetHeightPx: 1080, preset: 'fullHd' }
+    });
+    await flushMicrotasks();
+
+    expect(ui.safeFrame.overlay.style.display).toBe('block');
+    expect(ui.safeFrame.frameBox.style.width).toBe('800px');
+    expect(ui.safeFrame.frameBox.style.height).toBe('450px');
+    expect(ui.safeFrame.frameBox.style.top).toBe('75px');
+    expect(ui.safeFrame.topBar.style.height).toBe('75px');
+    expect(ui.safeFrame.bottomBar.style.height).toBe('75px');
+    expect(ui.safeFrame.badge.textContent).toBe('1920×1080');
+
+    // Viewport preset hides overlay
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSafeFrame',
+      payload: { enabled: true, targetWidthPx: 1920, targetHeightPx: 1080, preset: 'viewport' }
+    });
+    await flushMicrotasks();
+    expect(ui.safeFrame.overlay.style.display).toBe('none');
+
+    // Disabled hides overlay
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSafeFrame',
+      payload: { enabled: false, targetWidthPx: 1920, targetHeightPx: 1080, preset: 'fullHd' }
+    });
+    await flushMicrotasks();
+    expect(ui.safeFrame.overlay.style.display).toBe('none');
+
+    app.dispose();
+  });
 });

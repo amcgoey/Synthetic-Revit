@@ -5,6 +5,7 @@ using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Synthetic.Features.TilesViewer.Adapters;
+using Synthetic.Features.TilesViewer.Services;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Features.TilesViewer.Views;
 using Synthetic.Platform.GoogleMaps;
@@ -161,6 +162,9 @@ namespace Synthetic.Features.TilesViewer.Commands
                     () => ProgressCoordinator.SuppressUI,
                     new WindowsTextInputPromptService(resolveOwnerHandle));
                 var host = new WebView2TilesViewerHost(element => window?.SetHostContent(element));
+                TilesViewerUserPrefsStore? userPrefsStore = ProgressCoordinator.SuppressUI
+                    ? null
+                    : new TilesViewerUserPrefsStore();
                 var coordinator = new TilesViewerCoordinator(
                     dispatcher,
                     host,
@@ -168,7 +172,8 @@ namespace Synthetic.Features.TilesViewer.Commands
                     promptService: promptService,
                     quotaGuard: WorkstationGoogleMapsServices.SharedQuotaGuard,
                     selectionService: selectionService,
-                    textInputPromptService: textInputPromptService);
+                    textInputPromptService: textInputPromptService,
+                    userPrefsStore: userPrefsStore);
 
                 window = new TilesViewerWindow(uiapp.MainWindowHandle, dispatcher)
                 {

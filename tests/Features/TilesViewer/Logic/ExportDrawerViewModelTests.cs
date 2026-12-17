@@ -1,0 +1,136 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using NUnit.Framework;
+using Synthetic.Features.TilesViewer.Contracts;
+using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Features.TilesViewer.Services;
+using Synthetic.Features.TilesViewer.ViewModels;
+
+namespace SyntheticTests.Features.TilesViewer
+{
+    [TestFixture]
+    [UnitTest]
+    public class ExportDrawerViewModelTests
+    {
+        [Test]
+        public void Presets_UpdateDimensionsAndDisableEditingAndSafeFrameInViewportMode()
+        {
+            var sent = new List<SetSafeFramePayload>();
+            var vm = new ExportDrawerViewModel(p => sent.Add(p));
+
+            Assert.AreEqual(ExportResolutionPreset.FullHd, vm.SelectedPreset);
+            Assert.AreEqual(1920, vm.WidthPx);
+            Assert.AreEqual(1080, vm.HeightPx);
+            Assert.IsTrue(vm.AreDimensionsEditable);
+            Assert.IsTrue(vm.CanShowSafeFrame);
+            Assert.IsTrue(vm.LockAspectRatio);
+            Assert.IsFalse(vm.ShowSafeFrame);
+
+            vm.SelectedPreset = ExportResolutionPreset.UltraHd;
+            Assert.AreEqual(3840, vm.WidthPx);
+            Assert.AreEqual(2160, vm.HeightPx);
+            Assert.AreEqual(0, sent.Count);
+
+            vm.ShowSafeFrame = true;
+            Assert.AreEqual(1, sent.Count);
+            Assert.IsTrue(sent[0].Enabled);
+            Assert.AreEqual(3840, sent[0].TargetWidthPx);
+            Assert.AreEqual(2160, sent[0].TargetHeightPx);
+            Assert.AreEqual(SafeFramePresets.UltraHd, sent[0].Preset);
+
+            vm.SelectedPreset = ExportResolutionPreset.Viewport;
+            Assert.IsFalse(vm.AreDimensionsEditable);
+            Assert.IsFalse(vm.CanShowSafeFrame);
+            StringAssert.Contains("Viewport", vm.SafeFrameToolTip);
+            Assert.IsFalse(vm.IsSafeFrameActive);
+            Assert.AreEqual(2, sent.Count);
+            Assert.IsFalse(sent[1].Enabled);
+        }
+
+        [Test]
+        public void StickyLockAspectRatio_RemainsInvariantAcrossRepeatedEditsAndBounds()
+        {
+            var sent = new List<SetSafeFramePayload>();
+            var vm = new ExportDrawerViewModel(p => sent.Add(p))
+            {
+                ShowSafeFrame = true
+            };
+            sent.Clear();
+
+            // 1920x1080 (16:9). Edit WidthPx to 1000 -> HeightPx = 563, Preset switches to Custom, 1 IPC message
+            vm.WidthPx = 1000;
+            Assert.AreEqual(ExportResolutionPreset.Custom, vm.SelectedPreset);
+            Assert.AreEqual(1000, vm.WidthPx);
+            Assert.AreEqual(563, vm.HeightPx);
+            Assert.AreEqual(1, sent.Count);
+
+            // Extreme low width: 100 -> clamped to 320, height = round(320 / (16/9)) = 180 < 240
+            // So height clamps to 240, and width is re-clamped to round(240 * 16/9) = 427
+            vm.WidthPx = 100;
+            Assert.AreEqual(240, vm.HeightPx);
+            Assert.AreEqual(427, vm.WidthPx);
+            Assert.AreEqual(2, sent.Count);
+
+            // Return WidthPx to 1920 -> sticky 16:9 ratio restores exact 1080 (no drift!)
+            vm.WidthPx = 1920;
+            Assert.AreEqual(1920, vm.WidthPx);
+            Assert.AreEqual(1080, vm.HeightPx);
+
+            // Extreme high height: 5000 -> clamped to 4096, width = round(4096 * 16/9) > 4096
+            // So width clamps to 4096, height re-clamped to round(4096 / (16/9)) = 2304
+            vm.HeightPx = 5000;
+            Assert.AreEqual(4096, vm.WidthPx);
+            Assert.AreEqual(2304, vm.HeightPx);
+
+            // Unlock aspect ratio -> independent edits
+            vm.LockAspectRatio = false;
+            vm.WidthPx = 800;
+            Assert.AreEqual(800, vm.WidthPx);
+            Assert.AreEqual(2304, vm.HeightPx);
+        }
+
+        [Test]
+        public void LeavingViewport_SeedsAspectLockCleanlyAndPersistsToUserPrefsStore()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"ExportDrawerTests_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string prefsPath = Path.Combine(tempDir, "prefs.json");
+                var store = new TilesViewerUserPrefsStore(prefsPath);
+                store.Save(new TilesViewerUserPrefs
+                {
+                    DefaultPreset = ExportResolutionPreset.Viewport,
+                    CustomWidthPx = 1600,
+                    CustomHeightPx = 900,
+                    LockAspectRatio = true,
+                    ShowSafeFrame = false
+                });
+
+                var sent = new List<SetSafeFramePayload>();
+                var vm = new ExportDrawerViewModel(p => sent.Add(p), store);
+                Assert.AreEqual(ExportResolutionPreset.Viewport, vm.SelectedPreset);
+                Assert.AreEqual(1600, vm.WidthPx);
+                Assert.AreEqual(900, vm.HeightPx);
+
+                vm.SelectedPreset = ExportResolutionPreset.Custom;
+                vm.WidthPx = 800;
+                Assert.AreEqual(800, vm.WidthPx);
+                Assert.AreEqual(450, vm.HeightPx);
+
+                TilesViewerUserPrefs reloaded = store.Load();
+                Assert.AreEqual(ExportResolutionPreset.Custom, reloaded.DefaultPreset);
+                Assert.AreEqual(800, reloaded.CustomWidthPx);
+                Assert.AreEqual(450, reloaded.CustomHeightPx);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+    }
+}
