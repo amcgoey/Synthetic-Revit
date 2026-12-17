@@ -201,6 +201,37 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Acquire Geolocation Anchor -->
+                <Border Padding="10,8"
+                        Margin="0,0,0,12"
+                        CornerRadius="4"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="Acquire Geolocation"
+                                   FontWeight="SemiBold"
+                                   FontSize="12"
+                                   Margin="0,0,0,4"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        <TextBlock Text="Copy an anchor from a loaded linked model or open project."
+                                   TextWrapping="Wrap"
+                                   FontSize="11"
+                                   Margin="0,0,0,6"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        <Button Content="Acquire from Linked/Open Model…"
+                                Padding="10,5"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding AcquireFromModelCommand}"/>
+                        <TextBlock Text="Unshared or unlinked acquisition — verify position before saving."
+                                   TextWrapping="Wrap"
+                                   FontSize="11"
+                                   Margin="0,6,0,0"
+                                   Foreground="{DynamicResource Synthetic.Brushes.Warning}"
+                                   Visibility="{Binding NeedsRefinement, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                    </StackPanel>
+                </Border>
+
                 <!-- True North Rotation -->
                 <Border Padding="10,8"
                         Margin="0,0,0,12"

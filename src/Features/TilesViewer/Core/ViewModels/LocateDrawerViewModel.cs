@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
@@ -39,6 +40,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly I3DTilesViewerHost _host;
         private readonly GoogleMapsQuotaGuard? _quotaGuard;
         private readonly IUserPromptService? _promptService;
+        private readonly ISingleItemSelectionService? _selectionService;
         private readonly Func<string?, string> _scrub;
         private readonly Action<string>? _setStatus;
         private readonly Func<bool> _isDisposed;
@@ -81,11 +83,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             Action<string>? setStatus = null,
             Func<bool>? isDisposed = null,
             GoogleMapsQuotaGuard? quotaGuard = null,
-            Action? onDraftPlacementChanged = null)
+            Action? onDraftPlacementChanged = null,
+            ISingleItemSelectionService? selectionService = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
             _promptService = promptService;
+            _selectionService = selectionService;
             _scrub = scrub ?? (s => s ?? string.Empty);
             _setStatus = setStatus;
             _isDisposed = isDisposed ?? (() => false);
@@ -107,6 +111,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ClearSavedLocationCommand = new RelayCommand(
                 _ => _ = ClearSavedLocationAsync(),
                 _ => (HasSavedAnchor || IsReadOnlySchema) && !IsRevitBusy);
+            AcquireFromModelCommand = new RelayCommand(
+                _ => _ = AcquireFromModelAsync(),
+                _ => CanEditLocation && !IsRevitBusy && !IsSearching);
             RedetectLocationCommand = new RelayCommand(
                 _ => _ = RedetectLocationAsync(),
                 _ => CanEditLocation && !IsRevitBusy && !IsSearching);
@@ -122,6 +129,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand SyncToRevitCommand { get; }
         public ICommand ResetLocationCommand { get; }
         public ICommand ClearSavedLocationCommand { get; }
+        public ICommand AcquireFromModelCommand { get; }
         public ICommand RedetectLocationCommand { get; }
         public ICommand SearchAddressCommand { get; }
         public ICommand SelectSearchCandidateCommand { get; }
@@ -210,6 +218,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         public bool CanEditLocation => _hasContext && !IsReadOnlySchema;
+
+        public bool NeedsRefinement => _draftAnchor?.NeedsRefinement ?? false;
+
+        public string? SourceModelTitle => _draftAnchor?.SourceModelTitle;
 
         public bool CanSearchAddress => CanEditLocation && !IsRevitBusy && !IsSearching && !string.IsNullOrWhiteSpace(SearchQuery);
 
@@ -761,6 +773,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
                 else
                 {
+                    OnPropertyChanged(nameof(NeedsRefinement));
+                    OnPropertyChanged(nameof(SourceModelTitle));
                     UpdateStatusBadge();
                 }
 
@@ -784,6 +798,152 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        public async Task<bool> AcquireFromModelAsync()
+        {
+            if (!CanEditLocation || IsRevitBusy || IsSearching || _disposed || _isDisposed())
+            {
+                return false;
+            }
+
+            ErrorBannerMessage = string.Empty;
+            IsRevitBusy = true;
+            try
+            {
+                RevitDispatchOutcome<TilesViewerDocumentContext> dispatchOutcome =
+                    await _dispatcher.DispatchAsync<object?, TilesViewerDocumentContext>(
+                        null,
+                        (adapter, _, __, ___) => adapter.HarvestViewerContext(),
+                        RevitDispatchMode.CoalesceLatest);
+
+                if (_disposed || _isDisposed())
+                {
+                    return false;
+                }
+
+                if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
+                {
+                    ErrorBannerMessage = _scrub(dispatchOutcome.ErrorMessage ?? "Unable to refresh linked and open model candidates.");
+                    return false;
+                }
+
+                ApplyContext(dispatchOutcome.Value);
+                if (!CanEditLocation || _latestGeoContext == null)
+                {
+                    ErrorBannerMessage = "Cannot acquire geolocation because the active project geolocation state is read-only or unavailable.";
+                    return false;
+                }
+
+                IReadOnlyList<GeolocationAcquireCandidate> selectable =
+                    GeolocationAcquireEngine.GetSelectableCandidates(_latestGeoContext.AcquireCandidates);
+                if (selectable.Count == 0)
+                {
+                    bool hasNewerSchema = _latestGeoContext.AcquireCandidates != null &&
+                                          _latestGeoContext.AcquireCandidates.Any(c => c.IsNewerSchemaVersion);
+                    string emptyMessage = hasNewerSchema
+                        ? $"No compatible saved Geolocation Anchors were found in loaded links or open projects (some models store Schema v > {GeolocationAnchor.CurrentSchemaVersion})."
+                        : "No loaded linked models or open project documents with a saved Geolocation Anchor were found.";
+
+                    ErrorBannerMessage = emptyMessage;
+                    _setStatus?.Invoke(emptyMessage);
+                    return false;
+                }
+
+                var options = new List<UserPickerOption>(selectable.Count);
+                var candidateByOptionId = new Dictionary<string, GeolocationAcquireCandidate>(selectable.Count, StringComparer.Ordinal);
+                for (int i = 0; i < selectable.Count; i++)
+                {
+                    GeolocationAcquireCandidate candidate = selectable[i];
+                    string id = i.ToString(CultureInfo.InvariantCulture);
+                    options.Add(new UserPickerOption(id, candidate.DisplayLabel, FormatCandidateDescription(candidate)));
+                    candidateByOptionId[id] = candidate;
+                }
+
+                UserPickerOption? picked = _selectionService?.PickOption(
+                    "Acquire Geolocation Anchor",
+                    "Select a loaded linked model or open project with a saved Geolocation Anchor:",
+                    options);
+                if (picked == null || !candidateByOptionId.TryGetValue(picked.Id, out GeolocationAcquireCandidate? chosen))
+                {
+                    return false;
+                }
+
+                GeolocationAcquireOutcome outcome = GeolocationAcquireEngine.AcquireFromCandidate(_latestGeoContext, chosen);
+                if (!outcome.Succeeded || outcome.AcquiredAnchor == null)
+                {
+                    string error = _scrub(outcome.ErrorMessage ?? $"Failed to acquire Geolocation Anchor from '{chosen.DocumentTitle}'.");
+                    ErrorBannerMessage = error;
+                    _setStatus?.Invoke(error);
+                    return false;
+                }
+
+                if (outcome.RequiresUnlinkedConfirmation && _promptService != null)
+                {
+                    string prompt = $"{outcome.WarningMessage}\n\nProceed with acquiring geolocation from '{chosen.DocumentTitle}'?";
+                    if (!_promptService.ConfirmAction(prompt, "Acquire from Unlinked Model"))
+                    {
+                        return false;
+                    }
+                }
+
+                GeolocationAnchor acquired = outcome.AcquiredAnchor;
+                _draftGeneration++;
+                CancelPendingLookup();
+                ClearSearchCandidates();
+                SetDraftAnchor(acquired);
+                IsDirty = true;
+                UpdateStatusBadge();
+                _onDraftPlacementChanged?.Invoke();
+                PushPlacementUpdate(flyTo: true);
+
+                string status = acquired.NeedsRefinement
+                    ? $"Acquired draft from '{chosen.DocumentTitle}' (Needs Review — click Save Location to persist)."
+                    : $"Acquired draft from '{chosen.DocumentTitle}' (click Save Location to persist).";
+                _setStatus?.Invoke(status);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed())
+                {
+                    ErrorBannerMessage = _scrub(ex.Message);
+                }
+
+                return false;
+            }
+            finally
+            {
+                IsRevitBusy = false;
+            }
+        }
+
+        private static string FormatCandidateDescription(GeolocationAcquireCandidate candidate)
+        {
+            if (candidate.StoredAnchor == null)
+            {
+                return string.Empty;
+            }
+
+            string coords = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0:F6}°, {1:F6}°",
+                candidate.StoredAnchor.LatitudeDegrees,
+                candidate.StoredAnchor.LongitudeDegrees);
+
+            if (candidate.SourceKind == GeolocationSourceKind.OpenUnlinkedDocument)
+            {
+                return $"{coords} — {GeolocationAcquireEngine.UnlinkedModelConfirmationWarning}";
+            }
+
+            if (candidate.IsSharedCoordinates)
+            {
+                return string.IsNullOrWhiteSpace(candidate.SharedSiteName)
+                    ? $"{coords} — Shared Coordinates"
+                    : $"{coords} — Shared site '{candidate.SharedSiteName}'";
+            }
+
+            return $"{coords} — Unshared link (projected via link transform; Needs Review)";
+        }
+
         private void SetDraftAnchor(GeolocationAnchor anchor)
         {
             _draftAnchor = anchor;
@@ -792,6 +952,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 TrueNorthAngleDegrees = anchor.TrueNorthAngleDegrees;
                 OnPropertyChanged(nameof(CoordinatesSummary));
+                OnPropertyChanged(nameof(NeedsRefinement));
+                OnPropertyChanged(nameof(SourceModelTitle));
             }
             finally
             {

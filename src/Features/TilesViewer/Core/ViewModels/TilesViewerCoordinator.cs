@@ -73,7 +73,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             Func<DateTimeOffset>? utcNow = null,
             Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null,
             IUserPromptService? promptService = null,
-            GoogleMapsQuotaGuard? quotaGuard = null)
+            GoogleMapsQuotaGuard? quotaGuard = null,
+            ISingleItemSelectionService? selectionService = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -91,7 +92,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 status => StatusMessage = status,
                 () => _disposed,
                 quotaGuard,
-                SyncPlacementBannersFromLocateDrawer);
+                SyncPlacementBannersFromLocateDrawer,
+                selectionService);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
