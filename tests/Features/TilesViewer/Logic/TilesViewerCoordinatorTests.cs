@@ -2177,6 +2177,75 @@ namespace SyntheticTests.Features.TilesViewer
         }
 
         [Test]
+        public async Task ExportPng_OnTimedOutAndDegradedCapture_SavesBestEffortPngAndOpensDialogWithWarnings()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportWarn_{Guid.NewGuid():N}");
+            string outDir = Path.Combine(tempDir, "Out");
+            string prefsPath = Path.Combine(tempDir, "prefs.json");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = BuildContext("view-1", new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+                };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                byte[] validPng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01 };
+                var host = new Fake3DTilesViewerHost
+                {
+                    NextCaptureResultToReturn = new CaptureImageResult
+                    {
+                        PngBytes = validPng,
+                        WidthPx = 1920,
+                        HeightPx = 1080,
+                        TilesTimedOut = true,
+                        TilesDegraded = true,
+                        AttributionText = "Map data © Google"
+                    }
+                };
+
+                var prefsStore = new TilesViewerUserPrefsStore(prefsPath);
+                var completionDialog = new FakeExportCompletionDialogService();
+                var fixedNow = new DateTime(2026, 12, 17, 15, 30, 45);
+
+                using var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    new FakeGoogleMapsConfigProvider(),
+                    userPrefsStore: prefsStore,
+                    exportCompletionDialogService: completionDialog,
+                    localNow: () => fixedNow);
+
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+
+                coordinator.ExportDrawer.OutputFolder = outDir;
+                coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.FullHd;
+
+                await coordinator.ExportPngAsync();
+
+                string expectedPath = Path.Combine(outDir, "TestProject.rvt_Perspective 1_1920x1080_20261217_153045.png");
+                Assert.IsTrue(File.Exists(expectedPath));
+                Assert.AreEqual(1, completionDialog.ShownDialogs.Count);
+                ExportCompletionViewModel shown = completionDialog.ShownDialogs[0];
+                Assert.IsTrue(shown.HasWarnings);
+                Assert.AreEqual("Export Completed with Warnings", shown.HeaderTitle);
+                Assert.AreEqual(2, shown.WarningNotices.Count);
+                StringAssert.Contains("timed out", shown.WarningNotices[0]);
+                StringAssert.Contains("failed to load", shown.WarningNotices[1]);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
         public async Task ExportPng_OnDiskWriteFailure_ShowsRedactedInlineError_SkipsDialog_AndLeavesPrefsUnchanged()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportErr_{Guid.NewGuid():N}");

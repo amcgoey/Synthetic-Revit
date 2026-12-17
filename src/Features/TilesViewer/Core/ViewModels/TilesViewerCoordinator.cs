@@ -2731,13 +2731,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     {
                         warnings.Add(result.WarningMessage!);
                     }
-                    else if (result.TilesTimedOut)
+                    else
                     {
-                        warnings.Add("3D Tiles timed out before settling; saved best-effort capture.");
-                    }
-                    else if (result.TilesDegraded)
-                    {
-                        warnings.Add("Some 3D Tiles failed to load; saved best-effort capture.");
+                        if (result.TilesTimedOut)
+                        {
+                            warnings.Add("3D Tiles timed out before settling; saved best-effort capture.");
+                        }
+                        if (result.TilesDegraded)
+                        {
+                            warnings.Add("Some 3D Tiles failed to load; saved best-effort capture.");
+                        }
                     }
                 }
 
