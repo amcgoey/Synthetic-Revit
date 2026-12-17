@@ -96,6 +96,23 @@ export interface SetSafeFramePayload {
   preset: SafeFramePreset;
 }
 
+export interface CaptureImagePayload {
+  widthPx: number;
+  heightPx: number;
+  useViewportSize: boolean;
+  timeoutMs: number;
+}
+
+export interface CaptureResultPayload {
+  pngBase64: string;
+  widthPx: number;
+  heightPx: number;
+  tilesTimedOut: boolean;
+  tilesDegraded: boolean;
+  attributionText: string;
+  warningMessage?: string;
+}
+
 export interface CameraChangedPayload {
   pose: CameraPoseEnuPayload;
   verticalShiftRad: number;
@@ -124,6 +141,7 @@ export interface HostMessagePayloads {
   requestCameraState: EmptyPayload;
   setSun: SetSunPayload;
   setSafeFrame: SetSafeFramePayload;
+  captureImage: CaptureImagePayload;
 }
 
 export type HostMessageType = keyof HostMessagePayloads;
@@ -150,6 +168,7 @@ export interface ViewerMessagePayloads {
   lotBoundaryDrawn: { verticesEnu: EnuPoint2D[] };
   cameraState: CameraStatePayload;
   cameraChanged: CameraChangedPayload;
+  captureResult: CaptureResultPayload;
   error: { code: string; message: string };
   log: { level: LogLevel; message: string };
 }
@@ -491,6 +510,50 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
           targetWidthPx: payload.targetWidthPx,
           targetHeightPx: payload.targetHeightPx,
           preset: payload.preset
+        }
+      };
+    }
+    case 'captureImage': {
+      if (!requestId || !isRecord(payload)) return null;
+      if (
+        typeof payload.useViewportSize !== 'boolean' ||
+        typeof payload.widthPx !== 'number' ||
+        !Number.isInteger(payload.widthPx) ||
+        typeof payload.heightPx !== 'number' ||
+        !Number.isInteger(payload.heightPx) ||
+        typeof payload.timeoutMs !== 'number' ||
+        !Number.isInteger(payload.timeoutMs) ||
+        payload.timeoutMs < 1000 ||
+        payload.timeoutMs > 120000
+      ) {
+        return null;
+      }
+      if (payload.useViewportSize) {
+        if (
+          payload.widthPx < 0 ||
+          payload.widthPx > 4096 ||
+          payload.heightPx < 0 ||
+          payload.heightPx > 4096
+        ) {
+          return null;
+        }
+      } else if (
+        payload.widthPx < 320 ||
+        payload.widthPx > 4096 ||
+        payload.heightPx < 240 ||
+        payload.heightPx > 4096
+      ) {
+        return null;
+      }
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'captureImage',
+        requestId,
+        payload: {
+          widthPx: payload.widthPx,
+          heightPx: payload.heightPx,
+          useViewportSize: payload.useViewportSize,
+          timeoutMs: payload.timeoutMs
         }
       };
     }

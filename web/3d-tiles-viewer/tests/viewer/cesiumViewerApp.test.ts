@@ -1663,4 +1663,98 @@ describe('CesiumViewerApp', () => {
 
     app.dispose();
   });
+
+  it('enables preserveDrawingBuffer and sends CAPTURE_FAILED when captureImage arrives before init', async () => {
+    const viewerCtor = vi.fn().mockImplementation(() => ({
+      destroy: vi.fn(),
+      resize: vi.fn(),
+      resolutionScale: 1,
+      canvas: { getContext: vi.fn(() => null) },
+      camera: { frustum: { fov: 1, aspectRatio: 1 } },
+      scene: {
+        highDynamicRange: false,
+        postProcessStages: { tonemapper: null },
+        primitives: { add: vi.fn(), remove: vi.fn() },
+        render: vi.fn()
+      }
+    }));
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Viewer: viewerCtor,
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      },
+      Cartesian3: Object.assign(vi.fn(), { fromDegrees: vi.fn().mockReturnValue({}) }),
+      Transforms: { eastNorthUpToFixedFrame: vi.fn().mockReturnValue({}) },
+      Matrix3: { fromRotationZ: vi.fn().mockReturnValue({}) },
+      Matrix4: Object.assign(vi.fn(), {
+        fromTranslation: vi.fn().mockReturnValue({}),
+        fromRotationTranslation: vi.fn().mockReturnValue({}),
+        multiply: vi.fn().mockReturnValue({})
+      }),
+      Axis: { Y: 'Y', X: 'X' },
+      ScreenSpaceEventHandler: vi.fn().mockImplementation(() => ({
+        setInputAction: vi.fn(),
+        destroy: vi.fn()
+      })),
+      ScreenSpaceEventType: {},
+      JulianDate: { fromIso8601: vi.fn() }
+    });
+
+    const ui = createFakeUi();
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, ui);
+
+    // Before init -> CAPTURE_FAILED
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'captureImage',
+      requestId: 'req-pre-init',
+      payload: { widthPx: 1920, heightPx: 1080, useViewportSize: false, timeoutMs: 15000 }
+    });
+    await flushMicrotasks();
+
+    const errMsg = fake.sent.find((m) => m.type === 'error');
+    expect(errMsg).toEqual({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'error',
+      requestId: 'req-pre-init',
+      payload: {
+        code: 'CAPTURE_FAILED',
+        message: 'Viewer must be initialized before captureImage.'
+      }
+    });
+
+    // Init -> verify preserveDrawingBuffer: true
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      requestId: 'req-init',
+      payload: { apiKey: 'test-key', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    expect(viewerCtor).toHaveBeenCalledWith(
+      ui.container,
+      expect.objectContaining({
+        contextOptions: { webgl: { preserveDrawingBuffer: true } }
+      })
+    );
+
+    app.dispose();
+  });
 });

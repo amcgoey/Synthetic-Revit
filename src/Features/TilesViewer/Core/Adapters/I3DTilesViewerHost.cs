@@ -34,6 +34,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         void SendSetSun(SetSunPayload payload);
         void SendSetSafeFrame(SetSafeFramePayload payload);
         Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default);
+        Task<CaptureImageResult> CaptureImageAsync(CaptureImageRequest request, CancellationToken cancellationToken = default);
         void SendFlyToModel();
         void Reload();
         void Recreate();

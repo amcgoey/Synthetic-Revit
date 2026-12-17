@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "type": "captureImage",
+  "requestId": "req-capture-001",
+  "payload": {
+    "widthPx": 1920,
+    "heightPx": 1080,
+    "useViewportSize": false,
+    "timeoutMs": 15000
+  }
+}

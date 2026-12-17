@@ -29,6 +29,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         private readonly Action<UIElement> _attachControl;
         private readonly ConcurrentDictionary<int, byte[]> _modelsByRevision = new ConcurrentDictionary<int, byte[]>();
         private readonly CameraStateRequestTracker _cameraStateRequests = new CameraStateRequestTracker();
+        private readonly CaptureImageRequestTracker _captureRequests = new CaptureImageRequestTracker();
 
         private WebView2? _webView;
         private CoreWebView2Environment? _environment;
@@ -172,6 +173,19 @@ namespace Synthetic.Features.TilesViewer.Adapters
             return _cameraStateRequests.RequestAsync(PostEnvelope, cancellationToken);
         }
 
+        public Task<CaptureImageResult> CaptureImageAsync(CaptureImageRequest request, CancellationToken cancellationToken = default)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (_disposed || _webView?.CoreWebView2 == null)
+            {
+                var canceled = new TaskCompletionSource<CaptureImageResult>();
+                canceled.SetCanceled();
+                return canceled.Task;
+            }
+
+            return _captureRequests.RequestAsync(request, PostEnvelope, cancellationToken);
+        }
+
         public void Reload()
         {
             if (_disposed || _webView?.CoreWebView2 == null)
@@ -180,6 +194,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
             }
 
             _cameraStateRequests.MarkNotInitialized();
+            _captureRequests.MarkNotInitialized();
             _webView.CoreWebView2.Reload();
         }
 
@@ -191,6 +206,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
             }
 
             _cameraStateRequests.MarkNotInitialized();
+            _captureRequests.MarkNotInitialized();
             DisposeWebViewInstance();
             _environment = null;
             _starting = false;
@@ -487,6 +503,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                         break;
                     case InitializedMessage initMsg:
                         _cameraStateRequests.MarkInitialized();
+                        _captureRequests.MarkInitialized();
                         InitializedReceived?.Invoke(initMsg.Payload.CesiumVersion);
                         break;
                     case TilesStatusMessage statusMsg:
@@ -514,8 +531,14 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     case CameraChangedMessage cameraChangedMsg:
                         CameraChangedReceived?.Invoke(this, cameraChangedMsg.Payload);
                         break;
+                    case CaptureResultMessage captureResultMsg:
+                        _captureRequests.TryComplete(captureResultMsg.RequestId, captureResultMsg.Payload);
+                        break;
                     case ErrorMessage errMsg:
-                        ErrorReceived?.Invoke(errMsg.Payload.Code, errMsg.Payload.Message);
+                        if (!_captureRequests.TryFail(errMsg.RequestId, errMsg.Payload.Code, errMsg.Payload.Message))
+                        {
+                            ErrorReceived?.Invoke(errMsg.Payload.Code, errMsg.Payload.Message);
+                        }
                         break;
                     case LogMessage logMsg:
                         LogReceived?.Invoke(logMsg.Payload.Level, logMsg.Payload.Message);
@@ -532,6 +555,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         {
             string kind = e.ProcessFailedKind.ToString();
             _cameraStateRequests.HandleProcessFailed(kind);
+            _captureRequests.HandleProcessFailed(kind);
             ProcessFailed?.Invoke(kind);
         }
 
@@ -555,6 +579,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
 
             _disposed = true;
             _cameraStateRequests.Dispose();
+            _captureRequests.Dispose();
             DisposeWebViewInstance();
             _modelsByRevision.Clear();
         }

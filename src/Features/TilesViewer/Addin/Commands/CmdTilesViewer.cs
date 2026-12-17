@@ -161,6 +161,12 @@ namespace Synthetic.Features.TilesViewer.Commands
                 var textInputPromptService = new SuppressibleTextInputPromptService(
                     () => ProgressCoordinator.SuppressUI,
                     new WindowsTextInputPromptService(resolveOwnerHandle));
+                var folderDialogService = new SuppressibleFolderDialogService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsFolderDialogService(resolveOwnerHandle));
+                var exportCompletionDialogService = new SuppressibleExportCompletionDialogService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsExportCompletionDialogService(resolveOwnerHandle));
                 var host = new WebView2TilesViewerHost(element => window?.SetHostContent(element));
                 TilesViewerUserPrefsStore? userPrefsStore = ProgressCoordinator.SuppressUI
                     ? null
@@ -173,7 +179,9 @@ namespace Synthetic.Features.TilesViewer.Commands
                     quotaGuard: WorkstationGoogleMapsServices.SharedQuotaGuard,
                     selectionService: selectionService,
                     textInputPromptService: textInputPromptService,
-                    userPrefsStore: userPrefsStore);
+                    userPrefsStore: userPrefsStore,
+                    folderDialogService: folderDialogService,
+                    exportCompletionDialogService: exportCompletionDialogService);
 
                 window = new TilesViewerWindow(uiapp.MainWindowHandle, dispatcher)
                 {

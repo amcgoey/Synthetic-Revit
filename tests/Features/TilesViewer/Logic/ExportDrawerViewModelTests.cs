@@ -132,5 +132,40 @@ namespace SyntheticTests.Features.TilesViewer
                 }
             }
         }
+
+        [Test]
+        public void BrowseOutputFolderCommand_UpdatesOutputFolderAndCanExportPreconditions()
+        {
+            var sent = new List<SetSafeFramePayload>();
+            string? pickedFolder = @"C:\Temp\Renders";
+            var vm = new ExportDrawerViewModel(
+                p => sent.Add(p),
+                browseOutputFolder: () => pickedFolder);
+
+            vm.OutputFolder = string.Empty;
+            vm.UpdateExportPreconditions(
+                isCoordinatorExporting: false,
+                isRevitBusy: false,
+                isHostInitialized: true,
+                isHostFaulted: false,
+                hasLoadedModel: true);
+            Assert.IsFalse(vm.CanExport);
+
+            vm.BrowseOutputFolderCommand.Execute(null);
+            Assert.AreEqual(@"C:\Temp\Renders", vm.OutputFolder);
+            Assert.IsTrue(vm.CanExport);
+
+            vm.SetIsExporting(true);
+            Assert.IsFalse(vm.CanExport);
+
+            vm.SetIsExporting(false);
+            vm.UpdateExportPreconditions(
+                isCoordinatorExporting: true,
+                isRevitBusy: false,
+                isHostInitialized: true,
+                isHostFaulted: false,
+                hasLoadedModel: true);
+            Assert.IsFalse(vm.CanExport);
+        }
     }
 }

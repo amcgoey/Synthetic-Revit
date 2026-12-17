@@ -65,6 +65,8 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendSetSafeFrame(SetSafeFramePayload payload) { }
             public Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default) =>
                 Task.FromResult<CameraStatePayload?>(null);
+            public Task<CaptureImageResult> CaptureImageAsync(CaptureImageRequest request, CancellationToken cancellationToken = default) =>
+                Task.FromResult(new CaptureImageResult());
             public void SendFlyToModel() { }
             public void Reload() { }
             public void Recreate() { }

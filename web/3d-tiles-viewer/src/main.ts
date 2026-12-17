@@ -29,7 +29,8 @@ const app = new CesiumViewerApp(bridge, {
     rightBar: getElement<HTMLDivElement>('safeFrameRightBar'),
     frameBox: getElement<HTMLDivElement>('safeFrameBox'),
     badge: getElement<HTMLSpanElement>('safeFrameBadge')
-  }
+  },
+  captureOverlay: getElement<HTMLDivElement>('captureOverlay')
 });
 
 window.addEventListener('beforeunload', () => {

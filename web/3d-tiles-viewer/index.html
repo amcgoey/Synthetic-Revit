@@ -195,6 +195,20 @@
       line-height: 1.2;
       white-space: nowrap;
     }
+
+    #captureOverlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 19, 26, 0.94);
+      color: #f0f4ff;
+      font-size: 14px;
+      font-weight: 600;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      pointer-events: all;
+    }
   </style>
 </head>
 <body>
@@ -227,6 +241,7 @@
     <img id="googleLogoBadge" src="./assets/google-maps-logo.svg" alt="Google Maps" />
     <div id="copyrightText">Map data © Google</div>
   </div>
+  <div id="captureOverlay" aria-live="polite"></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

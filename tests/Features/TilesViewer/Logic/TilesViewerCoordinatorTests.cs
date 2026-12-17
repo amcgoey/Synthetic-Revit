@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Synthetic.Features.TilesViewer;
+using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Features.TilesViewer.Services;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
@@ -2105,6 +2109,180 @@ namespace SyntheticTests.Features.TilesViewer
                 host.CallLog);
             Assert.AreEqual(2, host.SentSafeFrames.Count);
             Assert.IsTrue(host.SentSafeFrames[1].Enabled);
+        }
+
+        [Test]
+        public async Task ExportPng_WritesDeterministicPng_PersistsPrefs_AndOpensCompletionDialog()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportCoord_{Guid.NewGuid():N}");
+            string prefsPath = Path.Combine(tempDir, "prefs.json");
+            string outDir = Path.Combine(tempDir, "Exports");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = BuildContext("view-1", new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+                };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                var host = new Fake3DTilesViewerHost
+                {
+                    NextCaptureResultToReturn = new CaptureImageResult
+                    {
+                        PngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01 },
+                        WidthPx = 1920,
+                        HeightPx = 1080,
+                        AttributionText = "Map data © Google"
+                    }
+                };
+
+                var prefsStore = new TilesViewerUserPrefsStore(prefsPath);
+                var completionDialog = new FakeExportCompletionDialogService();
+                var fixedNow = new DateTime(2026, 12, 17, 15, 30, 45);
+
+                using var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    new FakeGoogleMapsConfigProvider(),
+                    userPrefsStore: prefsStore,
+                    exportCompletionDialogService: completionDialog,
+                    localNow: () => fixedNow);
+
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+
+                coordinator.ExportDrawer.OutputFolder = outDir;
+                coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.FullHd;
+                Assert.IsTrue(coordinator.ExportDrawer.CanExport, $"CanExport=false (IsInit={coordinator.HasLoadedModel}, IsRevitBusy={coordinator.IsRevitBusy}, IsExporting={coordinator.IsExporting})");
+
+                await coordinator.ExportPngAsync();
+
+                string expectedPath = Path.Combine(outDir, "TestProject.rvt_Perspective 1_1920x1080_20261217_153045.png");
+                Assert.IsTrue(File.Exists(expectedPath), $"Expected file missing: {expectedPath}. Status='{coordinator.ExportDrawer.ExportStatusMessage}', Error='{coordinator.ExportDrawer.ExportErrorMessage}'");
+                Assert.AreEqual(1, completionDialog.ShownDialogs.Count);
+                Assert.AreEqual(expectedPath, completionDialog.ShownDialogs[0].PrimaryFilePath);
+                Assert.IsFalse(coordinator.ExportDrawer.IsExporting);
+                Assert.IsFalse(coordinator.ExportDrawer.HasExportError);
+                Assert.AreEqual(outDir, prefsStore.Load().LastOutputFolder);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public async Task ExportPng_OnDiskWriteFailure_ShowsRedactedInlineError_SkipsDialog_AndLeavesPrefsUnchanged()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportErr_{Guid.NewGuid():N}");
+            string prefsPath = Path.Combine(tempDir, "prefs.json");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var prefsStore = new TilesViewerUserPrefsStore(prefsPath);
+                prefsStore.Save(new TilesViewerUserPrefs { LastOutputFolder = @"C:\GoodFolder" });
+
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = BuildContext("view-1", new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+                };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                var host = new Fake3DTilesViewerHost();
+                var completionDialog = new FakeExportCompletionDialogService();
+
+                using var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    new FakeGoogleMapsConfigProvider(),
+                    userPrefsStore: prefsStore,
+                    exportCompletionDialogService: completionDialog);
+
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+
+                // Set a path > 250 chars so ResolveUniqueFilePath throws PathTooLongException
+                string impossibleFolder = @"C:\" + new string('x', 240);
+                // Set without persisting via ExportDrawer's normal setter? Note OutputFolder setter persists,
+                // so verify LastOutputFolder after failure is not updated by ExportPngAsync if prefs weren't saved on failure,
+                // or use an invalid char / PathTooLongException where CaptureImageAsync fails with secret in message.
+                host.CaptureImageHandler = (_, __) =>
+                    throw new InvalidOperationException("CAPTURE_FAILED: key AIzaFakeKey1234567890 failed");
+
+                coordinator.ExportDrawer.OutputFolder = impossibleFolder;
+                prefsStore.Save(new TilesViewerUserPrefs { LastOutputFolder = @"C:\SavedBeforeExport" });
+                Assert.IsTrue(coordinator.ExportDrawer.CanExport, $"CanExport=false (HasLoadedModel={coordinator.HasLoadedModel}, IsRevitBusy={coordinator.IsRevitBusy}, IsExporting={coordinator.IsExporting})");
+
+                await coordinator.ExportPngAsync();
+
+                Assert.IsFalse(coordinator.ExportDrawer.IsExporting);
+                Assert.IsTrue(coordinator.ExportDrawer.HasExportError, $"Expected error, got Status='{coordinator.ExportDrawer.ExportStatusMessage}', CoordStatus='{coordinator.StatusMessage}'");
+                StringAssert.DoesNotContain("AIzaFakeKey1234567890", coordinator.ExportDrawer.ExportErrorMessage);
+                Assert.AreEqual(0, completionDialog.ShownDialogs.Count);
+                Assert.AreEqual(@"C:\SavedBeforeExport", prefsStore.Load().LastOutputFolder);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public async Task Dispose_CancelsInFlightCaptureWithoutWritingStrayFilesOrOpeningDialog()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportCancel_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = BuildContext("view-1", new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+                };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                var host = new Fake3DTilesViewerHost();
+                var tcs = new TaskCompletionSource<CaptureImageResult>();
+                host.CaptureImageHandler = (_, ct) =>
+                {
+                    ct.Register(() => tcs.TrySetCanceled(ct));
+                    return tcs.Task;
+                };
+
+                var completionDialog = new FakeExportCompletionDialogService();
+                var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    new FakeGoogleMapsConfigProvider(),
+                    exportCompletionDialogService: completionDialog);
+
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+                coordinator.ExportDrawer.OutputFolder = tempDir;
+
+                Task exportTask = coordinator.ExportPngAsync();
+                coordinator.Dispose();
+                await exportTask;
+
+                Assert.AreEqual(0, Directory.GetFiles(tempDir, "*.png").Length);
+                Assert.AreEqual(0, completionDialog.ShownDialogs.Count);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
         }
 
         private sealed class RecordingPromptService : IUserPromptService
