@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using System.Windows.Interop;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -64,20 +65,49 @@ namespace Synthetic.Features.TilesViewer.Commands
                             return Result.Succeeded;
                         }
 
-                        bool switchDoc = promptService.ConfirmAction(
-                            $"3D Tiles Viewer is currently open for '{_pinnedDocument.Title}'. Close it and open '{doc.Title}' instead?",
-                            "Switch 3D Tiles Viewer Document");
-
-                        if (!switchDoc)
+                        TilesViewerCoordinator? existingCoordinator = _windowInstance.DataContext as TilesViewerCoordinator;
+                        if (existingCoordinator != null)
                         {
-                            RestoreAndFocusWindow(_windowInstance);
-                            return Result.Succeeded;
+                            bool switched = existingCoordinator.TrySwitchDocument(
+                                _pinnedDocument.Title,
+                                doc.Title,
+                                () =>
+                                {
+                                    _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
+                                    _eventBridge = null;
+                                },
+                                () => _windowInstance.CloseWithoutPrompt());
+
+                            if (!switched)
+                            {
+                                RestoreAndFocusWindow(_windowInstance);
+                                return Result.Succeeded;
+                            }
+                        }
+                        else
+                        {
+                            bool switchDoc = promptService.ConfirmAction(
+                                $"3D Tiles Viewer is currently open for '{_pinnedDocument.Title}'. Close it and open '{doc.Title}' instead?",
+                                "Switch 3D Tiles Viewer Document");
+
+                            if (!switchDoc)
+                            {
+                                RestoreAndFocusWindow(_windowInstance);
+                                return Result.Succeeded;
+                            }
+
+                            _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
+                            _eventBridge = null;
+                            _windowInstance.CloseWithoutPrompt();
                         }
                     }
+                    else
+                    {
+                        _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
+                        _eventBridge = null;
+                        _windowInstance.CloseWithoutPrompt();
+                    }
 
-                    _eventBridge?.UnsubscribeInRevitContext(uiapp.Application);
-                    _eventBridge = null;
-                    _windowInstance.Close();
                     _windowInstance = null;
                     _pinnedDocument = null;
                 }
@@ -98,12 +128,31 @@ namespace Synthetic.Features.TilesViewer.Commands
                         WorkstationGoogleMapsConfigProvider.Shared.GetConfig().ApiKey));
 
                 TilesViewerWindow? window = null;
+                var selectionService = new SuppressibleSingleItemSelectionService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsSingleItemSelectionService(() =>
+                    {
+                        if (window != null && window.IsLoaded)
+                        {
+                            IntPtr viewerHandle = new WindowInteropHelper(window).Handle;
+                            if (viewerHandle != IntPtr.Zero)
+                            {
+                                return viewerHandle;
+                            }
+                        }
+
+                        return uiapp.MainWindowHandle != IntPtr.Zero
+                            ? uiapp.MainWindowHandle
+                            : RevitWindowHelper.MainWindowHandle;
+                    }));
                 var host = new WebView2TilesViewerHost(element => window?.SetHostContent(element));
                 var coordinator = new TilesViewerCoordinator(
                     dispatcher,
                     host,
                     WorkstationGoogleMapsConfigProvider.Shared,
-                    promptService: promptService);
+                    promptService: promptService,
+                    quotaGuard: WorkstationGoogleMapsServices.SharedQuotaGuard,
+                    selectionService: selectionService);
 
                 window = new TilesViewerWindow(uiapp.MainWindowHandle, dispatcher)
                 {

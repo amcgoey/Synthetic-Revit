@@ -15,12 +15,17 @@ namespace SyntheticTests.Fixtures
         public List<string> ExportedViewIds { get; } = new List<string>();
         public List<GeolocationAnchor> SavedAnchors { get; } = new List<GeolocationAnchor>();
         public List<GeolocationAnchor> SyncedAnchors { get; } = new List<GeolocationAnchor>();
+        public int HarvestCallCount { get; private set; }
         public int DeleteAnchorCallCount { get; private set; }
         public int SyncCallCount { get; private set; }
         public GeolocationMutationOutcome? MutationOutcomeOverride { get; set; }
         public GeolocationSyncOutcome? SyncOutcomeOverride { get; set; }
 
-        public TilesViewerDocumentContext HarvestViewerContext() => ContextToReturn;
+        public TilesViewerDocumentContext HarvestViewerContext()
+        {
+            HarvestCallCount++;
+            return ContextToReturn;
+        }
 
         public GlbExportResult ExportViewToGlb(string viewUniqueId, CancellationToken cancellationToken)
         {

@@ -95,9 +95,24 @@ namespace Synthetic.Features.TilesViewer.Services
                                 context.StoredAnchor != null &&
                                 context.StoredAnchor.SchemaVersion <= 1;
                 isTransient = !hasSaved;
-                placementSource = hasSaved
-                    ? TilesViewerPlacementSource.SavedAnchor
-                    : TilesViewerPlacementSource.AutoSeeded;
+                if (hasSaved)
+                {
+                    placementSource = TilesViewerPlacementSource.SavedAnchor;
+                }
+                else if (string.Equals(draftAnchorOverride.Provenance, AutoSeedProvenance.Unlocated.ToString(), StringComparison.Ordinal))
+                {
+                    placementSource = TilesViewerPlacementSource.UnlocatedBostonPreview;
+                    defaultPreviewBanner = UnlocatedBostonPreviewBannerText;
+                }
+                else if (string.Equals(draftAnchorOverride.Provenance, AutoSeedProvenance.BostonDefaultFiltered.ToString(), StringComparison.Ordinal))
+                {
+                    placementSource = TilesViewerPlacementSource.BostonDefaultFiltered;
+                }
+                else
+                {
+                    placementSource = TilesViewerPlacementSource.AutoSeeded;
+                }
+
                 if (isTransient)
                 {
                     unsavedBanner = UnsavedAutoSeedBannerText;

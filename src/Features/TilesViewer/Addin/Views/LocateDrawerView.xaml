@@ -61,6 +61,8 @@
                             Click="OnOverflowButtonClick">
                         <Button.ContextMenu>
                             <ContextMenu x:Name="OverflowContextMenu">
+                                <MenuItem Header="Re-detect Location"
+                                          Command="{Binding RedetectLocationCommand}"/>
                                 <MenuItem Header="Clear Saved Location"
                                           Command="{Binding ClearSavedLocationCommand}"/>
                             </ContextMenu>
@@ -166,6 +168,74 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Find Project Location -->
+                <Border Padding="10,8"
+                        Margin="0,0,0,12"
+                        CornerRadius="4"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="Find Project Location"
+                                   FontWeight="SemiBold"
+                                   FontSize="12"
+                                   Margin="0,0,0,6"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0"
+                                     Margin="0,0,6,0"
+                                     Padding="6,4"
+                                     VerticalContentAlignment="Center"
+                                     IsEnabled="{Binding CanEditLocation}"
+                                     Text="{Binding SearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                                <TextBox.InputBindings>
+                                    <KeyBinding Key="Return" Command="{Binding SearchAddressCommand}"/>
+                                </TextBox.InputBindings>
+                            </TextBox>
+                            <Button Grid.Column="1"
+                                    Content="Search"
+                                    Padding="10,4"
+                                    Command="{Binding SearchAddressCommand}"/>
+                        </Grid>
+
+                        <TextBlock Text="Searching..."
+                                   Margin="0,6,0,0"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                                   Visibility="{Binding IsSearching, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+
+                        <StackPanel Orientation="Vertical"
+                                    Margin="0,8,0,0"
+                                    Visibility="{Binding HasSearchCandidates, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <TextBlock Text="Select a matching location:"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,4"
+                                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                            <ItemsControl ItemsSource="{Binding SearchCandidates}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Margin="0,0,0,4"
+                                                Padding="8,5"
+                                                HorizontalContentAlignment="Left"
+                                                Command="{Binding DataContext.SelectSearchCandidateCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}">
+                                            <TextBlock Text="{Binding FormattedAddress}"
+                                                       TextWrapping="Wrap"
+                                                       FontSize="11"/>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- Shared Coordinates Callout -->
                 <Border Padding="10,8"
                         Margin="0,0,0,12"
@@ -188,6 +258,37 @@
                                    FontSize="11"
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Acquire Geolocation Anchor -->
+                <Border Padding="10,8"
+                        Margin="0,0,0,12"
+                        CornerRadius="4"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="Acquire Geolocation"
+                                   FontWeight="SemiBold"
+                                   FontSize="12"
+                                   Margin="0,0,0,4"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        <TextBlock Text="Copy an anchor from a loaded linked model or open project."
+                                   TextWrapping="Wrap"
+                                   FontSize="11"
+                                   Margin="0,0,0,6"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        <Button Content="Acquire from Linked/Open Model…"
+                                Padding="10,5"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding AcquireFromModelCommand}"/>
+                        <TextBlock Text="Unshared or unlinked acquisition — verify position before saving."
+                                   TextWrapping="Wrap"
+                                   FontSize="11"
+                                   Margin="0,6,0,0"
+                                   Foreground="{DynamicResource Synthetic.Brushes.Warning}"
+                                   Visibility="{Binding NeedsRefinement, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                     </StackPanel>
                 </Border>
 
