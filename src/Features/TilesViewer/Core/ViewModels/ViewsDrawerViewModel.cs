@@ -90,6 +90,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     {
         private readonly Action<TilesViewerViewOption?> _selectViewCallback;
         private readonly Action<SetCameraPayload> _sendSetCameraCallback;
+        private readonly Action<bool>? _autoSyncViewGeometryChangedCallback;
         private readonly Dictionary<string, ViewCameraSidecar> _sidecarsByViewId =
             new Dictionary<string, ViewCameraSidecar>(StringComparer.Ordinal);
         private readonly HashSet<string> _sessionEditedSidecarViewIds =
@@ -99,8 +100,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private ViewsDrawerViewItem? _selectedViewItem;
         private bool _suppressSelectionCallback;
+        private bool _suppressAutoSyncCallback;
         private bool _suppressFovCameraPush;
         private bool _disposed;
+        private bool _autoSyncViewGeometry = true;
+        private string _loadedGeometryViewUniqueId = string.Empty;
+        private string _loadedGeometryViewName = string.Empty;
+        private string _staleGeometryBannerMessage = string.Empty;
         private double _hfovDegrees = CameraFovMath.DefaultHfovDegrees;
         private bool _syncRevitVfov;
         private CameraProjectionMode _effectiveProjection = CameraProjectionMode.ThreePoint;
@@ -108,10 +114,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public ViewsDrawerViewModel(
             Action<TilesViewerViewOption?> selectViewCallback,
-            Action<SetCameraPayload> sendSetCameraCallback)
+            Action<SetCameraPayload> sendSetCameraCallback,
+            Action<bool>? autoSyncViewGeometryChangedCallback = null)
         {
             _selectViewCallback = selectViewCallback ?? throw new ArgumentNullException(nameof(selectViewCallback));
             _sendSetCameraCallback = sendSetCameraCallback ?? throw new ArgumentNullException(nameof(sendSetCameraCallback));
+            _autoSyncViewGeometryChangedCallback = autoSyncViewGeometryChangedCallback;
             ViewItems = new ObservableCollection<ViewsDrawerViewItem>();
         }
 
@@ -130,6 +138,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(IsMatchRevitAngleEnabled));
 
                     LoadActiveViewControlsFromState(value);
+                    UpdateStaleGeometryIndicator();
 
                     if (!_suppressSelectionCallback && !_disposed)
                     {
@@ -138,6 +147,37 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
             }
         }
+
+        public bool AutoSyncViewGeometry
+        {
+            get => _autoSyncViewGeometry;
+            set
+            {
+                if (SetProperty(ref _autoSyncViewGeometry, value) &&
+                    !_suppressAutoSyncCallback &&
+                    !_disposed)
+                {
+                    _autoSyncViewGeometryChangedCallback?.Invoke(value);
+                }
+            }
+        }
+
+        public string LoadedGeometryViewUniqueId => _loadedGeometryViewUniqueId;
+        public string LoadedGeometryViewName => _loadedGeometryViewName;
+
+        public string StaleGeometryBannerMessage
+        {
+            get => _staleGeometryBannerMessage;
+            private set
+            {
+                if (SetProperty(ref _staleGeometryBannerMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasStaleGeometryBanner));
+                }
+            }
+        }
+
+        public bool HasStaleGeometryBanner => !string.IsNullOrEmpty(StaleGeometryBannerMessage);
 
         public bool HasSelectedView => SelectedViewItem != null;
         public bool HasViews => ViewItems.Count > 0;
@@ -265,6 +305,50 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     item => string.Equals(item.UniqueId, selectedView.UniqueId, StringComparison.Ordinal));
 
             WithSuppressedSelectionCallback(() => SelectedViewItem = match);
+        }
+
+        /// <summary>
+        /// Synchronizes <see cref="AutoSyncViewGeometry"/> from the coordinator without re-entering change callbacks.
+        /// </summary>
+        public void SyncAutoSyncViewGeometry(bool autoSync)
+        {
+            if (_disposed) return;
+
+            bool prior = _suppressAutoSyncCallback;
+            _suppressAutoSyncCallback = true;
+            try
+            {
+                AutoSyncViewGeometry = autoSync;
+            }
+            finally
+            {
+                _suppressAutoSyncCallback = prior;
+            }
+        }
+
+        /// <summary>
+        /// Synchronizes the view whose <c>.glb</c> geometry is currently loaded in CesiumJS and refreshes the stale-geometry indicator.
+        /// </summary>
+        public void SyncLoadedGeometryView(TilesViewerViewOption? loadedView)
+        {
+            if (_disposed) return;
+
+            string nextId = loadedView?.UniqueId ?? string.Empty;
+            string nextName = loadedView?.Name ?? string.Empty;
+
+            if (!string.Equals(_loadedGeometryViewUniqueId, nextId, StringComparison.Ordinal))
+            {
+                _loadedGeometryViewUniqueId = nextId;
+                OnPropertyChanged(nameof(LoadedGeometryViewUniqueId));
+            }
+
+            if (!string.Equals(_loadedGeometryViewName, nextName, StringComparison.Ordinal))
+            {
+                _loadedGeometryViewName = nextName;
+                OnPropertyChanged(nameof(LoadedGeometryViewName));
+            }
+
+            UpdateStaleGeometryIndicator();
         }
 
         /// <summary>
@@ -472,6 +556,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 OnPropertyChanged(nameof(EffectiveProjection));
                 OnPropertyChanged(nameof(ActiveProjectionLabel));
             }
+        }
+
+        private void UpdateStaleGeometryIndicator()
+        {
+            bool isStale = !string.IsNullOrEmpty(_loadedGeometryViewUniqueId) &&
+                           SelectedViewItem != null &&
+                           !string.Equals(SelectedViewItem.UniqueId, _loadedGeometryViewUniqueId, StringComparison.Ordinal);
+
+            StaleGeometryBannerMessage = isStale
+                ? $"Showing geometry from {_loadedGeometryViewName}"
+                : string.Empty;
         }
 
         private void WithSuppressedSelectionCallback(Action action)
