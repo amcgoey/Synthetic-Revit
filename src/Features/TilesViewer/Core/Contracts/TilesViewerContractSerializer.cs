@@ -55,6 +55,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "setCamera" => obj.ToObject<SetCameraMessage>(serializer),
                 "requestCameraState" => obj.ToObject<RequestCameraStateMessage>(serializer),
                 "setSun" => obj.ToObject<SetSunMessage>(serializer),
+                "setSafeFrame" => obj.ToObject<SetSafeFrameMessage>(serializer),
                 _ => null
             };
         }

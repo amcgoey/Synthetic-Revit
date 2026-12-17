@@ -261,6 +261,40 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public SetSunPayload Payload { get; set; } = new SetSunPayload();
     }
 
+    public static class SafeFramePresets
+    {
+        public const string Viewport = "viewport";
+        public const string FullHd = "fullHd";
+        public const string UltraHd = "ultraHd";
+        public const string Custom = "custom";
+    }
+
+    public sealed class SetSafeFramePayload
+    {
+        [JsonProperty("enabled")]
+        public bool Enabled { get; set; }
+
+        [JsonProperty("targetWidthPx")]
+        public int TargetWidthPx { get; set; } = 1920;
+
+        [JsonProperty("targetHeightPx")]
+        public int TargetHeightPx { get; set; } = 1080;
+
+        [JsonProperty("preset")]
+        public string Preset { get; set; } = SafeFramePresets.FullHd;
+    }
+
+    public sealed class SetSafeFrameMessage : TilesViewerIpcEnvelope
+    {
+        public SetSafeFrameMessage()
+        {
+            Type = "setSafeFrame";
+        }
+
+        [JsonProperty("payload")]
+        public SetSafeFramePayload Payload { get; set; } = new SetSafeFramePayload();
+    }
+
     public sealed class UpdatePlacementPayload
     {
         [JsonProperty("placement")]

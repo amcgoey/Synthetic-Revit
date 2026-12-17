@@ -38,6 +38,7 @@ namespace SyntheticTests.Fixtures
         public List<SetLotBoundariesPayload> SentLotBoundaries { get; } = new List<SetLotBoundariesPayload>();
         public List<SetCameraPayload> SentCameras { get; } = new List<SetCameraPayload>();
         public List<SetSunPayload> SentSuns { get; } = new List<SetSunPayload>();
+        public List<SetSafeFramePayload> SentSafeFrames { get; } = new List<SetSafeFramePayload>();
         public List<string> CallLog { get; } = new List<string>();
 
         public void Start() { StartCount++; CallLog.Add("start"); }
@@ -48,6 +49,7 @@ namespace SyntheticTests.Fixtures
         public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { SentLotBoundaries.Add(payload); CallLog.Add("setLotBoundaries"); }
         public void SendSetCamera(SetCameraPayload payload) { SentCameras.Add(payload); CallLog.Add("setCamera"); }
         public void SendSetSun(SetSunPayload payload) { SentSuns.Add(payload); CallLog.Add("setSun"); }
+        public void SendSetSafeFrame(SetSafeFramePayload payload) { SentSafeFrames.Add(payload); CallLog.Add("setSafeFrame"); }
         public Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default)
         {
             RequestCameraStateCallCount++;

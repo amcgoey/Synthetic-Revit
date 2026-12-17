@@ -20,7 +20,16 @@ const app = new CesiumViewerApp(bridge, {
   sunPill: getElement<HTMLSpanElement>('sunPill'),
   drawBanner: getElement<HTMLDivElement>('drawBanner'),
   finishDrawButton: getElement<HTMLButtonElement>('btnFinishDraw'),
-  cancelDrawButton: getElement<HTMLButtonElement>('btnCancelDraw')
+  cancelDrawButton: getElement<HTMLButtonElement>('btnCancelDraw'),
+  safeFrame: {
+    overlay: getElement<HTMLDivElement>('safeFrameOverlay'),
+    topBar: getElement<HTMLDivElement>('safeFrameTopBar'),
+    bottomBar: getElement<HTMLDivElement>('safeFrameBottomBar'),
+    leftBar: getElement<HTMLDivElement>('safeFrameLeftBar'),
+    rightBar: getElement<HTMLDivElement>('safeFrameRightBar'),
+    frameBox: getElement<HTMLDivElement>('safeFrameBox'),
+    badge: getElement<HTMLSpanElement>('safeFrameBadge')
+  }
 });
 
 window.addEventListener('beforeunload', () => {

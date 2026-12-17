@@ -9,6 +9,7 @@ import type {
   ModelPlacement,
   SetCameraPayload,
   SetLotBoundariesPayload,
+  SetSafeFramePayload,
   SetSunPayload,
   UpdatePlacementPayload
 } from '../contracts/ipc';
@@ -17,6 +18,7 @@ import { EnuInputController } from '../camera/enuInputController';
 import { InteractionToolController } from './interactionToolController';
 import { LotBoundaryClipper } from './lotBoundaryClipper';
 import { ModelRevisionState } from './modelRevisionState';
+import { computeSafeFrameLayout } from './safeFrameLayout';
 
 declare const Cesium: typeof CesiumNS & { VERSION?: string };
 
@@ -25,6 +27,16 @@ const DEFAULT_ORIGIN: GeoOrigin = {
   lonDeg: -71.0588801,
   ellipsoidHeightMeters: 0
 };
+
+export interface SafeFrameUiElements {
+  overlay: HTMLElement;
+  topBar: HTMLElement;
+  bottomBar: HTMLElement;
+  leftBar: HTMLElement;
+  rightBar: HTMLElement;
+  frameBox: HTMLElement;
+  badge: HTMLElement;
+}
 
 export interface ViewerUiElements {
   container: HTMLElement;
@@ -37,6 +49,7 @@ export interface ViewerUiElements {
   drawBanner?: HTMLElement;
   finishDrawButton?: HTMLButtonElement;
   cancelDrawButton?: HTMLButtonElement;
+  safeFrame?: SafeFrameUiElements;
 }
 
 export class CesiumViewerApp {
@@ -56,12 +69,20 @@ export class CesiumViewerApp {
   private pendingLotBoundaries: SetLotBoundariesPayload | null = null;
   private pendingSetCamera: SetCameraPayload | null = null;
   private pendingSetSun: SetSunPayload | null = null;
+  private currentSafeFrame: SetSafeFramePayload | null = null;
+  private readonly handleResize = (): void => {
+    this.renderSafeFrame();
+  };
   private hasReceivedSetCamera = false;
   private pendingFinalMovePlacement = false;
 
   public constructor(bridge: HostBridge, ui: ViewerUiElements) {
     this.bridge = bridge;
     this.ui = ui;
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', this.handleResize);
+    }
 
     this.ui.planViewButton.addEventListener('click', () => this.cameraController?.setPlanView());
     this.ui.resetNorthButton.addEventListener('click', () => this.cameraController?.resetNorth());
@@ -108,6 +129,9 @@ export class CesiumViewerApp {
         break;
       case 'setSun':
         this.setSun(msg.payload);
+        break;
+      case 'setSafeFrame':
+        this.setSafeFrame(msg.payload);
         break;
     }
   }
@@ -524,6 +548,40 @@ export class CesiumViewerApp {
     this.ui.tilesBanner.style.display = 'block';
   }
 
+  private setSafeFrame(payload: SetSafeFramePayload): void {
+    this.currentSafeFrame = payload;
+    this.renderSafeFrame();
+  }
+
+  private renderSafeFrame(): void {
+    const sf = this.ui.safeFrame;
+    if (!sf) {
+      return;
+    }
+
+    const viewportWidth =
+      this.ui.container.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0);
+    const viewportHeight =
+      this.ui.container.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0);
+    const layout = computeSafeFrameLayout(viewportWidth, viewportHeight, this.currentSafeFrame);
+
+    if (!layout.visible) {
+      sf.overlay.style.display = 'none';
+      return;
+    }
+
+    sf.overlay.style.display = 'block';
+    sf.topBar.style.height = `${layout.barTopHeightPx}px`;
+    sf.bottomBar.style.height = `${layout.barBottomHeightPx}px`;
+    sf.leftBar.style.width = `${layout.barLeftWidthPx}px`;
+    sf.rightBar.style.width = `${layout.barRightWidthPx}px`;
+    sf.frameBox.style.left = `${layout.frameLeftPx}px`;
+    sf.frameBox.style.top = `${layout.frameTopPx}px`;
+    sf.frameBox.style.width = `${layout.frameWidthPx}px`;
+    sf.frameBox.style.height = `${layout.frameHeightPx}px`;
+    sf.badge.textContent = layout.badgeText;
+  }
+
   private updateAttribution(): void {
     const copyright = this.tileset?.asset?.copyright;
     const trimmed = typeof copyright === 'string' ? copyright.trim() : '';
@@ -531,6 +589,9 @@ export class CesiumViewerApp {
   }
 
   public dispose(): void {
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', this.handleResize);
+    }
     this.pendingFinalMovePlacement = false;
     if (this.creditPollTimer !== null) {
       clearInterval(this.creditPollTimer);

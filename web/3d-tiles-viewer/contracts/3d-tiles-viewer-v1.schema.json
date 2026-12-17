@@ -15,6 +15,7 @@
     { "$ref": "#/definitions/SetCameraMessage" },
     { "$ref": "#/definitions/RequestCameraStateMessage" },
     { "$ref": "#/definitions/SetSunMessage" },
+    { "$ref": "#/definitions/SetSafeFrameMessage" },
     { "$ref": "#/definitions/ReadyMessage" },
     { "$ref": "#/definitions/InitializedMessage" },
     { "$ref": "#/definitions/TilesStatusMessage" },
@@ -310,6 +311,31 @@
             "isoUtc": { "type": "string", "minLength": 1 },
             "sourceLabel": { "type": "string", "minLength": 1 },
             "isOverride": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "SafeFramePreset": {
+      "type": "string",
+      "enum": ["viewport", "fullHd", "ultraHd", "custom"]
+    },
+    "SetSafeFrameMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setSafeFrame" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "targetWidthPx", "targetHeightPx", "preset"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "targetWidthPx": { "type": "integer", "minimum": 320, "maximum": 4096 },
+            "targetHeightPx": { "type": "integer", "minimum": 240, "maximum": 4096 },
+            "preset": { "$ref": "#/definitions/SafeFramePreset" }
           }
         }
       }
