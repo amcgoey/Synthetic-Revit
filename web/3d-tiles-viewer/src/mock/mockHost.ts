@@ -67,3 +67,11 @@ document.getElementById('btnMockPlan')?.addEventListener('click', () => {
 document.getElementById('btnMockNorth')?.addEventListener('click', () => {
   sendToViewer({ schemaVersion: IPC_SCHEMA_VERSION, type: 'resetNorth', payload: {} });
 });
+
+document.getElementById('btnMockMoveMode')?.addEventListener('click', () => {
+  sendToViewer({ schemaVersion: IPC_SCHEMA_VERSION, type: 'setInteractionMode', payload: { mode: 'moveModel' } });
+});
+
+document.getElementById('btnMockNavigateMode')?.addEventListener('click', () => {
+  sendToViewer({ schemaVersion: IPC_SCHEMA_VERSION, type: 'setInteractionMode', payload: { mode: 'navigate' } });
+});

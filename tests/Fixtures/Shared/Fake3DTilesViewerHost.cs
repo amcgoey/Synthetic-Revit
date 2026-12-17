@@ -10,6 +10,8 @@ namespace SyntheticTests.Fixtures
         public event Action? ReadyReceived;
         public event Action<string>? InitializedReceived;
         public event Action<string, string?>? TilesStatusReceived;
+        public event Action<string>? InteractionModeChangedReceived;
+        public event Action<double, double, bool>? ModelMovedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
         public event Action<string>? ProcessFailed;
@@ -23,11 +25,13 @@ namespace SyntheticTests.Fixtures
         public List<InitPayload> SentInits { get; } = new List<InitPayload>();
         public List<(LoadModelPayload Payload, byte[] Bytes)> SentLoadModels { get; } = new List<(LoadModelPayload, byte[])>();
         public List<UpdatePlacementPayload> SentUpdatePlacements { get; } = new List<UpdatePlacementPayload>();
+        public List<SetInteractionModePayload> SentInteractionModes { get; } = new List<SetInteractionModePayload>();
 
         public void Start() => StartCount++;
         public void SendInit(InitPayload payload) => SentInits.Add(payload);
         public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) => SentLoadModels.Add((payload, glbBytes));
         public void SendUpdatePlacement(UpdatePlacementPayload payload) => SentUpdatePlacements.Add(payload);
+        public void SendSetInteractionMode(SetInteractionModePayload payload) => SentInteractionModes.Add(payload);
         public void SendFlyToModel() => FlyToModelCount++;
         public void Reload() => ReloadCount++;
         public void Recreate() => RecreateCount++;
@@ -36,6 +40,9 @@ namespace SyntheticTests.Fixtures
         public void RaiseReady() => ReadyReceived?.Invoke();
         public void RaiseInitialized(string cesiumVersion = "1.148.1") => InitializedReceived?.Invoke(cesiumVersion);
         public void RaiseTilesStatus(string status, string? message = null) => TilesStatusReceived?.Invoke(status, message);
+        public void RaiseInteractionModeChanged(string mode) => InteractionModeChangedReceived?.Invoke(mode);
+        public void RaiseModelMoved(double deltaEastMeters, double deltaNorthMeters, bool final) =>
+            ModelMovedReceived?.Invoke(deltaEastMeters, deltaNorthMeters, final);
         public void RaiseError(string code, string message) => ErrorReceived?.Invoke(code, message);
         public void RaiseLog(string level, string message) => LogReceived?.Invoke(level, message);
         public void RaiseProcessFailed(string reason = "RenderProcessExited") => ProcessFailed?.Invoke(reason);

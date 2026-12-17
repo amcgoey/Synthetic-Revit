@@ -1,3 +1,4 @@
+import * as RealCesium from 'cesium';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IPC_SCHEMA_VERSION, type ViewerMessage } from '../../src/contracts/ipc';
 import { HostBridge, type HostTransport } from '../../src/host/hostBridge';
@@ -7,7 +8,9 @@ const cameraControllerSpies = {
   setEnuOrigin: vi.fn(),
   flyToBoundingSphere: vi.fn(),
   setPlanView: vi.fn(),
-  resetNorth: vi.fn()
+  resetNorth: vi.fn(),
+  setPrimaryDragEnabled: vi.fn(),
+  dispose: vi.fn()
 };
 
 vi.mock('../../src/camera/enuInputController', () => ({
@@ -112,6 +115,7 @@ describe('CesiumViewerApp', () => {
     vi.stubGlobal('Cesium', {
       VERSION: '1.148.1',
       Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
         scene: {
           highDynamicRange: false,
           postProcessStages: { tonemapper: null },
@@ -221,6 +225,7 @@ describe('CesiumViewerApp', () => {
     vi.stubGlobal('Cesium', {
       VERSION: '1.148.1',
       Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
         scene: {
           highDynamicRange: false,
           postProcessStages: { tonemapper: null },
@@ -350,5 +355,187 @@ describe('CesiumViewerApp', () => {
     expect(fromGltfAsync).toHaveBeenCalledTimes(1);
     expect(model.modelMatrix).toBe(updatedMatrixToken);
     expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.362, -71.058, 22, true);
+  });
+
+  it('handles setInteractionMode, defers EnuInputController ENU origin rebase until final: true, and exits to navigate on Escape', async () => {
+    const canvasListeners = new Map<string, Set<EventListener>>();
+    const windowListeners = new Map<string, Set<EventListener>>();
+    const canvas = {
+      style: { cursor: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!canvasListeners.has(type)) canvasListeners.set(type, new Set());
+        canvasListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        canvasListeners.get(type)?.delete(fn);
+      })
+    };
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+        windowListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        windowListeners.get(type)?.delete(fn);
+      })
+    });
+
+    const placement = {
+      origin: { latDeg: 42.36, lonDeg: -71.06, ellipsoidHeightMeters: 10 },
+      internalToEnuYawRad: 0,
+      originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+    };
+    const originEcef = RealCesium.Cartesian3.fromDegrees(
+      placement.origin.lonDeg,
+      placement.origin.latDeg,
+      placement.origin.ellipsoidHeightMeters
+    );
+    const enuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+    const model = createFakeModel(25);
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Cartesian2: RealCesium.Cartesian2,
+      Cartesian3: RealCesium.Cartesian3,
+      Matrix3: RealCesium.Matrix3,
+      Matrix4: RealCesium.Matrix4,
+      Transforms: RealCesium.Transforms,
+      Ray: RealCesium.Ray,
+      Axis: { Y: 'Y', X: 'X' },
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Model: { fromGltfAsync: vi.fn().mockResolvedValue(model) },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      },
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        scene: {
+          canvas,
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } },
+          pickPositionSupported: false
+        },
+        camera: {
+          getPickRay: vi.fn((pos: RealCesium.Cartesian2) => {
+            const origin = RealCesium.Matrix4.multiplyByPoint(
+              enuToFixed,
+              new RealCesium.Cartesian3((pos.x - 100) * 0.5, 0, 50),
+              new RealCesium.Cartesian3()
+            );
+            const dir = RealCesium.Matrix4.multiplyByPointAsVector(
+              enuToFixed,
+              new RealCesium.Cartesian3(0, 0, -1),
+              new RealCesium.Cartesian3()
+            );
+            return new RealCesium.Ray(origin, dir);
+          })
+        }
+      }))
+    });
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, createFakeUi());
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      payload: {
+        revision: 1,
+        modelUrl: 'https://synthetic-viewer.local/models/model-1.glb',
+        placement
+      }
+    });
+    await flushMicrotasks();
+
+    cameraControllerSpies.setEnuOrigin.mockClear();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setInteractionMode',
+      payload: { mode: 'moveModel' }
+    });
+    await flushMicrotasks();
+
+    expect(fake.sent.some((m) => m.type === 'interactionModeChanged' && m.payload.mode === 'moveModel')).toBe(true);
+    expect(cameraControllerSpies.setPrimaryDragEnabled).toHaveBeenLastCalledWith(false);
+
+    // Start drag and move
+    for (const fn of canvasListeners.get('mousedown') ?? []) {
+      fn({ button: 0, clientX: 100, clientY: 100, preventDefault: vi.fn() } as unknown as Event);
+    }
+    for (const fn of windowListeners.get('mousemove') ?? []) {
+      fn({ clientX: 120, clientY: 100 } as unknown as Event);
+    }
+
+    const intermediateMsg = fake.sent.find((m) => m.type === 'modelMoved' && m.payload.final === false);
+    expect(intermediateMsg).toBeDefined();
+
+    // Host responds with updatePlacement while drag is still active -> matrix updates, ENU origin rebase deferred
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 42.3601, lonDeg: -71.0588, ellipsoidHeightMeters: 10 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).not.toHaveBeenCalled();
+
+    // Release mouse -> final: true -> host sends final updatePlacement -> EnuInputController rebased once
+    for (const fn of windowListeners.get('mouseup') ?? []) {
+      fn({ button: 0 } as unknown as Event);
+    }
+    const finalMsg = fake.sent.find((m) => m.type === 'modelMoved' && m.payload.final === true);
+    expect(finalMsg).toBeDefined();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 42.3602, lonDeg: -71.0587, ellipsoidHeightMeters: 10 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledTimes(1);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledWith(42.3602, -71.0587, 10, true);
+
+    // Escape returns to navigate
+    for (const fn of windowListeners.get('keydown') ?? []) {
+      fn({ code: 'Escape', key: 'Escape' } as unknown as Event);
+    }
+    expect(
+      fake.sent.some((m) => m.type === 'interactionModeChanged' && m.payload.mode === 'navigate')
+    ).toBe(true);
+    expect(cameraControllerSpies.setPrimaryDragEnabled).toHaveBeenLastCalledWith(true);
+
+    app.dispose();
   });
 });
