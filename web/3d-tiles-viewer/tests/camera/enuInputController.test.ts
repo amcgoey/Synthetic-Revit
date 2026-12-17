@@ -482,4 +482,82 @@ describe('EnuInputController', () => {
 
     controller.dispose();
   });
+
+  it('captures exact cameraState snapshot across threePoint, twoPoint, and orthographic modes', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer } = createInteractiveHarness(1600, 800); // 2:1 aspect ratio
+    const controller = new EnuInputController(viewer, 42.3601, -71.0589, 0);
+
+    // 1. Two-Point mode with explicit HFOV=90 deg at 2:1 aspect -> VFOV = 2*atan(0.5) = 53.13010235 deg
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 12.5, north: -34.0, up: 8.25 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 90,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'twoPoint',
+      verticalShiftRad: 0.28,
+      orthoWidthMeters: 75,
+      preservePosition: false
+    });
+
+    const twoPointState = controller.getCameraState();
+    expect(twoPointState.pose.positionEnu).toEqual({ east: 12.5, north: -34.0, up: 8.25 });
+    expect(twoPointState.pose.forwardEnu.north).toBeCloseTo(1, 6);
+    expect(twoPointState.pose.forwardEnu.up).toBeCloseTo(0, 6);
+    expect(twoPointState.pose.upEnu.up).toBeCloseTo(1, 6);
+    expect(twoPointState.hfovDeg).toBeCloseTo(90, 6);
+    expect(twoPointState.vfovDeg).toBeCloseTo(53.13010235415598, 6);
+    expect(twoPointState.projection).toBe('twoPoint');
+    expect(twoPointState.verticalShiftRad).toBeCloseTo(0.28, 6);
+    expect(twoPointState.orthoWidthMeters).toBeCloseTo(75, 6);
+
+    // 2. VFOV mode derives HFOV from aspect ratio (VFOV = 53.13010235 deg at 2:1 -> HFOV = 90 deg)
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 12.5, north: -34.0, up: 8.25 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 53.13010235415598,
+      fovMode: 'vfov',
+      projection: 'threePoint',
+      verticalShiftRad: 0,
+      orthoWidthMeters: 75,
+      preservePosition: true
+    });
+
+    const vfovState = controller.getCameraState();
+    expect(vfovState.projection).toBe('threePoint');
+    expect(vfovState.verticalShiftRad).toBe(0);
+    expect(vfovState.vfovDeg).toBeCloseTo(53.13010235415598, 6);
+    expect(vfovState.hfovDeg).toBeCloseTo(90, 6);
+
+    // 3. Orthographic mode preserves orthoWidthMeters and resets verticalShiftRad to 0
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 12.5, north: -34.0, up: 8.25 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'orthographic',
+      verticalShiftRad: 0.2,
+      orthoWidthMeters: 142.5,
+      preservePosition: true
+    });
+
+    const orthoState = controller.getCameraState();
+    expect(orthoState.projection).toBe('orthographic');
+    expect(orthoState.verticalShiftRad).toBe(0);
+    expect(orthoState.orthoWidthMeters).toBeCloseTo(142.5, 6);
+
+    controller.dispose();
+  });
 });

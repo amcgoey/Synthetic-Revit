@@ -125,6 +125,12 @@
                             Command="{Binding SaveViewSettingsCommand}"
                             ToolTip="{Binding SaveViewSettingsToolTip}"
                             ToolTipService.ShowOnDisabled="True"/>
+                    <Button Content="Update Revit View"
+                            Padding="10,4"
+                            Margin="0,0,6,4"
+                            Command="{Binding UpdateRevitViewCommand}"
+                            ToolTip="{Binding UpdateRevitViewToolTip}"
+                            ToolTipService.ShowOnDisabled="True"/>
                     <Button Content="Reset to Revit View"
                             Padding="10,4"
                             Margin="0,0,6,4"

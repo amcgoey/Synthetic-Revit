@@ -93,6 +93,15 @@ export interface CameraChangedPayload {
   orthoWidthMeters: number;
 }
 
+export interface CameraStatePayload {
+  pose: CameraPoseEnuPayload;
+  hfovDeg: number;
+  vfovDeg: number;
+  projection: CameraProjectionMode;
+  verticalShiftRad: number;
+  orthoWidthMeters: number;
+}
+
 export interface HostMessagePayloads {
   init: InitPayload;
   loadModel: LoadModelPayload;
@@ -103,6 +112,7 @@ export interface HostMessagePayloads {
   setInteractionMode: SetInteractionModePayload;
   setLotBoundaries: SetLotBoundariesPayload;
   setCamera: SetCameraPayload;
+  requestCameraState: EmptyPayload;
   setSun: SetSunPayload;
 }
 
@@ -128,6 +138,7 @@ export interface ViewerMessagePayloads {
   modelMoved: { deltaEastMeters: number; deltaNorthMeters: number; final: boolean };
   streetGradePicked: { wgs84EllipsoidHeightMeters: number };
   lotBoundaryDrawn: { verticesEnu: EnuPoint2D[] };
+  cameraState: CameraStatePayload;
   cameraChanged: CameraChangedPayload;
   error: { code: string; message: string };
   log: { level: LogLevel; message: string };
@@ -348,6 +359,15 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
         schemaVersion: IPC_SCHEMA_VERSION,
         type: candidate.type,
         ...(requestId ? { requestId } : {}),
+        payload: {}
+      };
+    }
+    case 'requestCameraState': {
+      if (!requestId || !isEmptyRecord(payload)) return null;
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'requestCameraState',
+        requestId,
         payload: {}
       };
     }

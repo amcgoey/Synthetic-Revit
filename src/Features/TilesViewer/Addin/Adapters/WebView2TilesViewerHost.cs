@@ -5,11 +5,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using Synthetic.Features.TilesViewer.Contracts;
+using Synthetic.Features.TilesViewer.Services;
 
 namespace Synthetic.Features.TilesViewer.Adapters
 {
@@ -26,6 +28,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
 
         private readonly Action<UIElement> _attachControl;
         private readonly ConcurrentDictionary<int, byte[]> _modelsByRevision = new ConcurrentDictionary<int, byte[]>();
+        private readonly CameraStateRequestTracker _cameraStateRequests = new CameraStateRequestTracker();
 
         private WebView2? _webView;
         private CoreWebView2Environment? _environment;
@@ -44,6 +47,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         public event Action<double, double, bool>? ModelMovedReceived;
         public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
         public event Action<double>? StreetGradePickedReceived;
+        public event EventHandler<CameraStatePayload>? CameraStateReceived;
         public event EventHandler<CameraChangedPayload>? CameraChangedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
@@ -146,6 +150,18 @@ namespace Synthetic.Features.TilesViewer.Adapters
             });
         }
 
+        public Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default)
+        {
+            if (_disposed || _webView?.CoreWebView2 == null)
+            {
+                var canceled = new TaskCompletionSource<CameraStatePayload?>();
+                canceled.SetCanceled();
+                return canceled.Task;
+            }
+
+            return _cameraStateRequests.RequestAsync(PostEnvelope, cancellationToken);
+        }
+
         public void Reload()
         {
             if (_disposed || _webView?.CoreWebView2 == null)
@@ -153,6 +169,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 return;
             }
 
+            _cameraStateRequests.MarkNotInitialized();
             _webView.CoreWebView2.Reload();
         }
 
@@ -163,6 +180,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 return;
             }
 
+            _cameraStateRequests.MarkNotInitialized();
             DisposeWebViewInstance();
             _environment = null;
             _starting = false;
@@ -458,6 +476,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                         ReadyReceived?.Invoke();
                         break;
                     case InitializedMessage initMsg:
+                        _cameraStateRequests.MarkInitialized();
                         InitializedReceived?.Invoke(initMsg.Payload.CesiumVersion);
                         break;
                     case TilesStatusMessage statusMsg:
@@ -478,6 +497,10 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     case StreetGradePickedMessage gradeMsg:
                         StreetGradePickedReceived?.Invoke(gradeMsg.Payload.Wgs84EllipsoidHeightMeters);
                         break;
+                    case CameraStateMessage cameraStateMsg:
+                        _cameraStateRequests.TryComplete(cameraStateMsg.RequestId, cameraStateMsg.Payload);
+                        CameraStateReceived?.Invoke(this, cameraStateMsg.Payload);
+                        break;
                     case CameraChangedMessage cameraChangedMsg:
                         CameraChangedReceived?.Invoke(this, cameraChangedMsg.Payload);
                         break;
@@ -497,7 +520,9 @@ namespace Synthetic.Features.TilesViewer.Adapters
 
         private void OnCoreProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
         {
-            ProcessFailed?.Invoke(e.ProcessFailedKind.ToString());
+            string kind = e.ProcessFailedKind.ToString();
+            _cameraStateRequests.HandleProcessFailed(kind);
+            ProcessFailed?.Invoke(kind);
         }
 
         private void PostEnvelope(TilesViewerIpcEnvelope envelope)
@@ -519,6 +544,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
             }
 
             _disposed = true;
+            _cameraStateRequests.Dispose();
             DisposeWebViewInstance();
             _modelsByRevision.Clear();
         }

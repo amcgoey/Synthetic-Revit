@@ -227,6 +227,17 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public SetCameraPayload Payload { get; set; } = new SetCameraPayload();
     }
 
+    public sealed class RequestCameraStateMessage : TilesViewerIpcEnvelope
+    {
+        public RequestCameraStateMessage()
+        {
+            Type = "requestCameraState";
+        }
+
+        [JsonProperty("payload")]
+        public EmptyIpcPayload Payload { get; set; } = new EmptyIpcPayload();
+    }
+
     public sealed class SetSunPayload
     {
         [JsonProperty("isoUtc")]
@@ -403,6 +414,38 @@ namespace Synthetic.Features.TilesViewer.Contracts
 
         [JsonProperty("payload")]
         public StreetGradePickedPayload Payload { get; set; } = new StreetGradePickedPayload();
+    }
+
+    public sealed class CameraStatePayload
+    {
+        [JsonProperty("pose")]
+        public CameraPoseEnuPayload Pose { get; set; } = new CameraPoseEnuPayload();
+
+        [JsonProperty("hfovDeg")]
+        public double HfovDeg { get; set; } = 70.0;
+
+        [JsonProperty("vfovDeg")]
+        public double VfovDeg { get; set; } = 45.0;
+
+        [JsonProperty("projection")]
+        public string Projection { get; set; } = ViewerCameraProjections.ThreePoint;
+
+        [JsonProperty("verticalShiftRad")]
+        public double VerticalShiftRad { get; set; }
+
+        [JsonProperty("orthoWidthMeters")]
+        public double OrthoWidthMeters { get; set; } = 50.0;
+    }
+
+    public sealed class CameraStateMessage : TilesViewerIpcEnvelope
+    {
+        public CameraStateMessage()
+        {
+            Type = "cameraState";
+        }
+
+        [JsonProperty("payload")]
+        public CameraStatePayload Payload { get; set; } = new CameraStatePayload();
     }
 
     public sealed class CameraChangedPayload

@@ -103,6 +103,9 @@ export class CesiumViewerApp {
       case 'setCamera':
         this.setCamera(msg.payload);
         break;
+      case 'requestCameraState':
+        this.handleRequestCameraState(msg.requestId);
+        break;
       case 'setSun':
         this.setSun(msg.payload);
         break;
@@ -356,6 +359,25 @@ export class CesiumViewerApp {
       return;
     }
     this.cameraController.applySetCamera(payload);
+  }
+
+  private handleRequestCameraState(requestId?: string): void {
+    if (!requestId) {
+      this.bridge.sendError('INVALID_MESSAGE', 'requestCameraState requires a top-level requestId.');
+      return;
+    }
+
+    if (!this.cameraController) {
+      this.bridge.sendError(
+        'NOT_INITIALIZED',
+        'Viewer must be initialized before requestCameraState.',
+        requestId
+      );
+      return;
+    }
+
+    const state = this.cameraController.getCameraState();
+    this.bridge.sendCameraState(state, requestId);
   }
 
   private setSun(payload: SetSunPayload): void {

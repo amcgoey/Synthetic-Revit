@@ -296,6 +296,291 @@ namespace Synthetic.Platform.Camera
             }
         }
 
+        /// <inheritdoc />
+        public CameraWriteOutcome UpdateRevitView(UpdateRevitViewRequest request, GeolocationFrame frame)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+
+            if (!_document.IsValidObject)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = request.ViewUniqueId,
+                    ErrorMessage = "Revit document is no longer valid."
+                };
+            }
+
+            if (_document.IsFamilyDocument)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = request.ViewUniqueId,
+                    IsUnsupportedDocument = true,
+                    ErrorMessage = "Updating 3D camera views is only supported in Revit project documents (.rvt), not family documents (.rfa)."
+                };
+            }
+
+            if (_document.IsReadOnly)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = request.ViewUniqueId,
+                    IsReadOnlyDocument = true,
+                    ErrorMessage = $"Document '{_document.Title}' is read-only and cannot update 3D views."
+                };
+            }
+
+            if (request.PoseEnu == null)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = request.ViewUniqueId,
+                    ErrorMessage = "Camera pose cannot be null."
+                };
+            }
+
+            if (string.IsNullOrWhiteSpace(request.ViewUniqueId))
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    IsViewNotFound = true,
+                    ErrorMessage = "View UniqueId cannot be empty."
+                };
+            }
+
+            View3D? view = _document.GetElement(request.ViewUniqueId) as View3D;
+            if (view == null || !view.IsValidObject || view.IsTemplate)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = request.ViewUniqueId,
+                    IsViewNotFound = true,
+                    ErrorMessage = $"Revit View3D '{request.ViewUniqueId}' was not found or is a view template."
+                };
+            }
+
+            if (view.IsLocked)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = view.UniqueId,
+                    ViewName = view.Name,
+                    IsLocked = true,
+                    ErrorMessage = $"View '{view.Name}' is locked and cannot be updated. Unlock the view in Revit or use Save As New View3D."
+                };
+            }
+
+            if (!view.CanSaveOrientation())
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = view.UniqueId,
+                    ViewName = view.Name,
+                    CannotSaveOrientation = true,
+                    ErrorMessage = $"View '{view.Name}' cannot save its orientation (such as default {{3D}}). Use Save As New View3D instead."
+                };
+            }
+
+            if (!CameraFovMath.IsProjectionCompatibleWithView(view.IsPerspective, request.EffectiveProjection))
+            {
+                string mismatchMsg = view.IsPerspective
+                    ? $"Cannot write Orthographic projection to perspective view '{view.Name}'. Use Save As New View3D instead."
+                    : $"Cannot write perspective projection to orthographic view '{view.Name}'. Use Save As New View3D instead.";
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = view.UniqueId,
+                    ViewName = view.Name,
+                    IsProjectionMismatch = true,
+                    ErrorMessage = mismatchMsg
+                };
+            }
+
+            // Convert ENU eye position via affine point helper and ENU directions via pure rotation-only helpers.
+            GeoPoint3D eyeInternal = frame.EnuToRevitInternal(request.PoseEnu.PositionEnu);
+
+            EnuDirection targetForwardEnu;
+            EnuDirection targetUpEnu;
+            if (request.EffectiveProjection == CameraProjectionMode.TwoPoint)
+            {
+                double? originalPitchRad = request.OriginalRevitPitchRad;
+                if (!originalPitchRad.HasValue)
+                {
+                    ViewOrientation3D currentOrientation = view.GetOrientation();
+                    EnuDirection currentFwdEnu = frame.RevitInternalDirectionToEnu(
+                        currentOrientation.ForwardDirection.X,
+                        currentOrientation.ForwardDirection.Y,
+                        currentOrientation.ForwardDirection.Z).Normalized();
+                    EnuDirection currentUpEnu = frame.RevitInternalDirectionToEnu(
+                        currentOrientation.UpDirection.X,
+                        currentOrientation.UpDirection.Y,
+                        currentOrientation.UpDirection.Z).Normalized();
+                    CameraFovMath.ComputeHeadingAndPitch(currentFwdEnu, currentUpEnu, out _, out double probedPitchRad);
+                    originalPitchRad = probedPitchRad;
+                }
+
+                CameraFovMath.ReconstructForwardUpFromTwoPoint(
+                    request.PoseEnu.ForwardEnu,
+                    request.VerticalShiftRad,
+                    originalPitchRad,
+                    out targetForwardEnu,
+                    out targetUpEnu);
+            }
+            else
+            {
+                targetForwardEnu = request.PoseEnu.ForwardEnu.Normalized();
+                targetUpEnu = request.PoseEnu.UpEnu.Normalized();
+            }
+
+            GeolocationVector3D rawFwdInternal = frame.EnuDirectionToRevitInternal(targetForwardEnu);
+            GeolocationVector3D rawUpInternal = frame.EnuDirectionToRevitInternal(targetUpEnu);
+            CameraFovMath.OrthonormalizeForwardUp(
+                rawFwdInternal,
+                rawUpInternal,
+                out GeolocationVector3D unitFwdInternal,
+                out GeolocationVector3D unitUpInternal);
+
+            var newOrientation = new ViewOrientation3D(
+                new XYZ(eyeInternal.X, eyeInternal.Y, eyeInternal.Z),
+                new XYZ(unitUpInternal.X, unitUpInternal.Y, unitUpInternal.Z),
+                new XYZ(unitFwdInternal.X, unitFwdInternal.Y, unitFwdInternal.Z));
+
+            BoundingBoxXYZ? existingCrop = view.CropBox;
+            bool hasExistingCrop = view.CropBoxActive && existingCrop != null;
+            double existingWidthFeet = existingCrop != null ? (existingCrop.Max.X - existingCrop.Min.X) : 0.0;
+            double existingHeightFeet = existingCrop != null ? (existingCrop.Max.Y - existingCrop.Min.Y) : 0.0;
+
+            SymmetricCropBoundsFeet targetBounds = view.IsPerspective
+                ? CameraFovMath.ComputePerspectiveWriteBackCropBounds(
+                    activeHfovDegrees: request.HfovDegrees,
+                    activeVfovDegrees: request.VfovDegrees,
+                    syncRevitVfov: request.SyncRevitVfov,
+                    hasExistingCropBox: hasExistingCrop,
+                    existingCropWidthFeet: existingWidthFeet,
+                    existingCropHeightFeet: existingHeightFeet,
+                    existingCropMinZFeet: existingCrop?.Min.Z ?? -CameraFovMath.DefaultFarFeet)
+                : CameraFovMath.ComputeScaledOrthographicCropBounds(
+                    orthoWidthMeters: request.OrthoWidthMeters,
+                    existingMinXFeet: existingCrop?.Min.X ?? -50.0,
+                    existingMinYFeet: existingCrop?.Min.Y ?? -50.0,
+                    existingMinZFeet: existingCrop?.Min.Z ?? -1000.0,
+                    existingMaxXFeet: existingCrop?.Max.X ?? 50.0,
+                    existingMaxYFeet: existingCrop?.Max.Y ?? 50.0,
+                    existingMaxZFeet: existingCrop?.Max.Z ?? 1000.0);
+
+            bool sidecarSkippedReadOnlySchema = false;
+            int storedSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion;
+            string? warningMessage = null;
+            string? sidecarJsonToWrite = null;
+
+            if (request.ViewSidecarToSave != null)
+            {
+                Schema? existingSchema = SyntheticCameraStorage.LookupSchema();
+                ReadStoredSidecars(
+                    _document,
+                    existingSchema,
+                    out ViewCameraSidecarStorageState existingState,
+                    out ViewCameraSidecarStore existingStore,
+                    out _);
+
+                bool isReadOnlySchema =
+                    existingState == ViewCameraSidecarStorageState.NewerSchemaVersion ||
+                    existingStore.IsReadOnlySchema ||
+                    existingStore.StoredSchemaVersion > ViewCameraSidecarStore.CurrentSchemaVersion;
+
+                if (isReadOnlySchema)
+                {
+                    sidecarSkippedReadOnlySchema = true;
+                    storedSchemaVersion = Math.Max(existingStore.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
+                    warningMessage =
+                        $"Updated Revit view '{view.Name}', but skipped saving view camera settings because project storage uses newer SchemaVersion {storedSchemaVersion} (> {ViewCameraSidecarStore.CurrentSchemaVersion}).";
+                }
+                else
+                {
+                    List<string> validViewIds = CollectEligibleViews(_document, activeViewUniqueId: null)
+                        .Select(v => v.ViewUniqueId)
+                        .ToList();
+                    ViewCameraSidecarStore updatedStore = existingStore.CloneNormalized();
+                    ViewCameraSidecar viewSidecar = request.ViewSidecarToSave.Clone();
+                    viewSidecar.Normalize();
+                    updatedStore.Sidecars[view.UniqueId] = viewSidecar;
+                    updatedStore.PruneOrphans(validViewIds);
+                    sidecarJsonToWrite = ViewCameraSidecarSerializer.Serialize(updatedStore);
+                }
+            }
+
+            FailureProcessingReport? failureReport = null;
+            try
+            {
+                failureReport = _document.ExecuteTransaction(
+                    $"Update Revit View '{view.Name}'",
+                    FailurePipelines.ObserveOnly(),
+                    () =>
+                    {
+                        view.SetOrientation(newOrientation);
+                        _document.Regenerate();
+
+                        if (view.IsPerspective)
+                        {
+                            view.CropBoxActive = true;
+                        }
+
+                        BoundingBoxXYZ crop = view.CropBox;
+                        crop.Min = new XYZ(targetBounds.MinXFeet, targetBounds.MinYFeet, targetBounds.MinZFeet);
+                        crop.Max = new XYZ(targetBounds.MaxXFeet, targetBounds.MaxYFeet, targetBounds.MaxZFeet);
+                        view.CropBox = crop;
+
+                        view.SaveOrientation();
+
+                        if (sidecarJsonToWrite != null)
+                        {
+                            WriteSidecarJsonToDataStorage(sidecarJsonToWrite);
+                        }
+                    });
+            }
+            catch (Exception ex)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = view.UniqueId,
+                    ViewName = view.Name,
+                    IsReadOnlyDocument = _document.IsReadOnly,
+                    FailureReport = failureReport,
+                    ErrorMessage = $"Failed to update Revit view '{view.Name}': {ex.Message}"
+                };
+            }
+
+            // Post-commit viewport refresh outside the transaction (safe when UiDocument is null on isolated documents).
+            if (UiDocument != null &&
+                UiDocument.Document != null &&
+                UiDocument.Document.IsValidObject &&
+                UiDocument.Document.Equals(_document))
+            {
+                UiDocument.RequestViewChange(view);
+            }
+
+            return new CameraWriteOutcome
+            {
+                Succeeded = true,
+                ViewUniqueId = view.UniqueId,
+                ViewName = view.Name,
+                SidecarSkippedReadOnlySchema = sidecarSkippedReadOnlySchema,
+                StoredSchemaVersion = storedSchemaVersion,
+                WarningMessage = warningMessage,
+                FailureReport = failureReport
+            };
+        }
+
         /// <summary>
         /// Purges <see cref="SyntheticCameraStorage"/> entities and empty DataStorage elements from
         /// <paramref name="document"/> via <see cref="StorageUtil.PurgeSchema"/> across Revit 2023–2027.

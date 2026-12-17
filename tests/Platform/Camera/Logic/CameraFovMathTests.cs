@@ -301,5 +301,165 @@ namespace SyntheticTests.Platform.Camera
             Assert.AreEqual(0.0, entryZenith.HorizontalForwardEnu.North, 1e-9);
             Assert.AreEqual(0.0, entryZenith.HorizontalForwardEnu.Up, 1e-12);
         }
+
+        [Test]
+        public void ReconstructForwardUpFromTwoPoint_PreservesUneditedExtremePitchBeyond45Deg_AndHonorsEditedShift()
+        {
+            var horizNorth = new EnuDirection(0.0, 1.0, 0.0);
+            double originalDown60Rad = -60.0 * Math.PI / 180.0;
+            double clampedMinus45Rad = -Math.PI / 4.0;
+
+            // Unedited shift still at -45 deg boundary preserves original -60 deg pitch
+            CameraFovMath.ReconstructForwardUpFromTwoPoint(
+                horizNorth,
+                clampedMinus45Rad,
+                originalDown60Rad,
+                out EnuDirection preservedFwd,
+                out EnuDirection preservedUp);
+            Assert.AreEqual(Math.Sin(originalDown60Rad), preservedFwd.Up, 1e-9);
+            Assert.AreEqual(Math.Cos(originalDown60Rad), preservedFwd.North, 1e-9);
+            Assert.AreEqual(0.0, preservedFwd.Dot(preservedUp), 1e-9);
+            Assert.AreEqual(1.0, preservedFwd.Length, 1e-9);
+            Assert.AreEqual(1.0, preservedUp.Length, 1e-9);
+
+            // Edited shift moved away from boundary (-25 deg) uses the edited shift instead of -60 deg
+            double editedDown25Rad = -25.0 * Math.PI / 180.0;
+            CameraFovMath.ReconstructForwardUpFromTwoPoint(
+                horizNorth,
+                editedDown25Rad,
+                originalDown60Rad,
+                out EnuDirection editedFwd,
+                out EnuDirection editedUp);
+            Assert.AreEqual(Math.Sin(editedDown25Rad), editedFwd.Up, 1e-9);
+            Assert.AreEqual(0.0, editedFwd.Dot(editedUp), 1e-9);
+
+            // Opposite sign boundary (+45 deg when original was -60 deg) uses +45 deg
+            CameraFovMath.ReconstructForwardUpFromTwoPoint(
+                horizNorth,
+                Math.PI / 4.0,
+                originalDown60Rad,
+                out EnuDirection flippedFwd,
+                out _);
+            Assert.AreEqual(Math.Sin(Math.PI / 4.0), flippedFwd.Up, 1e-9);
+        }
+
+        [Test]
+        public void ComputePerspectiveWriteBackCropBounds_AppliesNearPlaneFarPreservationAndAspectRules()
+        {
+            // SyncRevitVfov = false with existing 4:3 cropped view and farFt = 2500
+            SymmetricCropBoundsFeet hfovCropped = CameraFovMath.ComputePerspectiveWriteBackCropBounds(
+                activeHfovDegrees: 90.0,
+                activeVfovDegrees: 50.0,
+                syncRevitVfov: false,
+                hasExistingCropBox: true,
+                existingCropWidthFeet: 4.0,
+                existingCropHeightFeet: 3.0,
+                existingCropMinZFeet: -2500.0);
+
+            Assert.AreEqual(-0.1, hfovCropped.MaxZFeet, 1e-9);
+            Assert.AreEqual(-2500.0, hfovCropped.MinZFeet, 1e-9);
+            // HFOV = 90 deg at nearFt = 0.1 -> halfW = 0.1 * tan(45 deg) = 0.1
+            Assert.AreEqual(-0.1, hfovCropped.MinXFeet, 1e-9);
+            Assert.AreEqual(0.1, hfovCropped.MaxXFeet, 1e-9);
+            // 4:3 aspect preserved -> halfH = 0.1 / (4/3) = 0.075
+            Assert.AreEqual(-0.075, hfovCropped.MinYFeet, 1e-9);
+            Assert.AreEqual(0.075, hfovCropped.MaxYFeet, 1e-9);
+
+            // SyncRevitVfov = true with existing 4:3 cropped view and VFOV = 90 deg -> halfH = 0.1, halfW = 0.1 * (4/3)
+            SymmetricCropBoundsFeet vfovCropped = CameraFovMath.ComputePerspectiveWriteBackCropBounds(
+                activeHfovDegrees: 70.0,
+                activeVfovDegrees: 90.0,
+                syncRevitVfov: true,
+                hasExistingCropBox: true,
+                existingCropWidthFeet: 4.0,
+                existingCropHeightFeet: 3.0,
+                existingCropMinZFeet: -1800.0);
+
+            Assert.AreEqual(-0.1, vfovCropped.MaxZFeet, 1e-9);
+            Assert.AreEqual(-1800.0, vfovCropped.MinZFeet, 1e-9);
+            Assert.AreEqual(-0.1, vfovCropped.MinYFeet, 1e-9);
+            Assert.AreEqual(0.1, vfovCropped.MaxYFeet, 1e-9);
+            Assert.AreEqual(-(0.1 * 4.0 / 3.0), vfovCropped.MinXFeet, 1e-9);
+            Assert.AreEqual(0.1 * 4.0 / 3.0, vfovCropped.MaxXFeet, 1e-9);
+
+            // Uncropped perspective uses active HFOV/VFOV directly and default farFt = 5000.0
+            SymmetricCropBoundsFeet uncropped = CameraFovMath.ComputePerspectiveWriteBackCropBounds(
+                activeHfovDegrees: 90.0,
+                activeVfovDegrees: 53.13010235415598,
+                syncRevitVfov: false,
+                hasExistingCropBox: false,
+                existingCropWidthFeet: 0.0,
+                existingCropHeightFeet: 0.0,
+                existingCropMinZFeet: 0.0);
+
+            Assert.AreEqual(-0.1, uncropped.MaxZFeet, 1e-9);
+            Assert.AreEqual(-5000.0, uncropped.MinZFeet, 1e-9);
+            Assert.AreEqual(-0.1, uncropped.MinXFeet, 1e-9);
+            Assert.AreEqual(0.1, uncropped.MaxXFeet, 1e-9);
+            Assert.AreEqual(-0.05, uncropped.MinYFeet, 1e-9);
+            Assert.AreEqual(0.05, uncropped.MaxYFeet, 1e-9);
+        }
+
+        [Test]
+        public void ComputeScaledOrthographicCropBounds_ScalesWidthAroundCenterAndNeverAppliesNearPlaneZ()
+        {
+            // Existing crop centered at (10, -5) with 2:1 aspect and Z in [-400, 250]
+            // Target width = 30.48 m = 100 ft -> halfW = 50 ft, halfH = 25 ft
+            SymmetricCropBoundsFeet scaled = CameraFovMath.ComputeScaledOrthographicCropBounds(
+                orthoWidthMeters: 30.48,
+                existingMinXFeet: -10.0,
+                existingMinYFeet: -15.0,
+                existingMinZFeet: -400.0,
+                existingMaxXFeet: 30.0,
+                existingMaxYFeet: 5.0,
+                existingMaxZFeet: 250.0);
+
+            Assert.AreEqual(-40.0, scaled.MinXFeet, 1e-9);
+            Assert.AreEqual(60.0, scaled.MaxXFeet, 1e-9);
+            Assert.AreEqual(-30.0, scaled.MinYFeet, 1e-9);
+            Assert.AreEqual(20.0, scaled.MaxYFeet, 1e-9);
+            Assert.AreEqual(-400.0, scaled.MinZFeet, 1e-9);
+            Assert.AreEqual(250.0, scaled.MaxZFeet, 1e-9);
+        }
+
+        [Test]
+        public void OrthonormalizeForwardUp_ProducesUnitOrthogonalBasisEvenForSkewedOrParallelInputs()
+        {
+            CameraFovMath.OrthonormalizeForwardUp(
+                new GeolocationVector3D(0.0, 2.0, 0.0),
+                new GeolocationVector3D(0.0, 1.0, 3.0),
+                out GeolocationVector3D unitFwd,
+                out GeolocationVector3D unitUp);
+
+            Assert.AreEqual(0.0, unitFwd.X, 1e-9);
+            Assert.AreEqual(1.0, unitFwd.Y, 1e-9);
+            Assert.AreEqual(0.0, unitFwd.Z, 1e-9);
+            Assert.AreEqual(0.0, unitUp.X, 1e-9);
+            Assert.AreEqual(0.0, unitUp.Y, 1e-9);
+            Assert.AreEqual(1.0, unitUp.Z, 1e-9);
+            Assert.AreEqual(0.0, unitFwd.Dot(unitUp), 1e-9);
+
+            // Parallel fallback produces valid orthogonal unit vectors
+            CameraFovMath.OrthonormalizeForwardUp(
+                new GeolocationVector3D(0.0, 0.0, 1.0),
+                new GeolocationVector3D(0.0, 0.0, 1.0),
+                out GeolocationVector3D fallbackFwd,
+                out GeolocationVector3D fallbackUp);
+            Assert.AreEqual(1.0, Math.Sqrt(fallbackFwd.Dot(fallbackFwd)), 1e-9);
+            Assert.AreEqual(1.0, Math.Sqrt(fallbackUp.Dot(fallbackUp)), 1e-9);
+            Assert.AreEqual(0.0, fallbackFwd.Dot(fallbackUp), 1e-9);
+        }
+
+        [Test]
+        public void IsProjectionCompatibleWithView_EnforcesImmutableRevitPerspectiveFlag()
+        {
+            Assert.IsTrue(CameraFovMath.IsProjectionCompatibleWithView(true, CameraProjectionMode.ThreePoint));
+            Assert.IsTrue(CameraFovMath.IsProjectionCompatibleWithView(true, CameraProjectionMode.TwoPoint));
+            Assert.IsFalse(CameraFovMath.IsProjectionCompatibleWithView(true, CameraProjectionMode.Orthographic));
+
+            Assert.IsTrue(CameraFovMath.IsProjectionCompatibleWithView(false, CameraProjectionMode.Orthographic));
+            Assert.IsFalse(CameraFovMath.IsProjectionCompatibleWithView(false, CameraProjectionMode.ThreePoint));
+            Assert.IsFalse(CameraFovMath.IsProjectionCompatibleWithView(false, CameraProjectionMode.TwoPoint));
+        }
     }
 }

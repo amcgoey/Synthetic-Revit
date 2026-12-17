@@ -23,5 +23,11 @@ namespace Synthetic.Platform.Camera
         /// pruning orphan view keys and refusing to overwrite newer-schema (<c>SchemaVersion &gt; 1</c>) payloads.
         /// </summary>
         CameraSidecarSaveOutcome SaveViewSidecars(ViewCameraSidecarStore store);
+
+        /// <summary>
+        /// Writes a modified camera pose, FOV/orthographic width, and optional sidecar back to an existing
+        /// compatible writable Revit <c>View3D</c> in a single guarded transaction.
+        /// </summary>
+        CameraWriteOutcome UpdateRevitView(UpdateRevitViewRequest request, GeolocationFrame frame);
     }
 }

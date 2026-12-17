@@ -432,7 +432,40 @@ namespace Synthetic.Platform.Camera
             out EnuDirection forwardEnu,
             out EnuDirection upEnu)
         {
-            double clampedShift = ClampVerticalShiftRad(verticalShiftRad);
+            ReconstructForwardUpFromTwoPoint(
+                horizontalForwardEnu,
+                verticalShiftRad,
+                originalUneditedPitchRad: null,
+                out forwardEnu,
+                out upEnu);
+        }
+
+        /// <summary>
+        /// Reconstructs orthonormal ENU forward and up vectors from a leveled horizontal forward direction
+        /// and a two-point vertical shift angle, preserving an unedited original Revit pitch beyond
+        /// <c>±45°</c> when <paramref name="verticalShiftRad"/> remains at the clamped boundary.
+        /// </summary>
+        public static void ReconstructForwardUpFromTwoPoint(
+            EnuDirection horizontalForwardEnu,
+            double verticalShiftRad,
+            double? originalUneditedPitchRad,
+            out EnuDirection forwardEnu,
+            out EnuDirection upEnu)
+        {
+            double effectivePitchRad = ClampVerticalShiftRad(verticalShiftRad);
+            if (originalUneditedPitchRad.HasValue &&
+                !double.IsNaN(originalUneditedPitchRad.Value) &&
+                !double.IsInfinity(originalUneditedPitchRad.Value) &&
+                Math.Abs(originalUneditedPitchRad.Value) > MaxVerticalShiftRad)
+            {
+                double clampedOriginal = ClampVerticalShiftRad(originalUneditedPitchRad.Value);
+                if (Math.Abs(effectivePitchRad - clampedOriginal) <= 1e-5)
+                {
+                    const double maxPreservedPitchRad = 89.5 * DegToRad;
+                    effectivePitchRad = Clamp(originalUneditedPitchRad.Value, -maxPreservedPitchRad, maxPreservedPitchRad);
+                }
+            }
+
             double horizLen = Math.Sqrt(
                 (horizontalForwardEnu.East * horizontalForwardEnu.East) +
                 (horizontalForwardEnu.North * horizontalForwardEnu.North));
@@ -441,17 +474,190 @@ namespace Synthetic.Platform.Camera
                 ? new EnuDirection(horizontalForwardEnu.East / horizLen, horizontalForwardEnu.North / horizLen, 0.0)
                 : new EnuDirection(0.0, 1.0, 0.0);
 
-            double cosShift = Math.Cos(clampedShift);
-            double sinShift = Math.Sin(clampedShift);
+            double cosPitch = Math.Cos(effectivePitchRad);
+            double sinPitch = Math.Sin(effectivePitchRad);
 
             forwardEnu = new EnuDirection(
-                horiz.East * cosShift,
-                horiz.North * cosShift,
-                sinShift).Normalized();
+                horiz.East * cosPitch,
+                horiz.North * cosPitch,
+                sinPitch).Normalized();
 
             var worldUp = new EnuDirection(0.0, 0.0, 1.0);
             EnuDirection right = forwardEnu.Cross(worldUp).Normalized();
             upEnu = right.Cross(forwardEnu).Normalized();
+        }
+
+        /// <summary>
+        /// Computes symmetric near-plane perspective <c>CropBox</c> bounds for writing viewer framing back
+        /// to a Revit perspective <c>View3D</c>, preserving existing <c>farFt</c> (or <see cref="DefaultFarFeet"/>)
+        /// and existing crop aspect ratio when cropped.
+        /// </summary>
+        public static SymmetricCropBoundsFeet ComputePerspectiveWriteBackCropBounds(
+            double activeHfovDegrees,
+            double activeVfovDegrees,
+            bool syncRevitVfov,
+            bool hasExistingCropBox,
+            double existingCropWidthFeet,
+            double existingCropHeightFeet,
+            double existingCropMinZFeet)
+        {
+            double farFeet = hasExistingCropBox &&
+                             !double.IsNaN(existingCropMinZFeet) &&
+                             !double.IsInfinity(existingCropMinZFeet) &&
+                             existingCropMinZFeet < -DefaultNearFeet
+                ? -existingCropMinZFeet
+                : DefaultFarFeet;
+
+            bool hasValidCropAspect = hasExistingCropBox &&
+                                      !double.IsNaN(existingCropWidthFeet) &&
+                                      !double.IsInfinity(existingCropWidthFeet) &&
+                                      !double.IsNaN(existingCropHeightFeet) &&
+                                      !double.IsInfinity(existingCropHeightFeet) &&
+                                      existingCropWidthFeet > 1e-6 &&
+                                      existingCropHeightFeet > 1e-6;
+
+            double safeHfov = !double.IsNaN(activeHfovDegrees) && !double.IsInfinity(activeHfovDegrees)
+                ? Clamp(activeHfovDegrees, 1.0, 179.0)
+                : DefaultHfovDegrees;
+            double safeVfov = !double.IsNaN(activeVfovDegrees) && !double.IsInfinity(activeVfovDegrees)
+                ? Clamp(activeVfovDegrees, 1.0, 179.0)
+                : FallbackVfovDegrees;
+
+            double targetHfov;
+            double targetVfov;
+
+            if (hasValidCropAspect)
+            {
+                double cropAspect = existingCropWidthFeet / existingCropHeightFeet;
+                if (syncRevitVfov)
+                {
+                    targetVfov = safeVfov;
+                    targetHfov = VfovToHfovDegrees(targetVfov, cropAspect);
+                }
+                else
+                {
+                    targetHfov = safeHfov;
+                    targetVfov = HfovToVfovDegrees(targetHfov, cropAspect);
+                }
+            }
+            else
+            {
+                targetHfov = safeHfov;
+                targetVfov = safeVfov;
+            }
+
+            return ComputeSymmetricPerspectiveCropBounds(
+                hfovDegrees: targetHfov,
+                vfovDegrees: targetVfov,
+                nearFeet: DefaultNearFeet,
+                farFeet: farFeet);
+        }
+
+        /// <summary>
+        /// Scales an orthographic Revit <c>View3D</c>'s <c>CropBox</c> X/Y extents around its existing center
+        /// to match <paramref name="orthoWidthMeters"/> while preserving aspect ratio and existing Z clip bounds
+        /// (never applying perspective <c>nearFt = 0.1</c> bounds).
+        /// </summary>
+        public static SymmetricCropBoundsFeet ComputeScaledOrthographicCropBounds(
+            double orthoWidthMeters,
+            double existingMinXFeet,
+            double existingMinYFeet,
+            double existingMinZFeet,
+            double existingMaxXFeet,
+            double existingMaxYFeet,
+            double existingMaxZFeet,
+            double fallbackAspectRatio = 16.0 / 9.0)
+        {
+            double clampedWidthMeters = ClampOrthoWidthMeters(orthoWidthMeters);
+            double targetWidthFeet = GeolocationFrame.MetersToInternationalFeet(clampedWidthMeters);
+
+            double existingWidthFeet = existingMaxXFeet - existingMinXFeet;
+            double existingHeightFeet = existingMaxYFeet - existingMinYFeet;
+            double centerX = (existingMinXFeet + existingMaxXFeet) * 0.5;
+            double centerY = (existingMinYFeet + existingMaxYFeet) * 0.5;
+
+            if (double.IsNaN(centerX) || double.IsInfinity(centerX)) centerX = 0.0;
+            if (double.IsNaN(centerY) || double.IsInfinity(centerY)) centerY = 0.0;
+
+            double safeFallbackAspect = fallbackAspectRatio > 1e-6 && !double.IsNaN(fallbackAspectRatio) && !double.IsInfinity(fallbackAspectRatio)
+                ? fallbackAspectRatio
+                : (16.0 / 9.0);
+            double aspect = existingWidthFeet > 1e-6 && existingHeightFeet > 1e-6 &&
+                            !double.IsNaN(existingWidthFeet) && !double.IsInfinity(existingWidthFeet) &&
+                            !double.IsNaN(existingHeightFeet) && !double.IsInfinity(existingHeightFeet)
+                ? existingWidthFeet / existingHeightFeet
+                : safeFallbackAspect;
+
+            double targetHeightFeet = targetWidthFeet / aspect;
+            double halfW = targetWidthFeet * 0.5;
+            double halfH = targetHeightFeet * 0.5;
+
+            double minZ = (!double.IsNaN(existingMinZFeet) && !double.IsInfinity(existingMinZFeet)) ? existingMinZFeet : -1000.0;
+            double maxZ = (!double.IsNaN(existingMaxZFeet) && !double.IsInfinity(existingMaxZFeet)) ? existingMaxZFeet : 1000.0;
+            if (maxZ <= minZ + 1e-6)
+            {
+                minZ = -1000.0;
+                maxZ = 1000.0;
+            }
+
+            return new SymmetricCropBoundsFeet(
+                minXFeet: centerX - halfW,
+                minYFeet: centerY - halfH,
+                minZFeet: minZ,
+                maxXFeet: centerX + halfW,
+                maxYFeet: centerY + halfH,
+                maxZFeet: maxZ);
+        }
+
+        /// <summary>
+        /// Orthonormalizes a Revit Internal forward/up direction pair into right-handed unit vectors
+        /// (<c>right = fwd x up</c>, <c>up = right x fwd</c>).
+        /// </summary>
+        public static void OrthonormalizeForwardUp(
+            GeolocationVector3D forward,
+            GeolocationVector3D up,
+            out GeolocationVector3D unitForward,
+            out GeolocationVector3D unitUp)
+        {
+            unitForward = NormalizeVector(forward, GeolocationVector3D.UnitY);
+
+            GeolocationVector3D right = unitForward.Cross(up);
+            double rightLen = Math.Sqrt(right.Dot(right));
+            if (rightLen < 1e-9 || double.IsNaN(rightLen) || double.IsInfinity(rightLen))
+            {
+                GeolocationVector3D fallbackAxis = Math.Abs(unitForward.Z) < 0.9
+                    ? GeolocationVector3D.UnitZ
+                    : GeolocationVector3D.UnitY;
+                right = unitForward.Cross(fallbackAxis);
+            }
+
+            GeolocationVector3D unitRight = NormalizeVector(right, GeolocationVector3D.UnitX);
+            unitUp = NormalizeVector(unitRight.Cross(unitForward), GeolocationVector3D.UnitZ);
+        }
+
+        /// <summary>
+        /// Returns <c>true</c> when <paramref name="effectiveProjection"/> can be written back to a Revit
+        /// <c>View3D</c> with immutable <paramref name="viewIsPerspective"/>.
+        /// </summary>
+        public static bool IsProjectionCompatibleWithView(
+            bool viewIsPerspective,
+            CameraProjectionMode effectiveProjection)
+        {
+            return viewIsPerspective
+                ? effectiveProjection == CameraProjectionMode.ThreePoint ||
+                  effectiveProjection == CameraProjectionMode.TwoPoint
+                : effectiveProjection == CameraProjectionMode.Orthographic;
+        }
+
+        private static GeolocationVector3D NormalizeVector(GeolocationVector3D vector, GeolocationVector3D fallback)
+        {
+            double len = Math.Sqrt(vector.Dot(vector));
+            if (len <= 1e-12 || double.IsNaN(len) || double.IsInfinity(len))
+            {
+                return fallback;
+            }
+
+            return new GeolocationVector3D(vector.X / len, vector.Y / len, vector.Z / len);
         }
 
         /// <summary>

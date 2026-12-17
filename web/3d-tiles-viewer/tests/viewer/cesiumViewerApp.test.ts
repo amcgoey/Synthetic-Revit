@@ -11,6 +11,7 @@ const cameraControllerSpies = {
   resetNorth: vi.fn(),
   setPrimaryDragEnabled: vi.fn(),
   applySetCamera: vi.fn(),
+  getCameraState: vi.fn(),
   dispose: vi.fn()
 };
 
@@ -1516,6 +1517,93 @@ describe('CesiumViewerApp', () => {
       expect(sentMsg.payload.pose.positionEnu).toEqual({ east: 12, north: -15, up: 8 });
       expect(sentMsg.payload.verticalShiftRad).toBeCloseTo(0.15, 9);
       expect(sentMsg.payload.orthoWidthMeters).toBeCloseTo(60, 9);
+    }
+
+    app.dispose();
+  });
+
+  it('replies immediately to requestCameraState with cameraState echoing top-level requestId', async () => {
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1)
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        scene: {
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } }
+        }
+      })),
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      }
+    });
+
+    const snapshot = {
+      pose: {
+        positionEnu: { east: 21.5, north: -28.0, up: 14.25 },
+        forwardEnu: { east: 0.25881904510252074, north: 0.9330127018922193, up: -0.25 },
+        upEnu: { east: 0.06698729810778066, north: 0.24148145657226705, up: 0.9682458365518543 }
+      },
+      hfovDeg: 72.5,
+      vfovDeg: 45.2,
+      projection: 'twoPoint' as const,
+      verticalShiftRad: 0.22,
+      orthoWidthMeters: 64.0
+    };
+    cameraControllerSpies.getCameraState.mockReturnValue(snapshot);
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, createFakeUi());
+
+    // Pre-init requestCameraState responds with NOT_INITIALIZED echoing requestId
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'requestCameraState',
+      requestId: 'req-pre-init',
+      payload: {}
+    });
+    await flushMicrotasks();
+
+    const preInitError = fake.sent.find((m) => m.type === 'error' && m.requestId === 'req-pre-init');
+    expect(preInitError).toBeDefined();
+    if (preInitError && preInitError.type === 'error') {
+      expect(preInitError.payload.code).toBe('NOT_INITIALIZED');
+    }
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      requestId: 'req-init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'requestCameraState',
+      requestId: 'req-live-capture-42',
+      payload: {}
+    });
+    await flushMicrotasks();
+
+    expect(cameraControllerSpies.getCameraState).toHaveBeenCalledTimes(1);
+    const stateReply = fake.sent.find((m) => m.type === 'cameraState');
+    expect(stateReply).toBeDefined();
+    expect(stateReply?.requestId).toBe('req-live-capture-42');
+    if (stateReply && stateReply.type === 'cameraState') {
+      expect(stateReply.payload).toEqual(snapshot);
     }
 
     app.dispose();

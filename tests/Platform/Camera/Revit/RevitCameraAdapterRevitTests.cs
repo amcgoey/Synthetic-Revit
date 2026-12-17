@@ -446,6 +446,319 @@ namespace SyntheticTests.Platform.Camera
             Assert.IsTrue(save.IsUnsupportedDocument);
         }
 
+        [Test]
+        public void UpdateRevitView_PerspectiveAndTwoPoint_WritesOrthonormalOrientationSymmetricCropBoxAndSidecar_AndKeepsSunReadOnly()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D perspectiveView = null!;
+            var originalSunUtc = new DateTime(2026, 6, 21, 18, 0, 0, DateTimeKind.Utc);
+
+            doc.ExecuteTransaction("Create Writable Perspective View With StillImage Sun", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                perspectiveView = View3D.CreatePerspective(doc, vft.Id);
+                perspectiveView.Name = "Writable Persp Target";
+                perspectiveView.CropBoxActive = true;
+                BoundingBoxXYZ crop = perspectiveView.CropBox;
+                crop.Min = new XYZ(-0.08, -0.06, -3200.0);
+                crop.Max = new XYZ(0.08, 0.06, -0.1);
+                perspectiveView.CropBox = crop;
+
+                SunAndShadowSettings sun = perspectiveView.SunAndShadowSettings;
+                sun.SunAndShadowType = SunAndShadowType.StillImage;
+                sun.StartDateAndTime = originalSunUtc;
+            });
+
+            var frame = new GeolocationFrame(
+                new GeolocationAnchor
+                {
+                    LatitudeDegrees = 42.3601,
+                    LongitudeDegrees = -71.0589,
+                    TrueNorthAngleDegrees = 25.0
+                });
+
+            // Isolated document with UiDocument == null must succeed safely without throwing
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+
+            // 1. Standard 3-Point perspective write-back
+            var threePointPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(18.5, -24.0, 12.25),
+                new EnuDirection(0.6, 0.8, -0.2).Normalized(),
+                new EnuDirection(0.0, 0.0, 1.0));
+
+            CameraWriteOutcome threePointOutcome = adapter.UpdateRevitView(
+                new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = perspectiveView.UniqueId,
+                    PoseEnu = threePointPose,
+                    HfovDegrees = 84.0,
+                    VfovDegrees = 54.0,
+                    SyncRevitVfov = false,
+                    EffectiveProjection = CameraProjectionMode.ThreePoint,
+                    VerticalShiftRad = 0.0,
+                    OrthoWidthMeters = 50.0,
+                    ViewSidecarToSave = new ViewCameraSidecar
+                    {
+                        HfovDegrees = 84.0,
+                        SyncRevitVfov = false,
+                        TimeOfDayOverrideIso = "2026-06-21T21:00:00Z"
+                    }
+                },
+                frame);
+
+            Assert.IsTrue(threePointOutcome.Succeeded, threePointOutcome.ErrorMessage);
+            Assert.IsFalse(threePointOutcome.SidecarSkippedReadOnlySchema);
+            Assert.AreEqual(perspectiveView.UniqueId, threePointOutcome.ViewUniqueId);
+            Assert.AreEqual("Writable Persp Target", threePointOutcome.ViewName);
+
+            ViewOrientation3D updatedOrient = perspectiveView.GetOrientation();
+            Assert.AreEqual(1.0, updatedOrient.ForwardDirection.GetLength(), 1e-6);
+            Assert.AreEqual(1.0, updatedOrient.UpDirection.GetLength(), 1e-6);
+            Assert.AreEqual(0.0, updatedOrient.ForwardDirection.DotProduct(updatedOrient.UpDirection), 1e-6);
+            Assert.IsTrue(perspectiveView.CropBoxActive);
+            Assert.AreEqual(-0.1, perspectiveView.CropBox.Max.Z, 1e-4);
+            Assert.AreEqual(-3200.0, perspectiveView.CropBox.Min.Z, 1e-2);
+            // SunAndShadowSettings must remain strictly read-only
+            Assert.AreEqual(SunAndShadowType.StillImage, perspectiveView.SunAndShadowSettings.SunAndShadowType);
+            Assert.AreEqual(originalSunUtc, perspectiveView.SunAndShadowSettings.StartDateAndTime);
+
+            // Round-trip snapshot matches written ENU eye position and saved sidecar
+            CameraSnapshotOutcome reread1 = adapter.ReadCameraSnapshot(perspectiveView.UniqueId, frame);
+            Assert.IsTrue(reread1.Succeeded, reread1.ErrorMessage);
+            Assert.AreEqual(18.5, reread1.Snapshot!.PoseEnu.PositionEnu.EastMeters, 1e-3);
+            Assert.AreEqual(-24.0, reread1.Snapshot.PoseEnu.PositionEnu.NorthMeters, 1e-3);
+            Assert.AreEqual(12.25, reread1.Snapshot.PoseEnu.PositionEnu.UpMeters, 1e-3);
+
+            // 2. Two-Point perspective write-back maps verticalShiftRad into Revit pitch & persists VerticalShiftRad in sidecar
+            double twoPointShiftRad = 22.0 * Math.PI / 180.0;
+            var leveledTwoPointPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(10.0, -30.0, 6.0),
+                new EnuDirection(0.0, 1.0, 0.0),
+                new EnuDirection(0.0, 0.0, 1.0),
+                verticalShiftRad: twoPointShiftRad);
+
+            CameraWriteOutcome twoPointOutcome = adapter.UpdateRevitView(
+                new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = perspectiveView.UniqueId,
+                    PoseEnu = leveledTwoPointPose,
+                    HfovDegrees = 70.0,
+                    VfovDegrees = 45.0,
+                    SyncRevitVfov = false,
+                    EffectiveProjection = CameraProjectionMode.TwoPoint,
+                    VerticalShiftRad = twoPointShiftRad,
+                    OrthoWidthMeters = 50.0,
+                    ViewSidecarToSave = new ViewCameraSidecar
+                    {
+                        HfovDegrees = 70.0,
+                        ProjectionOverride = CameraProjectionMode.TwoPoint,
+                        VerticalShiftRad = twoPointShiftRad
+                    }
+                },
+                frame);
+
+            Assert.IsTrue(twoPointOutcome.Succeeded, twoPointOutcome.ErrorMessage);
+
+            CameraSnapshotOutcome reread2 = adapter.ReadCameraSnapshot(perspectiveView.UniqueId, frame);
+            Assert.IsTrue(reread2.Succeeded, reread2.ErrorMessage);
+            Assert.AreEqual(twoPointShiftRad, reread2.Snapshot!.PoseEnu.PitchRad, 1e-3);
+
+            CameraViewsAndSidecarsOutcome sidecarsAfter = adapter.ReadViewsAndSidecars();
+            Assert.IsTrue(sidecarsAfter.SidecarStore.Sidecars.TryGetValue(perspectiveView.UniqueId, out ViewCameraSidecar? savedSidecar));
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, savedSidecar!.ProjectionOverride);
+            Assert.AreEqual(twoPointShiftRad, savedSidecar.VerticalShiftRad!.Value, 1e-6);
+        }
+
+        [Test]
+        public void UpdateRevitView_Orthographic_ScalesCropBoxWidthWithoutApplyingPerspectiveNearPlane()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D orthoView = null!;
+            double originalMaxZ = 0.0;
+
+            doc.ExecuteTransaction("Create Writable Orthographic View", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                orthoView = View3D.CreateIsometric(doc, vft.Id);
+                orthoView.Name = "Writable Ortho Target";
+                orthoView.CropBoxActive = true;
+                BoundingBoxXYZ crop = orthoView.CropBox;
+                crop.Min = new XYZ(-50.0, -25.0, -300.0);
+                crop.Max = new XYZ(50.0, 25.0, 200.0);
+                orthoView.CropBox = crop;
+                originalMaxZ = orthoView.CropBox.Max.Z;
+            });
+
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+
+            var orthoPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(40.0, -40.0, 35.0),
+                new EnuDirection(-0.5, 0.5, -0.5).Normalized(),
+                new EnuDirection(0.0, 0.0, 1.0),
+                orthographicWidthMeters: 60.96); // 200 ft
+
+            CameraWriteOutcome outcome = adapter.UpdateRevitView(
+                new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = orthoView.UniqueId,
+                    PoseEnu = orthoPose,
+                    HfovDegrees = 70.0,
+                    VfovDegrees = 45.0,
+                    EffectiveProjection = CameraProjectionMode.Orthographic,
+                    OrthoWidthMeters = 60.96
+                },
+                frame);
+
+            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+            double updatedWidthFeet = orthoView.CropBox.Max.X - orthoView.CropBox.Min.X;
+            Assert.AreEqual(200.0, updatedWidthFeet, 1e-3);
+            Assert.AreEqual(originalMaxZ, orthoView.CropBox.Max.Z, 1e-3, "Orthographic write-back must never overwrite Max.Z with perspective nearFt = -0.1.");
+        }
+
+        [Test]
+        public void UpdateRevitView_Guards_BlockLockedViewDefault3DAndProjectionMismatch()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D lockedPersp = null!;
+            View3D writablePersp = null!;
+            View3D writableOrtho = null!;
+
+            doc.ExecuteTransaction("Create Guard Test Views", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                lockedPersp = View3D.CreatePerspective(doc, vft.Id);
+                lockedPersp.Name = "Locked Persp View";
+                lockedPersp.SaveOrientationAndLock();
+
+                writablePersp = View3D.CreatePerspective(doc, vft.Id);
+                writablePersp.Name = "Writable Persp View";
+
+                writableOrtho = View3D.CreateIsometric(doc, vft.Id);
+                writableOrtho.Name = "Writable Ortho View";
+            });
+
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+            var pose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(5, -10, 8),
+                new EnuDirection(0, 1, 0),
+                new EnuDirection(0, 0, 1));
+
+            // 1. Locked view rejected
+            CameraWriteOutcome lockedOutcome = adapter.UpdateRevitView(
+                new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = lockedPersp.UniqueId,
+                    PoseEnu = pose,
+                    EffectiveProjection = CameraProjectionMode.ThreePoint
+                },
+                frame);
+            Assert.IsFalse(lockedOutcome.Succeeded);
+            Assert.IsTrue(lockedOutcome.IsLocked);
+
+            // 2. Projection mismatch: Orthographic on Perspective view rejected
+            CameraWriteOutcome orthoOnPersp = adapter.UpdateRevitView(
+                new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = writablePersp.UniqueId,
+                    PoseEnu = pose,
+                    EffectiveProjection = CameraProjectionMode.Orthographic
+                },
+                frame);
+            Assert.IsFalse(orthoOnPersp.Succeeded);
+            Assert.IsTrue(orthoOnPersp.IsProjectionMismatch);
+
+            // 3. Projection mismatch: TwoPoint on Orthographic view rejected
+            CameraWriteOutcome twoPointOnOrtho = adapter.UpdateRevitView(
+                new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = writableOrtho.UniqueId,
+                    PoseEnu = pose,
+                    EffectiveProjection = CameraProjectionMode.TwoPoint
+                },
+                frame);
+            Assert.IsFalse(twoPointOnOrtho.Succeeded);
+            Assert.IsTrue(twoPointOnOrtho.IsProjectionMismatch);
+
+            // 4. Default {3D} (!CanSaveOrientation()) rejected when present in template
+            View3D? cannotSaveView = new FilteredElementCollector(doc)
+                .OfClass(typeof(View3D))
+                .Cast<View3D>()
+                .FirstOrDefault(v => !v.IsTemplate && !v.IsLocked && !v.CanSaveOrientation());
+            if (cannotSaveView != null)
+            {
+                CameraWriteOutcome cannotSaveOutcome = adapter.UpdateRevitView(
+                    new UpdateRevitViewRequest
+                    {
+                        ViewUniqueId = cannotSaveView.UniqueId,
+                        PoseEnu = pose,
+                        EffectiveProjection = cannotSaveView.IsPerspective
+                            ? CameraProjectionMode.ThreePoint
+                            : CameraProjectionMode.Orthographic
+                    },
+                    frame);
+                Assert.IsFalse(cannotSaveOutcome.Succeeded);
+                Assert.IsTrue(cannotSaveOutcome.CannotSaveOrientation);
+            }
+        }
+
+        [Test]
+        public void UpdateRevitView_OnNewerSchemaVersion_UpdatesNativeRevitViewAndSkipsSidecarWithoutOverwriting()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D perspectiveView = null!;
+            const string futurePayload = "{\"SchemaVersion\": 2, \"Sidecars\": {\"future-view\": {\"HfovDegrees\": 68.0}}}";
+
+            doc.ExecuteTransaction("Create Writable View And Future Schema Sidecar", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                perspectiveView = View3D.CreatePerspective(doc, vft.Id);
+                perspectiveView.Name = "Future Schema Persp";
+
+                Schema schema = SyntheticCameraStorage.GetOrCreateSchema();
+                DataStorage storage = DataStorage.Create(doc);
+                storage.Name = SyntheticCameraStorage.DataStorageName;
+                var entity = new Entity(schema);
+                entity.Set(schema.GetField(SyntheticCameraStorage.JsonDataFieldName), futurePayload);
+                storage.SetEntity(entity);
+            });
+
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+            var pose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(22.0, -15.0, 9.5),
+                new EnuDirection(0.0, 1.0, 0.0),
+                new EnuDirection(0.0, 0.0, 1.0));
+
+            CameraWriteOutcome outcome = adapter.UpdateRevitView(
+                new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = perspectiveView.UniqueId,
+                    PoseEnu = pose,
+                    HfovDegrees = 78.0,
+                    VfovDegrees = 48.0,
+                    EffectiveProjection = CameraProjectionMode.ThreePoint,
+                    ViewSidecarToSave = new ViewCameraSidecar { HfovDegrees = 78.0 }
+                },
+                frame);
+
+            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+            Assert.IsTrue(outcome.SidecarSkippedReadOnlySchema);
+            Assert.AreEqual(2, outcome.StoredSchemaVersion);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(outcome.WarningMessage));
+
+            // Native view orientation WAS updated
+            CameraSnapshotOutcome reread = adapter.ReadCameraSnapshot(perspectiveView.UniqueId, frame);
+            Assert.IsTrue(reread.Succeeded);
+            Assert.AreEqual(22.0, reread.Snapshot!.PoseEnu.PositionEnu.EastMeters, 1e-3);
+
+            // Newer schema DataStorage payload was NOT overwritten
+            CameraViewsAndSidecarsOutcome storageAfter = adapter.ReadViewsAndSidecars();
+            Assert.AreEqual(ViewCameraSidecarStorageState.NewerSchemaVersion, storageAfter.StorageState);
+            Assert.AreEqual(2, storageAfter.SidecarStore.StoredSchemaVersion);
+        }
+
         private static ViewFamilyType Get3DViewFamilyType(Document doc) =>
             new FilteredElementCollector(doc)
                 .OfClass(typeof(ViewFamilyType))

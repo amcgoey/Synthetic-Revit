@@ -33,6 +33,12 @@ namespace Synthetic.Features.TilesViewer.Adapters
         CameraSidecarSaveOutcome SaveViewSidecars(ViewCameraSidecarStore store);
 
         /// <summary>
+        /// Writes a captured viewer camera pose, FOV/orthographic width, and optional sidecar back to a
+        /// compatible writable Revit <c>View3D</c>, suppressing <c>DocumentChanged</c> for Synthetic's own transaction.
+        /// </summary>
+        CameraWriteOutcome UpdateRevitView(UpdateRevitViewRequest request, GeolocationFrame frame);
+
+        /// <summary>
         /// Executes a single serialized Revit turn that refreshes context, probes the selected <c>View3D</c>'s camera snapshot
         /// aligned to <paramref name="frame"/> (falling back to the harvested placement frame), and exports its <c>.glb</c> geometry.
         /// </summary>

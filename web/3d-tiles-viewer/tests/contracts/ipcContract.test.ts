@@ -29,6 +29,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.flyToModel.json',
       'host.init.json',
       'host.loadModel.json',
+      'host.requestCameraState.json',
       'host.resetNorth.json',
       'host.setCamera.json',
       'host.setInteractionMode.json',
@@ -37,6 +38,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.setSun.json',
       'host.updatePlacement.json',
       'viewer.cameraChanged.json',
+      'viewer.cameraState.json',
       'viewer.error.json',
       'viewer.initialized.json',
       'viewer.interactionModeChanged.json',
@@ -288,6 +290,38 @@ describe('v1 IPC contract schema and fixtures', () => {
         payload: { ...overrideCameraMsg.payload, isProjectionOverride: 'yes' }
       })
     ).toBeNull();
+
+    // requestCameraState requires top-level requestId and empty payload
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'requestCameraState',
+        payload: {}
+      })
+    ).toBeNull();
+
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'requestCameraState',
+        requestId: 'req-cam-state-1',
+        payload: { extra: true }
+      })
+    ).toBeNull();
+
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'requestCameraState',
+        requestId: 'req-cam-state-1',
+        payload: {}
+      })
+    ).toEqual({
+      schemaVersion: 1,
+      type: 'requestCameraState',
+      requestId: 'req-cam-state-1',
+      payload: {}
+    });
   });
 
   it('creates schema-valid viewer messages', () => {
@@ -335,5 +369,23 @@ describe('v1 IPC contract schema and fixtures', () => {
       orthoWidthMeters: 50.0
     });
     expect(validate(cameraChangedMsg)).toBe(true);
+
+    const cameraStateMsg = createViewerMessage(
+      'cameraState',
+      {
+        pose: {
+          positionEnu: { east: 21.5, north: -28.0, up: 14.25 },
+          forwardEnu: { east: 0.25881904510252074, north: 0.9330127018922193, up: -0.25 },
+          upEnu: { east: 0.06698729810778066, north: 0.24148145657226705, up: 0.9682458365518543 }
+        },
+        hfovDeg: 70.0,
+        vfovDeg: 43.6,
+        projection: 'twoPoint',
+        verticalShiftRad: 0.25,
+        orthoWidthMeters: 50.0
+      },
+      'req-state-echo'
+    );
+    expect(validate(cameraStateMsg)).toBe(true);
   });
 });

@@ -28,7 +28,11 @@ namespace SyntheticTests.Fixtures
         public List<GeolocationAnchor> SavedAnchors { get; } = new List<GeolocationAnchor>();
         public List<GeolocationAnchor> SyncedAnchors { get; } = new List<GeolocationAnchor>();
         public List<ViewCameraSidecarStore> SavedSidecarStores { get; } = new List<ViewCameraSidecarStore>();
+        public List<(UpdateRevitViewRequest Request, GeolocationFrame Frame)> UpdateRevitViewCalls { get; } =
+            new List<(UpdateRevitViewRequest, GeolocationFrame)>();
         public CameraSidecarSaveOutcome? SidecarSaveOutcomeOverride { get; set; }
+        public CameraWriteOutcome? UpdateRevitViewOutcomeOverride { get; set; }
+        public Func<UpdateRevitViewRequest, GeolocationFrame, CameraWriteOutcome>? UpdateRevitViewHandler { get; set; }
         public int HarvestCallCount { get; private set; }
         public int ReadCameraContextCallCount { get; private set; }
         public int DeleteAnchorCallCount { get; private set; }
@@ -176,6 +180,116 @@ namespace SyntheticTests.Fixtures
                 Succeeded = true,
                 StoredSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion,
                 PrunedOrphanCount = pruned
+            };
+        }
+
+        public CameraWriteOutcome UpdateRevitView(UpdateRevitViewRequest request, GeolocationFrame frame)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+
+            UpdateRevitViewCalls.Add((request, frame));
+
+            if (UpdateRevitViewHandler != null)
+            {
+                return UpdateRevitViewHandler(request, frame);
+            }
+
+            if (UpdateRevitViewOutcomeOverride != null)
+            {
+                return UpdateRevitViewOutcomeOverride;
+            }
+
+            TilesViewerViewOption? match = ContextToReturn.EligibleViews.FirstOrDefault(
+                v => string.Equals(v.UniqueId, request.ViewUniqueId, StringComparison.Ordinal));
+            if (match == null)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = request.ViewUniqueId,
+                    IsViewNotFound = true,
+                    ErrorMessage = $"View '{request.ViewUniqueId}' not found."
+                };
+            }
+
+            CameraViewsAndSidecarsOutcome? existingCtx = CameraContextOverride ?? ContextToReturn.CameraContext;
+            RevitCameraViewInfo? info = existingCtx?.Views.FirstOrDefault(
+                v => string.Equals(v.ViewUniqueId, request.ViewUniqueId, StringComparison.Ordinal));
+
+            if (info != null && info.IsLocked)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = match.UniqueId,
+                    ViewName = match.Name,
+                    IsLocked = true,
+                    ErrorMessage = $"View '{match.Name}' is locked."
+                };
+            }
+
+            bool canSave = info != null ? info.CanSaveOrientation : !match.IsDefault3D;
+            if (!canSave)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = match.UniqueId,
+                    ViewName = match.Name,
+                    CannotSaveOrientation = true,
+                    ErrorMessage = $"View '{match.Name}' cannot save its orientation."
+                };
+            }
+
+            if (!CameraFovMath.IsProjectionCompatibleWithView(match.IsPerspective, request.EffectiveProjection))
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewUniqueId = match.UniqueId,
+                    ViewName = match.Name,
+                    IsProjectionMismatch = true,
+                    ErrorMessage = $"Projection '{request.EffectiveProjection}' is incompatible with view '{match.Name}'."
+                };
+            }
+
+            bool isReadOnlySchema = existingCtx != null &&
+                (existingCtx.StorageState == ViewCameraSidecarStorageState.NewerSchemaVersion ||
+                 existingCtx.SidecarStore.IsReadOnlySchema ||
+                 existingCtx.SidecarStore.StoredSchemaVersion > ViewCameraSidecarStore.CurrentSchemaVersion);
+
+            int storedVersion = isReadOnlySchema
+                ? Math.Max(existingCtx!.SidecarStore.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1)
+                : ViewCameraSidecarStore.CurrentSchemaVersion;
+
+            if (request.ViewSidecarToSave != null && !isReadOnlySchema)
+            {
+                if (ContextToReturn.CameraContext == null)
+                {
+                    ContextToReturn.CameraContext = BuildDefaultCameraContext();
+                }
+
+                ViewCameraSidecarStore store = ContextToReturn.CameraContext.SidecarStore.CloneNormalized();
+                ViewCameraSidecar sidecar = request.ViewSidecarToSave.Clone();
+                sidecar.Normalize();
+                store.Sidecars[match.UniqueId] = sidecar;
+                store.PruneOrphans(ContextToReturn.EligibleViews.Select(v => v.UniqueId));
+                ContextToReturn.CameraContext.StorageState = ViewCameraSidecarStorageState.Valid;
+                ContextToReturn.CameraContext.SidecarStore = store;
+                SavedSidecarStores.Add(store.CloneNormalized());
+            }
+
+            return new CameraWriteOutcome
+            {
+                Succeeded = true,
+                ViewUniqueId = match.UniqueId,
+                ViewName = match.Name,
+                SidecarSkippedReadOnlySchema = request.ViewSidecarToSave != null && isReadOnlySchema,
+                StoredSchemaVersion = storedVersion,
+                WarningMessage = request.ViewSidecarToSave != null && isReadOnlySchema
+                    ? $"Updated Revit view '{match.Name}', but skipped saving view camera settings because storage uses newer SchemaVersion {storedVersion}."
+                    : null
             };
         }
 

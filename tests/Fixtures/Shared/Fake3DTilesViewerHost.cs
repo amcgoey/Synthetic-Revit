@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Synthetic.Features.TilesViewer.Adapters;
 using Synthetic.Features.TilesViewer.Contracts;
 
@@ -14,6 +16,7 @@ namespace SyntheticTests.Fixtures
         public event Action<double, double, bool>? ModelMovedReceived;
         public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
         public event Action<double>? StreetGradePickedReceived;
+        public event EventHandler<CameraStatePayload>? CameraStateReceived;
         public event EventHandler<CameraChangedPayload>? CameraChangedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
@@ -23,7 +26,10 @@ namespace SyntheticTests.Fixtures
         public int ReloadCount { get; private set; }
         public int RecreateCount { get; private set; }
         public int FlyToModelCount { get; private set; }
+        public int RequestCameraStateCallCount { get; private set; }
         public bool Disposed { get; private set; }
+        public CameraStatePayload? NextCameraStateToReturn { get; set; }
+        public Func<CancellationToken, Task<CameraStatePayload?>>? RequestCameraStateHandler { get; set; }
 
         public List<InitPayload> SentInits { get; } = new List<InitPayload>();
         public List<(LoadModelPayload Payload, byte[] Bytes)> SentLoadModels { get; } = new List<(LoadModelPayload, byte[])>();
@@ -42,6 +48,22 @@ namespace SyntheticTests.Fixtures
         public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { SentLotBoundaries.Add(payload); CallLog.Add("setLotBoundaries"); }
         public void SendSetCamera(SetCameraPayload payload) { SentCameras.Add(payload); CallLog.Add("setCamera"); }
         public void SendSetSun(SetSunPayload payload) { SentSuns.Add(payload); CallLog.Add("setSun"); }
+        public Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default)
+        {
+            RequestCameraStateCallCount++;
+            CallLog.Add("requestCameraState");
+            if (RequestCameraStateHandler != null)
+            {
+                return RequestCameraStateHandler(cancellationToken);
+            }
+
+            if (NextCameraStateToReturn != null)
+            {
+                CameraStateReceived?.Invoke(this, NextCameraStateToReturn);
+            }
+
+            return Task.FromResult(NextCameraStateToReturn);
+        }
         public void SendFlyToModel() { FlyToModelCount++; CallLog.Add("flyToModel"); }
         public void Reload() { ReloadCount++; CallLog.Add("reload"); }
         public void Recreate() { RecreateCount++; CallLog.Add("recreate"); }
@@ -57,6 +79,8 @@ namespace SyntheticTests.Fixtures
             LotBoundaryDrawnReceived?.Invoke(verticesEnu);
         public void RaiseStreetGradePicked(double wgs84EllipsoidHeightMeters) =>
             StreetGradePickedReceived?.Invoke(wgs84EllipsoidHeightMeters);
+        public void RaiseCameraState(CameraStatePayload payload) =>
+            CameraStateReceived?.Invoke(this, payload);
         public void RaiseCameraChanged(CameraChangedPayload payload) =>
             CameraChangedReceived?.Invoke(this, payload);
         public void RaiseError(string code, string message) => ErrorReceived?.Invoke(code, message);
