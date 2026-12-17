@@ -72,7 +72,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             IGoogleMapsConfigProvider configProvider,
             Func<DateTimeOffset>? utcNow = null,
             Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null,
-            IUserPromptService? promptService = null)
+            IUserPromptService? promptService = null,
+            GoogleMapsQuotaGuard? quotaGuard = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -88,7 +89,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 promptService,
                 Scrub,
                 status => StatusMessage = status,
-                () => _disposed);
+                () => _disposed,
+                quotaGuard,
+                SyncPlacementBannersFromLocateDrawer);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
@@ -511,13 +514,33 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 ExportAndLoadView(SelectedView);
             }
-            else if (EligibleViews.Count == 0)
-            {
-                StatusMessage = "No eligible 3D Views found in this project.";
-            }
             else
             {
-                StatusMessage = "Select a 3D View to load";
+                SyncPlacementBannersFromLocateDrawer();
+                StatusMessage = EligibleViews.Count == 0
+                    ? "No eligible 3D Views found in this project."
+                    : "Select a 3D View to load";
+            }
+        }
+
+        private void SyncPlacementBannersFromLocateDrawer()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            TilesViewerPlacementOutcome placement = LocateDrawer.BuildCurrentPlacement();
+            if (!placement.CanLoadModel || placement.Placement == null)
+            {
+                return;
+            }
+
+            UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
+            DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
+            if (_pendingLoadModel != null)
+            {
+                _pendingLoadModel.Placement = placement.Placement;
             }
         }
 
@@ -708,11 +731,25 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (latest.CanLoadModel && latest.Placement != null)
                 {
                     _lastSentLoadModel.Placement = latest.Placement;
+                    UnsavedLocationBannerMessage = Scrub(latest.UnsavedBannerMessage);
+                    DefaultPreviewBannerMessage = Scrub(latest.DefaultPreviewBannerMessage);
                 }
 
                 _host.SendLoadModel(_lastSentLoadModel, _lastSentGlbBytes);
                 HasLoadedModel = true;
                 StatusMessage = $"Reloaded model (CesiumJS {cesiumVersion}).";
+            }
+            else if (LocateDrawer.HasOnlineSeededPlacement)
+            {
+                TilesViewerPlacementOutcome latest = LocateDrawer.BuildCurrentPlacement();
+                if (latest.CanLoadModel && latest.Placement != null)
+                {
+                    _host.SendUpdatePlacement(new UpdatePlacementPayload
+                    {
+                        Placement = latest.Placement,
+                        FlyTo = true
+                    });
+                }
             }
             else if (wasCrashReplay)
             {
@@ -736,6 +773,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (latest.CanLoadModel && latest.Placement != null)
             {
                 payload.Placement = latest.Placement;
+                UnsavedLocationBannerMessage = Scrub(latest.UnsavedBannerMessage);
+                DefaultPreviewBannerMessage = Scrub(latest.DefaultPreviewBannerMessage);
             }
 
             _lastSentLoadModel = payload;
@@ -864,6 +903,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             _disposed = true;
+            LocateDrawer.Dispose();
             _dirtyDebounceTimer?.Dispose();
             _dirtyDebounceTimer = null;
             _pendingLoadModel = null;

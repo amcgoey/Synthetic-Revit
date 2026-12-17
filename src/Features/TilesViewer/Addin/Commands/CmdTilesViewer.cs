@@ -132,7 +132,8 @@ namespace Synthetic.Features.TilesViewer.Commands
                     dispatcher,
                     host,
                     WorkstationGoogleMapsConfigProvider.Shared,
-                    promptService: promptService);
+                    promptService: promptService,
+                    quotaGuard: WorkstationGoogleMapsServices.SharedQuotaGuard);
 
                 window = new TilesViewerWindow(uiapp.MainWindowHandle, dispatcher)
                 {
