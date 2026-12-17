@@ -244,15 +244,15 @@ The modeless, interactive 3D viewport that renders exported Revit model geometry
 _Avoid_: Map Viewer, Cesium window, external renderer
 
 **View Camera Sidecar**:
-Per-view project-stored camera framing and lighting preferences (horizontal field of view, projection mode override, optional vertical lens shift, and optional time-of-day override) keyed to a Revit `View3D` without mutating native Revit solar studies or **Firmwide Settings**.
+A per-view, project-stored record keyed to a Revit `View3D` holding field-of-view framing (horizontal FOV or Revit view-angle match), projection override, optional **Two-Point Perspective** vertical lens shift, optional time-of-day override, and opaque feature extensions without mutating native Revit solar studies or **Firmwide Settings**.
 _Avoid_: Camera preset, view metadata blob
 
 **Two-Point Perspective**:
-An architectural camera projection that levels the horizon so vertical building edges remain strictly parallel while shifting the frame vertically, matching Enscape Two-Point Perspective framing for downstream rendering backgrounds.
+An architectural camera projection that levels the horizon so vertical building edges remain strictly parallel while applying a vertical lens shift, matching Enscape Two-Point Perspective framing for downstream rendering workflows.
 _Avoid_: Vertical lock, tilt-shift hack
 
 **Auto-Sync View Geometry**:
-The **3D Tiles Viewer** toggle controlling whether switching the active saved Revit `View3D` automatically re-exports model geometry (honoring `SectionBox`, phases, and visibility) or updates only camera, projection, and solar state until refreshed manually.
+The **3D Tiles Viewer** toggle (enabled by default) controlling whether switching the active saved Revit `View3D` automatically re-exports model geometry (honoring `SectionBox`, phases, and visibility) or updates only camera, projection, and solar state until refreshed manually.
 _Avoid_: Live geometry sync, view re-export flag
 
 **Drift Banner**:
