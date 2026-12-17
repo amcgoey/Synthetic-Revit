@@ -44,10 +44,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _isReady;
         private bool _isInitialized;
         private bool _isExporting;
+        private bool _isRevitBusy;
         private bool _hasLoadedModel;
         private bool _isModelDirty;
         private bool _pinAboveRevit;
         private bool _suppressSelectionExport;
+        private bool _hasPlacementDiagnostic;
         private bool _needsReplayAfterProcessFailed;
         private int _modelRevision;
         private ViewerRecoveryAction _pendingRecoveryAction = ViewerRecoveryAction.None;
@@ -96,8 +98,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 selectionService);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
-            RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
+            RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
             RetryViewerCommand = new RelayCommand(_ => RetryViewer(), _ => CanRetryViewer);
+
+            _dispatcher.IsBusyChanged += OnDispatcherIsBusyChanged;
+            LocateDrawer.LocalOperationBusyChanged += OnLocateLocalBusyChanged;
+            LocateDrawer.PlacementUpdated += OnLocatePlacementUpdated;
 
             _host.ReadyReceived += OnHostReady;
             _host.InitializedReceived += OnHostInitialized;
@@ -205,6 +211,19 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             private set
             {
                 if (SetProperty(ref _isExporting, value))
+                {
+                    UpdateSharedRevitBusy();
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        public bool IsRevitBusy
+        {
+            get => _isRevitBusy;
+            private set
+            {
+                if (SetProperty(ref _isRevitBusy, value))
                 {
                     CommandManager.InvalidateRequerySuggested();
                 }
@@ -613,8 +632,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     RevertSelectedViewOnRejection();
                     StatusMessage = FormatDispatchRejectionStatus(outcome.Status);
-                    if (outcome.Status == DispatchStatus.Faulted || outcome.Status == DispatchStatus.NoActiveDocument)
+                    if (outcome.Status == DispatchStatus.BusyRejected)
                     {
+                        _hasPlacementDiagnostic = false;
+                        DiagnosticMessage = "Revit is currently busy; try Refresh again. Uncommitted Locate edits are preserved.";
+                    }
+                    else if (outcome.Status == DispatchStatus.Faulted || outcome.Status == DispatchStatus.NoActiveDocument)
+                    {
+                        _hasPlacementDiagnostic = false;
                         DiagnosticMessage = Scrub(outcome.ErrorMessage ?? StatusMessage);
                     }
 
@@ -659,7 +684,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
                 if (!string.IsNullOrEmpty(placement.DiagnosticMessage))
                 {
+                    _hasPlacementDiagnostic = true;
                     DiagnosticMessage = Scrub(placement.DiagnosticMessage);
+                }
+                else if (_hasPlacementDiagnostic)
+                {
+                    _hasPlacementDiagnostic = false;
+                    DiagnosticMessage = string.Empty;
                 }
 
                 _modelRevision++;
@@ -933,6 +964,50 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.Reload();
         }
 
+        private void OnDispatcherIsBusyChanged(object? sender, EventArgs e)
+        {
+            if (!_disposed)
+            {
+                UpdateSharedRevitBusy();
+            }
+        }
+
+        private void OnLocateLocalBusyChanged(object? sender, EventArgs e)
+        {
+            if (!_disposed)
+            {
+                UpdateSharedRevitBusy();
+            }
+        }
+
+        private void UpdateSharedRevitBusy()
+        {
+            bool busy = IsExporting || _dispatcher.IsBusy || LocateDrawer.IsLocalOperationBusy;
+            IsRevitBusy = busy;
+            LocateDrawer.SetSharedRevitBusy(busy);
+        }
+
+        private void OnLocatePlacementUpdated(TilesViewerPlacementOutcome placement)
+        {
+            if (_disposed || placement == null)
+            {
+                return;
+            }
+
+            UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
+            DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
+            if (!string.IsNullOrEmpty(placement.DiagnosticMessage))
+            {
+                _hasPlacementDiagnostic = true;
+                DiagnosticMessage = Scrub(placement.DiagnosticMessage);
+            }
+            else if (_hasPlacementDiagnostic)
+            {
+                _hasPlacementDiagnostic = false;
+                DiagnosticMessage = string.Empty;
+            }
+        }
+
         private string Scrub(string? text)
         {
             string activeKey = _configProvider.GetConfig().ApiKey;
@@ -954,6 +1029,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _pendingGlbBytes = null;
             _lastSentLoadModel = null;
             _lastSentGlbBytes = null;
+            _dispatcher.IsBusyChanged -= OnDispatcherIsBusyChanged;
+            LocateDrawer.LocalOperationBusyChanged -= OnLocateLocalBusyChanged;
+            LocateDrawer.PlacementUpdated -= OnLocatePlacementUpdated;
             _host.ReadyReceived -= OnHostReady;
             _host.InitializedReceived -= OnHostInitialized;
             _host.TilesStatusReceived -= OnHostTilesStatus;

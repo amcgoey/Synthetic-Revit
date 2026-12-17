@@ -14,9 +14,12 @@ namespace SyntheticTests.Fixtures
         public Dictionary<string, GlbExportResult> ExportResultsByViewId { get; } = new Dictionary<string, GlbExportResult>(StringComparer.Ordinal);
         public List<string> ExportedViewIds { get; } = new List<string>();
         public List<GeolocationAnchor> SavedAnchors { get; } = new List<GeolocationAnchor>();
+        public List<GeolocationAnchor> SyncedAnchors { get; } = new List<GeolocationAnchor>();
         public int HarvestCallCount { get; private set; }
         public int DeleteAnchorCallCount { get; private set; }
+        public int SyncCallCount { get; private set; }
         public GeolocationMutationOutcome? MutationOutcomeOverride { get; set; }
+        public GeolocationSyncOutcome? SyncOutcomeOverride { get; set; }
 
         public TilesViewerDocumentContext HarvestViewerContext()
         {
@@ -86,6 +89,51 @@ namespace SyntheticTests.Fixtures
             return new TilesViewerGeolocationMutationOutcome
             {
                 Mutation = MutationOutcomeOverride ?? new GeolocationMutationOutcome { Succeeded = true },
+                RefreshedContext = ContextToReturn
+            };
+        }
+
+        public TilesViewerGeolocationSyncOutcome SyncGeolocationToRevit(GeolocationAnchor anchor)
+        {
+            SyncCallCount++;
+            GeolocationAnchor syncedInput = anchor.Clone();
+            SyncedAnchors.Add(syncedInput);
+
+            if (SyncOutcomeOverride != null && !SyncOutcomeOverride.Succeeded)
+            {
+                return new TilesViewerGeolocationSyncOutcome
+                {
+                    Sync = SyncOutcomeOverride,
+                    RefreshedContext = ContextToReturn
+                };
+            }
+
+            GeolocationAnchor updated = syncedInput.Clone();
+            updated.SchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
+            updated.SavedUtc = DateTime.UtcNow;
+
+            if (ContextToReturn.GeolocationContext != null)
+            {
+                ContextToReturn.GeolocationContext.NativeLatitudeDegrees = syncedInput.LatitudeDegrees;
+                ContextToReturn.GeolocationContext.NativeLongitudeDegrees = syncedInput.LongitudeDegrees;
+                ContextToReturn.GeolocationContext.NativeTrueNorthDegrees = syncedInput.TrueNorthAngleDegrees;
+                ContextToReturn.GeolocationContext.StorageState = GeolocationStorageState.Valid;
+                ContextToReturn.GeolocationContext.StoredSchemaVersion = GeolocationAnchor.CurrentSchemaVersion;
+                updated.AnchorSharedEastFeet = ContextToReturn.GeolocationContext.SurveyPointSharedEastFeet;
+                updated.AnchorSharedNorthFeet = ContextToReturn.GeolocationContext.SurveyPointSharedNorthFeet;
+                updated.NativeBaseline = GeolocationDriftDetector.CreateBaseline(ContextToReturn.GeolocationContext);
+                ContextToReturn.GeolocationContext.StoredAnchor = updated.Clone();
+            }
+
+            GeolocationSyncOutcome outcome = SyncOutcomeOverride ?? new GeolocationSyncOutcome
+            {
+                Succeeded = true,
+                UpdatedAnchor = updated
+            };
+
+            return new TilesViewerGeolocationSyncOutcome
+            {
+                Sync = outcome,
                 RefreshedContext = ContextToReturn
             };
         }

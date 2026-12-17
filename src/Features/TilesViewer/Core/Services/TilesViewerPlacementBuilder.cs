@@ -14,7 +14,9 @@ namespace Synthetic.Features.TilesViewer.Services
         SavedAnchor = 1,
         AutoSeeded = 2,
         BostonDefaultFiltered = 3,
-        UnlocatedBostonPreview = 4
+        UnlocatedBostonPreview = 4,
+        CorruptAnchorFallback = 5,
+        NewerSchemaFallback = 6
     }
 
     /// <summary>
@@ -63,26 +65,6 @@ namespace Synthetic.Features.TilesViewer.Services
                 };
             }
 
-            if (context.StorageState == GeolocationStorageState.CorruptAnchor)
-            {
-                return new TilesViewerPlacementOutcome
-                {
-                    CanLoadModel = false,
-                    PlacementSource = TilesViewerPlacementSource.None,
-                    DiagnosticMessage = "Saved Geolocation Anchor is corrupt. Open Project Geolocation to repair or reset it."
-                };
-            }
-
-            if (context.StorageState == GeolocationStorageState.NewerSchemaVersion || context.StoredSchemaVersion > 1)
-            {
-                return new TilesViewerPlacementOutcome
-                {
-                    CanLoadModel = false,
-                    PlacementSource = TilesViewerPlacementSource.None,
-                    DiagnosticMessage = "Saved Geolocation Anchor uses a newer schema version. Update Synthetic or open Project Geolocation."
-                };
-            }
-
             GeolocationAnchor anchor;
             bool isTransient = false;
             TilesViewerPlacementSource placementSource;
@@ -90,7 +72,23 @@ namespace Synthetic.Features.TilesViewer.Services
             string? unsavedBanner = null;
             string? defaultPreviewBanner = null;
 
-            if (draftAnchorOverride != null)
+            if (context.StorageState == GeolocationStorageState.CorruptAnchor)
+            {
+                anchor = CreateBostonFallbackAnchor(context);
+                placementSource = TilesViewerPlacementSource.CorruptAnchorFallback;
+                diagnostic = "Saved Geolocation Anchor is corrupt. Previewing at Boston fallback — clear saved location in the Locate drawer to locate and save a new anchor.";
+            }
+            else if (context.StorageState == GeolocationStorageState.NewerSchemaVersion ||
+                     context.StoredSchemaVersion > GeolocationAnchor.CurrentSchemaVersion)
+            {
+                int version = context.StoredSchemaVersion > 0
+                    ? context.StoredSchemaVersion
+                    : context.StoredAnchor?.SchemaVersion ?? (GeolocationAnchor.CurrentSchemaVersion + 1);
+                anchor = CreateBostonFallbackAnchor(context);
+                placementSource = TilesViewerPlacementSource.NewerSchemaFallback;
+                diagnostic = $"Saved Geolocation Anchor uses a newer schema version (v{version} > v{GeolocationAnchor.CurrentSchemaVersion}). Previewing read-only at Boston fallback — update Synthetic to edit, or clear saved location.";
+            }
+            else if (draftAnchorOverride != null)
             {
                 anchor = draftAnchorOverride;
                 bool hasSaved = context.StorageState == GeolocationStorageState.Valid &&
@@ -194,6 +192,39 @@ namespace Synthetic.Features.TilesViewer.Services
                         Up = originEnu.UpMeters
                     }
                 }
+            };
+        }
+
+        internal static GeolocationAnchor CreateBostonFallbackAnchor(GeolocationReadContextOutcome context)
+        {
+            RevitLevelInfo? refLevel = null;
+            if (context.Levels != null && context.Levels.Count > 0)
+            {
+                double bestDistance = double.MaxValue;
+                foreach (RevitLevelInfo level in context.Levels)
+                {
+                    double distance = Math.Abs(level.InternalElevationFeet);
+                    if (distance < bestDistance)
+                    {
+                        bestDistance = distance;
+                        refLevel = level;
+                    }
+                }
+            }
+
+            return new GeolocationAnchor
+            {
+                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
+                LatitudeDegrees = BostonFallbackLatitudeDegrees,
+                LongitudeDegrees = BostonFallbackLongitudeDegrees,
+                AnchorSharedEastFeet = context.SurveyPointSharedEastFeet,
+                AnchorSharedNorthFeet = context.SurveyPointSharedNorthFeet,
+                TrueNorthAngleDegrees = context.NativeTrueNorthDegrees,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                ReferenceLevelName = refLevel?.Name,
+                ReferenceLevelInternalZFeet = refLevel?.InternalElevationFeet ?? 0.0,
+                GroundElevationAslMeters = 0.0,
+                VerticalNudgeMeters = 0.0
             };
         }
     }
