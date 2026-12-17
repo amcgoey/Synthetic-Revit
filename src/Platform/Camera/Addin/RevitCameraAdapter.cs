@@ -16,14 +16,19 @@ namespace Synthetic.Platform.Camera
     public sealed class RevitCameraAdapter : IRevitCameraAdapter
     {
         private readonly Document _document;
+        private readonly Func<DateTimeOffset> _localClock;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="RevitCameraAdapter"/> class.
         /// </summary>
-        public RevitCameraAdapter(Document document, UIDocument? uiDocument = null)
+        public RevitCameraAdapter(
+            Document document,
+            UIDocument? uiDocument = null,
+            Func<DateTimeOffset>? localClock = null)
         {
             _document = document ?? throw new ArgumentNullException(nameof(document));
             UiDocument = uiDocument;
+            _localClock = localClock ?? (() => DateTimeOffset.Now);
         }
 
         internal UIDocument? UiDocument { get; }
@@ -158,6 +163,8 @@ namespace Synthetic.Platform.Camera
                 orthographicWidthMeters: probed.OrthoWidthMeters,
                 verticalShiftRad: verticalShiftRad);
 
+            RevitSunState sunState = ReadSunState(_document, view);
+
             var snapshot = new RevitCameraSnapshot(
                 viewUniqueId: view.UniqueId,
                 viewName: view.Name,
@@ -171,7 +178,8 @@ namespace Synthetic.Platform.Camera
                 orthoWidthMeters: probed.OrthoWidthMeters,
                 usedFovFallback: probed.UsedFovFallback,
                 poseEnu: poseEnu,
-                effectiveProjection: effectiveProjection);
+                effectiveProjection: effectiveProjection,
+                sunState: sunState);
 
             return new CameraSnapshotOutcome
             {
@@ -306,6 +314,73 @@ namespace Synthetic.Platform.Camera
                 new[] { schema },
                 document,
                 eraseSchemaFromDocument);
+        }
+
+        private RevitSunState ReadSunState(Document doc, View3D view)
+        {
+            SunAndShadowSettings? sunSettings = ResolveSunAndShadowSettings(doc, view);
+            SiteLocation? site = doc.SiteLocation;
+            double timeZoneHours = site != null ? site.TimeZone : 0.0;
+            bool usesDst = ResolveUsesDst(doc, view, sunSettings);
+
+            if (sunSettings == null || !sunSettings.IsValidObject || sunSettings.SunAndShadowType == SunAndShadowType.Lighting)
+            {
+                return CameraSunMath.ResolveLightingFallback(_localClock);
+            }
+
+            RevitSunMode mode = sunSettings.SunAndShadowType switch
+            {
+                SunAndShadowType.OneDayStudy => RevitSunMode.SingleDay,
+                SunAndShadowType.MultiDayStudy => RevitSunMode.MultiDay,
+                _ => RevitSunMode.StillImage
+            };
+
+            DateTime startUtc = sunSettings.StartDateAndTime;
+            return CameraSunMath.CreateFromRevitSunSettings(
+                mode: mode,
+                startDateAndTimeUtc: startUtc,
+                timeZoneHours: timeZoneHours,
+                usesDst: usesDst,
+                localClock: _localClock);
+        }
+
+        private static SunAndShadowSettings? ResolveSunAndShadowSettings(Document doc, View3D view)
+        {
+            if (view.SunAndShadowSettings != null && view.SunAndShadowSettings.IsValidObject)
+            {
+                return view.SunAndShadowSettings;
+            }
+
+            View3D? fallbackView = new FilteredElementCollector(doc)
+                .OfClass(typeof(View3D))
+                .Cast<View3D>()
+                .FirstOrDefault(v =>
+                    v.IsValidObject &&
+                    !v.IsTemplate &&
+                    v.SunAndShadowSettings != null &&
+                    v.SunAndShadowSettings.IsValidObject);
+            if (fallbackView?.SunAndShadowSettings != null)
+            {
+                return fallbackView.SunAndShadowSettings;
+            }
+
+            return SunAndShadowSettings.GetActiveSunAndShadowSettings(doc) as SunAndShadowSettings;
+        }
+
+        private static bool ResolveUsesDst(Document doc, View3D view, SunAndShadowSettings? resolvedSettings)
+        {
+            if (view.SunAndShadowSettings != null && view.SunAndShadowSettings.IsValidObject)
+            {
+                return view.SunAndShadowSettings.UsesDST;
+            }
+
+            if (resolvedSettings != null && resolvedSettings.IsValidObject)
+            {
+                return resolvedSettings.UsesDST;
+            }
+
+            SunAndShadowSettings? globalSun = SunAndShadowSettings.GetActiveSunAndShadowSettings(doc) as SunAndShadowSettings;
+            return globalSun != null && globalSun.IsValidObject && globalSun.UsesDST;
         }
 
         private void WriteSidecarJsonToDataStorage(string json)

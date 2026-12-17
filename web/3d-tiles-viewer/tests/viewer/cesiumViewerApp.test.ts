@@ -75,12 +75,35 @@ function createFakeTransport(): {
 }
 
 function createFakeUi(): ViewerUiElements {
-  const makeEl = () =>
-    ({
+  const makeEl = () => {
+    const classes = new Set<string>();
+    return {
       style: { display: '' },
       textContent: '',
+      classList: {
+        add: vi.fn((c: string) => classes.add(c)),
+        remove: vi.fn((c: string) => classes.delete(c)),
+        toggle: vi.fn((c: string, force?: boolean) => {
+          if (force === undefined) {
+            if (classes.has(c)) {
+              classes.delete(c);
+              return false;
+            }
+            classes.add(c);
+            return true;
+          }
+          if (force) {
+            classes.add(c);
+            return true;
+          }
+          classes.delete(c);
+          return false;
+        }),
+        contains: (c: string) => classes.has(c)
+      },
       addEventListener: vi.fn()
-    }) as unknown as HTMLElement;
+    } as unknown as HTMLElement;
+  };
 
   return {
     container: makeEl(),
@@ -88,7 +111,8 @@ function createFakeUi(): ViewerUiElements {
     tilesBanner: makeEl(),
     planViewButton: makeEl() as unknown as HTMLButtonElement,
     resetNorthButton: makeEl() as unknown as HTMLButtonElement,
-    projectionPill: makeEl()
+    projectionPill: makeEl(),
+    sunPill: makeEl()
   };
 }
 
@@ -1308,5 +1332,99 @@ describe('CesiumViewerApp', () => {
 
     model.triggerReady();
     expect(cameraControllerSpies.flyToBoundingSphere).not.toHaveBeenCalled();
+  });
+
+  it('buffers pre-init setSun, sets Cesium JulianDate with shouldAnimate=false, and updates #hudControls Sun pill', async () => {
+    const fakeClock: { currentTime: RealCesium.JulianDate | null; shouldAnimate: boolean } = {
+      currentTime: null,
+      shouldAnimate: true
+    };
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1)
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      JulianDate: RealCesium.JulianDate,
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        clock: fakeClock,
+        scene: {
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } }
+        }
+      })),
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      }
+    });
+
+    const ui = createFakeUi();
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, ui);
+
+    // 1. Pre-init setSun buffers clock update and updates Sun pill immediately
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSun',
+      requestId: 'req-sun-preinit',
+      payload: {
+        isoUtc: '2026-06-21T18:00:00Z',
+        sourceLabel: 'Jun 21, 14:00',
+        isOverride: false
+      }
+    });
+    await flushMicrotasks();
+
+    expect(fakeClock.currentTime).toBeNull();
+    expect(ui.sunPill!.textContent).toBe('Sun: Jun 21, 14:00');
+    expect(ui.sunPill!.classList.contains('hud-pill-override')).toBe(false);
+
+    // 2. init flushes buffered setSun onto viewer.clock with shouldAnimate = false
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      requestId: 'req-init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    const expectedInitial = RealCesium.JulianDate.fromIso8601('2026-06-21T18:00:00Z');
+    expect(fakeClock.currentTime).not.toBeNull();
+    expect(RealCesium.JulianDate.secondsDifference(fakeClock.currentTime!, expectedInitial)).toBeCloseTo(0, 6);
+    expect(fakeClock.shouldAnimate).toBe(false);
+    expect(ui.sunPill!.textContent).toBe('Sun: Jun 21, 14:00');
+
+    // 3. Post-init manual override updates clock immediately and marks Sun pill as Manual
+    fakeClock.shouldAnimate = true;
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSun',
+      requestId: 'req-sun-override',
+      payload: {
+        isoUtc: '2026-06-21T19:30:00Z',
+        sourceLabel: 'Manual 15:30',
+        isOverride: true
+      }
+    });
+    await flushMicrotasks();
+
+    const expectedOverride = RealCesium.JulianDate.fromIso8601('2026-06-21T19:30:00Z');
+    expect(RealCesium.JulianDate.secondsDifference(fakeClock.currentTime!, expectedOverride)).toBeCloseTo(0, 6);
+    expect(fakeClock.shouldAnimate).toBe(false);
+    expect(ui.sunPill!.textContent).toBe('Sun: Manual 15:30');
+    expect(ui.sunPill!.classList.contains('hud-pill-override')).toBe(true);
+
+    app.dispose();
   });
 });

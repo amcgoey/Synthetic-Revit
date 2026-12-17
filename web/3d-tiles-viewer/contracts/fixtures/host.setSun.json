@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "type": "setSun",
+  "requestId": "req-set-sun-001",
+  "payload": {
+    "isoUtc": "2026-06-21T18:00:00Z",
+    "sourceLabel": "Jun 21, 14:00",
+    "isOverride": false
+  }
+}

@@ -72,7 +72,8 @@ namespace Synthetic.Platform.Camera
             double orthoWidthMeters,
             bool usedFovFallback,
             CameraPoseEnu poseEnu,
-            CameraProjectionMode effectiveProjection)
+            CameraProjectionMode effectiveProjection,
+            RevitSunState? sunState = null)
         {
             ViewUniqueId = viewUniqueId ?? string.Empty;
             ViewName = viewName ?? string.Empty;
@@ -87,6 +88,7 @@ namespace Synthetic.Platform.Camera
             UsedFovFallback = usedFovFallback;
             PoseEnu = poseEnu ?? throw new ArgumentNullException(nameof(poseEnu));
             EffectiveProjection = effectiveProjection;
+            SunState = sunState;
         }
 
         public string ViewUniqueId { get; }
@@ -102,6 +104,7 @@ namespace Synthetic.Platform.Camera
         public bool UsedFovFallback { get; }
         public CameraPoseEnu PoseEnu { get; }
         public CameraProjectionMode EffectiveProjection { get; }
+        public RevitSunState? SunState { get; }
     }
 
     /// <summary>

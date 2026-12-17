@@ -23,6 +23,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("host.updatePlacement.json")]
         [TestCase("host.flyToModel.json")]
         [TestCase("host.setCamera.json")]
+        [TestCase("host.setSun.json")]
         [TestCase("host.setInteractionMode.json")]
         [TestCase("host.setLotBoundaries.json")]
         [TestCase("host.setPlanView.json")]
@@ -163,6 +164,31 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(ViewerCameraFovModes.Vfov, roundTripped.Payload.FovMode);
             Assert.AreEqual(ViewerCameraProjections.ThreePoint, roundTripped.Payload.Projection);
             Assert.AreEqual(true, roundTripped.Payload.PreservePosition);
+        }
+
+        [Test]
+        public void SetSunMessage_ManualOverride_RoundTripsCleanly()
+        {
+            var message = new SetSunMessage
+            {
+                RequestId = "req-sun-override",
+                Payload = new SetSunPayload
+                {
+                    IsoUtc = "2026-06-21T19:30:00Z",
+                    SourceLabel = "Manual 15:30",
+                    IsOverride = true
+                }
+            };
+
+            string json = TilesViewerContractSerializer.Serialize(message);
+            TilesViewerIpcEnvelope? parsed = TilesViewerContractSerializer.DeserializeHostMessage(json);
+            Assert.IsInstanceOf<SetSunMessage>(parsed);
+
+            var roundTripped = (SetSunMessage)parsed!;
+            Assert.AreEqual("req-sun-override", roundTripped.RequestId);
+            Assert.AreEqual("2026-06-21T19:30:00Z", roundTripped.Payload.IsoUtc);
+            Assert.AreEqual("Manual 15:30", roundTripped.Payload.SourceLabel);
+            Assert.IsTrue(roundTripped.Payload.IsOverride);
         }
     }
 }

@@ -34,6 +34,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.setInteractionMode.json',
       'host.setLotBoundaries.json',
       'host.setPlanView.json',
+      'host.setSun.json',
       'host.updatePlacement.json',
       'viewer.error.json',
       'viewer.initialized.json',
@@ -201,6 +202,63 @@ describe('v1 IPC contract schema and fixtures', () => {
         }
       })
     ).not.toBeNull();
+
+    // Invalid setSun payloads rejected by parseHostMessage
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setSun',
+        payload: {
+          isoUtc: '',
+          sourceLabel: 'Jun 21, 14:00',
+          isOverride: false
+        }
+      })
+    ).toBeNull();
+
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setSun',
+        payload: {
+          isoUtc: 'not-a-timestamp',
+          sourceLabel: 'Jun 21, 14:00',
+          isOverride: false
+        }
+      })
+    ).toBeNull();
+
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setSun',
+        payload: {
+          isoUtc: '2026-06-21T18:00:00Z',
+          sourceLabel: '',
+          isOverride: false
+        }
+      })
+    ).toBeNull();
+
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setSun',
+        payload: {
+          isoUtc: '2026-06-21T19:30:00Z',
+          sourceLabel: 'Manual 15:30',
+          isOverride: true
+        }
+      })
+    ).toEqual({
+      schemaVersion: 1,
+      type: 'setSun',
+      payload: {
+        isoUtc: '2026-06-21T19:30:00Z',
+        sourceLabel: 'Manual 15:30',
+        isOverride: true
+      }
+    });
   });
 
   it('creates schema-valid viewer messages', () => {

@@ -135,6 +135,16 @@ namespace Synthetic.Features.TilesViewer.Adapters
             });
         }
 
+        public void SendSetSun(SetSunPayload payload)
+        {
+            if (payload == null) throw new ArgumentNullException(nameof(payload));
+            PostEnvelope(new SetSunMessage
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Payload = payload
+            });
+        }
+
         public void Reload()
         {
             if (_disposed || _webView?.CoreWebView2 == null)

@@ -80,6 +80,12 @@ export interface SetCameraPayload {
   preservePosition?: boolean;
 }
 
+export interface SetSunPayload {
+  isoUtc: string;
+  sourceLabel: string;
+  isOverride: boolean;
+}
+
 export interface HostMessagePayloads {
   init: InitPayload;
   loadModel: LoadModelPayload;
@@ -90,6 +96,7 @@ export interface HostMessagePayloads {
   setInteractionMode: SetInteractionModePayload;
   setLotBoundaries: SetLotBoundariesPayload;
   setCamera: SetCameraPayload;
+  setSun: SetSunPayload;
 }
 
 export type HostMessageType = keyof HostMessagePayloads;
@@ -388,6 +395,29 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
           verticalShiftRad: payload.verticalShiftRad,
           orthoWidthMeters: payload.orthoWidthMeters,
           ...(payload.preservePosition !== undefined ? { preservePosition: payload.preservePosition } : {})
+        }
+      };
+    }
+    case 'setSun': {
+      if (!isRecord(payload)) return null;
+      if (
+        typeof payload.isoUtc !== 'string' ||
+        payload.isoUtc.trim().length === 0 ||
+        Number.isNaN(Date.parse(payload.isoUtc)) ||
+        typeof payload.sourceLabel !== 'string' ||
+        payload.sourceLabel.trim().length === 0 ||
+        typeof payload.isOverride !== 'boolean'
+      ) {
+        return null;
+      }
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'setSun',
+        ...(requestId ? { requestId } : {}),
+        payload: {
+          isoUtc: payload.isoUtc,
+          sourceLabel: payload.sourceLabel,
+          isOverride: payload.isOverride
         }
       };
     }

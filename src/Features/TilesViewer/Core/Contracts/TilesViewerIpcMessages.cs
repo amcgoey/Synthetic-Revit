@@ -224,6 +224,29 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public SetCameraPayload Payload { get; set; } = new SetCameraPayload();
     }
 
+    public sealed class SetSunPayload
+    {
+        [JsonProperty("isoUtc")]
+        public string IsoUtc { get; set; } = string.Empty;
+
+        [JsonProperty("sourceLabel")]
+        public string SourceLabel { get; set; } = string.Empty;
+
+        [JsonProperty("isOverride")]
+        public bool IsOverride { get; set; }
+    }
+
+    public sealed class SetSunMessage : TilesViewerIpcEnvelope
+    {
+        public SetSunMessage()
+        {
+            Type = "setSun";
+        }
+
+        [JsonProperty("payload")]
+        public SetSunPayload Payload { get; set; } = new SetSunPayload();
+    }
+
     public sealed class UpdatePlacementPayload
     {
         [JsonProperty("placement")]

@@ -73,6 +73,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private byte[]? _lastSentGlbBytes;
         private SetCameraPayload? _pendingSetCamera;
         private SetCameraPayload? _lastSentSetCamera;
+        private SetSunPayload? _pendingSetSun;
+        private SetSunPayload? _lastSentSetSun;
         private IDisposable? _dirtyDebounceTimer;
         private Task<bool>? _saveAndCloseTask;
 
@@ -107,7 +109,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ViewsDrawer = new ViewsDrawerViewModel(
                 view => SelectedView = view,
                 SendCameraFromViewsDrawer,
-                autoSync => AutoSyncViewGeometry = autoSync);
+                autoSync => AutoSyncViewGeometry = autoSync,
+                SendSunFromViewsDrawer);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -844,6 +847,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     _pendingSetCamera = ViewsDrawer.ApplyCameraSnapshot(
                         outcome.Value.CameraSnapshot.Snapshot,
                         preservePosition: false);
+                    _pendingSetSun = ViewsDrawer.BuildCurrentSetSunPayload();
                 }
 
                 StatusMessage = $"Prepared '{view.Name}' ({exportedGlb.TriangleCount:N0} triangles).";
@@ -940,6 +944,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 SetCameraPayload payload = ViewsDrawer.ApplyCameraSnapshot(snapshot, preservePosition: false);
                 SendCameraFromViewsDrawer(payload);
+                SetSunPayload? sunPayload = ViewsDrawer.BuildCurrentSetSunPayload();
+                if (sunPayload != null)
+                {
+                    SendSunFromViewsDrawer(sunPayload);
+                }
                 StatusMessage = HasStaleGeometryBanner
                     ? $"Camera synced to '{view.Name}' ({StaleGeometryBannerMessage})."
                     : $"Camera synced to '{view.Name}'.";
@@ -998,9 +1007,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             bool sentCameraThisInit = false;
+            bool sentSunThisInit = false;
             if (_pendingLoadModel != null && _pendingGlbBytes != null)
             {
-                sentCameraThisInit = TryFlushPendingLoadModel();
+                (sentCameraThisInit, sentSunThisInit) = TryFlushPendingLoadModel();
             }
             else if (_lastSentLoadModel != null && _lastSentGlbBytes != null)
             {
@@ -1055,6 +1065,26 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     }
                 }
             }
+
+            if (!sentSunThisInit)
+            {
+                if (_pendingSetSun != null)
+                {
+                    SetSunPayload pendingSun = _pendingSetSun;
+                    _pendingSetSun = null;
+                    _lastSentSetSun = pendingSun;
+                    _host.SendSetSun(pendingSun);
+                }
+                else if (wasCrashReplay || _lastSentSetSun != null)
+                {
+                    SetSunPayload? replaySun = ViewsDrawer.BuildCurrentSetSunPayload() ?? _lastSentSetSun;
+                    if (replaySun != null)
+                    {
+                        _lastSentSetSun = replaySun;
+                        _host.SendSetSun(replaySun);
+                    }
+                }
+            }
         }
 
         private void SendCameraFromViewsDrawer(SetCameraPayload payload)
@@ -1075,11 +1105,29 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
-        private bool TryFlushPendingLoadModel()
+        private void SendSunFromViewsDrawer(SetSunPayload payload)
+        {
+            if (_disposed || payload == null)
+            {
+                return;
+            }
+
+            _lastSentSetSun = payload;
+            if (_isInitialized)
+            {
+                _host.SendSetSun(payload);
+            }
+            else
+            {
+                _pendingSetSun = payload;
+            }
+        }
+
+        private (bool SentCamera, bool SentSun) TryFlushPendingLoadModel()
         {
             if (!_isReady || !_isInitialized || _pendingLoadModel == null || _pendingGlbBytes == null)
             {
-                return false;
+                return (false, false);
             }
 
             LoadModelPayload payload = _pendingLoadModel;
@@ -1111,9 +1159,19 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 sentCamera = true;
             }
 
+            bool sentSun = false;
+            if (_pendingSetSun != null)
+            {
+                SetSunPayload sunPayload = _pendingSetSun;
+                _pendingSetSun = null;
+                _lastSentSetSun = sunPayload;
+                _host.SendSetSun(sunPayload);
+                sentSun = true;
+            }
+
             HasLoadedModel = true;
             StatusMessage = $"Loaded '{_lastLoadedView?.Name ?? SelectedView?.Name ?? "Model"}' (rev {payload.Revision}).";
-            return sentCamera;
+            return (sentCamera, sentSun);
         }
 
         private void OnHostTilesStatus(string status, string? message)
@@ -1328,6 +1386,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _lastSentGlbBytes = null;
             _pendingSetCamera = null;
             _lastSentSetCamera = null;
+            _pendingSetSun = null;
+            _lastSentSetSun = null;
             _dispatcher.IsBusyChanged -= OnDispatcherIsBusyChanged;
             LocateDrawer.LocalOperationBusyChanged -= OnLocateLocalBusyChanged;
             LocateDrawer.PlacementUpdated -= OnLocatePlacementUpdated;
