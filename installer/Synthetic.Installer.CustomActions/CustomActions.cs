@@ -298,6 +298,58 @@ namespace Synthetic.Installer.CustomActions
             return ActionResult.Success;
         }
 
+        [CustomAction]
+        public static ActionResult NormalizeGoogleMapsApiKey(Session session)
+        {
+            var normalized = GoogleMapsRegistryService.NormalizeApiKey(session["GOOGLE_MAPS_API_KEY"]);
+            session["GOOGLE_MAPS_API_KEY"] = normalized;
+            session.Log(string.IsNullOrEmpty(normalized)
+                ? "NormalizeGoogleMapsApiKey: GOOGLE_MAPS_API_KEY is empty; existing key (if any) will be preserved."
+                : "NormalizeGoogleMapsApiKey: GOOGLE_MAPS_API_KEY normalized (value redacted).");
+            return ActionResult.Success;
+        }
+
+        [CustomAction]
+        public static ActionResult WriteGoogleMapsApiKey(Session session)
+        {
+            var rawKey = session["CustomActionData"];
+            if (string.IsNullOrWhiteSpace(rawKey))
+            {
+                session.Log("WriteGoogleMapsApiKey: No effective API key provided; skipping.");
+                return ActionResult.Success;
+            }
+
+            try
+            {
+                var written = GoogleMapsRegistryService.WriteApiKey(rawKey);
+                session.Log(written
+                    ? "WriteGoogleMapsApiKey: Updated 64-bit HKLM\\SOFTWARE\\Synthetic\\GoogleMaps\\ApiKey (value redacted)."
+                    : "WriteGoogleMapsApiKey: Normalized API key was empty; skipping.");
+                return ActionResult.Success;
+            }
+            catch (Exception ex)
+            {
+                session.Log("WriteGoogleMapsApiKey ERROR: " + ex);
+                return ActionResult.Failure;
+            }
+        }
+
+        [CustomAction]
+        public static ActionResult RemoveGoogleMapsRegistry(Session session)
+        {
+            try
+            {
+                GoogleMapsRegistryService.RemoveGoogleMapsKey();
+                session.Log("RemoveGoogleMapsRegistry: Removed 64-bit HKLM\\SOFTWARE\\Synthetic\\GoogleMaps.");
+            }
+            catch (Exception ex)
+            {
+                session.Log("RemoveGoogleMapsRegistry WARNING: " + ex);
+            }
+
+            return ActionResult.Success;
+        }
+
         private static string ResolveSyntheticDataDir(Session session)
         {
             var dir = session["SyntheticDataDir"];

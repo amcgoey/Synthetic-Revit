@@ -21,6 +21,17 @@
     <Property Id="FIRMWIDE_SETTINGS_VALID" Value="1" />
     <Property Id="SYNTHETIC_HAS_REVIT" Value="0" />
     <Property Id="KEEP_FIRMWIDE_SETTINGS" Secure="yes" />
+    <Property Id="GOOGLE_MAPS_API_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="EXISTING_GOOGLE_MAPS_API_KEY" Secure="yes" Hidden="yes">
+      <RegistrySearch Id="SearchExistingGoogleMapsApiKey"
+                      Root="HKLM"
+                      Key="SOFTWARE\Synthetic\GoogleMaps"
+                      Name="ApiKey"
+                      Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <Property Id="EFFECTIVE_GOOGLE_MAPS_API_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="WriteGoogleMapsApiKey" Hidden="yes" />
 
     <UIRef Id="SyntheticUI" />
 
@@ -285,10 +296,54 @@
                   Impersonate="no"
                   Return="ignore" />
 
+    <CustomAction Id="NormalizeGoogleMapsApiKey"
+                  BinaryRef="SyntheticCustomActionsDll"
+                  DllEntry="NormalizeGoogleMapsApiKey"
+                  Execute="immediate"
+                  Return="check" />
+
+    <SetProperty Id="EFFECTIVE_GOOGLE_MAPS_API_KEY"
+                 Action="SetEffectiveGoogleMapsApiKeyFromInput"
+                 Value="[GOOGLE_MAPS_API_KEY]"
+                 After="NormalizeGoogleMapsApiKey"
+                 Sequence="execute"
+                 Condition='GOOGLE_MAPS_API_KEY AND NOT (REMOVE="ALL")' />
+
+    <SetProperty Id="EFFECTIVE_GOOGLE_MAPS_API_KEY"
+                 Action="SetEffectiveGoogleMapsApiKeyFromExisting"
+                 Value="[EXISTING_GOOGLE_MAPS_API_KEY]"
+                 After="SetEffectiveGoogleMapsApiKeyFromInput"
+                 Sequence="execute"
+                 Condition='NOT GOOGLE_MAPS_API_KEY AND EXISTING_GOOGLE_MAPS_API_KEY AND NOT (REMOVE="ALL")' />
+
+    <SetProperty Id="WriteGoogleMapsApiKey"
+                 Value="[EFFECTIVE_GOOGLE_MAPS_API_KEY]"
+                 Before="WriteGoogleMapsApiKey"
+                 Sequence="execute"
+                 Condition='EFFECTIVE_GOOGLE_MAPS_API_KEY AND NOT (REMOVE="ALL")' />
+
+    <CustomAction Id="WriteGoogleMapsApiKey"
+                  BinaryRef="SyntheticCustomActionsDll"
+                  DllEntry="WriteGoogleMapsApiKey"
+                  Execute="deferred"
+                  Impersonate="no"
+                  HideTarget="yes"
+                  Return="check" />
+
+    <CustomAction Id="RemoveGoogleMapsRegistry"
+                  BinaryRef="SyntheticCustomActionsDll"
+                  DllEntry="RemoveGoogleMapsRegistry"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
     <InstallExecuteSequence>
       <Custom Action="ZeroFeatureGuard"
               After="CostFinalize"
               Condition='NOT Installed AND NOT (REMOVE="ALL") AND &amp;Revit2023&lt;&gt;3 AND &amp;Revit2024&lt;&gt;3 AND &amp;Revit2025&lt;&gt;3 AND &amp;Revit2026&lt;&gt;3 AND &amp;Revit2027&lt;&gt;3' />
+      <Custom Action="NormalizeGoogleMapsApiKey"
+              After="ZeroFeatureGuard"
+              Condition='NOT (REMOVE="ALL")' />
       <Custom Action="StageFirmwideSettings"
               After="ZeroFeatureGuard"
               Condition='FIRMWIDE_SETTINGS_FILE AND NOT (REMOVE="ALL")' />
@@ -301,9 +356,15 @@
       <Custom Action="CommitFirmwideSettings"
               After="WriteFirmwideSettings"
               Condition='FIRMWIDE_SETTINGS_FILE AND NOT (REMOVE="ALL")' />
+      <Custom Action="WriteGoogleMapsApiKey"
+              After="CreateFolders"
+              Condition='EFFECTIVE_GOOGLE_MAPS_API_KEY AND NOT (REMOVE="ALL")' />
       <Custom Action="RemoveFirmwideSettings"
               Before="RemoveFolders"
               Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEP_FIRMWIDE_SETTINGS&lt;&gt;"1"' />
+      <Custom Action="RemoveGoogleMapsRegistry"
+              Before="RemoveFolders"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
     </InstallExecuteSequence>
   </Package>
 </Wix>

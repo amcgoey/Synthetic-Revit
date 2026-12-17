@@ -82,6 +82,91 @@ $programDataAddinSynthetic = Join-Path $programDataAddinsRoot "Synthetic"
 $programFilesAddinsRoot = "C:\Program Files\Autodesk\Revit\Addins"
 $programFilesAddinSynthetic = Join-Path $programFilesAddinsRoot "Synthetic"
 $revit2027ExePath = "C:\Program Files\Autodesk\Revit 2027\Revit.exe"
+$googleMapsSubKeyPath = "SOFTWARE\Synthetic\GoogleMaps"
+
+function Test-GoogleMapsRegistryExists {
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $subKey = $baseKey.OpenSubKey($googleMapsSubKeyPath, $false)
+        if ($null -ne $subKey) {
+            $subKey.Dispose()
+            return $true
+        }
+        return $false
+    }
+    finally {
+        $baseKey.Dispose()
+    }
+}
+
+function Get-GoogleMapsRegistryValue {
+    param([string]$ValueName)
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $subKey = $baseKey.OpenSubKey($googleMapsSubKeyPath, $false)
+        if ($null -eq $subKey) {
+            return $null
+        }
+        try {
+            return $subKey.GetValue($ValueName, $null)
+        }
+        finally {
+            $subKey.Dispose()
+        }
+    }
+    finally {
+        $baseKey.Dispose()
+    }
+}
+
+function Set-GoogleMapsRegistryDword {
+    param([string]$ValueName, [int]$Value)
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $subKey = $baseKey.CreateSubKey($googleMapsSubKeyPath, $true)
+        try {
+            $subKey.SetValue($ValueName, $Value, [Microsoft.Win32.RegistryValueKind]::DWord)
+        }
+        finally {
+            $subKey.Dispose()
+        }
+    }
+    finally {
+        $baseKey.Dispose()
+    }
+}
+
+function Remove-GoogleMapsRegistryCleanup {
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $baseKey.DeleteSubKeyTree($googleMapsSubKeyPath, $false)
+        $parent = $baseKey.OpenSubKey("SOFTWARE\Synthetic", $false)
+        if ($null -ne $parent) {
+            $isEmpty = ($parent.SubKeyCount -eq 0 -and $parent.ValueCount -eq 0)
+            $parent.Dispose()
+            if ($isEmpty) {
+                $baseKey.DeleteSubKey("SOFTWARE\Synthetic", $false)
+            }
+        }
+    }
+    finally {
+        $baseKey.Dispose()
+    }
+}
+
+function Assert-LogRedactsSecrets {
+    param(
+        [string]$LogPath,
+        [string[]]$Secrets
+    )
+    Assert-Condition (Test-Path -LiteralPath $LogPath) "Expected MSI log file at '$LogPath'."
+    $logText = Get-Content -LiteralPath $LogPath -Raw
+    foreach ($secret in $Secrets) {
+        if (-not [string]::IsNullOrEmpty($secret)) {
+            Assert-Condition (-not $logText.Contains($secret)) "SECURITY VIOLATION: MSI verbose log '$LogPath' leaked plaintext secret!"
+        }
+    }
+}
 
 function Test-IsAdministrator {
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -192,9 +277,9 @@ function Assert-ProgramDataHardenedAcl {
 
 $smokePlan = @(
     [pscustomobject]@{
-        Step = "1. Fresh silent install (no FIRMWIDE_SETTINGS_FILE)"
+        Step = "1. Fresh silent install (no FIRMWIDE_SETTINGS_FILE, no GOOGLE_MAPS_API_KEY)"
         Command = 'msiexec /i Synthetic-1.0.0.msi /qn /norestart ADDLOCAL=Revit2023'
-        Checks = 'C:\ProgramData\Synthetic hardened ACLs (Users RX only, no write), no override file, sanitized generic Payload\2023\SyntheticSettings.json'
+        Checks = 'C:\ProgramData\Synthetic hardened ACLs (Users RX only, no write), no override file, no HKLM\SOFTWARE\Synthetic\GoogleMaps, sanitized generic Payload\2023\SyntheticSettings.json'
     },
     [pscustomobject]@{
         Step = "2a. Negative FIRMWIDE_SETTINGS_FILE rollback checks"
@@ -202,39 +287,44 @@ $smokePlan = @(
         Checks = 'Non-zero exit code for missing file, directory path, and malformed JSON; rollback leaves override absent'
     },
     [pscustomobject]@{
-        Step = "2b. Positive FIRMWIDE_SETTINGS_FILE install"
-        Command = 'msiexec /i Synthetic-1.0.0.msi /qn /norestart ADDLOCAL=Revit2023 FIRMWIDE_SETTINGS_FILE=<firm-v1.json>'
-        Checks = 'Exit code 0; C:\ProgramData\Synthetic\SyntheticSettings.json matches firm-v1.json'
+        Step = "2b. Positive FIRMWIDE_SETTINGS_FILE + GOOGLE_MAPS_API_KEY install"
+        Command = 'msiexec /i Synthetic-1.0.0.msi /qn /norestart ADDLOCAL=Revit2023 FIRMWIDE_SETTINGS_FILE=<firm-v1.json> GOOGLE_MAPS_API_KEY=<redacted>'
+        Checks = 'Exit code 0; C:\ProgramData\Synthetic\SyntheticSettings.json matches firm-v1.json; 64-bit HKLM\SOFTWARE\Synthetic\GoogleMaps\ApiKey written; zero plaintext key in /l*v log'
     },
     [pscustomobject]@{
-        Step = "3a. MajorUpgrade 1.0.0 -> 1.0.1 (omit FIRMWIDE_SETTINGS_FILE + newly added Revit 2027)"
+        Step = "3a. MajorUpgrade 1.0.0 -> 1.0.1 (omit FIRMWIDE_SETTINGS_FILE & GOOGLE_MAPS_API_KEY + newly added Revit 2027)"
         Command = 'msiexec /i Synthetic-1.0.1.msi /qn /norestart'
-        Checks = 'DisplayVersion == 1.0.1; firm-v1.json preserved; Revit2027 auto-detected (MigrateFeatureStates="no")'
+        Checks = 'DisplayVersion == 1.0.1; firm-v1.json, existing ApiKey, and REG_DWORD guardrails preserved; Revit2027 auto-detected (MigrateFeatureStates="no")'
     },
     [pscustomobject]@{
-        Step = "3b. MajorUpgrade 1.0.0 -> 1.0.1 (supply new FIRMWIDE_SETTINGS_FILE)"
-        Command = 'msiexec /i Synthetic-1.0.1.msi /qn /norestart FIRMWIDE_SETTINGS_FILE=<firm-v2.json>'
-        Checks = 'DisplayVersion == 1.0.1; C:\ProgramData\Synthetic\SyntheticSettings.json overwritten with firm-v2.json'
+        Step = "3b. MajorUpgrade 1.0.0 -> 1.0.1 (supply new FIRMWIDE_SETTINGS_FILE + rotated GOOGLE_MAPS_API_KEY)"
+        Command = 'msiexec /i Synthetic-1.0.1.msi /qn /norestart FIRMWIDE_SETTINGS_FILE=<firm-v2.json> GOOGLE_MAPS_API_KEY=<redacted>'
+        Checks = 'DisplayVersion == 1.0.1; firm-v2.json overwritten; ApiKey rotated; REG_DWORD guardrails preserved; zero plaintext key in /l*v log'
+    },
+    [pscustomobject]@{
+        Step = "3c. Maintenance Change (whitespace-only GOOGLE_MAPS_API_KEY preserves, new key rotates)"
+        Command = 'msiexec /i Synthetic-1.0.1.msi /qn /norestart REINSTALL=Revit2027 GOOGLE_MAPS_API_KEY="   " | <rotated>'
+        Checks = 'Whitespace-only input preserves existing ApiKey; new key rotates ApiKey with zero log leakage'
     },
     [pscustomobject]@{
         Step = "4a. Single-feature removal (REMOVE=Revit2023)"
         Command = 'msiexec /i Synthetic-1.0.1.msi /qn /norestart REMOVE=Revit2023'
-        Checks = 'Revit 2023 manifest/payload removed; Revit 2027 and C:\ProgramData\Synthetic\SyntheticSettings.json remain intact'
+        Checks = 'Revit 2023 manifest/payload removed; Revit 2027, SyntheticSettings.json, and HKLM\SOFTWARE\Synthetic\GoogleMaps\ApiKey remain intact'
     },
     [pscustomobject]@{
         Step = "4b. Legacy 2022 & recursive Assets cleanup on Revit2027-only host"
-        Command = 'msiexec /i Synthetic-1.0.1.msi /qn /norestart ADDLOCAL=Revit2027 FIRMWIDE_SETTINGS_FILE=<firm-v2.json>'
+        Command = 'msiexec /i Synthetic-1.0.1.msi /qn /norestart ADDLOCAL=Revit2027 FIRMWIDE_SETTINGS_FILE=<firm-v2.json> GOOGLE_MAPS_API_KEY=<redacted>'
         Checks = 'Synthetic2022.addin, nested Assets\Templates\, and flat ProgramData\...\Synthetic\ artifacts removed'
     },
     [pscustomobject]@{
         Step = "4c. Full uninstall with KEEP_FIRMWIDE_SETTINGS=1"
         Command = 'msiexec /x Synthetic-1.0.1.msi /qn /norestart KEEP_FIRMWIDE_SETTINGS=1'
-        Checks = 'Binaries/manifests removed; C:\ProgramData\Synthetic\SyntheticSettings.json preserved'
+        Checks = 'Binaries/manifests removed; SyntheticSettings.json preserved; HKLM\SOFTWARE\Synthetic\GoogleMaps deleted'
     },
     [pscustomobject]@{
         Step = "4d. Full uninstall without KEEP_FIRMWIDE_SETTINGS"
         Command = 'msiexec /x Synthetic-1.0.1.msi /qn /norestart'
-        Checks = 'Binaries, manifests, override file, and empty C:\ProgramData\Synthetic\ removed'
+        Checks = 'Binaries, manifests, override file, empty C:\ProgramData\Synthetic\, and HKLM\SOFTWARE\Synthetic\GoogleMaps removed'
     }
 )
 
@@ -263,6 +353,9 @@ if (-not $AllowOnHostWithExistingSynthetic) {
         if (Test-Path -LiteralPath $guardPath) {
             throw "Existing Synthetic host folder detected at '$guardPath'. Aborting to protect host state (pass -AllowOnHostWithExistingSynthetic to override)."
         }
+    }
+    if (Test-GoogleMapsRegistryExists) {
+        throw "Existing 64-bit HKLM:\SOFTWARE\Synthetic\GoogleMaps registry key detected. Aborting to protect host state (pass -AllowOnHostWithExistingSynthetic to override)."
     }
 }
 
@@ -315,13 +408,18 @@ try {
 
     $firmV1Hash = (Get-FileHash -LiteralPath $firmV1Json -Algorithm SHA256).Hash
     $firmV2Hash = (Get-FileHash -LiteralPath $firmV2Json -Algorithm SHA256).Hash
+    $gmapsKeyV1 = "AIzaSySmokeTestKeyV1_9x8y7z"
+    $gmapsKeyV2 = "AIzaSySmokeTestKeyV2_4a5b6c"
+    $gmapsKeyV3 = "AIzaSySmokeTestKeyV3_7d8e9f"
+    $allTestSecrets = @($gmapsKeyV1, $gmapsKeyV2, $gmapsKeyV3)
 
-    # Scenario 1: Fresh silent install without FIRMWIDE_SETTINGS_FILE
-    Write-Host "[1/4] Scenario 1: Silent install (no FIRMWIDE_SETTINGS_FILE) + ACL & generic defaults..." -ForegroundColor Cyan
+    # Scenario 1: Fresh silent install without FIRMWIDE_SETTINGS_FILE or GOOGLE_MAPS_API_KEY
+    Write-Host "[1/4] Scenario 1: Silent install (no FIRMWIDE_SETTINGS_FILE, no GOOGLE_MAPS_API_KEY) + ACL & generic defaults..." -ForegroundColor Cyan
     $activeMsiForCleanup = $msiV1
     $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV1`"", "/qn", "/norestart", "ADDLOCAL=Revit2023") -LogPath (Join-Path $logsDir "01-install-generic.log")
     Assert-ProgramDataHardenedAcl -TargetDir $programDataSyntheticRoot
     Assert-Condition (-not (Test-Path -LiteralPath $programDataOverrideJson)) "Override file must NOT exist when FIRMWIDE_SETTINGS_FILE was omitted."
+    Assert-Condition (-not (Test-GoogleMapsRegistryExists)) "HKLM\SOFTWARE\Synthetic\GoogleMaps must NOT exist when GOOGLE_MAPS_API_KEY was omitted."
 
     $payload2023Settings = Join-Path $programDataAddinSynthetic "Payload\2023\SyntheticSettings.json"
     Assert-Condition (Test-Path -LiteralPath (Join-Path $programDataAddinsRoot "2023\Synthetic2023.addin")) "Expected Synthetic2023.addin to be installed."
@@ -347,9 +445,15 @@ try {
     Assert-Condition (-not (Test-Path -LiteralPath $programDataOverrideJson)) "Rollback must leave override file absent after malformed JSON."
 
     $activeMsiForCleanup = $msiV1
-    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV1`"", "/qn", "/norestart", "ADDLOCAL=Revit2023", "FIRMWIDE_SETTINGS_FILE=`"$firmV1Json`"") -LogPath (Join-Path $logsDir "02d-valid.log")
+    $log02d = Join-Path $logsDir "02d-valid.log"
+    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV1`"", "/qn", "/norestart", "ADDLOCAL=Revit2023", "FIRMWIDE_SETTINGS_FILE=`"$firmV1Json`"", "GOOGLE_MAPS_API_KEY=`"$gmapsKeyV1`"") -LogPath $log02d
     Assert-Condition (Test-Path -LiteralPath $programDataOverrideJson) "Expected override file after valid FIRMWIDE_SETTINGS_FILE."
     Assert-Condition ((Get-FileHash -LiteralPath $programDataOverrideJson -Algorithm SHA256).Hash -eq $firmV1Hash) "Override file content must match firm-v1.json."
+    Assert-Condition ((Get-GoogleMapsRegistryValue -ValueName "ApiKey") -eq $gmapsKeyV1) "Expected 64-bit HKLM\SOFTWARE\Synthetic\GoogleMaps\ApiKey to equal v1 key."
+    Assert-LogRedactsSecrets -LogPath $log02d -Secrets $allTestSecrets
+
+    # Seed IT REG_DWORD guardrail to verify MajorUpgrade preserves it
+    Set-GoogleMapsRegistryDword -ValueName "TileCacheMaxMb" -Value 2048
 
     # Scenario 3: MajorUpgrade 1.0.0 -> 1.0.1
     Write-Host "[3/4] Scenario 3: MajorUpgrade (1.0.0 -> 1.0.1)..." -ForegroundColor Cyan
@@ -363,25 +467,43 @@ try {
         $createdMockRevit2027 = $true
     }
 
-    # 3a: Upgrade omitting FIRMWIDE_SETTINGS_FILE -> preserves override and detects newly added Revit 2027
+    # 3a: Upgrade omitting FIRMWIDE_SETTINGS_FILE & GOOGLE_MAPS_API_KEY -> preserves override, key, and REG_DWORD guardrails, detects newly added Revit 2027
     $activeMsiForCleanup = $msiV2
-    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "ADDLOCAL=Revit2023,Revit2027") -LogPath (Join-Path $logsDir "03a-upgrade-preserve.log")
+    $log03a = Join-Path $logsDir "03a-upgrade-preserve.log"
+    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "ADDLOCAL=Revit2023,Revit2027") -LogPath $log03a
     $installedEntry = Get-InstalledSyntheticEntry
     Assert-Condition ($null -ne $installedEntry -and $installedEntry.DisplayVersion -eq "1.0.1") "Expected DisplayVersion == '1.0.1' after MajorUpgrade."
     Assert-Condition ((Get-FileHash -LiteralPath $programDataOverrideJson -Algorithm SHA256).Hash -eq $firmV1Hash) "Expected MajorUpgrade without FIRMWIDE_SETTINGS_FILE to preserve firm-v1.json."
+    Assert-Condition ((Get-GoogleMapsRegistryValue -ValueName "ApiKey") -eq $gmapsKeyV1) "Expected MajorUpgrade without GOOGLE_MAPS_API_KEY to preserve v1 ApiKey."
+    Assert-Condition ((Get-GoogleMapsRegistryValue -ValueName "TileCacheMaxMb") -eq 2048) "Expected MajorUpgrade to preserve IT REG_DWORD TileCacheMaxMb guardrail."
+    Assert-LogRedactsSecrets -LogPath $log03a -Secrets $allTestSecrets
     Assert-Condition (Test-Path -LiteralPath (Join-Path $programFilesAddinsRoot "2027\Synthetic2027.addin")) "Expected Revit 2027 .addin manifest under Program Files."
     Assert-Condition (Test-Path -LiteralPath (Join-Path $programFilesAddinSynthetic "Bootstrap\v1\Synthetic.Bootstrap2027.dll")) "Expected Synthetic.Bootstrap2027.dll under Program Files."
 
-    # 3b: Fresh 1.0.0 -> 1.0.1 upgrade supplying new FIRMWIDE_SETTINGS_FILE -> overwrites override
+    # 3b: Fresh 1.0.0 -> 1.0.1 upgrade supplying new FIRMWIDE_SETTINGS_FILE & GOOGLE_MAPS_API_KEY -> overwrites override and rotates key while preserving guardrails
     $null = Invoke-MsiExec -Arguments @("/x", "`"$msiV2`"", "/qn", "/norestart") -LogPath (Join-Path $logsDir "03b-reset-uninstall.log")
     $activeMsiForCleanup = $msiV1
-    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV1`"", "/qn", "/norestart", "ADDLOCAL=Revit2023", "FIRMWIDE_SETTINGS_FILE=`"$firmV1Json`"") -LogPath (Join-Path $logsDir "03c-install-v1.log")
+    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV1`"", "/qn", "/norestart", "ADDLOCAL=Revit2023", "FIRMWIDE_SETTINGS_FILE=`"$firmV1Json`"", "GOOGLE_MAPS_API_KEY=`"$gmapsKeyV1`"") -LogPath (Join-Path $logsDir "03c-install-v1.log")
+    Set-GoogleMapsRegistryDword -ValueName "TileCacheMaxMb" -Value 2048
     $activeMsiForCleanup = $msiV2
-    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "FIRMWIDE_SETTINGS_FILE=`"$firmV2Json`"") -LogPath (Join-Path $logsDir "03d-upgrade-overwrite.log")
+    $log03d = Join-Path $logsDir "03d-upgrade-overwrite.log"
+    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "FIRMWIDE_SETTINGS_FILE=`"$firmV2Json`"", "GOOGLE_MAPS_API_KEY=`"$gmapsKeyV2`"") -LogPath $log03d
     $installedEntry = Get-InstalledSyntheticEntry
     Assert-Condition ($null -ne $installedEntry -and $installedEntry.DisplayVersion -eq "1.0.1") "Expected DisplayVersion == '1.0.1' after second MajorUpgrade."
     Assert-Condition ((Get-FileHash -LiteralPath $programDataOverrideJson -Algorithm SHA256).Hash -eq $firmV2Hash) "Expected MajorUpgrade with FIRMWIDE_SETTINGS_FILE to overwrite override with firm-v2.json."
+    Assert-Condition ((Get-GoogleMapsRegistryValue -ValueName "ApiKey") -eq $gmapsKeyV2) "Expected MajorUpgrade with GOOGLE_MAPS_API_KEY to rotate ApiKey to v2."
+    Assert-Condition ((Get-GoogleMapsRegistryValue -ValueName "TileCacheMaxMb") -eq 2048) "Expected MajorUpgrade key rotation to preserve IT REG_DWORD TileCacheMaxMb guardrail."
+    Assert-LogRedactsSecrets -LogPath $log03d -Secrets $allTestSecrets
     Assert-Condition (Test-Path -LiteralPath (Join-Path $programFilesAddinsRoot "2027\Synthetic2027.addin")) "Expected auto-detected Revit 2027 feature when MigrateFeatureStates='no'."
+
+    # 3c: Maintenance Change (whitespace-only GOOGLE_MAPS_API_KEY preserves v2; new key rotates to v3)
+    $log03e = Join-Path $logsDir "03e-change-whitespace.log"
+    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "REINSTALL=Revit2027", "GOOGLE_MAPS_API_KEY=`"   `"") -LogPath $log03e
+    Assert-Condition ((Get-GoogleMapsRegistryValue -ValueName "ApiKey") -eq $gmapsKeyV2) "Expected whitespace-only GOOGLE_MAPS_API_KEY on Maintenance Change to preserve v2 ApiKey."
+    $log03f = Join-Path $logsDir "03f-change-rotate.log"
+    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "REINSTALL=Revit2027", "GOOGLE_MAPS_API_KEY=`"$gmapsKeyV3`"") -LogPath $log03f
+    Assert-Condition ((Get-GoogleMapsRegistryValue -ValueName "ApiKey") -eq $gmapsKeyV3) "Expected Maintenance Change with new GOOGLE_MAPS_API_KEY to rotate ApiKey to v3."
+    Assert-LogRedactsSecrets -LogPath $log03f -Secrets $allTestSecrets
 
     # Scenario 4: Single-feature REMOVE, legacy cleanup, and full uninstall (with/without KEEP_FIRMWIDE_SETTINGS)
     Write-Host "[4/4] Scenario 4: Single-feature REMOVE, legacy cleanup, & full uninstall..." -ForegroundColor Cyan
@@ -390,6 +512,7 @@ try {
     Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $programDataAddinsRoot "2023\Synthetic2023.addin"))) "Expected Synthetic2023.addin to be removed after REMOVE=Revit2023."
     Assert-Condition (Test-Path -LiteralPath (Join-Path $programFilesAddinsRoot "2027\Synthetic2027.addin")) "Expected Synthetic2027.addin to remain after REMOVE=Revit2023."
     Assert-Condition (Test-Path -LiteralPath $programDataOverrideJson) "Expected Firmwide Settings override to remain intact after single-feature REMOVE=Revit2023."
+    Assert-Condition ((Get-GoogleMapsRegistryValue -ValueName "ApiKey") -eq $gmapsKeyV3) "Expected HKLM\SOFTWARE\Synthetic\GoogleMaps\ApiKey to remain intact after single-feature REMOVE=Revit2023."
 
     # Legacy cleanup on Revit2027-only host
     $null = Invoke-MsiExec -Arguments @("/x", "`"$msiV2`"", "/qn", "/norestart") -LogPath (Join-Path $logsDir "04c-clean-before-legacy.log")
@@ -406,24 +529,26 @@ try {
     "{}" | Set-Content -LiteralPath $legacyFlatSettings -Encoding UTF8
 
     $activeMsiForCleanup = $msiV2
-    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "ADDLOCAL=Revit2027", "FIRMWIDE_SETTINGS_FILE=`"$firmV2Json`"") -LogPath (Join-Path $logsDir "04d-legacy-cleanup.log")
+    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "ADDLOCAL=Revit2027", "FIRMWIDE_SETTINGS_FILE=`"$firmV2Json`"", "GOOGLE_MAPS_API_KEY=`"$gmapsKeyV2`"") -LogPath (Join-Path $logsDir "04d-legacy-cleanup.log")
     Assert-Condition (-not (Test-Path -LiteralPath $legacy2022Addin)) "Expected legacy Synthetic2022.addin to be removed on Revit2027-only host."
     Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $programDataAddinSynthetic "Assets"))) "Expected legacy Assets\Templates tree to be recursively removed on Revit2027-only host."
     Assert-Condition (-not (Test-Path -LiteralPath $legacyFlatSettings)) "Expected legacy flat SyntheticSettings.json to be removed."
 
-    # Full uninstall with KEEP_FIRMWIDE_SETTINGS=1
+    # Full uninstall with KEEP_FIRMWIDE_SETTINGS=1 (must STILL delete HKLM\SOFTWARE\Synthetic\GoogleMaps)
     $null = Invoke-MsiExec -Arguments @("/x", "`"$msiV2`"", "/qn", "/norestart", "KEEP_FIRMWIDE_SETTINGS=1") -LogPath (Join-Path $logsDir "04e-uninstall-keep.log")
     $activeMsiForCleanup = $null
     Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $programFilesAddinsRoot "2027\Synthetic2027.addin"))) "Expected Synthetic2027.addin to be removed on uninstall."
     Assert-Condition (Test-Path -LiteralPath $programDataOverrideJson) "Expected override file to be preserved when KEEP_FIRMWIDE_SETTINGS=1."
+    Assert-Condition (-not (Test-GoogleMapsRegistryExists)) "Expected HKLM\SOFTWARE\Synthetic\GoogleMaps to be removed on full uninstall even when KEEP_FIRMWIDE_SETTINGS=1."
 
     # Full uninstall without KEEP_FIRMWIDE_SETTINGS
     $activeMsiForCleanup = $msiV2
-    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "ADDLOCAL=Revit2027", "FIRMWIDE_SETTINGS_FILE=`"$firmV2Json`"") -LogPath (Join-Path $logsDir "04f-reinstall-for-purge.log")
+    $null = Invoke-MsiExec -Arguments @("/i", "`"$msiV2`"", "/qn", "/norestart", "ADDLOCAL=Revit2027", "FIRMWIDE_SETTINGS_FILE=`"$firmV2Json`"", "GOOGLE_MAPS_API_KEY=`"$gmapsKeyV2`"") -LogPath (Join-Path $logsDir "04f-reinstall-for-purge.log")
     $null = Invoke-MsiExec -Arguments @("/x", "`"$msiV2`"", "/qn", "/norestart") -LogPath (Join-Path $logsDir "04g-uninstall-purge.log")
     $activeMsiForCleanup = $null
     Assert-Condition (-not (Test-Path -LiteralPath $programDataOverrideJson)) "Expected override file to be removed on full uninstall."
     Assert-Condition (-not (Test-Path -LiteralPath $programDataSyntheticRoot)) "Expected empty C:\ProgramData\Synthetic directory to be removed on full uninstall."
+    Assert-Condition (-not (Test-GoogleMapsRegistryExists)) "Expected HKLM\SOFTWARE\Synthetic\GoogleMaps to be removed on full uninstall."
 
     Write-Host "ALL MSI SMOKE SCENARIOS PASSED." -ForegroundColor Green
 }
@@ -444,6 +569,9 @@ finally {
         if (Test-Path -LiteralPath $revit2027Dir) {
             Remove-Item -LiteralPath $revit2027Dir -Force -ErrorAction SilentlyContinue
         }
+    }
+    if (-not $AllowOnHostWithExistingSynthetic) {
+        Remove-GoogleMapsRegistryCleanup
     }
     if (-not $KeepWorkDir -and (Test-Path -LiteralPath $WorkDir)) {
         Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue

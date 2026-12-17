@@ -66,7 +66,41 @@
         <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
           <Publish Event="DoAction" Value="ValidateFirmwideSettings" Order="1" />
           <Publish Event="SpawnDialog" Value="FirmwideSettingsErrorDlg" Condition='FIRMWIDE_SETTINGS_VALID = "0"' Order="2" />
-          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition='FIRMWIDE_SETTINGS_VALID = "1"' Order="3" />
+          <Publish Event="NewDialog" Value="GoogleMapsApiKeyDlg" Condition='FIRMWIDE_SETTINGS_VALID = "1"' Order="3" />
+        </Control>
+
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <!-- Optional Masked Google Maps API Key Dialog -->
+      <Dialog Id="GoogleMapsApiKeyDlg" Width="370" Height="270" Title="!(loc.CustomizeDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.CustomizeDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="240" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Google Maps API Key (Optional)" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="310" Height="15" Transparent="yes" NoPrefix="yes" Text="Enter a studio Google Maps API key or leave blank to preserve/skip." />
+
+        <Control Id="IntroText" Type="Text" X="20" Y="60" Width="330" Height="40" NoPrefix="yes"
+                 Text="Enter your studio Google Maps API key to enable the 3D Tiles Viewer on this workstation. Leave this field blank to preserve an existing studio key or skip configuration for now." />
+
+        <Control Id="GoogleMapsApiKeyLabel" Type="Text" X="20" Y="105" Width="330" Height="15" NoPrefix="yes"
+                 Text="&amp;Google Maps API Key (optional):" />
+
+        <Control Id="GoogleMapsApiKeyEdit" Type="Edit" X="20" Y="122" Width="330" Height="18" Property="GOOGLE_MAPS_API_KEY" Password="yes" />
+
+        <Control Id="SecurityNoteText" Type="Text" X="20" Y="150" Width="330" Height="48" Transparent="yes" NoPrefix="yes"
+                 Text="Stored in 64-bit HKLM\SOFTWARE\Synthetic\GoogleMaps\ApiKey and never written to MSI verbose logs or Revit project files. Existing keys are never echoed here." />
+
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="FirmwideSettingsDlg" />
+        </Control>
+
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="DoAction" Value="NormalizeGoogleMapsApiKey" Order="1" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
         </Control>
 
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
@@ -102,7 +136,7 @@
       <Publish Dialog="CustomizeDlg" Control="Next" Event="SpawnDialog" Value="NoRevitFeatureDlg" Condition='SYNTHETIC_HAS_REVIT = "0"' Order="2" />
       <Publish Dialog="CustomizeDlg" Control="Next" Event="NewDialog" Value="FirmwideSettingsDlg" Condition='SYNTHETIC_HAS_REVIT = "1"' Order="3" />
 
-      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="FirmwideSettingsDlg" Condition='NOT Installed OR WixUI_InstallMode = "Change"' />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="GoogleMapsApiKeyDlg" Condition='NOT Installed OR WixUI_InstallMode = "Change"' />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Condition='WixUI_InstallMode = "Repair" OR WixUI_InstallMode = "Remove"' />
 
       <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />

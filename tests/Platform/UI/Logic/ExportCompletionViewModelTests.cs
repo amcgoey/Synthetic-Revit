@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using NUnit.Framework;
 using Synthetic.Platform.UI;
+using SyntheticTests.Fixtures;
 using SyntheticTests.Helpers;
 
 namespace SyntheticTests.Platform.UI
@@ -47,6 +48,43 @@ namespace SyntheticTests.Platform.UI
             Assert.IsFalse(vm.CanOpenFolder);
             Assert.IsFalse(vm.OpenPrimaryFileCommand.CanExecute(null));
             Assert.IsFalse(vm.OpenFolderCommand.CanExecute(null));
+        }
+
+        [Test]
+        public void ForSingleFile_WithWarnings_TrimsDropsBlankAndDefaultsHeaderToWarnings()
+        {
+            var vm = ExportCompletionViewModel.ForSingleFile(
+                @"C:\Exports\Site.png",
+                warningNotices: new[] { "  Tile 12 failed to load.  ", "   ", null!, "\t" });
+
+            Assert.IsTrue(vm.HasWarnings);
+            Assert.AreEqual(1, vm.WarningNotices.Count);
+            Assert.AreEqual("Tile 12 failed to load.", vm.WarningNotices[0]);
+            Assert.AreEqual("Export Completed with Warnings", vm.HeaderTitle);
+        }
+
+        [Test]
+        public void ForSingleFile_WithWarningsAndExplicitHeader_PreservesHeaderOverride()
+        {
+            var vm = ExportCompletionViewModel.ForSingleFile(
+                @"C:\Exports\Site.png",
+                headerTitle: "Custom Warning Header",
+                warningNotices: new[] { "Slow network fallback used." });
+
+            Assert.IsTrue(vm.HasWarnings);
+            Assert.AreEqual("Custom Warning Header", vm.HeaderTitle);
+        }
+
+        [Test]
+        public void ForSingleFile_WithOnlyBlankWarnings_PreservesExportCompleteHeader()
+        {
+            var vm = ExportCompletionViewModel.ForSingleFile(
+                @"C:\Exports\Site.png",
+                warningNotices: new[] { "   ", "", null! });
+
+            Assert.IsFalse(vm.HasWarnings);
+            Assert.AreEqual(0, vm.WarningNotices.Count);
+            Assert.AreEqual("Export Complete", vm.HeaderTitle);
         }
 
         [Test]
@@ -179,6 +217,18 @@ namespace SyntheticTests.Platform.UI
 
             Assert.IsNull(batchOpenedFile);
             Assert.AreEqual(@"C:\Exports\Batch", batchOpenedFolder);
+        }
+
+        [Test]
+        public void FakeExportCompletionDialogService_RecordsShownViewModels()
+        {
+            var service = new FakeExportCompletionDialogService();
+            var vm = ExportCompletionViewModel.ForSingleFile(@"C:\Exports\Site.png");
+
+            service.Show(vm);
+
+            Assert.AreEqual(1, service.ShownDialogs.Count);
+            Assert.AreSame(vm, service.ShownDialogs[0]);
         }
     }
 }
