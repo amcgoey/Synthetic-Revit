@@ -136,7 +136,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 SendSafeFrameFromExportDrawer,
                 userPrefsStore,
                 BrowseExportOutputFolder,
-                ExportPngAsync);
+                ExportPngAsync,
+                SaveFramingToViewAsync,
+                ResetFramingToView);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -204,6 +206,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (SetProperty(ref _selectedView, value))
                 {
                     ViewsDrawer.SyncSelectedView(value);
+                    ExportDrawer.SyncActiveView(value?.UniqueId);
                     UpdateStaleGeometryIndicator();
                     if (!_suppressSelectionExport)
                     {
@@ -460,15 +463,30 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         /// through the single <c>PinnedDocument</c> dispatcher (<see cref="RevitDispatchMode.RejectIfBusy"/>) without
         /// modifying native Revit <c>View3D</c> orientations.
         /// </summary>
-        public async Task<bool> SaveViewSettingsAsync()
+        public Task<bool> SaveViewSettingsAsync()
         {
             if (_disposed ||
                 ViewsDrawer.IsReadOnlySchema ||
                 !ViewsDrawer.HasUnsavedSidecarChanges)
             {
-                return false;
+                return Task.FromResult(false);
             }
 
+            return SaveSidecarStoreAsync(ViewsDrawer.BuildSidecarStoreForSave(), markFramingSaved: false);
+        }
+
+        private Task<bool> SaveMergedSidecarsAsync()
+        {
+            if (_disposed || !HasWritableDirtyViewsOrExport())
+            {
+                return Task.FromResult(false);
+            }
+
+            return SaveSidecarStoreAsync(BuildMergedSidecarStoreForSave(), markFramingSaved: true);
+        }
+
+        private async Task<bool> SaveSidecarStoreAsync(ViewCameraSidecarStore storeToSave, bool markFramingSaved)
+        {
             if (IsRevitBusy)
             {
                 ViewsDrawer.SetErrorBanner("Revit is busy; unable to save view settings right now.");
@@ -477,8 +495,6 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ViewsDrawer.SetErrorBanner(string.Empty);
-            ViewCameraSidecarStore storeToSave = ViewsDrawer.BuildSidecarStoreForSave();
-
             ViewsDrawer.SetLocalOperationBusy(true);
             try
             {
@@ -510,6 +526,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     int version = Math.Max(saveOutcome.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
                     ViewsDrawer.SetReadOnlySchemaState(true, version, Scrub(saveOutcome.ErrorMessage));
+                    ExportDrawer.SetReadOnlySchema(true);
                     StatusMessage = "Camera sidecars are read-only (newer schema).";
                     return false;
                 }
@@ -524,6 +541,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 storeToSave.PruneOrphans(EligibleViews.Select(v => v.UniqueId));
                 ViewsDrawer.MarkSidecarsSaved(storeToSave);
+                if (markFramingSaved)
+                {
+                    ExportDrawer.MarkFramingSaved(storeToSave);
+                }
+
                 StatusMessage = "Saved view settings.";
                 return true;
             }
@@ -540,6 +562,119 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             finally
             {
                 ViewsDrawer.SetLocalOperationBusy(false);
+            }
+        }
+
+        /// <summary>
+        /// Commits only the active view's export framing (<c>Extensions["tilesViewer"]</c>) onto the saved
+        /// sidecar baseline without committing unrelated uncommitted <see cref="ViewsDrawer"/> camera/sun edits.
+        /// </summary>
+        public async Task<bool> SaveFramingToViewAsync()
+        {
+            if (_disposed ||
+                SelectedView == null ||
+                ViewsDrawer.IsReadOnlySchema ||
+                ExportDrawer.IsReadOnlySchema ||
+                !ExportDrawer.HasActiveViewFramingChanges)
+            {
+                return false;
+            }
+
+            if (IsRevitBusy)
+            {
+                ExportDrawer.SetExportError("Revit is busy; unable to save framing right now.");
+                StatusMessage = "Revit is busy; try Save Framing to View again.";
+                return false;
+            }
+
+            string viewId = SelectedView.UniqueId;
+            string viewName = SelectedView.Name;
+            TilesViewerExportFraming framing = ExportDrawer.BuildCurrentFraming();
+            string framingJson = TilesViewerExportFramingSerializer.Serialize(framing);
+            ViewCameraSidecarStore storeToSave = ViewsDrawer.BuildBaselineSidecarStoreWithExtension(
+                viewId,
+                ViewsDrawerViewModel.TilesViewerExtensionKey,
+                framingJson);
+
+            ExportDrawer.ClearMessages();
+            ViewsDrawer.SetLocalOperationBusy(true);
+            try
+            {
+                StatusMessage = $"Saving framing to '{viewName}'...";
+                RevitDispatchOutcome<CameraSidecarSaveOutcome> dispatchOutcome =
+                    await _dispatcher.DispatchAsync<ViewCameraSidecarStore, CameraSidecarSaveOutcome>(
+                        storeToSave,
+                        (adapter, store, _, __) => adapter.SaveViewSidecars(store),
+                        RevitDispatchMode.RejectIfBusy);
+
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
+                {
+                    string reason = dispatchOutcome.Status == DispatchStatus.BusyRejected
+                        ? "Revit is busy; try Save Framing to View again."
+                        : (dispatchOutcome.ErrorMessage ?? FormatDispatchRejectionStatus(dispatchOutcome.Status));
+                    ExportDrawer.SetExportError(Scrub(reason));
+                    StatusMessage = "Failed to save export framing.";
+                    return false;
+                }
+
+                CameraSidecarSaveOutcome saveOutcome = dispatchOutcome.Value;
+                if (saveOutcome.IsReadOnlySchema)
+                {
+                    int version = Math.Max(saveOutcome.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
+                    ViewsDrawer.SetReadOnlySchemaState(true, version, Scrub(saveOutcome.ErrorMessage));
+                    ExportDrawer.SetReadOnlySchema(true);
+                    StatusMessage = "Camera sidecars are read-only (newer schema).";
+                    return false;
+                }
+
+                if (!saveOutcome.Succeeded)
+                {
+                    ExportDrawer.SetExportError(Scrub(saveOutcome.ErrorMessage ?? "Failed to save export framing."));
+                    StatusMessage = "Failed to save export framing.";
+                    return false;
+                }
+
+                ViewsDrawer.MarkViewBaselineExtensionSaved(viewId, ViewsDrawerViewModel.TilesViewerExtensionKey, framingJson);
+                ExportDrawer.MarkViewFramingSaved(viewId, framing);
+                ExportDrawer.SetExportStatus($"Saved framing to view '{viewName}'.");
+                StatusMessage = $"Saved export framing to '{viewName}'.";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_disposed)
+                {
+                    ExportDrawer.SetExportError(Scrub(ex.Message));
+                    StatusMessage = "Failed to save export framing.";
+                }
+
+                return false;
+            }
+            finally
+            {
+                ViewsDrawer.SetLocalOperationBusy(false);
+            }
+        }
+
+        /// <summary>
+        /// Reverts only the active view's export framing to its saved baseline and updates Safe Frame.
+        /// </summary>
+        public void ResetFramingToView()
+        {
+            if (_disposed || !ExportDrawer.CanResetFramingToView)
+            {
+                return;
+            }
+
+            ExportDrawer.ResetActiveViewFramingToBaseline();
+            if (SelectedView != null)
+            {
+                ExportDrawer.SetExportStatus($"Reset framing to view '{SelectedView.Name}'.");
             }
         }
 
@@ -666,6 +801,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     capturedViewUniqueId,
                     effectiveProjection,
                     cameraState.VerticalShiftRad);
+                TilesViewerExportFraming? framingToSave = ExportDrawer.HasActiveViewFramingChanges
+                    ? ExportDrawer.BuildCurrentFraming()
+                    : null;
+                if (framingToSave != null)
+                {
+                    sidecarToSave.Extensions[ViewsDrawerViewModel.TilesViewerExtensionKey] =
+                        TilesViewerExportFramingSerializer.Serialize(framingToSave);
+                    sidecarToSave.Normalize();
+                }
 
                 double? originalRevitPitchRad = ViewsDrawer.GetCachedSnapshotPitchRad(capturedViewUniqueId);
                 GeolocationFrame effectiveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame ?? liveFrame;
@@ -731,11 +875,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     int version = Math.Max(writeOutcome.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
                     ViewsDrawer.SetReadOnlySchemaState(true, version, Scrub(writeOutcome.WarningMessage));
+                    ExportDrawer.SetReadOnlySchema(true);
                     StatusMessage = $"Updated Revit view '{writeOutcome.ViewName}' (sidecar skipped: schema v{version}).";
                 }
                 else
                 {
                     ViewsDrawer.MarkViewSidecarSaved(capturedViewUniqueId, sidecarToSave);
+                    if (framingToSave != null)
+                    {
+                        ExportDrawer.MarkViewFramingSaved(capturedViewUniqueId, framingToSave);
+                    }
                     StatusMessage = $"Updated Revit view '{writeOutcome.ViewName}'.";
                 }
 
@@ -919,6 +1068,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     capturedViewUniqueId,
                     effectiveProjection,
                     cameraState.VerticalShiftRad);
+                TilesViewerExportFraming? framingToClone = ExportDrawer.HasActiveViewFramingChanges
+                    ? ExportDrawer.BuildCurrentFraming()
+                    : null;
+                if (framingToClone != null)
+                {
+                    clonedSidecar.Extensions[ViewsDrawerViewModel.TilesViewerExtensionKey] =
+                        TilesViewerExportFramingSerializer.Serialize(framingToClone);
+                    clonedSidecar.Normalize();
+                }
 
                 double? uneditedOriginalPitchRad = ViewsDrawer.GetCachedSnapshotPitchRad(capturedViewUniqueId);
                 GeolocationFrame effectiveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame ?? liveFrame;
@@ -1005,6 +1163,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (refreshedContext != null)
                 {
                     ViewsDrawer.ApplyContext(refreshedContext);
+                    ExportDrawer.ApplyCameraContext(refreshedContext.CameraContext);
                 }
 
                 ViewsDrawer.ClearCameraPoseDrift();
@@ -1015,10 +1174,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     readOnlySchemaVersion = Math.Max(writeOutcome.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
                     readOnlySchemaWarning = Scrub(writeOutcome.WarningMessage);
                     ViewsDrawer.SetReadOnlySchemaState(true, readOnlySchemaVersion, readOnlySchemaWarning);
+                    ExportDrawer.SetReadOnlySchema(true);
                 }
                 else
                 {
                     ViewsDrawer.MarkViewSidecarSaved(writeOutcome.ViewUniqueId, clonedSidecar);
+                    if (clonedSidecar.Extensions.TryGetValue(ViewsDrawerViewModel.TilesViewerExtensionKey, out string? clonedFramingJson) &&
+                        TilesViewerExportFramingSerializer.TryDeserialize(clonedFramingJson, out TilesViewerExportFraming? clonedFraming, out _) &&
+                        clonedFraming != null)
+                    {
+                        ExportDrawer.MarkViewFramingSaved(writeOutcome.ViewUniqueId, clonedFraming);
+                    }
                 }
 
                 CameraSnapshotOutcome? newViewSnapshot = dispatchOutcome.Value.NewViewSnapshot;
@@ -1034,6 +1200,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     nextEligibleViews,
                     view => string.Equals(view.UniqueId, createdViewOption.UniqueId, StringComparison.Ordinal));
                 ViewsDrawer.SyncSelectedView(createdViewOption);
+                ExportDrawer.SyncActiveView(createdViewOption.UniqueId);
                 UpdateStaleGeometryIndicator();
 
                 StatusMessage = sidecarSkippedReadOnlySchema
@@ -1240,15 +1407,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             bool hasDirtyLocate = HasWritableDirtyLocate();
-            bool hasDirtyViews = HasWritableDirtyViews();
-            if (!hasDirtyLocate && !hasDirtyViews)
+            bool hasDirtyViewsOrExport = HasWritableDirtyViewsOrExport();
+            if (!hasDirtyLocate && !hasDirtyViewsOrExport)
             {
                 CancelActivePngCapture();
                 completion = Task.FromResult(true);
                 return false;
             }
 
-            (string message, string title) = FormatManualClosePrompt(hasDirtyLocate, hasDirtyViews);
+            (string message, string title) = FormatManualClosePrompt(hasDirtyLocate, hasDirtyViewsOrExport);
             UnsavedChangesChoice choice = _promptService?.PromptSaveDiscardCancel(message, title)
                 ?? UnsavedChangesChoice.Discard;
 
@@ -1272,6 +1439,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 default:
                     LocateDrawer.DiscardUnsavedChanges();
                     ViewsDrawer.DiscardUnsavedSidecars();
+                    ExportDrawer.DiscardUnsavedFramingChanges();
                     CancelActivePngCapture();
                     completion = Task.FromResult(true);
                     return false;
@@ -1280,7 +1448,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private bool HasWritableDirtyLocate() => LocateDrawer.IsDirty && !LocateDrawer.IsReadOnlySchema;
 
-        private bool HasWritableDirtyViews() => ViewsDrawer.IsDirty && !ViewsDrawer.IsReadOnlySchema;
+        private bool HasWritableDirtyViewsOrExport() =>
+            (ViewsDrawer.IsDirty && !ViewsDrawer.IsReadOnlySchema) ||
+            (ExportDrawer.HasUnsavedFramingChanges && !ViewsDrawer.IsReadOnlySchema && !ExportDrawer.IsReadOnlySchema);
+
+        private ViewCameraSidecarStore BuildMergedSidecarStoreForSave()
+        {
+            ViewCameraSidecarStore store = ViewsDrawer.BuildSidecarStoreForSave();
+            ExportDrawer.ApplyFramingDraftsToStore(store);
+            return store.CloneNormalized();
+        }
 
         private static (string Message, string Title) FormatManualClosePrompt(bool hasDirtyLocate, bool hasDirtyViews)
         {
@@ -1316,9 +1493,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     }
                 }
 
-                if (HasWritableDirtyViews())
+                if (HasWritableDirtyViewsOrExport())
                 {
-                    bool viewsSaved = await SaveViewSettingsAsync();
+                    bool viewsSaved = await SaveMergedSidecarsAsync();
                     if (!viewsSaved || _disposed)
                     {
                         return false;
@@ -1366,7 +1543,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (!_disposed)
             {
                 bool hasDirtyLocate = HasWritableDirtyLocate();
-                bool hasDirtyViews = HasWritableDirtyViews();
+                bool hasDirtyViews = HasWritableDirtyViewsOrExport();
 
                 if (!hasDirtyLocate && !hasDirtyViews)
                 {
@@ -1397,6 +1574,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         case UnsavedChangesChoice.Discard:
                             LocateDrawer.DiscardUnsavedChanges();
                             ViewsDrawer.DiscardUnsavedSidecars();
+                            ExportDrawer.DiscardUnsavedFramingChanges();
                             break;
 
                         case UnsavedChangesChoice.Save:
@@ -1468,7 +1646,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             if (hasDirtyViews)
             {
-                request.SidecarStore = ViewsDrawer.BuildSidecarStoreForSave();
+                request.SidecarStore = BuildMergedSidecarStoreForSave();
             }
 
             if (!request.HasGeolocationAnchor && !request.HasSidecarStore)
@@ -1554,6 +1732,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 request.SidecarStore.PruneOrphans(EligibleViews.Select(v => v.UniqueId));
                 ViewsDrawer.MarkSidecarsSaved(request.SidecarStore);
+                ExportDrawer.MarkFramingSaved(request.SidecarStore);
             }
 
             if (outcome.Succeeded)
@@ -1574,6 +1753,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     int version = Math.Max(outcome.ViewsStoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
                     ViewsDrawer.SetReadOnlySchemaState(true, version, Scrub(outcome.ViewsErrorMessage ?? fallbackError));
+                    ExportDrawer.SetReadOnlySchema(true);
                 }
                 else
                 {
@@ -1677,8 +1857,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             DocumentTitle = context.DocumentTitle;
             LocateDrawer.ApplyContext(context);
             ViewsDrawer.ApplyContext(context);
+            ExportDrawer.ApplyCameraContext(context.CameraContext);
 
             ReplaceEligibleViews(context.EligibleViews, view => view.IsActive && !view.IsDefault3D);
+            ExportDrawer.SyncActiveView(SelectedView?.UniqueId);
 
             if (SelectedView != null)
             {
@@ -1730,8 +1912,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             DocumentTitle = context.DocumentTitle;
             ViewsDrawer.ApplyContext(context);
+            ExportDrawer.ApplyCameraContext(context.CameraContext);
 
             ReplaceEligibleViews(context.EligibleViews);
+            ExportDrawer.SyncActiveView(SelectedView?.UniqueId);
 
             IsModelDirty = false;
             SetLastLoadedView(null);
@@ -1880,7 +2064,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
 
                 ViewsDrawer.ApplyContext(harvestedCtx);
+                ExportDrawer.ApplyCameraContext(harvestedCtx.CameraContext);
                 ViewsDrawer.SyncSelectedView(SelectedView ?? view);
+                ExportDrawer.SyncActiveView((SelectedView ?? view).UniqueId);
 
                 UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
                 DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
@@ -2455,6 +2641,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             IsRevitBusy = busy;
             LocateDrawer.SetSharedRevitBusy(busy);
             ViewsDrawer.SetSharedRevitBusy(busy);
+            ExportDrawer.SetOperationBusy(busy);
             UpdateExportDrawerPreconditions();
         }
 
