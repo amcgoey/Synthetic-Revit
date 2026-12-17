@@ -76,7 +76,8 @@
                     <Button Content="Sync to Revit Site…"
                             Padding="10,4"
                             Margin="0,0,6,4"
-                            ToolTip="Save location first before syncing to Revit Site"
+                            ToolTip="{Binding SyncToRevitToolTip}"
+                            ToolTipService.ShowOnDisabled="True"
                             Command="{Binding SyncToRevitCommand}"/>
                     <Button Content="Reset"
                             Padding="10,4"
@@ -104,6 +105,65 @@
                                TextWrapping="Wrap"
                                FontSize="12"
                                Foreground="{DynamicResource Synthetic.Brushes.Error}"/>
+                </Border>
+
+                <!-- Corrupt / Newer-Schema Warning Banner -->
+                <Border Padding="10,8"
+                        Margin="0,0,0,10"
+                        CornerRadius="4"
+                        BorderThickness="1.5"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.Warning}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"
+                        Visibility="{Binding HasSchemaWarningBanner, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="{Binding SchemaWarningBannerMessage}"
+                                   TextWrapping="Wrap"
+                                   FontSize="12"
+                                   Margin="0,0,0,8"
+                                   Foreground="{DynamicResource Synthetic.Brushes.Warning}"/>
+                        <Button Content="Clear Saved Location"
+                                HorizontalAlignment="Left"
+                                Padding="10,4"
+                                Command="{Binding ClearSavedLocationCommand}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Non-Blocking Native Revit Drift Banner -->
+                <Border Padding="10,8"
+                        Margin="0,0,0,10"
+                        CornerRadius="4"
+                        BorderThickness="1.5"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.Accent}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"
+                        Visibility="{Binding NativeDrifted, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="Native Revit Drift Detected"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,4"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        <TextBlock Text="{Binding DriftBannerMessage}"
+                                   TextWrapping="Wrap"
+                                   FontSize="11"
+                                   Margin="0,0,0,8"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Content="Re-sync to Revit"
+                                    Padding="8,4"
+                                    Margin="0,0,6,4"
+                                    ToolTip="{Binding SyncToRevitToolTip}"
+                                    ToolTipService.ShowOnDisabled="True"
+                                    Command="{Binding SyncToRevitCommand}"/>
+                            <Button Content="Keep Synthetic"
+                                    Padding="8,4"
+                                    Margin="0,0,6,4"
+                                    Command="{Binding KeepSyntheticCommand}"/>
+                            <Button Content="Adopt Revit Changes"
+                                    Padding="8,4"
+                                    Margin="0,0,0,4"
+                                    Command="{Binding AdoptRevitChangesCommand}"/>
+                        </WrapPanel>
+                    </StackPanel>
                 </Border>
 
                 <!-- Shared Coordinates Callout -->

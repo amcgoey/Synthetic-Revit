@@ -29,5 +29,11 @@ namespace Synthetic.Features.TilesViewer.Adapters
         /// Deletes the saved <see cref="GeolocationAnchor"/> from project DataStorage and returns refreshed context.
         /// </summary>
         TilesViewerGeolocationMutationOutcome DeleteGeolocationAnchor();
+
+        /// <summary>
+        /// Syncs the saved <see cref="GeolocationAnchor"/> to native Revit <c>SiteLocation</c> and
+        /// <c>ActiveProjectLocation</c> and returns refreshed context.
+        /// </summary>
+        TilesViewerGeolocationSyncOutcome SyncGeolocationToRevit(GeolocationAnchor anchor);
     }
 }

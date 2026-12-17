@@ -310,12 +310,13 @@ namespace SyntheticTests.Features.TilesViewer
             StringAssert.Contains("REDACTED", coordinator.DiagnosticMessage);
         }
 
-        [TestCase(GeolocationStorageState.CorruptAnchor, 1)]
-        [TestCase(GeolocationStorageState.NewerSchemaVersion, 2)]
-        [TestCase(GeolocationStorageState.Valid, 2)]
-        public void GeolocationBlocked_CorruptOrNewerSchema_BlocksModelLoadWithProjectGeolocationGuidance(
+        [TestCase(GeolocationStorageState.CorruptAnchor, 1, "corrupt")]
+        [TestCase(GeolocationStorageState.NewerSchemaVersion, 2, "newer schema")]
+        [TestCase(GeolocationStorageState.Valid, 2, "newer schema")]
+        public void GeolocationCorruptOrNewerSchema_LoadsBostonFallbackPreviewWithGuidance(
             GeolocationStorageState state,
-            int schemaVersion)
+            int schemaVersion,
+            string expectedDiagnosticSubstring)
         {
             var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
             TilesViewerDocumentContext ctx = BuildContext("view-1", view);
@@ -324,7 +325,9 @@ namespace SyntheticTests.Features.TilesViewer
                 Succeeded = true,
                 StorageState = state,
                 StoredSchemaVersion = schemaVersion,
-                StoredAnchor = state == GeolocationStorageState.Valid ? new GeolocationAnchor { SchemaVersion = schemaVersion } : null
+                StoredAnchor = state == GeolocationStorageState.Valid ? new GeolocationAnchor { SchemaVersion = schemaVersion } : null,
+                NativeLatitudeDegrees = 37.7749,
+                NativeLongitudeDegrees = -122.4194
             };
 
             var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
@@ -336,10 +339,12 @@ namespace SyntheticTests.Features.TilesViewer
             host.RaiseReady();
             host.RaiseInitialized();
 
-            Assert.IsEmpty(host.SentLoadModels);
-            Assert.IsFalse(coordinator.HasLoadedModel);
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.IsTrue(coordinator.HasLoadedModel);
+            Assert.AreEqual(42.36, host.SentLoadModels[0].Payload.Placement.Origin.LatDeg, 1e-3);
+            Assert.AreEqual(-71.06, host.SentLoadModels[0].Payload.Placement.Origin.LonDeg, 1e-3);
             Assert.IsTrue(coordinator.HasDiagnostic);
-            StringAssert.Contains("Project Geolocation", coordinator.DiagnosticMessage);
+            StringAssert.Contains(expectedDiagnosticSubstring, coordinator.DiagnosticMessage.ToLowerInvariant());
             Assert.IsFalse(coordinator.HasUnsavedLocationBanner);
             Assert.IsFalse(coordinator.HasDefaultPreviewBanner);
         }
@@ -826,6 +831,167 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual("view-1", coordinator.SelectedView?.UniqueId);
             Assert.AreEqual("Export failed.", coordinator.StatusMessage);
             StringAssert.Contains("Simulated export fault", coordinator.DiagnosticMessage);
+        }
+
+        [Test]
+        public void IsRevitBusy_WhenExportInFlight_GatesRefreshAndLocateMutationCommands_AndClearsOnCompletion()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view);
+            ctx.GeolocationContext!.StoredAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                NativeBaseline = new NativeRevitBaseline
+                {
+                    LatitudeDegrees = 40.0,
+                    LongitudeDegrees = -70.0
+                }
+            };
+
+            var tcs = new System.Threading.Tasks.TaskCompletionSource<object?>();
+            var busyDispatcher = new BlockingExportDispatcher(BuildContext("view-1", view), ctx, tcs);
+            var host = new Fake3DTilesViewerHost();
+
+            using var coordinator = new TilesViewerCoordinator(busyDispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsFalse(coordinator.IsRevitBusy);
+            Assert.IsFalse(coordinator.LocateDrawer.IsRevitBusy);
+            Assert.IsTrue(coordinator.RefreshCommand.CanExecute(null));
+
+            // Make Locate dirty so Save/Reset would normally be enabled
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 35.0;
+            Assert.IsTrue(coordinator.LocateDrawer.SaveLocationCommand.CanExecute(null));
+
+            // Start Refresh while blocking export turn
+            busyDispatcher.BlockNextDispatch = true;
+            coordinator.RefreshCommand.Execute(null);
+
+            Assert.IsTrue(coordinator.IsRevitBusy);
+            Assert.IsTrue(coordinator.LocateDrawer.IsRevitBusy);
+            Assert.IsFalse(coordinator.RefreshCommand.CanExecute(null));
+            Assert.IsFalse(coordinator.LocateDrawer.SaveLocationCommand.CanExecute(null));
+            Assert.IsFalse(coordinator.LocateDrawer.ResetLocationCommand.CanExecute(null));
+            Assert.IsFalse(coordinator.LocateDrawer.ClearSavedLocationCommand.CanExecute(null));
+            Assert.IsFalse(coordinator.LocateDrawer.SyncToRevitCommand.CanExecute(null));
+            Assert.IsFalse(coordinator.LocateDrawer.KeepSyntheticCommand.CanExecute(null));
+            Assert.IsFalse(coordinator.LocateDrawer.AdoptRevitChangesCommand.CanExecute(null));
+            Assert.IsFalse(coordinator.LocateDrawer.CanAcquireLocation);
+
+            tcs.SetResult((ctx, GlbExportResult.Succeeded(new byte[] { 0x67, 0x6C, 0x54, 0x46 }, 1, 3, 1)));
+
+            Assert.IsFalse(coordinator.IsRevitBusy);
+            Assert.IsFalse(coordinator.LocateDrawer.IsRevitBusy);
+            Assert.IsTrue(coordinator.RefreshCommand.CanExecute(null));
+            Assert.IsTrue(coordinator.LocateDrawer.SaveLocationCommand.CanExecute(null));
+            Assert.AreEqual(35.0, coordinator.LocateDrawer.TrueNorthAngleDegrees, 1e-6);
+        }
+
+        [Test]
+        public void BusyRejected_OnRefreshAndLocateSave_SurfacesNonModalNoticeAndPreservesDirtyDraft()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 42.0;
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+
+            dispatcher.SimulatedStatus = Synthetic.Platform.UI.DispatchStatus.BusyRejected;
+            coordinator.RefreshCommand.Execute(null);
+
+            Assert.IsTrue(coordinator.HasDiagnostic);
+            StringAssert.Contains("busy", coordinator.DiagnosticMessage.ToLowerInvariant());
+            StringAssert.Contains("busy", coordinator.StatusMessage.ToLowerInvariant());
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.AreEqual(42.0, coordinator.LocateDrawer.TrueNorthAngleDegrees, 1e-6);
+
+            coordinator.LocateDrawer.SaveLocationCommand.Execute(null);
+
+            Assert.IsTrue(coordinator.LocateDrawer.HasErrorBanner);
+            StringAssert.Contains("busy", coordinator.LocateDrawer.ErrorBannerMessage.ToLowerInvariant());
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.AreEqual(42.0, coordinator.LocateDrawer.TrueNorthAngleDegrees, 1e-6);
+            Assert.AreEqual(0, adapter.SavedAnchors.Count);
+        }
+
+        private sealed class BlockingExportDispatcher : Synthetic.Platform.UI.ICoalescedRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>
+        {
+            private readonly FakeTilesViewerAdapter _adapter;
+            private readonly System.Threading.Tasks.TaskCompletionSource<object?> _tcs;
+            private bool _isBusy;
+
+            public BlockingExportDispatcher(
+                TilesViewerDocumentContext initialContext,
+                TilesViewerDocumentContext driftedContext,
+                System.Threading.Tasks.TaskCompletionSource<object?> tcs)
+            {
+                _adapter = new FakeTilesViewerAdapter { ContextToReturn = driftedContext };
+                _tcs = tcs;
+                initialContext.GetType();
+            }
+
+            public bool BlockNextDispatch { get; set; }
+
+            public bool IsBusy
+            {
+                get => _isBusy;
+                private set
+                {
+                    if (_isBusy != value)
+                    {
+                        _isBusy = value;
+                        IsBusyChanged?.Invoke(this, EventArgs.Empty);
+                    }
+                }
+            }
+
+            public event EventHandler? IsBusyChanged;
+            public void CancelCurrent() { }
+
+            public async System.Threading.Tasks.Task<Synthetic.Platform.UI.RevitDispatchOutcome<TOutcome>> DispatchAsync<TRequest, TOutcome>(
+                TRequest request,
+                Func<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter, TRequest, System.Threading.CancellationToken, IProgress<Synthetic.Platform.UI.ProgressState>, TOutcome> operation,
+                Synthetic.Platform.UI.RevitDispatchMode mode = Synthetic.Platform.UI.RevitDispatchMode.RejectIfBusy,
+                IProgress<Synthetic.Platform.UI.ProgressState>? progress = null)
+            {
+                if (BlockNextDispatch)
+                {
+                    BlockNextDispatch = false;
+                    IsBusy = true;
+                    try
+                    {
+                        object? blocked = await _tcs.Task;
+                        return Synthetic.Platform.UI.RevitDispatchOutcome<TOutcome>.Succeeded((TOutcome)blocked!);
+                    }
+                    finally
+                    {
+                        IsBusy = false;
+                    }
+                }
+
+                IsBusy = true;
+                try
+                {
+                    using var cts = new System.Threading.CancellationTokenSource();
+                    TOutcome result = operation(_adapter, request, cts.Token, progress);
+                    return Synthetic.Platform.UI.RevitDispatchOutcome<TOutcome>.Succeeded(result);
+                }
+                finally
+                {
+                    IsBusy = false;
+                }
+            }
         }
     }
 }

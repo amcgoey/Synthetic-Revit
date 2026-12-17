@@ -359,6 +359,194 @@ namespace SyntheticTests.Features.TilesViewer
             }
         }
 
+        [Test]
+        public void RevitTilesViewerAdapter_SyncGeolocationToRevit_UpdatesNativeSiteSuppressesDirtyAndClearsDrift(UIApplication uiapp)
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            var noOpHost = new NoOpHost();
+            var fakeConfig = new FakeConfigProvider
+            {
+                Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+            };
+
+            TilesViewerDocumentEventBridge? bridge = null;
+            var realAdapter = new RevitTilesViewerAdapter(
+                doc,
+                suppressDocumentChanged: () => bridge?.BeginSuppressDocumentChanged() ?? new NoOpDisposable());
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(realAdapter);
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                noOpHost,
+                fakeConfig,
+                scheduleDebounce: (_, callback) =>
+                {
+                    callback();
+                    return new NoOpDisposable();
+                });
+
+            var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+            {
+                DataContext = coordinator
+            };
+
+            bridge = new TilesViewerDocumentEventBridge(window, coordinator, doc);
+            window.Closed += (_, __) => bridge.MarkWindowClosed();
+            bridge.Subscribe(uiapp.Application);
+
+            try
+            {
+                coordinator.InitializeSession();
+                if (coordinator.SelectedView == null && coordinator.EligibleViews.Count > 0)
+                {
+                    coordinator.SelectedView = coordinator.EligibleViews[0];
+                }
+
+                Assert.IsFalse(coordinator.IsModelDirty);
+
+                var anchor = new Synthetic.Platform.Geolocation.GeolocationAnchor
+                {
+                    SchemaVersion = 1,
+                    LatitudeDegrees = 40.7128,
+                    LongitudeDegrees = -74.0060,
+                    TrueNorthAngleDegrees = 18.0
+                };
+
+                TilesViewerGeolocationMutationOutcome saveOutcome = realAdapter.SaveGeolocationAnchor(anchor);
+                Assert.IsTrue(saveOutcome.Mutation.Succeeded, saveOutcome.Mutation.ErrorMessage);
+                coordinator.LocateDrawer.ApplyContext(saveOutcome.RefreshedContext!);
+                Assert.IsFalse(coordinator.LocateDrawer.NativeDrifted);
+
+                // Introduce native Revit geolocation drift while DocumentChanged suppression is active for setup
+                using (bridge.BeginSuppressDocumentChanged())
+                {
+                    doc.ExecuteTransaction("Simulate Native Revit Drift", FailurePipelines.ObserveOnly(), () =>
+                    {
+                        const double degToRad = Math.PI / 180.0;
+                        doc.SiteLocation.Latitude = 34.0522 * degToRad;
+                        doc.SiteLocation.Longitude = -118.2437 * degToRad;
+                    });
+                }
+
+                TilesViewerDocumentContext driftedCtx = realAdapter.HarvestViewerContext();
+                coordinator.LocateDrawer.ApplyContext(driftedCtx);
+                Assert.IsTrue(coordinator.LocateDrawer.NativeDrifted);
+
+                TilesViewerGeolocationSyncOutcome syncOutcome = realAdapter.SyncGeolocationToRevit(anchor);
+                Assert.IsTrue(syncOutcome.Sync.Succeeded, syncOutcome.Sync.ErrorMessage);
+                Assert.IsNotNull(syncOutcome.RefreshedContext?.GeolocationContext);
+
+                const double radToDeg = 180.0 / Math.PI;
+                Assert.AreEqual(40.7128, doc.SiteLocation.Latitude * radToDeg, 1e-4);
+                Assert.AreEqual(-74.0060, doc.SiteLocation.Longitude * radToDeg, 1e-4);
+                Assert.AreEqual(18.0, doc.ActiveProjectLocation.GetProjectPosition(XYZ.Zero).Angle * radToDeg, 1e-2);
+
+                coordinator.LocateDrawer.ApplyContext(syncOutcome.RefreshedContext!);
+                Assert.IsFalse(coordinator.LocateDrawer.NativeDrifted);
+
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
+                Assert.IsFalse(coordinator.IsModelDirty, "Viewer-initiated SyncGeolocationToRevit must not trigger IsModelDirty.");
+            }
+            finally
+            {
+                bridge.UnsubscribeInRevitContext(uiapp.Application);
+                if (window.IsLoaded)
+                {
+                    window.Close();
+                }
+            }
+        }
+
+        [Test]
+        public void LocateDrawer_WpfBindingSmokeHarness_WithDriftAndSchemaWarning_ZeroBindingErrors(UIApplication uiapp)
+        {
+            int beforeProcesses = Process.GetProcessesByName("msedgewebview2").Length;
+            bool priorSuppress = ProgressCoordinator.SuppressUI;
+            ProgressCoordinator.SuppressUI = true;
+            try
+            {
+                var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = new TilesViewerDocumentContext
+                    {
+                        DocumentTitle = "DriftSmoke.rvt",
+                        ActiveViewUniqueId = "view-1",
+                        EligibleViews = new[] { view },
+                        GeolocationContext = new Synthetic.Platform.Geolocation.GeolocationReadContextOutcome
+                        {
+                            Succeeded = true,
+                            StorageState = Synthetic.Platform.Geolocation.GeolocationStorageState.Valid,
+                            StoredSchemaVersion = 1,
+                            StoredAnchor = new Synthetic.Platform.Geolocation.GeolocationAnchor
+                            {
+                                SchemaVersion = 1,
+                                LatitudeDegrees = 42.3601,
+                                LongitudeDegrees = -71.0589,
+                                NativeBaseline = new Synthetic.Platform.Geolocation.NativeRevitBaseline
+                                {
+                                    LatitudeDegrees = 40.0,
+                                    LongitudeDegrees = -70.0
+                                }
+                            },
+                            NativeLatitudeDegrees = 42.3601,
+                            NativeLongitudeDegrees = -71.0589
+                        }
+                    }
+                };
+                var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+                var config = new FakeConfigProvider
+                {
+                    Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+                };
+
+                using var coordinator = new TilesViewerCoordinator(dispatcher, new NoOpHost(), config);
+                coordinator.InitializeSession();
+                Assert.IsTrue(coordinator.LocateDrawer.NativeDrifted);
+
+                using var harness = new WpfBindingSmokeHarness();
+                var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+                {
+                    DataContext = coordinator
+                };
+                WpfBindingSmokeHarness.ExerciseWindow(window, clearDataContextOnClose: true);
+                harness.AssertNoBindingErrors("TilesViewerWindow_DriftSmoke");
+
+                // Also exercise CorruptAnchor schema warning banner bindings
+                adapter.ContextToReturn = new TilesViewerDocumentContext
+                {
+                    DocumentTitle = "CorruptSmoke.rvt",
+                    ActiveViewUniqueId = "view-1",
+                    EligibleViews = new[] { view },
+                    GeolocationContext = new Synthetic.Platform.Geolocation.GeolocationReadContextOutcome
+                    {
+                        Succeeded = true,
+                        StorageState = Synthetic.Platform.Geolocation.GeolocationStorageState.CorruptAnchor
+                    }
+                };
+                using var corruptCoordinator = new TilesViewerCoordinator(
+                    new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter),
+                    new NoOpHost(),
+                    config);
+                corruptCoordinator.InitializeSession();
+                Assert.IsTrue(corruptCoordinator.LocateDrawer.HasSchemaWarningBanner);
+
+                var corruptWindow = new TilesViewerWindow(uiapp.MainWindowHandle)
+                {
+                    DataContext = corruptCoordinator
+                };
+                WpfBindingSmokeHarness.ExerciseWindow(corruptWindow, clearDataContextOnClose: true);
+                harness.AssertNoBindingErrors("TilesViewerWindow_SchemaWarningSmoke");
+            }
+            finally
+            {
+                ProgressCoordinator.SuppressUI = priorSuppress;
+            }
+
+            int afterProcesses = Process.GetProcessesByName("msedgewebview2").Length;
+            Assert.AreEqual(beforeProcesses, afterProcesses, "No-op host smoke test must not spawn msedgewebview2.exe.");
+        }
+
         private sealed class NoOpDisposable : IDisposable
         {
             public void Dispose() { }
