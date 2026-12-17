@@ -96,6 +96,7 @@ async function flushMicrotasks(): Promise<void> {
 
 describe('CesiumViewerApp', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -845,6 +846,227 @@ describe('CesiumViewerApp', () => {
     if (gradeMsg && gradeMsg.type === 'streetGradePicked') {
       expect(gradeMsg.payload.wgs84EllipsoidHeightMeters).toBeCloseTo(19.25, 4);
     }
+
+    app.dispose();
+  });
+
+  it('applies clippingPolygons immediately without waiting for the 75 ms throttle timer on the updatePlacement returning from final moveModel', async () => {
+    vi.useFakeTimers();
+
+    const canvasListeners = new Map<string, Set<EventListener>>();
+    const windowListeners = new Map<string, Set<EventListener>>();
+    const canvas = {
+      style: { cursor: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!canvasListeners.has(type)) canvasListeners.set(type, new Set());
+        canvasListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        canvasListeners.get(type)?.delete(fn);
+      })
+    };
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+        windowListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        windowListeners.get(type)?.delete(fn);
+      })
+    });
+
+    const initialOrigin = { latDeg: 42.36, lonDeg: -71.06, ellipsoidHeightMeters: 10 };
+    const enuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(
+      RealCesium.Cartesian3.fromDegrees(initialOrigin.lonDeg, initialOrigin.latDeg, initialOrigin.ellipsoidHeightMeters)
+    );
+    const model = createFakeModel(25);
+    const clippingAssignments: Array<RealCesium.ClippingPolygonCollection | undefined> = [];
+    const fakeTileset = {
+      allTilesLoaded: { addEventListener: vi.fn() },
+      tileFailed: { addEventListener: vi.fn() },
+      asset: {}
+    };
+    Object.defineProperty(fakeTileset, 'clippingPolygons', {
+      get() {
+        return clippingAssignments[clippingAssignments.length - 1];
+      },
+      set(v: RealCesium.ClippingPolygonCollection | undefined) {
+        clippingAssignments.push(v);
+      }
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Cartesian2: RealCesium.Cartesian2,
+      Cartesian3: RealCesium.Cartesian3,
+      Color: RealCesium.Color,
+      Matrix3: RealCesium.Matrix3,
+      Matrix4: RealCesium.Matrix4,
+      Transforms: RealCesium.Transforms,
+      Ray: RealCesium.Ray,
+      ClippingPolygon: RealCesium.ClippingPolygon,
+      ClippingPolygonCollection: RealCesium.ClippingPolygonCollection,
+      Axis: { Y: 'Y', X: 'X' },
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Model: { fromGltfAsync: vi.fn().mockResolvedValue(model) },
+      Cesium3DTileset: { fromUrl: vi.fn().mockResolvedValue(fakeTileset) },
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        entities: {
+          add: vi.fn((e: unknown) => e),
+          remove: vi.fn()
+        },
+        scene: {
+          canvas,
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } },
+          pickPositionSupported: false
+        },
+        camera: {
+          getPickRay: vi.fn((pos: RealCesium.Cartesian2) => {
+            const p = RealCesium.Matrix4.multiplyByPoint(
+              enuToFixed,
+              new RealCesium.Cartesian3((pos.x - 100) * 0.5, 0, 50),
+              new RealCesium.Cartesian3()
+            );
+            const d = RealCesium.Matrix4.multiplyByPointAsVector(
+              enuToFixed,
+              new RealCesium.Cartesian3(0, 0, -1),
+              new RealCesium.Cartesian3()
+            );
+            return new RealCesium.Ray(p, d);
+          })
+        }
+      }))
+    });
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, createFakeUi());
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      payload: {
+        revision: 1,
+        modelUrl: 'https://synthetic-viewer.local/models/model-1.glb',
+        placement: {
+          origin: initialOrigin,
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        }
+      }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const lotBoundaries = {
+      enabled: true,
+      polygons: [
+        {
+          id: 'lot-1',
+          name: 'Lot 1',
+          enabled: true,
+          verticesEnu: [
+            { east: 0, north: 0 },
+            { east: 10, north: 0 },
+            { east: 10, north: 10 }
+          ]
+        }
+      ]
+    };
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setLotBoundaries',
+      payload: lotBoundaries
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clippingAssignments).toHaveLength(1);
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setInteractionMode',
+      payload: { mode: 'moveModel' }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Start drag and move
+    for (const fn of canvasListeners.get('mousedown') ?? []) {
+      fn({ button: 0, clientX: 100, clientY: 100, preventDefault: vi.fn() } as unknown as Event);
+    }
+    for (const fn of windowListeners.get('mousemove') ?? []) {
+      fn({ clientX: 120, clientY: 100 } as unknown as Event);
+    }
+
+    // Intermediate updatePlacement arrives within < 75 ms -> throttled (no immediate clipping rebuild)
+    vi.advanceTimersByTime(10);
+    const intermediateOrigin = { latDeg: 42.3601, lonDeg: -71.0598, ellipsoidHeightMeters: 10 };
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: intermediateOrigin,
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        },
+        flyTo: false,
+        lotBoundaries
+      }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clippingAssignments).toHaveLength(1);
+
+    // Mouseup emits final: true; returning updatePlacement arrives 10 ms later (< 75 ms) and must apply immediately
+    for (const fn of windowListeners.get('mouseup') ?? []) {
+      fn({ button: 0 } as unknown as Event);
+    }
+    expect(fake.sent.some((m) => m.type === 'modelMoved' && m.payload.final === true)).toBe(true);
+    // flush() on mouseup ran the pending intermediate rebuild -> count is 2
+    const assignmentsAfterMouseUp = clippingAssignments.length;
+    expect(assignmentsAfterMouseUp).toBe(2);
+
+    vi.advanceTimersByTime(10);
+    const finalOrigin = { latDeg: 42.3605, lonDeg: -71.0595, ellipsoidHeightMeters: 10 };
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: finalOrigin,
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        },
+        flyTo: false,
+        lotBoundaries
+      }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Applied immediately without advancing the 75 ms timer
+    expect(clippingAssignments).toHaveLength(assignmentsAfterMouseUp + 1);
+    const expectedFirstCorner = RealCesium.Matrix4.multiplyByPoint(
+      RealCesium.Transforms.eastNorthUpToFixedFrame(
+        RealCesium.Cartesian3.fromDegrees(finalOrigin.lonDeg, finalOrigin.latDeg, finalOrigin.ellipsoidHeightMeters)
+      ),
+      new RealCesium.Cartesian3(0, 0, 0),
+      new RealCesium.Cartesian3()
+    );
+    const latestCollection = clippingAssignments[clippingAssignments.length - 1]!;
+    expect(RealCesium.Cartesian3.distance(latestCollection.get(0).positions[0], expectedFirstCorner)).toBeLessThan(1e-6);
 
     app.dispose();
   });

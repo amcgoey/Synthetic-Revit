@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -2295,6 +2296,64 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsTrue(coordinator.LocateDrawer.HasErrorBanner);
             StringAssert.Contains("busy", coordinator.LocateDrawer.ErrorBannerMessage.ToLowerInvariant());
             Assert.AreEqual(pushedBefore, host.SentLotBoundaries.Count);
+        }
+
+        [Test]
+        public async Task ApplyContext_WhenWpfCollectionResetPushesNullSelectedLevel_PreservesSavedLevelAndCleanState()
+        {
+            var level1 = new RevitLevelInfo("Level 1", 0.0);
+            var level2 = new RevitLevelInfo("Level 2", 12.0);
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                VerticalDatumMode = VerticalDatumMode.LocalReference,
+                ReferenceLevelName = "Level 2",
+                ReferenceLevelInternalZFeet = 12.0,
+                GroundElevationAslMeters = 5.0,
+                VerticalNudgeMeters = 0.0
+            };
+
+            TilesViewerDocumentContext context = BuildContext(GeolocationStorageState.Valid, savedAnchor);
+            context.GeolocationContext!.Levels = new[] { level1, level2 };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.AreEqual("Level 2", coordinator.LocateDrawer.SelectedLevel?.Name);
+
+            // Simulate WPF ComboBox TwoWay binding pushing SelectedItem = null when ItemsSource resets.
+            int resetCount = 0;
+            coordinator.LocateDrawer.AvailableLevels.CollectionChanged += (_, args) =>
+            {
+                if (args.Action == NotifyCollectionChangedAction.Reset)
+                {
+                    resetCount++;
+                    coordinator.LocateDrawer.SelectedLevel = null;
+                }
+            };
+
+            coordinator.LocateDrawer.ApplyContext(context);
+
+            Assert.AreEqual(1, resetCount);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsNotNull(coordinator.LocateDrawer.SelectedLevel);
+            Assert.AreEqual("Level 2", coordinator.LocateDrawer.SelectedLevel!.Name);
+            Assert.AreEqual(12.0, coordinator.LocateDrawer.SelectedLevel.InternalElevationFeet, 1e-6);
+
+            bool saved = await coordinator.LocateDrawer.SaveLocationAsync();
+            Assert.IsTrue(saved);
+            Assert.AreEqual(1, adapter.SavedAnchors.Count);
+            Assert.AreEqual("Level 2", adapter.SavedAnchors[0].ReferenceLevelName);
+            Assert.AreEqual(12.0, adapter.SavedAnchors[0].ReferenceLevelInternalZFeet, 1e-6);
         }
     }
 }

@@ -196,39 +196,18 @@ export class InteractionToolController {
 
     const windowPos = this.toCanvasPosition(e);
     const placement = this.callbacks.getPlacement();
-    const origin = placement?.origin ?? DEFAULT_ORIGIN;
-    const originEcef = Cesium.Cartesian3.fromDegrees(
-      origin.lonDeg,
-      origin.latDeg,
-      origin.ellipsoidHeightMeters
-    );
-    const enuToFixed = Cesium.Transforms.eastNorthUpToFixedFrame(originEcef);
-    const fixedToEnu = Cesium.Matrix4.inverseTransformation(enuToFixed, new Cesium.Matrix4());
+    const fixedToEnu = this.createFixedToEnuTransform(placement);
 
     const enuRay = this.getPickRayInEnu(windowPos, fixedToEnu);
     if (!enuRay) {
       return;
     }
 
-    let planeUpMeters = placement?.originOffsetEnuMeters.up ?? 0;
-    const scene = this.viewer.scene;
-    if (scene && scene.pickPositionSupported !== false && typeof scene.pickPosition === 'function') {
-      try {
-        const pickedEcef = scene.pickPosition(windowPos);
-        if (pickedEcef) {
-          const pickedEnu = Cesium.Matrix4.multiplyByPoint(
-            fixedToEnu,
-            pickedEcef,
-            new Cesium.Cartesian3()
-          );
-          if (Number.isFinite(pickedEnu.z)) {
-            planeUpMeters = pickedEnu.z;
-          }
-        }
-      } catch {
-        // Fallback to model ENU plane when depth buffer picking is unavailable.
-      }
-    }
+    const pickedEnu = this.pickEnuPointFromDepthBuffer(windowPos, fixedToEnu);
+    const planeUpMeters =
+      pickedEnu && Number.isFinite(pickedEnu.up)
+        ? pickedEnu.up
+        : (placement?.originOffsetEnuMeters.up ?? 0);
 
     const startPoint = intersectRayWithHorizontalEnuPlane(enuRay, planeUpMeters);
     if (!startPoint) {
@@ -453,9 +432,7 @@ export class InteractionToolController {
     );
   }
 
-  private pickEnu2DPoint(e: MouseEvent): EnuPoint2D | null {
-    const windowPos = this.toCanvasPosition(e);
-    const placement = this.callbacks.getPlacement();
+  private createFixedToEnuTransform(placement: ModelPlacement | null): CesiumNS.Matrix4 {
     const origin = placement?.origin ?? DEFAULT_ORIGIN;
     const originEcef = Cesium.Cartesian3.fromDegrees(
       origin.lonDeg,
@@ -463,25 +440,43 @@ export class InteractionToolController {
       origin.ellipsoidHeightMeters
     );
     const enuToFixed = Cesium.Transforms.eastNorthUpToFixedFrame(originEcef);
-    const fixedToEnu = Cesium.Matrix4.inverseTransformation(enuToFixed, new Cesium.Matrix4());
+    return Cesium.Matrix4.inverseTransformation(enuToFixed, new Cesium.Matrix4());
+  }
 
+  private pickEnuPointFromDepthBuffer(
+    windowPos: CesiumNS.Cartesian2,
+    fixedToEnu: CesiumNS.Matrix4
+  ): EnuVec3 | null {
     const scene = this.viewer.scene;
-    if (scene && scene.pickPositionSupported !== false && typeof scene.pickPosition === 'function') {
-      try {
-        const pickedEcef = scene.pickPosition(windowPos);
-        if (pickedEcef) {
-          const pickedEnu = Cesium.Matrix4.multiplyByPoint(
-            fixedToEnu,
-            pickedEcef,
-            new Cesium.Cartesian3()
-          );
-          if (Number.isFinite(pickedEnu.x) && Number.isFinite(pickedEnu.y)) {
-            return { east: pickedEnu.x, north: pickedEnu.y };
-          }
-        }
-      } catch {
-        // Fallback to ENU horizontal plane when depth picking misses (e.g. over excised voids).
+    if (!scene || scene.pickPositionSupported === false || typeof scene.pickPosition !== 'function') {
+      return null;
+    }
+
+    try {
+      const pickedEcef = scene.pickPosition(windowPos);
+      if (!pickedEcef) {
+        return null;
       }
+
+      const pickedEnu = Cesium.Matrix4.multiplyByPoint(
+        fixedToEnu,
+        pickedEcef,
+        new Cesium.Cartesian3()
+      );
+      return { east: pickedEnu.x, north: pickedEnu.y, up: pickedEnu.z };
+    } catch {
+      return null;
+    }
+  }
+
+  private pickEnu2DPoint(e: MouseEvent): EnuPoint2D | null {
+    const windowPos = this.toCanvasPosition(e);
+    const placement = this.callbacks.getPlacement();
+    const fixedToEnu = this.createFixedToEnuTransform(placement);
+
+    const pickedEnu = this.pickEnuPointFromDepthBuffer(windowPos, fixedToEnu);
+    if (pickedEnu && Number.isFinite(pickedEnu.east) && Number.isFinite(pickedEnu.north)) {
+      return { east: pickedEnu.east, north: pickedEnu.north };
     }
 
     const enuRay = this.getPickRayInEnu(windowPos, fixedToEnu);

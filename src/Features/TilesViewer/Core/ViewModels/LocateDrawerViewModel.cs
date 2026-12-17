@@ -84,7 +84,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _isSharedRevitBusy;
         private bool _isSearching;
         private bool _hasOnlineSeededPlacement;
-        private bool _suppressDraftUpdates;
+        private int _suppressDraftUpdateDepth;
+        private bool IsSuppressingDraftUpdates => _suppressDraftUpdateDepth > 0;
         private bool _lotBoundariesEnabled = true;
         private double _trueNorthAngleDegrees;
         private string _trueNorthAngleText = "0.0";
@@ -225,7 +226,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             set
             {
                 if (SetProperty(ref _lotBoundariesEnabled, value) &&
-                    !_suppressDraftUpdates &&
+                    !IsSuppressingDraftUpdates &&
                     _draftAnchor != null &&
                     CanEditLocation)
                 {
@@ -544,7 +545,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(CanEditGroundLevel));
                     CommandManager.InvalidateRequerySuggested();
 
-                    if (!_suppressDraftUpdates && _draftAnchor != null && CanEditLocation)
+                    if (!IsSuppressingDraftUpdates && _draftAnchor != null && CanEditLocation)
                     {
                         _draftGeneration++;
                         _draftAnchor.VerticalDatumMode = value;
@@ -567,7 +568,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             set
             {
                 if (SetProperty(ref _selectedLevel, value) &&
-                    !_suppressDraftUpdates &&
+                    !IsSuppressingDraftUpdates &&
                     _draftAnchor != null &&
                     CanEditLocation)
                 {
@@ -595,7 +596,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 SyncGroundElevationText();
                 GroundElevationValidationMessage = string.Empty;
 
-                if (changed && !_suppressDraftUpdates && _draftAnchor != null && CanEditLocation)
+                if (changed && !IsSuppressingDraftUpdates && _draftAnchor != null && CanEditLocation)
                 {
                     _draftGeneration++;
                     _draftAnchor.GroundElevationAslMeters = value;
@@ -665,7 +666,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 SyncVerticalNudgeText();
                 VerticalNudgeValidationMessage = string.Empty;
 
-                if (changed && !_suppressDraftUpdates && _draftAnchor != null && CanEditLocation)
+                if (changed && !IsSuppressingDraftUpdates && _draftAnchor != null && CanEditLocation)
                 {
                     _draftGeneration++;
                     _draftAnchor.VerticalNudgeMeters = value;
@@ -751,7 +752,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         OnPropertyChanged(nameof(TrueNorthAngleText));
                     }
 
-                    if (!_suppressDraftUpdates && _draftAnchor != null && CanEditLocation)
+                    if (!IsSuppressingDraftUpdates && _draftAnchor != null && CanEditLocation)
                     {
                         _draftGeneration++;
                         _draftAnchor.TrueNorthAngleDegrees = normalized;
@@ -817,7 +818,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 RefreshFormattedLengthFields();
             }
 
-            RebuildAvailableLevels(_latestGeoContext?.Levels);
+            RunWithDraftUpdatesSuppressed(() => RebuildAvailableLevels(_latestGeoContext?.Levels));
 
             if (!_hasContext || _latestGeoContext == null)
             {
@@ -885,7 +886,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
                 else
                 {
-                    SyncSelectedLevelFromAnchor(_draftAnchor);
+                    RunWithDraftUpdatesSuppressed(() => SyncSelectedLevelFromAnchor(_draftAnchor));
                 }
             }
             else
@@ -901,6 +902,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (!IsDirty && _draftAnchor == null)
                 {
                     SetDraftAnchor(_initialSeedAnchor.Clone());
+                }
+                else if (_draftAnchor != null)
+                {
+                    RunWithDraftUpdatesSuppressed(() => SyncSelectedLevelFromAnchor(_draftAnchor));
                 }
 
                 if (!_hasAttemptedLaunchAutoSeed)
@@ -1644,12 +1649,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ErrorBannerMessage = string.Empty;
-            var frame = new GeolocationFrame(
-                _draftAnchor,
-                internalOriginSharedEastFeet: _latestGeoContext.ActiveLocationEastWestFeet,
-                internalOriginSharedNorthFeet: _latestGeoContext.ActiveLocationNorthSouthFeet,
-                internalOriginSharedElevationFeet: _latestGeoContext.ActiveLocationElevationFeet,
-                nativeTrueNorthDegrees: _latestGeoContext.NativeTrueNorthDegrees);
+            GeolocationFrame frame = CreateGeolocationFrame(_draftAnchor);
 
             IReadOnlyList<EnuPoint2DPayload> ring = validation.NormalizedVerticesEnu;
             var sharedVertices = new LotBoundaryVertex[ring.Count];
@@ -1844,12 +1844,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 };
             }
 
-            var frame = new GeolocationFrame(
-                _draftAnchor,
-                internalOriginSharedEastFeet: _latestGeoContext.ActiveLocationEastWestFeet,
-                internalOriginSharedNorthFeet: _latestGeoContext.ActiveLocationNorthSouthFeet,
-                internalOriginSharedElevationFeet: _latestGeoContext.ActiveLocationElevationFeet,
-                nativeTrueNorthDegrees: _latestGeoContext.NativeTrueNorthDegrees);
+            GeolocationFrame frame = CreateGeolocationFrame(_draftAnchor);
 
             IReadOnlyList<ProjectedLotBoundary> projected = frame.ProjectLotBoundariesToEnu(sourcePolygons);
             var payloads = new List<LotBoundaryPolygonPayload>(projected.Count);
@@ -1925,16 +1920,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _draftAnchor.GroundElevationAslMeters = groundAslMeters;
             _draftAnchor.VerticalNudgeMeters = 0.0;
 
-            _suppressDraftUpdates = true;
-            try
+            RunWithDraftUpdatesSuppressed(() =>
             {
                 GroundElevationAslMeters = groundAslMeters;
                 VerticalNudgeMeters = 0.0;
-            }
-            finally
-            {
-                _suppressDraftUpdates = false;
-            }
+            });
 
             IsDirty = true;
             _onDraftPlacementChanged?.Invoke();
@@ -2017,12 +2007,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 CancelPendingLookup();
                 ClearSearchCandidates();
 
-                var dragStartFrame = new GeolocationFrame(
-                    snapshot,
-                    internalOriginSharedEastFeet: _latestGeoContext.ActiveLocationEastWestFeet,
-                    internalOriginSharedNorthFeet: _latestGeoContext.ActiveLocationNorthSouthFeet,
-                    internalOriginSharedElevationFeet: _latestGeoContext.ActiveLocationElevationFeet,
-                    nativeTrueNorthDegrees: _latestGeoContext.NativeTrueNorthDegrees);
+                GeolocationFrame dragStartFrame = CreateGeolocationFrame(snapshot);
 
                 Wgs84Coordinate movedCoord = dragStartFrame.EnuToWgs84(
                     new EnuPointMeters(deltaEastMeters, deltaNorthMeters, 0.0));
@@ -2213,13 +2198,40 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             return $"{coords} — Unshared link (projected via link transform; Needs Review)";
         }
 
+        private void RunWithDraftUpdatesSuppressed(Action action)
+        {
+            _suppressDraftUpdateDepth++;
+            try
+            {
+                action();
+            }
+            finally
+            {
+                _suppressDraftUpdateDepth--;
+            }
+        }
+
+        private GeolocationFrame CreateGeolocationFrame(GeolocationAnchor anchor)
+        {
+            if (_latestGeoContext == null)
+            {
+                throw new InvalidOperationException("Geolocation context is unavailable.");
+            }
+
+            return new GeolocationFrame(
+                anchor,
+                internalOriginSharedEastFeet: _latestGeoContext.ActiveLocationEastWestFeet,
+                internalOriginSharedNorthFeet: _latestGeoContext.ActiveLocationNorthSouthFeet,
+                internalOriginSharedElevationFeet: _latestGeoContext.ActiveLocationElevationFeet,
+                nativeTrueNorthDegrees: _latestGeoContext.NativeTrueNorthDegrees);
+        }
+
         private void SetDraftAnchor(GeolocationAnchor anchor)
         {
             _dragStartAnchorSnapshot = null;
             _dragStartWasDirty = false;
             _draftAnchor = anchor;
-            _suppressDraftUpdates = true;
-            try
+            RunWithDraftUpdatesSuppressed(() =>
             {
                 TrueNorthAngleDegrees = anchor.TrueNorthAngleDegrees;
                 SyncLotBoundariesFromDraft();
@@ -2231,11 +2243,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 OnPropertyChanged(nameof(CoordinatesSummary));
                 OnPropertyChanged(nameof(NeedsRefinement));
                 OnPropertyChanged(nameof(SourceModelTitle));
-            }
-            finally
-            {
-                _suppressDraftUpdates = false;
-            }
+            });
 
             if (anchor.VerticalDatumMode == VerticalDatumMode.SurveyedAsl && IsPickStreetGradeActive)
             {
@@ -2245,54 +2253,60 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void RebuildAvailableLevels(IReadOnlyList<RevitLevelInfo>? levels)
         {
-            _customProjectedLevel = null;
-            AvailableLevels.Clear();
-            if (levels == null)
+            RunWithDraftUpdatesSuppressed(() =>
             {
-                return;
-            }
+                _customProjectedLevel = null;
+                AvailableLevels.Clear();
+                if (levels == null)
+                {
+                    return;
+                }
 
-            foreach (RevitLevelInfo level in levels)
-            {
-                AvailableLevels.Add(level);
-            }
+                foreach (RevitLevelInfo level in levels)
+                {
+                    AvailableLevels.Add(level);
+                }
+            });
         }
 
         private void SyncSelectedLevelFromAnchor(GeolocationAnchor anchor)
         {
-            if (_customProjectedLevel != null)
+            RunWithDraftUpdatesSuppressed(() =>
             {
-                AvailableLevels.Remove(_customProjectedLevel);
-                _customProjectedLevel = null;
-            }
-
-            RevitLevelInfo? matchedLevel = AvailableLevels.FirstOrDefault(l =>
-                string.Equals(l.Name, anchor.ReferenceLevelName, StringComparison.Ordinal) &&
-                Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet) <= 1e-4);
-
-            if (matchedLevel == null && anchor.VerticalDatumMode == VerticalDatumMode.LocalReference)
-            {
-                if (string.IsNullOrWhiteSpace(anchor.ReferenceLevelName))
+                if (_customProjectedLevel != null)
                 {
-                    matchedLevel = AvailableLevels
-                        .OrderBy(l => Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet))
-                        .FirstOrDefault(l => Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet) <= 1e-4);
+                    AvailableLevels.Remove(_customProjectedLevel);
+                    _customProjectedLevel = null;
                 }
 
-                if (matchedLevel == null &&
-                    (!string.IsNullOrWhiteSpace(anchor.ReferenceLevelName) || Math.Abs(anchor.ReferenceLevelInternalZFeet) > 1e-4))
-                {
-                    string customName = string.IsNullOrWhiteSpace(anchor.ReferenceLevelName)
-                        ? string.Format(CultureInfo.InvariantCulture, "Custom ({0:F2} ft)", anchor.ReferenceLevelInternalZFeet)
-                        : string.Format(CultureInfo.InvariantCulture, "{0} ({1:F2} ft)", anchor.ReferenceLevelName, anchor.ReferenceLevelInternalZFeet);
-                    _customProjectedLevel = new RevitLevelInfo(customName, anchor.ReferenceLevelInternalZFeet);
-                    AvailableLevels.Add(_customProjectedLevel);
-                    matchedLevel = _customProjectedLevel;
-                }
-            }
+                RevitLevelInfo? matchedLevel = AvailableLevels.FirstOrDefault(l =>
+                    string.Equals(l.Name, anchor.ReferenceLevelName, StringComparison.Ordinal) &&
+                    Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet) <= 1e-4);
 
-            SelectedLevel = matchedLevel
-                ?? AvailableLevels.OrderBy(l => Math.Abs(l.InternalElevationFeet)).FirstOrDefault();
+                if (matchedLevel == null && anchor.VerticalDatumMode == VerticalDatumMode.LocalReference)
+                {
+                    if (string.IsNullOrWhiteSpace(anchor.ReferenceLevelName))
+                    {
+                        matchedLevel = AvailableLevels
+                            .OrderBy(l => Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet))
+                            .FirstOrDefault(l => Math.Abs(l.InternalElevationFeet - anchor.ReferenceLevelInternalZFeet) <= 1e-4);
+                    }
+
+                    if (matchedLevel == null &&
+                        (!string.IsNullOrWhiteSpace(anchor.ReferenceLevelName) || Math.Abs(anchor.ReferenceLevelInternalZFeet) > 1e-4))
+                    {
+                        string customName = string.IsNullOrWhiteSpace(anchor.ReferenceLevelName)
+                            ? string.Format(CultureInfo.InvariantCulture, "Custom ({0:F2} ft)", anchor.ReferenceLevelInternalZFeet)
+                            : string.Format(CultureInfo.InvariantCulture, "{0} ({1:F2} ft)", anchor.ReferenceLevelName, anchor.ReferenceLevelInternalZFeet);
+                        _customProjectedLevel = new RevitLevelInfo(customName, anchor.ReferenceLevelInternalZFeet);
+                        AvailableLevels.Add(_customProjectedLevel);
+                        matchedLevel = _customProjectedLevel;
+                    }
+                }
+
+                SelectedLevel = matchedLevel
+                    ?? AvailableLevels.OrderBy(l => Math.Abs(l.InternalElevationFeet)).FirstOrDefault();
+            });
         }
 
         private void RefreshFormattedLengthFields()
@@ -2317,9 +2331,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void SyncLotBoundariesFromDraft()
         {
-            bool previousSuppress = _suppressDraftUpdates;
-            _suppressDraftUpdates = true;
-            try
+            RunWithDraftUpdatesSuppressed(() =>
             {
                 LotBoundariesEnabled = _draftAnchor?.LotBoundariesEnabled ?? true;
                 LotBoundaries.Clear();
@@ -2342,16 +2354,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                             OnLotBoundaryItemEnabledChanged));
                     }
                 }
-            }
-            finally
-            {
-                _suppressDraftUpdates = previousSuppress;
-            }
+            });
         }
 
         private void OnLotBoundaryItemEnabledChanged(LotBoundaryItemViewModel item, bool isEnabled)
         {
-            if (_suppressDraftUpdates || !CanEditLocation || _draftAnchor == null)
+            if (IsSuppressingDraftUpdates || !CanEditLocation || _draftAnchor == null)
             {
                 return;
             }

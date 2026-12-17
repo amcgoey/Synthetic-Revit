@@ -24,16 +24,12 @@ namespace Synthetic.Platform.GoogleMaps
         private readonly Func<DateTimeOffset> _utcNowProvider;
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
 
-        private readonly Dictionary<string, GoogleMapsGeocodeOutcome> _geocodeCache =
-            new Dictionary<string, GoogleMapsGeocodeOutcome>(StringComparer.Ordinal);
+        private readonly EndpointState<GoogleMapsGeocodeOutcome> _geocodeState =
+            new EndpointState<GoogleMapsGeocodeOutcome>();
 
-        private readonly Dictionary<string, GoogleMapsElevationOutcome> _elevationCache =
-            new Dictionary<string, GoogleMapsElevationOutcome>(StringComparer.Ordinal);
+        private readonly EndpointState<GoogleMapsElevationOutcome> _elevationState =
+            new EndpointState<GoogleMapsElevationOutcome>();
 
-        private DateTimeOffset? _lastGeocodeDispatchUtc;
-        private DateTimeOffset? _lastElevationDispatchUtc;
-        private int _geocodeRequestsUsed;
-        private int _elevationRequestsUsed;
         private bool _disposed;
 
         /// <summary>
@@ -52,7 +48,7 @@ namespace Synthetic.Platform.GoogleMaps
         /// <summary>
         /// Resolves <paramref name="address"/> through the session cache and quota guard.
         /// </summary>
-        public async Task<GoogleMapsGeocodeOutcome> GeocodeAddressAsync(
+        public Task<GoogleMapsGeocodeOutcome> GeocodeAddressAsync(
             string address,
             CancellationToken cancellationToken = default)
         {
@@ -64,89 +60,31 @@ namespace Synthetic.Platform.GoogleMaps
             string normalized = NormalizeAddress(address);
             if (normalized.Length == 0)
             {
-                return GoogleMapsGeocodeOutcome.Failure(
+                return Task.FromResult(GoogleMapsGeocodeOutcome.Failure(
                     GoogleMapsApiErrorKind.ZeroResults,
-                    "Address query is empty.");
+                    "Address query is empty."));
             }
 
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                GoogleMapsRuntimeConfig config = _configProvider.GetConfig();
-                if (!config.IsConfigured)
-                {
-                    return GoogleMapsGeocodeOutcome.Failure(
-                        GoogleMapsApiErrorKind.NotConfigured,
-                        "Google Maps API key is not configured.");
-                }
-
-                if (_geocodeCache.TryGetValue(normalized, out GoogleMapsGeocodeOutcome? cached))
-                {
-                    return cached.AsCached();
-                }
-
-                if (_geocodeRequestsUsed >= config.Guardrails.MaxGeocodingRequestsPerSession)
-                {
-                    return GoogleMapsGeocodeOutcome.Failure(
-                        GoogleMapsApiErrorKind.QuotaExceeded,
-                        $"Session Geocoding quota ({config.Guardrails.MaxGeocodingRequestsPerSession}) reached.");
-                }
-
-                DateTimeOffset now = _utcNowProvider();
-                if (_lastGeocodeDispatchUtc.HasValue)
-                {
-                    double elapsedMs = (now - _lastGeocodeDispatchUtc.Value).TotalMilliseconds;
-                    if (elapsedMs < config.Guardrails.GeocodingMinIntervalMs)
-                    {
-                        return GoogleMapsGeocodeOutcome.Failure(
-                            GoogleMapsApiErrorKind.Throttled,
-                            "Geocoding requests are throttled; please wait a moment and try again.");
-                    }
-                }
-
-                _lastGeocodeDispatchUtc = now;
-                _geocodeRequestsUsed++;
-
-                GoogleMapsGeocodeOutcome outcome;
-                try
-                {
-                    outcome = await _restClient
-                        .GeocodeAddressAsync(address.Trim(), config.ApiKey, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    string redacted = SecretRedactor.Redact(ex.Message, config.ApiKey);
-                    return GoogleMapsGeocodeOutcome.Failure(
-                        GoogleMapsApiErrorKind.UnexpectedError,
-                        redacted);
-                }
-
-                if (outcome.IsSuccess)
-                {
-                    _geocodeCache[normalized] = outcome;
-                    return outcome;
-                }
-
-                return GoogleMapsGeocodeOutcome.Failure(
-                    outcome.ErrorKind,
-                    SecretRedactor.Redact(outcome.ErrorMessage, config.ApiKey));
-            }
-            finally
-            {
-                _gate.Release();
-            }
+            string trimmedAddress = address.Trim();
+            return ExecuteGuardedAsync(
+                _geocodeState,
+                "Geocoding",
+                normalized,
+                config => config.Guardrails.MaxGeocodingRequestsPerSession,
+                (apiKey, ct) => _restClient.GeocodeAddressAsync(trimmedAddress, apiKey, ct),
+                outcome => outcome.IsSuccess,
+                outcome => outcome.AsCached(),
+                outcome => outcome.ErrorKind,
+                outcome => outcome.ErrorMessage,
+                (kind, msg) => GoogleMapsGeocodeOutcome.Failure(kind, msg),
+                cancellationToken);
         }
 
         /// <summary>
         /// Resolves terrain elevation for (<paramref name="latitudeDegrees"/>, <paramref name="longitudeDegrees"/>)
         /// through the session cache and quota guard.
         /// </summary>
-        public async Task<GoogleMapsElevationOutcome> GetElevationAsync(
+        public Task<GoogleMapsElevationOutcome> GetElevationAsync(
             double latitudeDegrees,
             double longitudeDegrees,
             CancellationToken cancellationToken = default)
@@ -159,57 +97,83 @@ namespace Synthetic.Platform.GoogleMaps
             if (double.IsNaN(latitudeDegrees) || double.IsInfinity(latitudeDegrees) ||
                 double.IsNaN(longitudeDegrees) || double.IsInfinity(longitudeDegrees))
             {
-                return GoogleMapsElevationOutcome.Failure(
+                return Task.FromResult(GoogleMapsElevationOutcome.Failure(
                     GoogleMapsApiErrorKind.UnexpectedError,
-                    "Elevation coordinates must be finite numbers.");
+                    "Elevation coordinates must be finite numbers."));
             }
 
             string cacheKey = BuildElevationCacheKey(latitudeDegrees, longitudeDegrees);
+            return ExecuteGuardedAsync(
+                _elevationState,
+                "Elevation",
+                cacheKey,
+                config => config.Guardrails.MaxElevationRequestsPerSession,
+                (apiKey, ct) => _restClient.GetElevationAsync(latitudeDegrees, longitudeDegrees, apiKey, ct),
+                outcome => outcome.IsSuccess,
+                outcome => outcome.AsCached(),
+                outcome => outcome.ErrorKind,
+                outcome => outcome.ErrorMessage,
+                (kind, msg) => GoogleMapsElevationOutcome.Failure(kind, msg),
+                cancellationToken);
+        }
 
+        private async Task<TOutcome> ExecuteGuardedAsync<TOutcome>(
+            EndpointState<TOutcome> state,
+            string endpointName,
+            string cacheKey,
+            Func<GoogleMapsRuntimeConfig, int> getMaxRequestsPerSession,
+            Func<string, CancellationToken, Task<TOutcome>> invokeRestAsync,
+            Func<TOutcome, bool> isSuccess,
+            Func<TOutcome, TOutcome> asCached,
+            Func<TOutcome, GoogleMapsApiErrorKind> getErrorKind,
+            Func<TOutcome, string> getErrorMessage,
+            Func<GoogleMapsApiErrorKind, string, TOutcome> createFailure,
+            CancellationToken cancellationToken)
+            where TOutcome : class
+        {
             await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 GoogleMapsRuntimeConfig config = _configProvider.GetConfig();
                 if (!config.IsConfigured)
                 {
-                    return GoogleMapsElevationOutcome.Failure(
+                    return createFailure(
                         GoogleMapsApiErrorKind.NotConfigured,
                         "Google Maps API key is not configured.");
                 }
 
-                if (_elevationCache.TryGetValue(cacheKey, out GoogleMapsElevationOutcome? cached))
+                if (state.Cache.TryGetValue(cacheKey, out TOutcome? cached))
                 {
-                    return cached.AsCached();
+                    return asCached(cached);
                 }
 
-                if (_elevationRequestsUsed >= config.Guardrails.MaxElevationRequestsPerSession)
+                int maxRequests = getMaxRequestsPerSession(config);
+                if (state.RequestsUsed >= maxRequests)
                 {
-                    return GoogleMapsElevationOutcome.Failure(
+                    return createFailure(
                         GoogleMapsApiErrorKind.QuotaExceeded,
-                        $"Session Elevation quota ({config.Guardrails.MaxElevationRequestsPerSession}) reached.");
+                        $"Session {endpointName} quota ({maxRequests}) reached.");
                 }
 
                 DateTimeOffset now = _utcNowProvider();
-                if (_lastElevationDispatchUtc.HasValue)
+                if (state.LastDispatchUtc.HasValue)
                 {
-                    double elapsedMs = (now - _lastElevationDispatchUtc.Value).TotalMilliseconds;
+                    double elapsedMs = (now - state.LastDispatchUtc.Value).TotalMilliseconds;
                     if (elapsedMs < config.Guardrails.GeocodingMinIntervalMs)
                     {
-                        return GoogleMapsElevationOutcome.Failure(
+                        return createFailure(
                             GoogleMapsApiErrorKind.Throttled,
-                            "Elevation requests are throttled; please wait a moment and try again.");
+                            $"{endpointName} requests are throttled; please wait a moment and try again.");
                     }
                 }
 
-                _lastElevationDispatchUtc = now;
-                _elevationRequestsUsed++;
+                state.LastDispatchUtc = now;
+                state.RequestsUsed++;
 
-                GoogleMapsElevationOutcome outcome;
+                TOutcome outcome;
                 try
                 {
-                    outcome = await _restClient
-                        .GetElevationAsync(latitudeDegrees, longitudeDegrees, config.ApiKey, cancellationToken)
-                        .ConfigureAwait(false);
+                    outcome = await invokeRestAsync(config.ApiKey, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -218,25 +182,32 @@ namespace Synthetic.Platform.GoogleMaps
                 catch (Exception ex)
                 {
                     string redacted = SecretRedactor.Redact(ex.Message, config.ApiKey);
-                    return GoogleMapsElevationOutcome.Failure(
-                        GoogleMapsApiErrorKind.UnexpectedError,
-                        redacted);
+                    return createFailure(GoogleMapsApiErrorKind.UnexpectedError, redacted);
                 }
 
-                if (outcome.IsSuccess)
+                if (isSuccess(outcome))
                 {
-                    _elevationCache[cacheKey] = outcome;
+                    state.Cache[cacheKey] = outcome;
                     return outcome;
                 }
 
-                return GoogleMapsElevationOutcome.Failure(
-                    outcome.ErrorKind,
-                    SecretRedactor.Redact(outcome.ErrorMessage, config.ApiKey));
+                return createFailure(
+                    getErrorKind(outcome),
+                    SecretRedactor.Redact(getErrorMessage(outcome), config.ApiKey));
             }
             finally
             {
                 _gate.Release();
             }
+        }
+
+        private sealed class EndpointState<TOutcome>
+        {
+            public readonly Dictionary<string, TOutcome> Cache =
+                new Dictionary<string, TOutcome>(StringComparer.Ordinal);
+
+            public DateTimeOffset? LastDispatchUtc;
+            public int RequestsUsed;
         }
 
         /// <summary>

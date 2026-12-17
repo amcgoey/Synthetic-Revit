@@ -152,7 +152,7 @@
                         Margin="0,0,0,10"
                         CornerRadius="4"
                         BorderThickness="1.5"
-                        BorderBrush="{DynamicResource Synthetic.Brushes.Accent}"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.AccentActive}"
                         Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"
                         Visibility="{Binding NativeDrifted, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <StackPanel Orientation="Vertical">

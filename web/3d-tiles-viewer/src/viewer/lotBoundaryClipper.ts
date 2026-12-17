@@ -14,7 +14,6 @@ export class LotBoundaryClipper {
   private tileset: CesiumNS.Cesium3DTileset | null = null;
   private latestBoundaries: SetLotBoundariesPayload | null = null;
   private latestOrigin: GeoOrigin | null = null;
-  private outlinesVisible = true;
 
   private outlineEntities: CesiumNS.Entity[] = [];
   private previewEntities: CesiumNS.Entity[] = [];
@@ -40,14 +39,6 @@ export class LotBoundaryClipper {
     if (tileset && this.latestBoundaries && this.latestOrigin) {
       this.applyClipAndOutlinesNow();
     }
-  }
-
-  public setOutlinesVisible(visible: boolean): void {
-    if (this.outlinesVisible === visible) {
-      return;
-    }
-    this.outlinesVisible = visible;
-    this.renderOutlines();
   }
 
   public applyNow(boundaries: SetLotBoundariesPayload, origin: GeoOrigin): void {
@@ -187,7 +178,7 @@ export class LotBoundaryClipper {
 
   private renderOutlines(): void {
     this.clearEntities(this.outlineEntities);
-    if (!this.outlinesVisible || !this.latestBoundaries || !this.latestOrigin) {
+    if (!this.latestBoundaries || !this.latestOrigin) {
       return;
     }
 

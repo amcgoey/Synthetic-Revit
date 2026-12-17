@@ -297,39 +297,11 @@ namespace Synthetic.Features.TilesViewer.Adapters
             {
                 if (obj is Curve curve)
                 {
-                    IList<XYZ> points = curve.Tessellate();
-                    if (points == null || points.Count < 2)
-                    {
-                        continue;
-                    }
-
-                    XYZ prev = currentTransform.OfPoint(points[0]);
-                    for (int i = 1; i < points.Count; i++)
-                    {
-                        XYZ next = currentTransform.OfPoint(points[i]);
-                        segments.Add(new PropertyLineSegment(
-                            new GeoPoint3D(prev.X, prev.Y, prev.Z),
-                            new GeoPoint3D(next.X, next.Y, next.Z)));
-                        prev = next;
-                    }
+                    AppendTransformedSegments(curve.Tessellate(), currentTransform, segments);
                 }
                 else if (obj is PolyLine polyLine)
                 {
-                    IList<XYZ> coords = polyLine.GetCoordinates();
-                    if (coords == null || coords.Count < 2)
-                    {
-                        continue;
-                    }
-
-                    XYZ prev = currentTransform.OfPoint(coords[0]);
-                    for (int i = 1; i < coords.Count; i++)
-                    {
-                        XYZ next = currentTransform.OfPoint(coords[i]);
-                        segments.Add(new PropertyLineSegment(
-                            new GeoPoint3D(prev.X, prev.Y, prev.Z),
-                            new GeoPoint3D(next.X, next.Y, next.Z)));
-                        prev = next;
-                    }
+                    AppendTransformedSegments(polyLine.GetCoordinates(), currentTransform, segments);
                 }
                 else if (obj is GeometryInstance instance)
                 {
@@ -352,6 +324,27 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 {
                     CollectGeometrySegments(nestedElement, currentTransform, segments);
                 }
+            }
+        }
+
+        private static void AppendTransformedSegments(
+            IList<XYZ>? points,
+            Transform currentTransform,
+            List<PropertyLineSegment> segments)
+        {
+            if (points == null || points.Count < 2)
+            {
+                return;
+            }
+
+            XYZ prev = currentTransform.OfPoint(points[0]);
+            for (int i = 1; i < points.Count; i++)
+            {
+                XYZ next = currentTransform.OfPoint(points[i]);
+                segments.Add(new PropertyLineSegment(
+                    new GeoPoint3D(prev.X, prev.Y, prev.Z),
+                    new GeoPoint3D(next.X, next.Y, next.Z)));
+                prev = next;
             }
         }
 

@@ -49,6 +49,7 @@ export class CesiumViewerApp {
   private latestPlacement: ModelPlacement | null = null;
   private pendingInteractionMode: InteractionMode | null = null;
   private pendingLotBoundaries: SetLotBoundariesPayload | null = null;
+  private pendingFinalMovePlacement = false;
 
   public constructor(bridge: HostBridge, ui: ViewerUiElements) {
     this.bridge = bridge;
@@ -128,6 +129,9 @@ export class CesiumViewerApp {
         getPlacement: () => this.latestPlacement,
         getActiveModel: () => this.activeModel,
         onModelMoved: (deltaEastMeters, deltaNorthMeters, final) => {
+          if (final) {
+            this.pendingFinalMovePlacement = true;
+          }
           this.bridge.sendModelMoved(deltaEastMeters, deltaNorthMeters, final);
           if (final) {
             this.lotBoundaryClipper?.flush();
@@ -224,6 +228,8 @@ export class CesiumViewerApp {
       return;
     }
 
+    this.pendingFinalMovePlacement = false;
+
     try {
       this.latestPlacement = payload.placement;
       const { origin } = payload.placement;
@@ -273,18 +279,21 @@ export class CesiumViewerApp {
     this.latestPlacement = payload.placement;
     if (!this.viewer) return;
 
+    const forceImmediateClip = payload.flyTo === true || this.pendingFinalMovePlacement;
+    this.pendingFinalMovePlacement = false;
+
     this.applyPlacementToActiveModel(payload.placement, payload.flyTo === true);
     if (payload.lotBoundaries) {
       const hasActivePolygons =
         payload.lotBoundaries.enabled &&
         payload.lotBoundaries.polygons.some((p) => p.enabled && p.verticesEnu.length >= 3);
-      if (payload.flyTo === true || !hasActivePolygons) {
+      if (forceImmediateClip || !hasActivePolygons) {
         this.lotBoundaryClipper?.applyNow(payload.lotBoundaries, payload.placement.origin);
       } else {
         this.lotBoundaryClipper?.scheduleThrottled(payload.lotBoundaries, payload.placement.origin);
       }
     } else {
-      this.lotBoundaryClipper?.updateOriginIfActive(payload.placement.origin, true);
+      this.lotBoundaryClipper?.updateOriginIfActive(payload.placement.origin, !forceImmediateClip);
     }
   }
 
@@ -395,6 +404,7 @@ export class CesiumViewerApp {
   }
 
   public dispose(): void {
+    this.pendingFinalMovePlacement = false;
     if (this.creditPollTimer !== null) {
       clearInterval(this.creditPollTimer);
       this.creditPollTimer = null;
