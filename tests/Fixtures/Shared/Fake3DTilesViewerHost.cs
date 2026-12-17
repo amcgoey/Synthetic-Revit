@@ -29,6 +29,7 @@ namespace SyntheticTests.Fixtures
         public List<UpdatePlacementPayload> SentUpdatePlacements { get; } = new List<UpdatePlacementPayload>();
         public List<SetInteractionModePayload> SentInteractionModes { get; } = new List<SetInteractionModePayload>();
         public List<SetLotBoundariesPayload> SentLotBoundaries { get; } = new List<SetLotBoundariesPayload>();
+        public List<SetCameraPayload> SentCameras { get; } = new List<SetCameraPayload>();
 
         public void Start() => StartCount++;
         public void SendInit(InitPayload payload) => SentInits.Add(payload);
@@ -36,6 +37,7 @@ namespace SyntheticTests.Fixtures
         public void SendUpdatePlacement(UpdatePlacementPayload payload) => SentUpdatePlacements.Add(payload);
         public void SendSetInteractionMode(SetInteractionModePayload payload) => SentInteractionModes.Add(payload);
         public void SendSetLotBoundaries(SetLotBoundariesPayload payload) => SentLotBoundaries.Add(payload);
+        public void SendSetCamera(SetCameraPayload payload) => SentCameras.Add(payload);
         public void SendFlyToModel() => FlyToModelCount++;
         public void Reload() => ReloadCount++;
         public void Recreate() => RecreateCount++;

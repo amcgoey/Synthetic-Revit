@@ -16,6 +16,7 @@ const app = new CesiumViewerApp(bridge, {
   tilesBanner: getElement<HTMLDivElement>('tilesBanner'),
   planViewButton: getElement<HTMLButtonElement>('btnPlanView'),
   resetNorthButton: getElement<HTMLButtonElement>('btnResetNorth'),
+  projectionPill: getElement<HTMLSpanElement>('projectionPill'),
   drawBanner: getElement<HTMLDivElement>('drawBanner'),
   finishDrawButton: getElement<HTMLButtonElement>('btnFinishDraw'),
   cancelDrawButton: getElement<HTMLButtonElement>('btnCancelDraw')

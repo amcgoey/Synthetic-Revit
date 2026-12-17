@@ -217,5 +217,66 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(expectedOriginEnu.NorthMeters, outcome.Placement.OriginOffsetEnuMeters.North, 1e-3);
             Assert.AreEqual(expectedOriginEnu.UpMeters, outcome.Placement.OriginOffsetEnuMeters.Up, 1e-3);
         }
+
+        [Test]
+        public void BuildForAnchor_LiveDraftOverride_ExposesResolvedFrameAlignedToDraftWithoutSaving()
+        {
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                TrueNorthAngleDegrees = 0.0,
+                GroundElevationAslMeters = 2.0
+            };
+
+            var draftAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 40.7484,
+                LongitudeDegrees = -73.9857,
+                TrueNorthAngleDegrees = 28.5,
+                GroundElevationAslMeters = 14.0,
+                VerticalNudgeMeters = 3.5
+            };
+
+            var context = new GeolocationReadContextOutcome
+            {
+                Succeeded = true,
+                StorageState = GeolocationStorageState.Valid,
+                StoredSchemaVersion = 1,
+                StoredAnchor = savedAnchor,
+                ActiveLocationEastWestFeet = 20.0,
+                ActiveLocationNorthSouthFeet = -15.0,
+                ActiveLocationElevationFeet = 4.0,
+                NativeTrueNorthDegrees = 0.0
+            };
+
+            TilesViewerPlacementOutcome outcome = TilesViewerPlacementBuilder.BuildForAnchor(context, draftAnchor);
+
+            Assert.IsTrue(outcome.CanLoadModel);
+            Assert.IsNotNull(outcome.ResolvedFrame);
+            Assert.AreEqual(draftAnchor.LatitudeDegrees, outcome.ResolvedFrame!.OriginLatitudeDegrees, 1e-9);
+            Assert.AreEqual(draftAnchor.LongitudeDegrees, outcome.ResolvedFrame.OriginLongitudeDegrees, 1e-9);
+            Assert.AreEqual(outcome.Placement!.Origin.EllipsoidHeightMeters, outcome.ResolvedFrame.OriginWgs84HeightMeters, 1e-9);
+
+            EnuPointMeters internalOriginEnu = outcome.ResolvedFrame.RevitInternalToEnu(new GeoPoint3D(0.0, 0.0, 0.0));
+            Assert.AreEqual(outcome.Placement.OriginOffsetEnuMeters.East, internalOriginEnu.EastMeters, 1e-9);
+            Assert.AreEqual(outcome.Placement.OriginOffsetEnuMeters.North, internalOriginEnu.NorthMeters, 1e-9);
+            Assert.AreEqual(outcome.Placement.OriginOffsetEnuMeters.Up, internalOriginEnu.UpMeters, 1e-9);
+        }
+
+        [Test]
+        public void Build_FailedContext_ReturnsNullResolvedFrame()
+        {
+            TilesViewerPlacementOutcome outcome = TilesViewerPlacementBuilder.Build(new GeolocationReadContextOutcome
+            {
+                Succeeded = false,
+                ErrorMessage = "Failed"
+            });
+
+            Assert.IsFalse(outcome.CanLoadModel);
+            Assert.IsNull(outcome.ResolvedFrame);
+        }
     }
 }

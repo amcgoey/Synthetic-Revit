@@ -28,6 +28,7 @@ namespace Synthetic.Features.TilesViewer.Services
         public bool IsUnsavedTransientPlacement { get; set; }
         public TilesViewerPlacementSource PlacementSource { get; set; }
         public ModelPlacementPayload? Placement { get; set; }
+        public GeolocationFrame? ResolvedFrame { get; set; }
         public string? DiagnosticMessage { get; set; }
         public string? UnsavedBannerMessage { get; set; }
         public string? DefaultPreviewBannerMessage { get; set; }
@@ -176,6 +177,7 @@ namespace Synthetic.Features.TilesViewer.Services
                 DiagnosticMessage = diagnostic,
                 UnsavedBannerMessage = unsavedBanner,
                 DefaultPreviewBannerMessage = defaultPreviewBanner,
+                ResolvedFrame = frame,
                 Placement = new ModelPlacementPayload
                 {
                     Origin = new GeoOriginPayload

@@ -1,11 +1,13 @@
 import type * as CesiumNS from 'cesium';
 import type {
+  CameraProjectionMode,
   GeoOrigin,
   HostMessage,
   InitPayload,
   InteractionMode,
   LoadModelPayload,
   ModelPlacement,
+  SetCameraPayload,
   SetLotBoundariesPayload,
   UpdatePlacementPayload
 } from '../contracts/ipc';
@@ -29,6 +31,7 @@ export interface ViewerUiElements {
   tilesBanner: HTMLElement;
   planViewButton: HTMLButtonElement;
   resetNorthButton: HTMLButtonElement;
+  projectionPill?: HTMLElement;
   drawBanner?: HTMLElement;
   finishDrawButton?: HTMLButtonElement;
   cancelDrawButton?: HTMLButtonElement;
@@ -49,6 +52,8 @@ export class CesiumViewerApp {
   private latestPlacement: ModelPlacement | null = null;
   private pendingInteractionMode: InteractionMode | null = null;
   private pendingLotBoundaries: SetLotBoundariesPayload | null = null;
+  private pendingSetCamera: SetCameraPayload | null = null;
+  private hasReceivedSetCamera = false;
   private pendingFinalMovePlacement = false;
 
   public constructor(bridge: HostBridge, ui: ViewerUiElements) {
@@ -91,6 +96,9 @@ export class CesiumViewerApp {
         break;
       case 'setLotBoundaries':
         this.setLotBoundaries(msg.payload);
+        break;
+      case 'setCamera':
+        this.setCamera(msg.payload);
         break;
     }
   }
@@ -168,6 +176,12 @@ export class CesiumViewerApp {
       if (this.pendingInteractionMode) {
         this.toolController.setMode(this.pendingInteractionMode);
         this.pendingInteractionMode = null;
+      }
+
+      if (this.pendingSetCamera) {
+        this.cameraController.applySetCamera(this.pendingSetCamera);
+        this.updateProjectionHud(this.pendingSetCamera.projection);
+        this.pendingSetCamera = null;
       }
 
       this.creditPollTimer = window.setInterval(() => this.updateAttribution(), 1000);
@@ -259,12 +273,18 @@ export class CesiumViewerApp {
       this.revisionState.markModelLoaded(payload.revision);
 
       if (this.latestPlacement) {
-        this.applyPlacementToActiveModel(this.latestPlacement, false);
+        if (this.hasReceivedSetCamera && this.latestPlacement === payload.placement) {
+          this.activeModel.modelMatrix = this.buildModelMatrix(this.latestPlacement);
+        } else {
+          this.applyPlacementToActiveModel(this.latestPlacement, false);
+        }
       }
 
-      if (!hadLoadedModel) {
+      if (!hadLoadedModel && !this.hasReceivedSetCamera) {
         nextModel.readyEvent.addEventListener(() => {
-          this.flyToModel();
+          if (!this.hasReceivedSetCamera) {
+            this.flyToModel();
+          }
         });
       }
 
@@ -303,6 +323,35 @@ export class CesiumViewerApp {
       return;
     }
     this.lotBoundaryClipper.applyNow(payload, this.latestPlacement?.origin ?? DEFAULT_ORIGIN);
+  }
+
+  private setCamera(payload: SetCameraPayload): void {
+    this.hasReceivedSetCamera = true;
+    this.updateProjectionHud(payload.projection);
+    if (!this.cameraController) {
+      this.pendingSetCamera = payload;
+      return;
+    }
+    this.cameraController.applySetCamera(payload);
+  }
+
+  private updateProjectionHud(projection: CameraProjectionMode): void {
+    if (!this.ui.projectionPill) {
+      return;
+    }
+
+    switch (projection) {
+      case 'twoPoint':
+        this.ui.projectionPill.textContent = '2-Point';
+        break;
+      case 'orthographic':
+        this.ui.projectionPill.textContent = 'Orthographic';
+        break;
+      case 'threePoint':
+      default:
+        this.ui.projectionPill.textContent = '3-Point';
+        break;
+    }
   }
 
   private updateDrawHud(mode: InteractionMode, vertexCount: number): void {

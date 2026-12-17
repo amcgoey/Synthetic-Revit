@@ -60,6 +60,26 @@ export interface SetInteractionModePayload {
   mode: InteractionMode;
 }
 
+export type CameraFovMode = 'hfov' | 'vfov';
+export type CameraProjectionMode = 'threePoint' | 'twoPoint' | 'orthographic';
+
+export interface CameraPoseEnuPayload {
+  positionEnu: EnuOffsetMeters;
+  forwardEnu: EnuOffsetMeters;
+  upEnu: EnuOffsetMeters;
+}
+
+export interface SetCameraPayload {
+  pose: CameraPoseEnuPayload;
+  hfovDeg: number;
+  vfovDeg: number;
+  fovMode: CameraFovMode;
+  projection: CameraProjectionMode;
+  verticalShiftRad: number;
+  orthoWidthMeters: number;
+  preservePosition?: boolean;
+}
+
 export interface HostMessagePayloads {
   init: InitPayload;
   loadModel: LoadModelPayload;
@@ -69,6 +89,7 @@ export interface HostMessagePayloads {
   resetNorth: EmptyPayload;
   setInteractionMode: SetInteractionModePayload;
   setLotBoundaries: SetLotBoundariesPayload;
+  setCamera: SetCameraPayload;
 }
 
 export type HostMessageType = keyof HostMessagePayloads;
@@ -122,6 +143,23 @@ function isInteractionMode(value: unknown): value is InteractionMode {
     value === 'moveModel' ||
     value === 'pickStreetGrade' ||
     value === 'drawLotBoundary'
+  );
+}
+
+function isCameraFovMode(value: unknown): value is CameraFovMode {
+  return value === 'hfov' || value === 'vfov';
+}
+
+function isCameraProjectionMode(value: unknown): value is CameraProjectionMode {
+  return value === 'threePoint' || value === 'twoPoint' || value === 'orthographic';
+}
+
+function isCameraPoseEnuPayload(value: unknown): value is CameraPoseEnuPayload {
+  if (!isRecord(value)) return false;
+  return (
+    isEnuOffset(value.positionEnu) &&
+    isEnuOffset(value.forwardEnu) &&
+    isEnuOffset(value.upEnu)
   );
 }
 
@@ -316,6 +354,41 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
         type: 'setLotBoundaries',
         ...(requestId ? { requestId } : {}),
         payload
+      };
+    }
+    case 'setCamera': {
+      if (!isRecord(payload)) return null;
+      if (
+        !isCameraPoseEnuPayload(payload.pose) ||
+        !isFiniteNumber(payload.hfovDeg) ||
+        payload.hfovDeg <= 0 ||
+        payload.hfovDeg >= 180 ||
+        !isFiniteNumber(payload.vfovDeg) ||
+        payload.vfovDeg <= 0 ||
+        payload.vfovDeg >= 180 ||
+        !isCameraFovMode(payload.fovMode) ||
+        !isCameraProjectionMode(payload.projection) ||
+        !isFiniteNumber(payload.verticalShiftRad) ||
+        !isFiniteNumber(payload.orthoWidthMeters) ||
+        payload.orthoWidthMeters <= 0 ||
+        (payload.preservePosition !== undefined && typeof payload.preservePosition !== 'boolean')
+      ) {
+        return null;
+      }
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'setCamera',
+        ...(requestId ? { requestId } : {}),
+        payload: {
+          pose: payload.pose,
+          hfovDeg: payload.hfovDeg,
+          vfovDeg: payload.vfovDeg,
+          fovMode: payload.fovMode,
+          projection: payload.projection,
+          verticalShiftRad: payload.verticalShiftRad,
+          orthoWidthMeters: payload.orthoWidthMeters,
+          ...(payload.preservePosition !== undefined ? { preservePosition: payload.preservePosition } : {})
+        }
       };
     }
     default:

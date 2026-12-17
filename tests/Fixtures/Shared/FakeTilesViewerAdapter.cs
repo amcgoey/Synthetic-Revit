@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Synthetic.Features.TilesViewer;
 using Synthetic.Features.TilesViewer.Adapters;
 using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Features.TilesViewer.Services;
+using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
 
 namespace SyntheticTests.Fixtures
@@ -11,11 +14,20 @@ namespace SyntheticTests.Fixtures
     public sealed class FakeTilesViewerAdapter : IRevitTilesViewerAdapter
     {
         public TilesViewerDocumentContext ContextToReturn { get; set; } = new TilesViewerDocumentContext();
+        public CameraViewsAndSidecarsOutcome? CameraContextOverride { get; set; }
+        public Dictionary<string, CameraSnapshotOutcome> CameraSnapshotsByViewId { get; } =
+            new Dictionary<string, CameraSnapshotOutcome>(StringComparer.Ordinal);
+        public Func<string, GeolocationFrame, CameraSnapshotOutcome>? CameraSnapshotFactory { get; set; }
         public Dictionary<string, GlbExportResult> ExportResultsByViewId { get; } = new Dictionary<string, GlbExportResult>(StringComparer.Ordinal);
         public List<string> ExportedViewIds { get; } = new List<string>();
+        public List<(string ViewUniqueId, GeolocationFrame Frame)> ReadCameraSnapshotCalls { get; } =
+            new List<(string, GeolocationFrame)>();
+        public List<(string ViewUniqueId, GeolocationFrame? Frame)> BundledSnapshotAndExportCalls { get; } =
+            new List<(string, GeolocationFrame?)>();
         public List<GeolocationAnchor> SavedAnchors { get; } = new List<GeolocationAnchor>();
         public List<GeolocationAnchor> SyncedAnchors { get; } = new List<GeolocationAnchor>();
         public int HarvestCallCount { get; private set; }
+        public int ReadCameraContextCallCount { get; private set; }
         public int DeleteAnchorCallCount { get; private set; }
         public int SyncCallCount { get; private set; }
         public int ImportPropertyLinesCallCount { get; private set; }
@@ -26,7 +38,132 @@ namespace SyntheticTests.Fixtures
         public TilesViewerDocumentContext HarvestViewerContext()
         {
             HarvestCallCount++;
+            if (ContextToReturn.CameraContext == null)
+            {
+                ContextToReturn.CameraContext = BuildDefaultCameraContext();
+            }
+
             return ContextToReturn;
+        }
+
+        public CameraViewsAndSidecarsOutcome ReadCameraContext()
+        {
+            ReadCameraContextCallCount++;
+            return CameraContextOverride ?? ContextToReturn.CameraContext ?? BuildDefaultCameraContext();
+        }
+
+        public CameraSnapshotOutcome ReadViewCameraSnapshot(string viewUniqueId, GeolocationFrame frame)
+        {
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+            ReadCameraSnapshotCalls.Add((viewUniqueId, frame));
+
+            if (CameraSnapshotFactory != null)
+            {
+                return CameraSnapshotFactory(viewUniqueId, frame);
+            }
+
+            if (CameraSnapshotsByViewId.TryGetValue(viewUniqueId, out CameraSnapshotOutcome? configured))
+            {
+                return configured;
+            }
+
+            TilesViewerViewOption? match = ContextToReturn.EligibleViews.FirstOrDefault(
+                v => string.Equals(v.UniqueId, viewUniqueId, StringComparison.Ordinal));
+            if (match == null)
+            {
+                return new CameraSnapshotOutcome
+                {
+                    Succeeded = false,
+                    IsViewNotFound = true,
+                    ErrorMessage = $"View '{viewUniqueId}' not found."
+                };
+            }
+
+            CameraProjectionMode effectiveProjection = match.IsPerspective
+                ? CameraProjectionMode.ThreePoint
+                : CameraProjectionMode.Orthographic;
+
+            EnuPointMeters eyeEnu = frame.RevitInternalToEnu(new GeoPoint3D(0.0, -50.0, 15.0));
+            EnuDirection fwdEnu = frame.RevitInternalDirectionToEnu(0.0, 1.0, -0.15).Normalized();
+            EnuDirection upEnu = frame.RevitInternalDirectionToEnu(0.0, 0.15, 1.0).Normalized();
+            CameraPoseEnu pose = CameraFovMath.BuildPoseFromRevitOrientation(eyeEnu, fwdEnu, upEnu);
+
+            return new CameraSnapshotOutcome
+            {
+                Succeeded = true,
+                Snapshot = new RevitCameraSnapshot(
+                    viewUniqueId: match.UniqueId,
+                    viewName: match.Name,
+                    isDefault3D: match.IsDefault3D,
+                    isPerspective: match.IsPerspective,
+                    isLocked: false,
+                    canSaveOrientation: !match.IsDefault3D,
+                    hasSectionBox: false,
+                    revitHfovDegrees: 62.0,
+                    revitVfovDegrees: 38.0,
+                    orthoWidthMeters: CameraFovMath.DefaultOrthoWidthMeters,
+                    usedFovFallback: false,
+                    poseEnu: pose,
+                    effectiveProjection: effectiveProjection)
+            };
+        }
+
+        public TilesViewerCameraAndExportOutcome ReadViewCameraSnapshotAndExportGlb(
+            string viewUniqueId,
+            GeolocationFrame? frame,
+            CancellationToken cancellationToken)
+        {
+            BundledSnapshotAndExportCalls.Add((viewUniqueId, frame));
+            TilesViewerDocumentContext context = HarvestViewerContext();
+            GeolocationFrame? effectiveFrame = frame ?? TilesViewerPlacementBuilder.Build(context.GeolocationContext).ResolvedFrame;
+
+            CameraSnapshotOutcome snapshot = effectiveFrame != null
+                ? ReadViewCameraSnapshot(viewUniqueId, effectiveFrame)
+                : new CameraSnapshotOutcome
+                {
+                    Succeeded = false,
+                    ErrorMessage = "Geolocation frame unavailable."
+                };
+
+            GlbExportResult glb = ExportViewToGlb(viewUniqueId, cancellationToken);
+            return new TilesViewerCameraAndExportOutcome
+            {
+                Context = context,
+                CameraSnapshot = snapshot,
+                GlbExport = glb
+            };
+        }
+
+        private CameraViewsAndSidecarsOutcome BuildDefaultCameraContext()
+        {
+            if (CameraContextOverride != null)
+            {
+                return CameraContextOverride;
+            }
+
+            var views = new List<RevitCameraViewInfo>();
+            foreach (TilesViewerViewOption opt in ContextToReturn.EligibleViews)
+            {
+                views.Add(new RevitCameraViewInfo(
+                    viewUniqueId: opt.UniqueId,
+                    viewName: opt.Name,
+                    isDefault3D: opt.IsDefault3D,
+                    isPerspective: opt.IsPerspective,
+                    isLocked: false,
+                    canSaveOrientation: !opt.IsDefault3D,
+                    hasSectionBox: false,
+                    isActive: opt.IsActive));
+            }
+
+            return new CameraViewsAndSidecarsOutcome
+            {
+                Succeeded = true,
+                DocumentTitle = ContextToReturn.DocumentTitle,
+                ActiveViewUniqueId = ContextToReturn.ActiveViewUniqueId,
+                Views = views,
+                StorageState = ViewCameraSidecarStorageState.None,
+                SidecarStore = new ViewCameraSidecarStore()
+            };
         }
 
         public GlbExportResult ExportViewToGlb(string viewUniqueId, CancellationToken cancellationToken)

@@ -1,0 +1,190 @@
+<UserControl x:Class="Synthetic.Features.TilesViewer.Views.ViewsDrawerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:theme="clr-namespace:Synthetic.Platform.UI"
+             Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+             Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <theme:SyntheticThemeDictionary />
+            </ResourceDictionary.MergedDictionaries>
+            <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled"
+                  Padding="12">
+        <StackPanel Orientation="Vertical">
+            <!-- Saved Revit 3D Views Section -->
+            <TextBlock Text="Saved Revit 3D Views"
+                       FontSize="12"
+                       FontWeight="SemiBold"
+                       Margin="0,0,0,6"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+
+            <Border CornerRadius="4"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                    Background="{DynamicResource Synthetic.Brushes.BackgroundBase}"
+                    Margin="0,0,0,14">
+                <Grid>
+                    <ListBox ItemsSource="{Binding ViewItems}"
+                             SelectedItem="{Binding SelectedViewItem, Mode=TwoWay}"
+                             MaxHeight="240"
+                             BorderThickness="0"
+                             Background="Transparent"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             HorizontalContentAlignment="Stretch">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="8,6"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.BorderNormal}"/>
+                                <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="ItemBorder"
+                                                    Padding="{TemplateBinding Padding}"
+                                                    Background="{TemplateBinding Background}"
+                                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                                    BorderThickness="{TemplateBinding BorderThickness}">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ItemBorder"
+                                                            Property="Background"
+                                                            Value="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="ItemBorder"
+                                                            Property="Background"
+                                                            Value="{DynamicResource Synthetic.Brushes.ControlSurface}"/>
+                                                    <Setter TargetName="ItemBorder"
+                                                            Property="BorderBrush"
+                                                            Value="{DynamicResource Synthetic.Brushes.AccentActive}"/>
+                                                    <Setter TargetName="ItemBorder"
+                                                            Property="BorderThickness"
+                                                            Value="2,0,0,1"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel LastChildFill="True">
+                                    <StackPanel DockPanel.Dock="Right"
+                                                Orientation="Horizontal"
+                                                VerticalAlignment="Center"
+                                                Margin="8,0,0,0">
+                                        <Border Padding="5,1"
+                                                Margin="0,0,6,0"
+                                                CornerRadius="3"
+                                                BorderThickness="1"
+                                                BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                                Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                                            <TextBlock Text="{Binding ProjectionLabel}"
+                                                       FontSize="10"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                                        </Border>
+                                        <TextBlock Text="{Binding HfovDisplayText}"
+                                                   FontSize="11"
+                                                   VerticalAlignment="Center"
+                                                   MinWidth="34"
+                                                   TextAlignment="Right"
+                                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Name}"
+                                               FontSize="12"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <TextBlock Text="No eligible 3D Views found in this project."
+                               Padding="10,12"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                               Visibility="{Binding HasNoViews, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                </Grid>
+            </Border>
+
+            <!-- Camera Framing Section -->
+            <Border Padding="10"
+                    CornerRadius="4"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                    Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                <StackPanel Orientation="Vertical">
+                    <DockPanel LastChildFill="True" Margin="0,0,0,10">
+                        <Border DockPanel.Dock="Right"
+                                Padding="6,2"
+                                Margin="8,0,0,0"
+                                CornerRadius="3"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                Background="{DynamicResource Synthetic.Brushes.ControlSurface}">
+                            <TextBlock Text="{Binding ActiveProjectionLabel}"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        </Border>
+                        <TextBlock Text="{Binding ActiveViewName}"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                    </DockPanel>
+
+                    <!-- Field of View (Horizontal) -->
+                    <DockPanel LastChildFill="False" Margin="0,0,0,4">
+                        <TextBlock DockPanel.Dock="Left"
+                                   Text="Field of View (Horizontal)"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        <TextBlock DockPanel.Dock="Right"
+                                   Text="{Binding HfovDisplayLabel}"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                    </DockPanel>
+
+                    <Slider Minimum="10"
+                            Maximum="140"
+                            TickFrequency="1"
+                            IsSnapToTickEnabled="True"
+                            Value="{Binding HfovDegrees, Mode=TwoWay}"
+                            IsEnabled="{Binding IsHfovSliderEnabled}"
+                            Margin="0,0,0,10"/>
+
+                    <!-- Match Revit View Angle -->
+                    <CheckBox Content="Match Revit View Angle"
+                              IsChecked="{Binding SyncRevitVfov, Mode=TwoWay}"
+                              IsEnabled="{Binding IsMatchRevitAngleEnabled}"
+                              ToolTip="Sync Revit FOV (VFOV)"
+                              Margin="0,0,0,6"
+                              Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+
+                    <TextBlock Text="{Binding RevitAngleSummary}"
+                               FontSize="11"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

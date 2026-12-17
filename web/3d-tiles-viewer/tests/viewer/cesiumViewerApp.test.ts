@@ -10,6 +10,7 @@ const cameraControllerSpies = {
   setPlanView: vi.fn(),
   resetNorth: vi.fn(),
   setPrimaryDragEnabled: vi.fn(),
+  applySetCamera: vi.fn(),
   dispose: vi.fn()
 };
 
@@ -86,7 +87,8 @@ function createFakeUi(): ViewerUiElements {
     copyrightText: makeEl(),
     tilesBanner: makeEl(),
     planViewButton: makeEl() as unknown as HTMLButtonElement,
-    resetNorthButton: makeEl() as unknown as HTMLButtonElement
+    resetNorthButton: makeEl() as unknown as HTMLButtonElement,
+    projectionPill: makeEl()
   };
 }
 
@@ -1069,5 +1071,242 @@ describe('CesiumViewerApp', () => {
     expect(RealCesium.Cartesian3.distance(latestCollection.get(0).positions[0], expectedFirstCorner)).toBeLessThan(1e-6);
 
     app.dispose();
+  });
+
+  it('buffers pre-init setCamera, suppresses initial loadModel flyToModel and post-await placement pose reset, and updates projection pill', async () => {
+    const deferred: { resolve?: (m: FakeModel) => void } = {};
+    const modelPromise = new Promise<FakeModel>((res) => {
+      deferred.resolve = res;
+    });
+    const fromGltfAsync = vi.fn().mockReturnValueOnce(modelPromise);
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1)
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        scene: {
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: {
+            add: vi.fn(),
+            remove: vi.fn()
+          },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } }
+        }
+      })),
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      },
+      Cartesian3: Object.assign(vi.fn(), {
+        fromDegrees: vi.fn().mockReturnValue({})
+      }),
+      Transforms: {
+        eastNorthUpToFixedFrame: vi.fn().mockReturnValue({})
+      },
+      Matrix3: {
+        fromRotationZ: vi.fn().mockReturnValue({})
+      },
+      Matrix4: Object.assign(vi.fn(), {
+        fromTranslation: vi.fn().mockReturnValue({}),
+        fromRotationTranslation: vi.fn().mockReturnValue({}),
+        multiply: vi.fn().mockReturnValue({})
+      }),
+      Axis: { Y: 'Y', X: 'X' },
+      Model: { fromGltfAsync }
+    });
+
+    const ui = createFakeUi();
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    new CesiumViewerApp(bridge, ui);
+
+    const setCameraPayload = {
+      pose: {
+        positionEnu: { east: 12, north: -30, up: 10 },
+        forwardEnu: { east: 0, north: 1, up: -0.2 },
+        upEnu: { east: 0, north: 0.2, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 43,
+      fovMode: 'hfov' as const,
+      projection: 'threePoint' as const,
+      verticalShiftRad: 0,
+      orthoWidthMeters: 50,
+      preservePosition: false
+    };
+
+    // 1. Pre-init setCamera is buffered and updates HUD pill immediately
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
+      requestId: 'req-cam-preinit',
+      payload: setCameraPayload
+    });
+    await flushMicrotasks();
+
+    expect(ui.projectionPill!.textContent).toBe('3-Point');
+    expect(cameraControllerSpies.applySetCamera).not.toHaveBeenCalled();
+
+    // 2. Init flushes buffered setCamera onto cameraController
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      requestId: 'req-init',
+      payload: {
+        apiKey: 'test-key',
+        cacheBytes: 512 * 1024 * 1024,
+        cacheOverflowBytes: 256 * 1024 * 1024
+      }
+    });
+    await flushMicrotasks();
+
+    expect(cameraControllerSpies.applySetCamera).toHaveBeenCalledTimes(1);
+    expect(cameraControllerSpies.applySetCamera).toHaveBeenCalledWith(setCameraPayload);
+
+    // 3. loadModel resolves after setCamera arrived -> must NOT call post-await setEnuOrigin(..., true) or flyToModel
+    const placement = {
+      origin: { latDeg: 42.36, lonDeg: -71.06, ellipsoidHeightMeters: 10 },
+      internalToEnuYawRad: 0,
+      originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+    };
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      requestId: 'req-load-1',
+      payload: {
+        revision: 1,
+        modelUrl: 'https://synthetic-viewer.local/models/model-1.glb',
+        placement
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledTimes(1);
+
+    const model = createFakeModel(25);
+    deferred.resolve!(model);
+    await flushMicrotasks();
+
+    // Post-await placement must not invoke a second setEnuOrigin pose reset when setCamera has arrived
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledTimes(1);
+    model.triggerReady();
+    expect(cameraControllerSpies.flyToBoundingSphere).not.toHaveBeenCalled();
+
+    // 4. Projection pill reflects twoPoint and orthographic modes cleanly
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
+      payload: { ...setCameraPayload, projection: 'twoPoint' }
+    });
+    await flushMicrotasks();
+    expect(ui.projectionPill!.textContent).toBe('2-Point');
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
+      payload: { ...setCameraPayload, projection: 'orthographic' }
+    });
+    await flushMicrotasks();
+    expect(ui.projectionPill!.textContent).toBe('Orthographic');
+  });
+
+  it('suppresses initial loadModel readyEvent flyToModel when setCamera arrives after loadModel finishes but before readyEvent fires', async () => {
+    const model = createFakeModel(25);
+    const fromGltfAsync = vi.fn().mockResolvedValueOnce(model);
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1)
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        scene: {
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } }
+        }
+      })),
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      },
+      Cartesian3: Object.assign(vi.fn(), { fromDegrees: vi.fn().mockReturnValue({}) }),
+      Transforms: { eastNorthUpToFixedFrame: vi.fn().mockReturnValue({}) },
+      Matrix3: { fromRotationZ: vi.fn().mockReturnValue({}) },
+      Matrix4: Object.assign(vi.fn(), {
+        fromTranslation: vi.fn().mockReturnValue({}),
+        fromRotationTranslation: vi.fn().mockReturnValue({}),
+        multiply: vi.fn().mockReturnValue({})
+      }),
+      Axis: { Y: 'Y', X: 'X' },
+      Model: { fromGltfAsync }
+    });
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    new CesiumViewerApp(bridge, createFakeUi());
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      payload: {
+        revision: 1,
+        modelUrl: 'https://synthetic-viewer.local/models/model-1.glb',
+        placement: {
+          origin: { latDeg: 42.36, lonDeg: -71.06, ellipsoidHeightMeters: 10 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        }
+      }
+    });
+    await flushMicrotasks();
+
+    // setCamera arrives after loadModel resolved, before readyEvent fires
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
+      payload: {
+        pose: {
+          positionEnu: { east: 1, north: 2, up: 3 },
+          forwardEnu: { east: 0, north: 1, up: 0 },
+          upEnu: { east: 0, north: 0, up: 1 }
+        },
+        hfovDeg: 70,
+        vfovDeg: 43,
+        fovMode: 'hfov',
+        projection: 'threePoint',
+        verticalShiftRad: 0,
+        orthoWidthMeters: 50,
+        preservePosition: false
+      }
+    });
+    await flushMicrotasks();
+
+    model.triggerReady();
+    expect(cameraControllerSpies.flyToBoundingSphere).not.toHaveBeenCalled();
   });
 });
