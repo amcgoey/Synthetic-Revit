@@ -112,6 +112,20 @@
                                Foreground="{DynamicResource Synthetic.Brushes.Error}"/>
                 </Border>
 
+                <!-- Non-Blocking Warning Banner -->
+                <Border Padding="8,6"
+                        Margin="0,0,0,10"
+                        CornerRadius="3"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.Warning}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}"
+                        Visibility="{Binding HasWarningBanner, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <TextBlock Text="{Binding WarningBannerMessage}"
+                               TextWrapping="Wrap"
+                               FontSize="12"
+                               Foreground="{DynamicResource Synthetic.Brushes.Warning}"/>
+                </Border>
+
                 <!-- Corrupt / Newer-Schema Warning Banner -->
                 <Border Padding="10,8"
                         Margin="0,0,0,10"
@@ -494,6 +508,12 @@
                                 </Style>
                             </Button.Style>
                         </Button>
+
+                        <Button Content="Import Revit Property Lines"
+                                Command="{Binding ImportPropertyLinesCommand}"
+                                Padding="10,4"
+                                Margin="0,6,0,0"
+                                HorizontalAlignment="Stretch"/>
 
                         <TextBlock Text="Click vertices on the map. Double-click, right-click, or click Finish in viewport to complete. Press Esc to cancel."
                                    TextWrapping="Wrap"

@@ -35,5 +35,11 @@ namespace Synthetic.Features.TilesViewer.Adapters
         /// <c>ActiveProjectLocation</c> and returns refreshed context.
         /// </summary>
         TilesViewerGeolocationSyncOutcome SyncGeolocationToRevit(GeolocationAnchor anchor);
+
+        /// <summary>
+        /// Reads active Revit <c>PropertyLine</c> selections, validates closed 2D loops in Shared Coordinates,
+        /// and returns normalized <see cref="LotBoundaryPolygon"/> instances plus per-element warnings.
+        /// </summary>
+        PropertyLineImportOutcome ImportSelectedPropertyLines();
     }
 }

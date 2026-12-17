@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
 using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Features.TilesViewer.Services;
 using Synthetic.Platform.Geolocation;
 
 namespace Synthetic.Features.TilesViewer.Adapters
@@ -15,13 +18,19 @@ namespace Synthetic.Features.TilesViewer.Adapters
     {
         private readonly Document _document;
         private readonly Func<IDisposable>? _suppressDocumentChanged;
+        private readonly UIDocument? _uiDocument;
+        private readonly IReadOnlyCollection<ElementId>? _selectedIdsOverride;
 
         public RevitTilesViewerAdapter(
             Document document,
-            Func<IDisposable>? suppressDocumentChanged = null)
+            Func<IDisposable>? suppressDocumentChanged = null,
+            UIDocument? uiDocument = null,
+            IReadOnlyCollection<ElementId>? selectedIdsOverride = null)
         {
             _document = document ?? throw new ArgumentNullException(nameof(document));
             _suppressDocumentChanged = suppressDocumentChanged;
+            _uiDocument = uiDocument;
+            _selectedIdsOverride = selectedIdsOverride;
         }
 
         public TilesViewerDocumentContext HarvestViewerContext()
@@ -167,6 +176,192 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     RefreshedContext = HarvestViewerContext()
                 };
             }
+        }
+
+        public PropertyLineImportOutcome ImportSelectedPropertyLines()
+        {
+            if (!_document.IsValidObject)
+            {
+                return new PropertyLineImportOutcome
+                {
+                    Succeeded = false,
+                    ErrorMessage = "Revit document is no longer valid."
+                };
+            }
+
+            IReadOnlyCollection<ElementId>? selectedIds = _selectedIdsOverride;
+            if (selectedIds == null)
+            {
+                if (_uiDocument == null || _uiDocument.Document == null || !_uiDocument.Document.IsValidObject)
+                {
+                    return new PropertyLineImportOutcome
+                    {
+                        Succeeded = false,
+                        ErrorMessage = "No active Revit UI document is available to read the selection."
+                    };
+                }
+
+                ICollection<ElementId> selectionIds = _uiDocument.Selection.GetElementIds();
+                selectedIds = selectionIds as IReadOnlyCollection<ElementId> ?? selectionIds.ToArray();
+            }
+
+            if (selectedIds.Count == 0)
+            {
+                return new PropertyLineImportOutcome
+                {
+                    Succeeded = true,
+                    SelectedCount = 0
+                };
+            }
+
+            ProjectLocation? activeLocation = _document.ActiveProjectLocation;
+            Transform internalToShared = activeLocation != null
+                ? activeLocation.GetTotalTransform().Inverse
+                : Transform.Identity;
+
+            var importedPolygons = new List<LotBoundaryPolygon>();
+            var warnings = new List<string>();
+            var seenIds = new HashSet<long>();
+            int ignoredNonPropertyLineCount = 0;
+
+            using var geomOptions = new Options
+            {
+                ComputeReferences = false,
+                IncludeNonVisibleObjects = false
+            };
+
+            foreach (ElementId id in selectedIds)
+            {
+                if (id == null || id == ElementId.InvalidElementId)
+                {
+                    continue;
+                }
+
+                long numericId = GetElementIdValue(id);
+                if (!seenIds.Add(numericId))
+                {
+                    continue;
+                }
+
+                Element? element = _document.GetElement(id);
+                if (element == null || !element.IsValidObject)
+                {
+                    ignoredNonPropertyLineCount++;
+                    continue;
+                }
+
+                if (!(element is PropertyLine propertyLine))
+                {
+                    ignoredNonPropertyLineCount++;
+                    continue;
+                }
+
+                var segments = new List<PropertyLineSegment>();
+                GeometryElement? geometry = propertyLine.get_Geometry(geomOptions);
+                if (geometry != null)
+                {
+                    CollectGeometrySegments(geometry, internalToShared, segments);
+                }
+
+                PropertyLineValidationResult validation = PropertyLineLoopValidator.ValidateAndNormalize(
+                    segments,
+                    propertyLine.Name,
+                    numericId.ToString(CultureInfo.InvariantCulture));
+
+                if (validation.IsValid)
+                {
+                    importedPolygons.AddRange(validation.Polygons);
+                }
+                else if (!string.IsNullOrWhiteSpace(validation.WarningMessage))
+                {
+                    warnings.Add(validation.WarningMessage!);
+                }
+            }
+
+            return new PropertyLineImportOutcome
+            {
+                Succeeded = true,
+                SelectedCount = seenIds.Count,
+                ImportedPolygons = importedPolygons,
+                IgnoredNonPropertyLineCount = ignoredNonPropertyLineCount,
+                Warnings = warnings
+            };
+        }
+
+        private static void CollectGeometrySegments(
+            GeometryElement geometry,
+            Transform currentTransform,
+            List<PropertyLineSegment> segments)
+        {
+            foreach (GeometryObject obj in geometry)
+            {
+                if (obj is Curve curve)
+                {
+                    IList<XYZ> points = curve.Tessellate();
+                    if (points == null || points.Count < 2)
+                    {
+                        continue;
+                    }
+
+                    XYZ prev = currentTransform.OfPoint(points[0]);
+                    for (int i = 1; i < points.Count; i++)
+                    {
+                        XYZ next = currentTransform.OfPoint(points[i]);
+                        segments.Add(new PropertyLineSegment(
+                            new GeoPoint3D(prev.X, prev.Y, prev.Z),
+                            new GeoPoint3D(next.X, next.Y, next.Z)));
+                        prev = next;
+                    }
+                }
+                else if (obj is PolyLine polyLine)
+                {
+                    IList<XYZ> coords = polyLine.GetCoordinates();
+                    if (coords == null || coords.Count < 2)
+                    {
+                        continue;
+                    }
+
+                    XYZ prev = currentTransform.OfPoint(coords[0]);
+                    for (int i = 1; i < coords.Count; i++)
+                    {
+                        XYZ next = currentTransform.OfPoint(coords[i]);
+                        segments.Add(new PropertyLineSegment(
+                            new GeoPoint3D(prev.X, prev.Y, prev.Z),
+                            new GeoPoint3D(next.X, next.Y, next.Z)));
+                        prev = next;
+                    }
+                }
+                else if (obj is GeometryInstance instance)
+                {
+                    GeometryElement? symbolGeometry = instance.GetSymbolGeometry();
+                    if (symbolGeometry != null)
+                    {
+                        Transform nestedTransform = currentTransform.Multiply(instance.Transform);
+                        CollectGeometrySegments(symbolGeometry, nestedTransform, segments);
+                    }
+                    else
+                    {
+                        GeometryElement? instanceGeometry = instance.GetInstanceGeometry();
+                        if (instanceGeometry != null)
+                        {
+                            CollectGeometrySegments(instanceGeometry, currentTransform, segments);
+                        }
+                    }
+                }
+                else if (obj is GeometryElement nestedElement)
+                {
+                    CollectGeometrySegments(nestedElement, currentTransform, segments);
+                }
+            }
+        }
+
+        private static long GetElementIdValue(ElementId id)
+        {
+#if REVIT2023
+            return id.IntegerValue;
+#else
+            return id.Value;
+#endif
         }
     }
 }

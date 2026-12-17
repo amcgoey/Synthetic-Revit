@@ -119,7 +119,12 @@ namespace Synthetic.Features.TilesViewer.Commands
                 var dispatcher = new CoalescedExternalEventDispatcher<IRevitTilesViewerAdapter>(
                     (app, pinnedDoc) => new RevitTilesViewerAdapter(
                         pinnedDoc,
-                        suppressDocumentChanged: () => bridge?.BeginSuppressDocumentChanged() ?? NoOpDisposable.Instance),
+                        suppressDocumentChanged: () => bridge?.BeginSuppressDocumentChanged() ?? NoOpDisposable.Instance,
+                        uiDocument: app.ActiveUIDocument != null &&
+                                    app.ActiveUIDocument.Document != null &&
+                                    app.ActiveUIDocument.Document.Equals(pinnedDoc)
+                            ? app.ActiveUIDocument
+                            : null),
                     pinnedDocument: doc,
                     bindingMode: DocumentBindingMode.PinnedDocument,
                     handlerName: "3D Tiles Viewer",

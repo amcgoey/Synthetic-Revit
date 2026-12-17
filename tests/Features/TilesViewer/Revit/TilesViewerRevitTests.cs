@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Interop;
@@ -15,6 +16,7 @@ using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Features.TilesViewer.Views;
+using Synthetic.Platform.Geolocation;
 using Synthetic.Platform.GoogleMaps;
 using Synthetic.Platform.Revit;
 using Synthetic.Platform.UI;
@@ -782,6 +784,14 @@ namespace SyntheticTests.Features.TilesViewer
                 using var coordinator = new TilesViewerCoordinator(dispatcher, new NoOpHost(), config);
                 coordinator.InitializeSession();
                 Assert.IsTrue(coordinator.LocateDrawer.NativeDrifted);
+                adapter.PropertyLineImportOutcomeToReturn = new PropertyLineImportOutcome
+                {
+                    Succeeded = true,
+                    SelectedCount = 1,
+                    IgnoredNonPropertyLineCount = 1
+                };
+                coordinator.LocateDrawer.ImportPropertyLinesCommand.Execute(null);
+                Assert.IsTrue(coordinator.LocateDrawer.HasWarningBanner);
 
                 using var harness = new WpfBindingSmokeHarness();
                 var window = new TilesViewerWindow(uiapp.MainWindowHandle)
@@ -821,6 +831,215 @@ namespace SyntheticTests.Features.TilesViewer
             {
                 ProgressCoordinator.SuppressUI = priorSuppress;
             }
+        }
+
+        [Test]
+        public void RevitTilesViewerAdapter_ImportSelectedPropertyLines_TransformsToSharedFeetAndRejectsOpenLoop()
+        {
+            string fixturePath = Path.Combine(
+                TestPathHelper.GetProjectRoot(),
+                "tests",
+                "Assets",
+                "test_models",
+                "PropertyLineTestFixture2023.rvt");
+
+            Assert.IsTrue(
+                File.Exists(fixturePath),
+                $"Missing checked-in Revit 2023 PropertyLine test fixture at '{fixturePath}'.");
+
+            Document doc = OpenIsolatedModelCopy(fixturePath);
+
+            List<PropertyLine> propertyLines = new FilteredElementCollector(doc)
+                .OfClass(typeof(PropertyLine))
+                .Cast<PropertyLine>()
+                .ToList();
+            Assert.GreaterOrEqual(
+                propertyLines.Count,
+                2,
+                "Expected at least 1 closed PropertyLine and 1 open PropertyLine in PropertyLineTestFixture2023.rvt.");
+
+            Element? nonPropertyLine = new FilteredElementCollector(doc)
+                .WhereElementIsNotElementType()
+                .FirstOrDefault(e => !(e is PropertyLine));
+            Assert.IsNotNull(nonPropertyLine, "Expected at least one non-PropertyLine element in the fixture.");
+
+            // Apply a non-identity ActiveProjectLocation (East/North/Elevation shift + True North rotation)
+            doc.ExecuteTransaction("Configure Non-Identity Shared Site", FailurePipelines.ObserveOnly(), () =>
+            {
+                ProjectLocation activeLocation = doc.ActiveProjectLocation;
+                Assert.IsNotNull(activeLocation);
+                ProjectPosition current = activeLocation.GetProjectPosition(XYZ.Zero);
+                var shifted = new ProjectPosition(
+                    current.EastWest + 5000.0,
+                    current.NorthSouth - 3000.0,
+                    current.Elevation + 15.0,
+                    35.0 * (Math.PI / 180.0));
+                activeLocation.SetProjectPosition(XYZ.Zero, shifted);
+                doc.Regenerate();
+            });
+
+            Transform internalToShared = doc.ActiveProjectLocation.GetTotalTransform().Inverse;
+            Assert.IsFalse(internalToShared.IsIdentity, "Expected non-identity ActiveProjectLocation transform.");
+
+            // Empty selection returns clean empty outcome
+            PropertyLineImportOutcome emptyOutcome = new RevitTilesViewerAdapter(
+                doc,
+                selectedIdsOverride: Array.Empty<ElementId>()).ImportSelectedPropertyLines();
+            Assert.IsTrue(emptyOutcome.Succeeded);
+            Assert.AreEqual(0, emptyOutcome.SelectedCount);
+            Assert.IsEmpty(emptyOutcome.ImportedPolygons);
+            Assert.AreEqual(0, emptyOutcome.IgnoredNonPropertyLineCount);
+            Assert.IsEmpty(emptyOutcome.Warnings);
+
+            // Missing UIDocument without selectedIdsOverride returns failure outcome
+            PropertyLineImportOutcome missingUiDocOutcome = new RevitTilesViewerAdapter(doc).ImportSelectedPropertyLines();
+            Assert.IsFalse(missingUiDocOutcome.Succeeded);
+            Assert.IsNotEmpty(missingUiDocOutcome.ErrorMessage);
+
+            // Classify closed vs open PropertyLines dynamically via adapter seam
+            var closedPropertyLines = new List<PropertyLine>();
+            var openPropertyLines = new List<PropertyLine>();
+            foreach (PropertyLine pl in propertyLines)
+            {
+                PropertyLineImportOutcome single = new RevitTilesViewerAdapter(
+                    doc,
+                    selectedIdsOverride: new[] { pl.Id }).ImportSelectedPropertyLines();
+                Assert.IsTrue(single.Succeeded, single.ErrorMessage);
+
+                if (single.ImportedPolygons.Count > 0 && single.Warnings.Count == 0)
+                {
+                    closedPropertyLines.Add(pl);
+                }
+                else if (single.ImportedPolygons.Count == 0 && single.Warnings.Count == 1)
+                {
+                    openPropertyLines.Add(pl);
+                }
+            }
+
+            Assert.GreaterOrEqual(
+                closedPropertyLines.Count,
+                1,
+                "Expected at least 1 valid closed PropertyLine in PropertyLineTestFixture2023.rvt.");
+            Assert.GreaterOrEqual(
+                openPropertyLines.Count,
+                1,
+                "Expected at least 1 open/unclosed PropertyLine in PropertyLineTestFixture2023.rvt.");
+
+            PropertyLine closedPl = closedPropertyLines[0];
+            PropertyLine openPl = openPropertyLines[0];
+
+            // Combined selection: 1 closed PropertyLine + 1 open PropertyLine + 1 non-PropertyLine element
+            PropertyLineImportOutcome combined = new RevitTilesViewerAdapter(
+                doc,
+                selectedIdsOverride: new[] { closedPl.Id, openPl.Id, nonPropertyLine!.Id }).ImportSelectedPropertyLines();
+
+            Assert.IsTrue(combined.Succeeded, combined.ErrorMessage);
+            Assert.AreEqual(3, combined.SelectedCount);
+            Assert.AreEqual(1, combined.IgnoredNonPropertyLineCount);
+            Assert.GreaterOrEqual(combined.ImportedPolygons.Count, 1);
+            Assert.AreEqual(1, combined.Warnings.Count);
+
+            // Independently extract raw Internal tessellation points for closedPl and verify exact Shared Feet transform & CCW winding
+            List<XYZ> rawInternalPoints = ExtractRawInternalTessellationPoints(closedPl);
+            Assert.GreaterOrEqual(rawInternalPoints.Count, 3);
+
+            foreach (LotBoundaryPolygon poly in combined.ImportedPolygons)
+            {
+                Assert.IsFalse(string.IsNullOrWhiteSpace(poly.Name));
+                Assert.GreaterOrEqual(poly.Vertices.Count, 3);
+                Assert.Greater(ComputeSignedArea(poly.Vertices), 0.0, "Imported polygon must be normalized to CCW.");
+
+                foreach (LotBoundaryVertex vertex in poly.Vertices)
+                {
+                    bool matchedShared = rawInternalPoints.Any(pt =>
+                    {
+                        XYZ expectedShared = internalToShared.OfPoint(pt);
+                        double de = expectedShared.X - vertex.EastFeet;
+                        double dn = expectedShared.Y - vertex.NorthFeet;
+                        return Math.Sqrt((de * de) + (dn * dn)) <= 0.015;
+                    });
+                    Assert.IsTrue(
+                        matchedShared,
+                        $"Imported vertex ({vertex.EastFeet:F3}, {vertex.NorthFeet:F3}) did not match GetTotalTransform().Inverse of PropertyLine geometry.");
+
+                    bool matchesUntransformedInternal = rawInternalPoints.Any(pt =>
+                    {
+                        double de = pt.X - vertex.EastFeet;
+                        double dn = pt.Y - vertex.NorthFeet;
+                        return Math.Sqrt((de * de) + (dn * dn)) <= 0.015;
+                    });
+                    Assert.IsFalse(
+                        matchesUntransformedInternal,
+                        "Imported vertex matched untransformed Internal coordinates instead of Shared Feet.");
+                }
+            }
+        }
+
+        private static List<XYZ> ExtractRawInternalTessellationPoints(PropertyLine propertyLine)
+        {
+            var points = new List<XYZ>();
+            using var options = new Options
+            {
+                ComputeReferences = false,
+                IncludeNonVisibleObjects = false
+            };
+
+            GeometryElement? geometry = propertyLine.get_Geometry(options);
+            if (geometry != null)
+            {
+                CollectRawInternalPoints(geometry, Transform.Identity, points);
+            }
+
+            return points;
+        }
+
+        private static void CollectRawInternalPoints(
+            GeometryElement geometry,
+            Transform currentTransform,
+            List<XYZ> points)
+        {
+            foreach (GeometryObject obj in geometry)
+            {
+                if (obj is Curve curve)
+                {
+                    foreach (XYZ pt in curve.Tessellate())
+                    {
+                        points.Add(currentTransform.OfPoint(pt));
+                    }
+                }
+                else if (obj is PolyLine polyLine)
+                {
+                    foreach (XYZ pt in polyLine.GetCoordinates())
+                    {
+                        points.Add(currentTransform.OfPoint(pt));
+                    }
+                }
+                else if (obj is GeometryInstance instance)
+                {
+                    GeometryElement? symbolGeom = instance.GetSymbolGeometry();
+                    if (symbolGeom != null)
+                    {
+                        CollectRawInternalPoints(symbolGeom, currentTransform.Multiply(instance.Transform), points);
+                    }
+                }
+                else if (obj is GeometryElement nested)
+                {
+                    CollectRawInternalPoints(nested, currentTransform, points);
+                }
+            }
+        }
+
+        private static double ComputeSignedArea(IReadOnlyList<LotBoundaryVertex> vertices)
+        {
+            double sum = 0.0;
+            for (int i = 0; i < vertices.Count; i++)
+            {
+                LotBoundaryVertex a = vertices[i];
+                LotBoundaryVertex b = vertices[(i + 1) % vertices.Count];
+                sum += (a.EastFeet * b.NorthFeet) - (b.EastFeet * a.NorthFeet);
+            }
+
+            return 0.5 * sum;
         }
 
         private static void PumpDispatcher(System.Windows.Threading.Dispatcher dispatcher)
