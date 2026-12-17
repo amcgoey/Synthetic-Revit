@@ -2,6 +2,7 @@
 setlocal EnableExtensions
 
 if not defined UNC_SERVER_PATH set "UNC_SERVER_PATH=[UNC_SERVER_PATH]"
+if not defined NO_PAUSE set "NO_PAUSE=1"
 if not defined PROGRAMDATA_ROOT set "PROGRAMDATA_ROOT=C:\ProgramData"
 if not defined PROGRAMFILES_ROOT set "PROGRAMFILES_ROOT=C:\Program Files"
 if not defined REVIT_INSTALL_ROOT set "REVIT_INSTALL_ROOT=C:\Program Files\Autodesk"
@@ -50,6 +51,12 @@ if exist "%UNC_SERVER_PATH%\Synthetic\Payload\Shared\3DTilesViewer\" (
         if errorlevel 8 goto :fail
     )
 )
+
+REM 4. Optional silent 64-bit registry provisioning of GOOGLE_MAPS_API_KEY
+if not defined GOOGLE_MAPS_API_KEY goto :after_google_maps_key
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; try { $k=$env:GOOGLE_MAPS_API_KEY; if ($null -eq $k) { exit 0 }; $k=$k.Trim(); if ([string]::IsNullOrEmpty($k)) { exit 0 }; $p=$env:SYNTHETIC_GOOGLE_MAPS_REG_KEY; if ([string]::IsNullOrWhiteSpace($p)) { $p='HKLM\SOFTWARE\Synthetic\GoogleMaps' }; $i=$p.IndexOf('\'); if ($i -le 0 -or $i -eq ($p.Length - 1)) { [Console]::Error.WriteLine('ERROR: Invalid SYNTHETIC_GOOGLE_MAPS_REG_KEY.'); exit 2 }; $hName=$p.Substring(0,$i).ToUpperInvariant(); $sub=$p.Substring($i+1); $hive=switch ($hName) { 'HKLM' { [Microsoft.Win32.RegistryHive]::LocalMachine } 'HKEY_LOCAL_MACHINE' { [Microsoft.Win32.RegistryHive]::LocalMachine } 'HKCU' { [Microsoft.Win32.RegistryHive]::CurrentUser } 'HKEY_CURRENT_USER' { [Microsoft.Win32.RegistryHive]::CurrentUser } default { [Console]::Error.WriteLine('ERROR: Unsupported registry hive.'); exit 2 } }; $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,[Microsoft.Win32.RegistryView]::Registry64); try { $rk=$base.CreateSubKey($sub,$true); if ($null -eq $rk) { [Console]::Error.WriteLine('ERROR: Failed to open registry subkey.'); exit 3 }; try { $rk.SetValue('ApiKey',$k,[Microsoft.Win32.RegistryValueKind]::String) } finally { $rk.Dispose() } } finally { $base.Dispose() } } catch { [Console]::Error.WriteLine('ERROR: Failed to write Google Maps API key to registry (' + $_.Exception.GetType().Name + ').'); exit 1 }"
+if errorlevel 1 exit /b %ERRORLEVEL%
+:after_google_maps_key
 
 if not defined NO_PAUSE pause
 exit /b 0

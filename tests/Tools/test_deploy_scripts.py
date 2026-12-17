@@ -116,6 +116,14 @@ class TestDeployScripts(unittest.TestCase):
             os.path.join(local_out, "Synthetic", "Payload", "2026", "stray.addin"),
             b"<RevitAddIns />",
         )
+        _write_bytes(
+            os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"),
+            b"<html>viewer</html>",
+        )
+        _write_bytes(
+            os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"),
+            b"/*cesium*/",
+        )
 
         # Release manifests
         for year in ("2023", "2026", "2027"):
@@ -332,6 +340,8 @@ class TestDeployScripts(unittest.TestCase):
         local_out = os.path.join(self.root, "partial_local")
         unc_target = os.path.join(self.root, "partial_unc")
         _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "2026", "Synthetic2026.dll"), b"PAY")
+        _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"), b"<html>viewer</html>")
+        _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"), b"/*cesium*/")
         _write_bytes(os.path.join(local_out, "Manifest for Deploy", "Synthetic2026.addin"), b"<Addin />")
         res_missing_inc = self._run_bat(
             DEPLOY_SERVER_BAT,
@@ -516,6 +526,31 @@ class TestDeployScripts(unittest.TestCase):
         pd_viewer = os.path.join(prog_data, "Autodesk", "Revit", "Addins", "Synthetic", "Payload", "Shared", "3DTilesViewer")
         self.assertEqual(_read_bytes(os.path.join(pf_viewer, "index.html")), b"<html>only2027</html>")
         self.assertFalse(os.path.exists(pd_viewer))
+
+    def test_deploy_to_inc_server_fails_fast_when_3d_tiles_viewer_assets_missing(self):
+        for missing_asset in ("index.html", os.path.join("Cesium", "Cesium.js")):
+            local_out = os.path.join(self.root, f"local_{missing_asset.replace(os.sep, '_')}")
+            unc_root = os.path.join(self.root, f"unc_{missing_asset.replace(os.sep, '_')}")
+
+            _write_bytes(os.path.join(local_out, "Synthetic", "Bootstrap", "v1", "Synthetic.Bootstrap2026.dll"), b"BOOT")
+            _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "2026", "Synthetic2026.dll"), b"PAY")
+            _write_bytes(os.path.join(local_out, "Manifest for Deploy", "Synthetic2026.addin"), b"<Addin />")
+            _write_bytes(os.path.join(local_out, "INC Settings", "SyntheticSettings.json"), b"{}")
+            if missing_asset != "index.html":
+                _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"), b"<html></html>")
+            if missing_asset != os.path.join("Cesium", "Cesium.js"):
+                _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"), b"/*cesium*/")
+
+            res = self._run_bat(
+                DEPLOY_SERVER_BAT,
+                {
+                    "LOCAL_OUTPUT_PATH": local_out,
+                    "UNC_SERVER_PATH": unc_root,
+                    "NO_PAUSE": "1",
+                },
+            )
+            self.assertNotEqual(res.returncode, 0, msg=f"Expected failure when missing {missing_asset}")
+            self.assertFalse(os.path.exists(os.path.join(unc_root, "Synthetic", "Payload", "2026", "Synthetic2026.dll")))
 
 
 if __name__ == "__main__":
