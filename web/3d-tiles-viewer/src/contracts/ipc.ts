@@ -491,17 +491,23 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
         typeof payload.enabled !== 'boolean' ||
         typeof payload.targetWidthPx !== 'number' ||
         !Number.isInteger(payload.targetWidthPx) ||
-        payload.targetWidthPx < MIN_EXPORT_WIDTH_PX ||
-        payload.targetWidthPx > MAX_EXPORT_EDGE_PX ||
         typeof payload.targetHeightPx !== 'number' ||
         !Number.isInteger(payload.targetHeightPx) ||
-        payload.targetHeightPx < MIN_EXPORT_HEIGHT_PX ||
-        payload.targetHeightPx > MAX_EXPORT_EDGE_PX ||
         (payload.preset !== 'viewport' &&
           payload.preset !== 'fullHd' &&
           payload.preset !== 'ultraHd' &&
           payload.preset !== 'custom')
       ) {
+        return null;
+      }
+      const allowZeroDimensions = payload.preset === 'viewport' || payload.enabled === false;
+      const validWidth =
+        (allowZeroDimensions && payload.targetWidthPx === 0) ||
+        (payload.targetWidthPx >= MIN_EXPORT_WIDTH_PX && payload.targetWidthPx <= MAX_EXPORT_EDGE_PX);
+      const validHeight =
+        (allowZeroDimensions && payload.targetHeightPx === 0) ||
+        (payload.targetHeightPx >= MIN_EXPORT_HEIGHT_PX && payload.targetHeightPx <= MAX_EXPORT_EDGE_PX);
+      if (!validWidth || !validHeight) {
         return null;
       }
       return {

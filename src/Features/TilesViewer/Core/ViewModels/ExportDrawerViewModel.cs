@@ -232,65 +232,47 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public int WidthPx
         {
             get => _widthPx;
-            set
-            {
-                int w = TilesViewerUserPrefs.ClampWidth(value);
-                int h = _heightPx;
-
-                if (_lockAspectRatio)
-                {
-                    if (_selectedPreset == ExportResolutionPreset.Viewport)
-                    {
-                        _lockedAspectRatio = (double)_widthPx / _heightPx;
-                    }
-
-                    h = (int)Math.Round(w / _lockedAspectRatio, MidpointRounding.AwayFromZero);
-                    if (h < TilesViewerUserPrefs.MinHeightPx)
-                    {
-                        h = TilesViewerUserPrefs.MinHeightPx;
-                        w = TilesViewerUserPrefs.ClampWidth((int)Math.Round(h * _lockedAspectRatio, MidpointRounding.AwayFromZero));
-                    }
-                    else if (h > TilesViewerUserPrefs.MaxHeightPx)
-                    {
-                        h = TilesViewerUserPrefs.MaxHeightPx;
-                        w = TilesViewerUserPrefs.ClampWidth((int)Math.Round(h * _lockedAspectRatio, MidpointRounding.AwayFromZero));
-                    }
-                }
-
-                ApplyDimensions(w, h);
-            }
+            set => SetDimensionWithAspectLock(value, isWidth: true);
         }
 
         public int HeightPx
         {
             get => _heightPx;
-            set
+            set => SetDimensionWithAspectLock(value, isWidth: false);
+        }
+
+        private void SetDimensionWithAspectLock(int value, bool isWidth)
+        {
+            int primary = isWidth ? TilesViewerUserPrefs.ClampWidth(value) : TilesViewerUserPrefs.ClampHeight(value);
+            int secondary = isWidth ? _heightPx : _widthPx;
+
+            if (_lockAspectRatio)
             {
-                int h = TilesViewerUserPrefs.ClampHeight(value);
-                int w = _widthPx;
-
-                if (_lockAspectRatio)
+                if (_selectedPreset == ExportResolutionPreset.Viewport)
                 {
-                    if (_selectedPreset == ExportResolutionPreset.Viewport)
-                    {
-                        _lockedAspectRatio = (double)_widthPx / _heightPx;
-                    }
-
-                    w = (int)Math.Round(h * _lockedAspectRatio, MidpointRounding.AwayFromZero);
-                    if (w < TilesViewerUserPrefs.MinWidthPx)
-                    {
-                        w = TilesViewerUserPrefs.MinWidthPx;
-                        h = TilesViewerUserPrefs.ClampHeight((int)Math.Round(w / _lockedAspectRatio, MidpointRounding.AwayFromZero));
-                    }
-                    else if (w > TilesViewerUserPrefs.MaxWidthPx)
-                    {
-                        w = TilesViewerUserPrefs.MaxWidthPx;
-                        h = TilesViewerUserPrefs.ClampHeight((int)Math.Round(w / _lockedAspectRatio, MidpointRounding.AwayFromZero));
-                    }
+                    _lockedAspectRatio = (double)_widthPx / _heightPx;
                 }
 
-                ApplyDimensions(w, h);
+                int minSecondary = isWidth ? TilesViewerUserPrefs.MinHeightPx : TilesViewerUserPrefs.MinWidthPx;
+                int maxSecondary = isWidth ? TilesViewerUserPrefs.MaxHeightPx : TilesViewerUserPrefs.MaxWidthPx;
+
+                secondary = (int)Math.Round(
+                    isWidth ? primary / _lockedAspectRatio : primary * _lockedAspectRatio,
+                    MidpointRounding.AwayFromZero);
+
+                if (secondary < minSecondary || secondary > maxSecondary)
+                {
+                    secondary = secondary < minSecondary ? minSecondary : maxSecondary;
+                    int recalculated = (int)Math.Round(
+                        isWidth ? secondary * _lockedAspectRatio : secondary / _lockedAspectRatio,
+                        MidpointRounding.AwayFromZero);
+                    primary = isWidth
+                        ? TilesViewerUserPrefs.ClampWidth(recalculated)
+                        : TilesViewerUserPrefs.ClampHeight(recalculated);
+                }
             }
+
+            ApplyDimensions(isWidth ? primary : secondary, isWidth ? secondary : primary);
         }
 
         private void ApplyDimensions(int widthPx, int heightPx)

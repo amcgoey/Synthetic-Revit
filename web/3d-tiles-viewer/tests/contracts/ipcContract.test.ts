@@ -392,7 +392,33 @@ describe('v1 IPC contract schema and fixtures', () => {
     expect(validate(cameraStateMsg)).toBe(true);
   });
 
-  it('rejects invalid setSafeFrame payloads', () => {
+  it('validates and rejects setSafeFrame payloads for 0x0 and non-viewport presets', () => {
+    const viewportZero = {
+      schemaVersion: 1,
+      type: 'setSafeFrame',
+      payload: { enabled: true, targetWidthPx: 0, targetHeightPx: 0, preset: 'viewport' }
+    };
+    expect(validate(viewportZero)).toBe(true);
+    expect(parseHostMessage(viewportZero)).not.toBeNull();
+
+    const disabledZero = {
+      schemaVersion: 1,
+      type: 'setSafeFrame',
+      payload: { enabled: false, targetWidthPx: 0, targetHeightPx: 0, preset: 'custom' }
+    };
+    expect(validate(disabledZero)).toBe(true);
+    expect(parseHostMessage(disabledZero)).not.toBeNull();
+
+    for (const preset of ['custom', 'fullHd', 'ultraHd'] as const) {
+      const enabledZero = {
+        schemaVersion: 1,
+        type: 'setSafeFrame',
+        payload: { enabled: true, targetWidthPx: 0, targetHeightPx: 0, preset }
+      };
+      expect(validate(enabledZero)).toBe(false);
+      expect(parseHostMessage(enabledZero)).toBeNull();
+    }
+
     expect(
       parseHostMessage({
         schemaVersion: 1,
