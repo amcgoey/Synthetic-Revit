@@ -2345,5 +2345,266 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsTrue(activeOrthoItem.IsOrthographic);
             Assert.AreEqual("Parallel", activeOrthoItem.HfovDisplayText);
         }
+
+        [Test]
+        public async Task SaveAsNewView_AutoSyncViewGeometryOff_PerspectiveOverriddenToOrthographic_SyncsCameraHudAndNewViewSunWithoutExport()
+        {
+            var perspView = new TilesViewerViewOption("view-persp", "Main Perspective", isDefault3D: false, isPerspective: true, isActive: true);
+            RevitSunState sourceSunState = CameraSunMath.CreateFromRevitSunSettings(
+                RevitSunMode.StillImage,
+                new DateTime(2026, 6, 21, 16, 0, 0, DateTimeKind.Utc),
+                timeZoneHours: -5.0,
+                usesDst: true);
+            RevitSunState newViewSunState = CameraSunMath.CreateFromRevitSunSettings(
+                RevitSunMode.StillImage,
+                new DateTime(2026, 9, 22, 20, 30, 0, DateTimeKind.Utc),
+                timeZoneHours: -5.0,
+                usesDst: true);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-persp", null, perspView)
+            };
+            adapter.CameraSnapshotFactory = (viewId, frame) =>
+            {
+                TilesViewerViewOption match = adapter.ContextToReturn.EligibleViews.Single(
+                    v => string.Equals(v.UniqueId, viewId, StringComparison.Ordinal));
+                EnuPointMeters eyeEnu = frame.RevitInternalToEnu(new GeoPoint3D(0.0, -50.0, 15.0));
+                EnuDirection fwdEnu = frame.RevitInternalDirectionToEnu(0.0, 1.0, -0.15).Normalized();
+                EnuDirection upEnu = frame.RevitInternalDirectionToEnu(0.0, 0.15, 1.0).Normalized();
+                CameraPoseEnu pose = CameraFovMath.BuildPoseFromRevitOrientation(eyeEnu, fwdEnu, upEnu);
+                RevitSunState sun = string.Equals(viewId, "view-persp", StringComparison.Ordinal)
+                    ? sourceSunState
+                    : newViewSunState;
+
+                return new CameraSnapshotOutcome
+                {
+                    Succeeded = true,
+                    Snapshot = new RevitCameraSnapshot(
+                        viewUniqueId: match.UniqueId,
+                        viewName: match.Name,
+                        isDefault3D: match.IsDefault3D,
+                        isPerspective: match.IsPerspective,
+                        isLocked: false,
+                        canSaveOrientation: !match.IsDefault3D,
+                        hasSectionBox: false,
+                        revitHfovDegrees: 62.0,
+                        revitVfovDegrees: 38.0,
+                        orthoWidthMeters: 75.0,
+                        usedFovFallback: false,
+                        poseEnu: pose,
+                        effectiveProjection: match.IsPerspective
+                            ? CameraProjectionMode.ThreePoint
+                            : CameraProjectionMode.Orthographic,
+                        sunState: sun)
+                };
+            };
+
+            var host = new Fake3DTilesViewerHost
+            {
+                NextCameraStateToReturn = new CameraStatePayload
+                {
+                    Pose = new CameraPoseEnuPayload
+                    {
+                        PositionEnu = new EnuVec3Payload { East = 12, North = -20, Up = 14 },
+                        ForwardEnu = new EnuVec3Payload { East = 0, North = 1, Up = -0.2 },
+                        UpEnu = new EnuVec3Payload { East = 0, North = 0.2, Up = 0.98 }
+                    },
+                    HfovDeg = 70,
+                    VfovDeg = 45,
+                    Projection = ViewerCameraProjections.Orthographic,
+                    VerticalShiftRad = 0,
+                    OrthoWidthMeters = 75
+                }
+            };
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+            var textPrompt = new FakeTextInputPromptService { ReturnInitialValue = true };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                textInputPromptService: textPrompt);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            drawer.SelectOrthographicCommand.Execute(null);
+            Assert.IsTrue(drawer.IsProjectionOverridden);
+            Assert.AreEqual(true, host.SentCameras.Last().IsProjectionOverride);
+
+            host.RaiseCameraChanged(new CameraChangedPayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 12, North = -20, Up = 14 },
+                    ForwardEnu = new EnuVec3Payload { East = 0, North = 1, Up = -0.2 },
+                    UpEnu = new EnuVec3Payload { East = 0, North = 0.2, Up = 0.98 }
+                },
+                OrthoWidthMeters = 75
+            });
+            Assert.IsTrue(drawer.HasCameraPoseDrift);
+
+            coordinator.AutoSyncViewGeometry = false;
+            int exportsBefore = adapter.ExportedViewIds.Count;
+            int camerasBefore = host.SentCameras.Count;
+            int sunsBefore = host.SentSuns.Count;
+
+            bool saved = await coordinator.SaveAsNewViewAsync();
+
+            Assert.IsTrue(saved);
+            Assert.AreEqual(exportsBefore, adapter.ExportedViewIds.Count, "AutoSyncViewGeometry == false must not call ExportViewToGlb.");
+            Assert.IsNotNull(coordinator.SelectedView);
+            Assert.IsFalse(coordinator.SelectedView!.IsPerspective, "Orthographic projection must create a native Isometric View3D.");
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.IsFalse(drawer.HasCameraPoseDrift, "SaveAsNewViewAsync must keep HasCameraPoseDrift cleared.");
+            Assert.AreEqual(CameraProjectionMode.Orthographic, drawer.EffectiveProjection);
+            Assert.IsFalse(drawer.IsProjectionOverridden, "New Isometric View3D is natively Orthographic with no override.");
+
+            Assert.AreEqual(camerasBefore + 1, host.SentCameras.Count, "SaveAsNewViewAsync with AutoSync off must emit setCamera to sync HUD/projection.");
+            SetCameraPayload syncedCamera = host.SentCameras.Last();
+            Assert.AreEqual(true, syncedCamera.PreservePosition);
+            Assert.AreEqual(ViewerCameraProjections.Orthographic, syncedCamera.Projection);
+            Assert.IsNull(syncedCamera.IsProjectionOverride);
+
+            Assert.AreEqual(sunsBefore + 1, host.SentSuns.Count, "SaveAsNewViewAsync with AutoSync off must emit setSun for the new view.");
+            SetSunPayload syncedSun = host.SentSuns.Last();
+            Assert.AreEqual(newViewSunState.IsoUtc, syncedSun.IsoUtc);
+            Assert.AreEqual(newViewSunState.SourceLabel, syncedSun.SourceLabel);
+            Assert.IsFalse(syncedSun.IsOverride);
+        }
+
+        [Test]
+        public void ResetProjectionToRevit_WithSavedProjectionOverrideInBaselineAndSnapshot_ClearsOverrideAndStaysNativeAcrossSnapshotReapply()
+        {
+            var perspective = new TilesViewerViewOption("view-persp", "Main Entry", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext context = BuildContext("view-persp", null, perspective);
+            context.CameraContext = new CameraViewsAndSidecarsOutcome
+            {
+                Succeeded = true,
+                DocumentTitle = context.DocumentTitle,
+                ActiveViewUniqueId = "view-persp",
+                Views = new[]
+                {
+                    new RevitCameraViewInfo("view-persp", "Main Entry", false, true, isLocked: false, canSaveOrientation: true, false, true)
+                },
+                StorageState = ViewCameraSidecarStorageState.Valid,
+                SidecarStore = new ViewCameraSidecarStore
+                {
+                    SchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion,
+                    StoredSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion,
+                    Sidecars = new Dictionary<string, ViewCameraSidecar>(StringComparer.Ordinal)
+                    {
+                        ["view-persp"] = new ViewCameraSidecar
+                        {
+                            HfovDegrees = 70.0,
+                            SyncRevitVfov = false,
+                            ProjectionOverride = CameraProjectionMode.TwoPoint,
+                            VerticalShiftRad = -0.15
+                        }
+                    }
+                }
+            };
+
+            RevitCameraSnapshot? savedOverrideSnapshot = null;
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            adapter.CameraSnapshotFactory = (viewId, frame) =>
+            {
+                EnuPointMeters eyeEnu = frame.RevitInternalToEnu(new GeoPoint3D(0.0, -50.0, 15.0));
+                EnuDirection fwdEnu = frame.RevitInternalDirectionToEnu(0.0, 1.0, -0.15).Normalized();
+                EnuDirection upEnu = frame.RevitInternalDirectionToEnu(0.0, 0.15, 1.0).Normalized();
+                CameraPoseEnu pose = CameraFovMath.BuildPoseFromRevitOrientation(
+                    eyeEnu,
+                    fwdEnu,
+                    upEnu,
+                    verticalShiftRad: -0.15);
+                RevitSunState sun = CameraSunMath.CreateFromRevitSunSettings(
+                    RevitSunMode.StillImage,
+                    new DateTime(2026, 6, 21, 18, 0, 0, DateTimeKind.Utc),
+                    timeZoneHours: -5.0,
+                    usesDst: true);
+
+                savedOverrideSnapshot = new RevitCameraSnapshot(
+                    viewUniqueId: "view-persp",
+                    viewName: "Main Entry",
+                    isDefault3D: false,
+                    isPerspective: true,
+                    isLocked: false,
+                    canSaveOrientation: true,
+                    hasSectionBox: false,
+                    revitHfovDegrees: 62.0,
+                    revitVfovDegrees: 38.0,
+                    orthoWidthMeters: CameraFovMath.DefaultOrthoWidthMeters,
+                    usedFovFallback: false,
+                    poseEnu: pose,
+                    effectiveProjection: CameraProjectionMode.TwoPoint,
+                    sunState: sun);
+
+                return new CameraSnapshotOutcome
+                {
+                    Succeeded = true,
+                    Snapshot = savedOverrideSnapshot
+                };
+            };
+
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            Assert.IsNotNull(savedOverrideSnapshot);
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, drawer.EffectiveProjection);
+            Assert.IsTrue(drawer.IsProjectionOverridden);
+            Assert.IsTrue(drawer.CanResetProjectionToRevit);
+            Assert.AreEqual(ViewerCameraProjections.TwoPoint, host.SentCameras.Last().Projection);
+            Assert.AreEqual(true, host.SentCameras.Last().IsProjectionOverride);
+
+            // Reset via ResetProjectionToRevit() -> clears saved TwoPoint override back to native ThreePoint
+            drawer.ResetProjectionToRevit();
+
+            Assert.AreEqual(CameraProjectionMode.ThreePoint, drawer.EffectiveProjection);
+            Assert.IsFalse(drawer.IsProjectionOverridden);
+            Assert.IsFalse(drawer.CanResetProjectionToRevit);
+            Assert.IsTrue(drawer.HasUnsavedSidecarChanges);
+
+            SetCameraPayload resetPayload = host.SentCameras.Last();
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, resetPayload.Projection);
+            Assert.AreEqual(true, resetPayload.PreservePosition);
+            Assert.IsNull(resetPayload.IsProjectionOverride);
+            Assert.AreEqual(0.0, resetPayload.VerticalShiftRad, 1e-12);
+
+            SetCameraPayload? rebuiltPayload = drawer.BuildCurrentSetCameraPayload(preservePosition: true);
+            Assert.IsNotNull(rebuiltPayload);
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, rebuiltPayload!.Projection);
+            Assert.IsNull(rebuiltPayload.IsProjectionOverride);
+
+            // Reapplying a snapshot whose EffectiveProjection reflects the previously saved TwoPoint override
+            // must honor the cleared draft sidecar and stay on native ThreePoint.
+            SetCameraPayload reappliedPayload = drawer.ApplyCameraSnapshot(savedOverrideSnapshot!);
+            Assert.AreEqual(CameraProjectionMode.ThreePoint, drawer.EffectiveProjection);
+            Assert.IsFalse(drawer.IsProjectionOverridden);
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, reappliedPayload.Projection);
+            Assert.IsNull(reappliedPayload.IsProjectionOverride);
+
+            // Direct SetProjection(ThreePoint) from TwoPoint likewise stays native ThreePoint.
+            drawer.SetProjection(CameraProjectionMode.TwoPoint);
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, drawer.EffectiveProjection);
+            drawer.SetProjection(CameraProjectionMode.ThreePoint);
+
+            SetCameraPayload setNativePayload = host.SentCameras.Last();
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, setNativePayload.Projection);
+            Assert.IsNull(setNativePayload.IsProjectionOverride);
+            Assert.AreEqual(CameraProjectionMode.ThreePoint, drawer.EffectiveProjection);
+
+            SetCameraPayload? rebuiltAfterDirectSet = drawer.BuildCurrentSetCameraPayload();
+            Assert.IsNotNull(rebuiltAfterDirectSet);
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, rebuiltAfterDirectSet!.Projection);
+            Assert.IsNull(rebuiltAfterDirectSet.IsProjectionOverride);
+        }
     }
 }

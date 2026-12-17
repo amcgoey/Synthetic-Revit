@@ -819,6 +819,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ViewsDrawer.SetLocalOperationBusy(true);
 
             TilesViewerViewOption? createdViewOption = null;
+            RevitCameraSnapshot? createdViewSnapshot = null;
             bool sidecarSkippedReadOnlySchema = false;
             int readOnlySchemaVersion = 0;
             string? readOnlySchemaWarning = null;
@@ -1003,7 +1004,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     newViewSnapshot.Succeeded &&
                     newViewSnapshot.Snapshot != null)
                 {
-                    ViewsDrawer.UpdateSnapshotBaseline(newViewSnapshot.Snapshot);
+                    createdViewSnapshot = newViewSnapshot.Snapshot;
+                    ViewsDrawer.UpdateSnapshotBaseline(createdViewSnapshot);
                 }
 
                 ReplaceEligibleViews(
@@ -1037,6 +1039,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (sidecarSkippedReadOnlySchema && !_disposed)
                 {
                     ViewsDrawer.SetReadOnlySchemaState(true, readOnlySchemaVersion, readOnlySchemaWarning);
+                }
+            }
+            else if (createdViewOption != null && !_disposed && createdViewSnapshot != null)
+            {
+                SetCameraPayload cameraPayload = ViewsDrawer.ApplyCameraSnapshot(createdViewSnapshot, preservePosition: true);
+                SendCameraFromViewsDrawer(cameraPayload);
+
+                SetSunPayload? sunPayload = ViewsDrawer.BuildCurrentSetSunPayload();
+                if (sunPayload != null)
+                {
+                    SendSunFromViewsDrawer(sunPayload);
                 }
             }
 

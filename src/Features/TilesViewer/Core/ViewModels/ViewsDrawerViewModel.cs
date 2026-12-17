@@ -106,6 +106,20 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public string HfovDisplayText => IsOrthographic
             ? "Parallel"
             : (SyncRevitVfov ? "Revit FOV" : $"{Math.Round(HfovDegrees):0}°");
+
+        internal void ApplySidecar(
+            ViewCameraSidecar sidecar,
+            CameraProjectionMode effectiveProjection,
+            CameraProjectionMode nativeProjection)
+        {
+            if (sidecar == null) throw new ArgumentNullException(nameof(sidecar));
+
+            ProjectionLabel = ViewsDrawerViewModel.FormatProjectionLabel(effectiveProjection);
+            IsOrthographic = effectiveProjection == CameraProjectionMode.Orthographic;
+            IsProjectionOverridden = effectiveProjection != nativeProjection;
+            HfovDegrees = sidecar.HfovDegrees;
+            SyncRevitVfov = sidecar.SyncRevitVfov;
+        }
     }
 
     /// <summary>
@@ -1343,7 +1357,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             string viewId = SelectedViewItem.UniqueId;
-            MutateDraftSidecar(viewId, sidecar =>
+            ViewCameraSidecar updatedSidecar = MutateDraftSidecar(viewId, sidecar =>
             {
                 sidecar.ProjectionOverride = isOverridden ? mode : (CameraProjectionMode?)null;
                 if (mode == CameraProjectionMode.TwoPoint)
@@ -1379,9 +1393,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
             });
 
-            SelectedViewItem.ProjectionLabel = FormatProjectionLabel(mode);
-            SelectedViewItem.IsOrthographic = mode == CameraProjectionMode.Orthographic;
-            SelectedViewItem.IsProjectionOverridden = isOverridden;
+            SelectedViewItem.ApplySidecar(updatedSidecar, mode, nativeProjection);
 
             SetEffectiveProjection(mode);
             PushCameraOverrideToViewer(viewId);
@@ -1424,17 +1436,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                           string.Equals(SelectedViewItem.UniqueId, snapshot.ViewUniqueId, StringComparison.Ordinal));
             ViewCameraSidecar sidecar = GetEffectiveSidecar(snapshot.ViewUniqueId);
             CameraProjectionMode nativeProjection = ResolveNativeProjection(snapshot.IsPerspective);
-            CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
+            CameraProjectionMode effectiveProjection = ResolveEffectiveProjection(snapshot.IsPerspective, sidecar);
 
             ViewsDrawerViewItem? item = ViewItems.FirstOrDefault(
                 v => string.Equals(v.UniqueId, snapshot.ViewUniqueId, StringComparison.Ordinal));
             if (item != null)
             {
-                item.ProjectionLabel = FormatProjectionLabel(effectiveProjection);
-                item.IsOrthographic = effectiveProjection == CameraProjectionMode.Orthographic;
-                item.IsProjectionOverridden = effectiveProjection != nativeProjection;
-                item.HfovDegrees = sidecar.HfovDegrees;
-                item.SyncRevitVfov = sidecar.SyncRevitVfov;
+                item.ApplySidecar(sidecar, effectiveProjection, nativeProjection);
             }
 
             if (SelectedViewItem != null &&
@@ -1520,7 +1528,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ViewCameraSidecar sidecar = GetEffectiveSidecar(snapshot.ViewUniqueId);
-            CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
+            CameraProjectionMode effectiveProjection = ResolveEffectiveProjection(snapshot.IsPerspective, sidecar);
             return BuildSetCameraPayload(
                 snapshot,
                 sidecar,
@@ -1721,7 +1729,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ViewCameraSidecar sidecar = GetEffectiveSidecar(viewUniqueId);
-            CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
+            CameraProjectionMode effectiveProjection = ResolveEffectiveProjection(snapshot.IsPerspective, sidecar);
             SetCameraPayload payload = BuildSetCameraPayload(
                 snapshot,
                 sidecar,
@@ -1863,11 +1871,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 ViewCameraSidecar sidecar = GetEffectiveSidecar(item.UniqueId);
                 CameraProjectionMode nativeProjection = ResolveNativeProjection(item.IsPerspective);
                 CameraProjectionMode effectiveProjection = ResolveEffectiveProjection(item.Option, sidecar);
-                item.ProjectionLabel = FormatProjectionLabel(effectiveProjection);
-                item.IsOrthographic = effectiveProjection == CameraProjectionMode.Orthographic;
-                item.IsProjectionOverridden = effectiveProjection != nativeProjection;
-                item.HfovDegrees = sidecar.HfovDegrees;
-                item.SyncRevitVfov = sidecar.SyncRevitVfov;
+                item.ApplySidecar(sidecar, effectiveProjection, nativeProjection);
             }
         }
 
@@ -1875,16 +1879,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             isPerspective ? CameraProjectionMode.ThreePoint : CameraProjectionMode.Orthographic;
 
         private static CameraProjectionMode ResolveEffectiveProjection(
-            TilesViewerViewOption option,
-            ViewCameraSidecar sidecar)
-        {
-            if (sidecar.ProjectionOverride.HasValue)
-            {
-                return sidecar.ProjectionOverride.Value;
-            }
+            bool isPerspective,
+            ViewCameraSidecar sidecar) =>
+            sidecar.ProjectionOverride ?? ResolveNativeProjection(isPerspective);
 
-            return ResolveNativeProjection(option.IsPerspective);
-        }
+        private static CameraProjectionMode ResolveEffectiveProjection(
+            TilesViewerViewOption option,
+            ViewCameraSidecar sidecar) =>
+            ResolveEffectiveProjection(option.IsPerspective, sidecar);
 
         private static string FormatRevitAngleSummary(RevitCameraSnapshot snapshot)
         {
