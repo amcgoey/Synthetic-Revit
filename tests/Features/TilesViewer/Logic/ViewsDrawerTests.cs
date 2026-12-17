@@ -393,5 +393,174 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(95.0, host.SentCameras[2].HfovDeg, 1e-9);
             Assert.AreEqual(false, host.SentCameras[2].PreservePosition);
         }
+
+        [Test]
+        public void SunSync_StillImageSnapshot_SendsRevitSetSun_SupportsScrubTextDateAndResetToRevitSun()
+        {
+            var viewA = new TilesViewerViewOption("view-a", "Perspective A", isDefault3D: false, isPerspective: true, isActive: true);
+            var viewB = new TilesViewerViewOption("view-b", "Perspective B", isDefault3D: false, isPerspective: true, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-a", null, viewA, viewB),
+                DefaultSunState = CameraSunMath.CreateFromRevitSunSettings(
+                    RevitSunMode.StillImage,
+                    new DateTime(2026, 6, 21, 18, 0, 0, DateTimeKind.Utc),
+                    timeZoneHours: -5.0,
+                    usesDst: true)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // Initial Revit sun synced via setSun
+            Assert.AreEqual(1, host.SentSuns.Count);
+            Assert.AreEqual("2026-06-21T18:00:00Z", host.SentSuns[0].IsoUtc);
+            Assert.AreEqual("Jun 21, 14:00", host.SentSuns[0].SourceLabel);
+            Assert.IsFalse(host.SentSuns[0].IsOverride);
+
+            Assert.IsTrue(coordinator.ViewsDrawer.IsTimeOfDayControlEnabled);
+            Assert.AreEqual("UTC-4", coordinator.ViewsDrawer.ProjectClockOffsetLabel);
+            Assert.IsFalse(coordinator.ViewsDrawer.IsLightingModeFallback);
+            Assert.AreEqual(string.Empty, coordinator.ViewsDrawer.LightingModeIndicatorText);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasTimeOfDayOverride);
+            Assert.AreEqual(14 * 60, coordinator.ViewsDrawer.TimeOfDayMinutes);
+            Assert.AreEqual("14:00", coordinator.ViewsDrawer.TimeOfDayText);
+            Assert.AreEqual(new DateTime(2026, 6, 21), coordinator.ViewsDrawer.OverrideDate);
+            Assert.IsFalse(coordinator.ViewsDrawer.UseRevitSunCommand.CanExecute(null));
+
+            // Scrub local time slider -> updates TimeOfDayText, emits setSun override with zero re-exports
+            int exportsBefore = adapter.ExportedViewIds.Count;
+            coordinator.ViewsDrawer.TimeOfDayMinutes = 15 * 60 + 30;
+            Assert.AreEqual(exportsBefore, adapter.ExportedViewIds.Count);
+            Assert.AreEqual("15:30", coordinator.ViewsDrawer.TimeOfDayText);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasTimeOfDayOverride);
+            Assert.IsTrue(coordinator.ViewsDrawer.UseRevitSunCommand.CanExecute(null));
+            Assert.AreEqual(2, host.SentSuns.Count);
+            Assert.AreEqual("2026-06-21T19:30:00Z", host.SentSuns[1].IsoUtc);
+            Assert.AreEqual("Manual 15:30", host.SentSuns[1].SourceLabel);
+            Assert.IsTrue(host.SentSuns[1].IsOverride);
+
+            // Type local HH:mm text -> parses and pushes setSun
+            coordinator.ViewsDrawer.TimeOfDayText = "09:15";
+            Assert.AreEqual(9 * 60 + 15, coordinator.ViewsDrawer.TimeOfDayMinutes);
+            Assert.AreEqual(3, host.SentSuns.Count);
+            Assert.AreEqual("2026-06-21T13:15:00Z", host.SentSuns[2].IsoUtc);
+            Assert.AreEqual("Manual 09:15", host.SentSuns[2].SourceLabel);
+            Assert.IsTrue(host.SentSuns[2].IsOverride);
+
+            // Invalid HH:mm input reverts text without emitting invalid setSun
+            coordinator.ViewsDrawer.TimeOfDayText = "99:99";
+            Assert.AreEqual("09:15", coordinator.ViewsDrawer.TimeOfDayText);
+            Assert.AreEqual(3, host.SentSuns.Count);
+
+            // Optional date picker change emits full-date UTC ISO override
+            coordinator.ViewsDrawer.OverrideDate = new DateTime(2026, 12, 21);
+            Assert.AreEqual(4, host.SentSuns.Count);
+            Assert.AreEqual("2026-12-21T13:15:00Z", host.SentSuns[3].IsoUtc);
+            Assert.AreEqual("Manual Dec 21, 09:15", host.SentSuns[3].SourceLabel);
+            Assert.IsTrue(host.SentSuns[3].IsOverride);
+
+            // Switching to viewB uses viewB's Revit sun; switching back to viewA retains in-session override
+            coordinator.SelectedView = viewB;
+            Assert.IsFalse(coordinator.ViewsDrawer.HasTimeOfDayOverride);
+            Assert.AreEqual("2026-06-21T18:00:00Z", host.SentSuns.Last().IsoUtc);
+            Assert.IsFalse(host.SentSuns.Last().IsOverride);
+
+            coordinator.SelectedView = viewA;
+            Assert.IsTrue(coordinator.ViewsDrawer.HasTimeOfDayOverride);
+            Assert.AreEqual("2026-12-21T13:15:00Z", host.SentSuns.Last().IsoUtc);
+            Assert.AreEqual("Manual Dec 21, 09:15", host.SentSuns.Last().SourceLabel);
+            Assert.IsTrue(host.SentSuns.Last().IsOverride);
+
+            // One-click Use Revit Sun clears override and restores Revit sun timestamp/date/time
+            coordinator.ViewsDrawer.UseRevitSunCommand.Execute(null);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasTimeOfDayOverride);
+            Assert.IsFalse(coordinator.ViewsDrawer.UseRevitSunCommand.CanExecute(null));
+            Assert.AreEqual(14 * 60, coordinator.ViewsDrawer.TimeOfDayMinutes);
+            Assert.AreEqual("14:00", coordinator.ViewsDrawer.TimeOfDayText);
+            Assert.AreEqual(new DateTime(2026, 6, 21), coordinator.ViewsDrawer.OverrideDate);
+            Assert.AreEqual("2026-06-21T18:00:00Z", host.SentSuns.Last().IsoUtc);
+            Assert.AreEqual("Jun 21, 14:00", host.SentSuns.Last().SourceLabel);
+            Assert.IsFalse(host.SentSuns.Last().IsOverride);
+        }
+
+        [Test]
+        public void SunSync_LightingModeFallback_ShowsIndicatorAndDefaultsOverrideDateToMachineLocalDate()
+        {
+            var view = new TilesViewerViewOption("view-1", "Lighting View", isDefault3D: false, isPerspective: true, isActive: true);
+            var fixedLocalClock = new DateTimeOffset(2026, 7, 4, 11, 20, 0, TimeSpan.FromHours(-7));
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-1", null, view),
+                DefaultSunState = CameraSunMath.ResolveLightingFallback(() => fixedLocalClock)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsTrue(coordinator.ViewsDrawer.IsLightingModeFallback);
+            Assert.AreEqual(CameraSunMath.LightingModeIndicatorText, coordinator.ViewsDrawer.LightingModeIndicatorText);
+            Assert.AreEqual("UTC-7", coordinator.ViewsDrawer.ProjectClockOffsetLabel);
+            Assert.AreEqual(new DateTime(2026, 7, 4), coordinator.ViewsDrawer.OverrideDate);
+            Assert.AreEqual("11:20", coordinator.ViewsDrawer.TimeOfDayText);
+            Assert.AreEqual(1, host.SentSuns.Count);
+            Assert.AreEqual("2026-07-04T18:20:00Z", host.SentSuns[0].IsoUtc);
+            Assert.AreEqual("Jul 4, 11:20", host.SentSuns[0].SourceLabel);
+            Assert.IsFalse(host.SentSuns[0].IsOverride);
+
+            // Scrubbing time defaults date to the machine local date (2026-07-04) in Lighting mode
+            coordinator.ViewsDrawer.TimeOfDayMinutes = 16 * 60;
+            Assert.AreEqual(2, host.SentSuns.Count);
+            Assert.AreEqual("2026-07-04T23:00:00Z", host.SentSuns[1].IsoUtc);
+            Assert.AreEqual("Manual 16:00", host.SentSuns[1].SourceLabel);
+            Assert.IsTrue(host.SentSuns[1].IsOverride);
+        }
+
+        [Test]
+        public void ProcessFailedCrashReload_ReplaysActiveSunOverrideAfterOnHostInitialized()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-1", null, view)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+
+            // Buffered before Ready/Initialized
+            Assert.IsEmpty(host.SentSuns);
+            host.RaiseReady();
+            Assert.IsEmpty(host.SentSuns);
+            host.RaiseInitialized();
+            Assert.AreEqual(1, host.SentSuns.Count);
+
+            coordinator.ViewsDrawer.TimeOfDayMinutes = 16 * 60 + 45;
+            Assert.AreEqual(2, host.SentSuns.Count);
+            Assert.AreEqual("2026-06-21T20:45:00Z", host.SentSuns[1].IsoUtc);
+
+            // Crash & reload replays active manual sun override on OnHostInitialized (not OnHostReady)
+            host.RaiseProcessFailed("RenderProcessExited");
+            host.RaiseReady();
+            Assert.AreEqual(2, host.SentSuns.Count, "setSun must replay on OnHostInitialized, not OnHostReady.");
+
+            host.RaiseInitialized();
+            Assert.AreEqual(3, host.SentSuns.Count);
+            Assert.AreEqual("2026-06-21T20:45:00Z", host.SentSuns[2].IsoUtc);
+            Assert.AreEqual("Manual 16:45", host.SentSuns[2].SourceLabel);
+            Assert.IsTrue(host.SentSuns[2].IsOverride);
+        }
     }
 }

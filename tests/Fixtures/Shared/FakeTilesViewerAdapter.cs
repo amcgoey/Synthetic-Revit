@@ -15,6 +15,7 @@ namespace SyntheticTests.Fixtures
     {
         public TilesViewerDocumentContext ContextToReturn { get; set; } = new TilesViewerDocumentContext();
         public CameraViewsAndSidecarsOutcome? CameraContextOverride { get; set; }
+        public RevitSunState? DefaultSunState { get; set; }
         public Dictionary<string, CameraSnapshotOutcome> CameraSnapshotsByViewId { get; } =
             new Dictionary<string, CameraSnapshotOutcome>(StringComparer.Ordinal);
         public Func<string, GeolocationFrame, CameraSnapshotOutcome>? CameraSnapshotFactory { get; set; }
@@ -88,6 +89,12 @@ namespace SyntheticTests.Fixtures
             EnuDirection upEnu = frame.RevitInternalDirectionToEnu(0.0, 0.15, 1.0).Normalized();
             CameraPoseEnu pose = CameraFovMath.BuildPoseFromRevitOrientation(eyeEnu, fwdEnu, upEnu);
 
+            RevitSunState sunState = DefaultSunState ?? CameraSunMath.CreateFromRevitSunSettings(
+                RevitSunMode.StillImage,
+                new DateTime(2026, 6, 21, 18, 0, 0, DateTimeKind.Utc),
+                timeZoneHours: -5.0,
+                usesDst: true);
+
             return new CameraSnapshotOutcome
             {
                 Succeeded = true,
@@ -104,7 +111,8 @@ namespace SyntheticTests.Fixtures
                     orthoWidthMeters: CameraFovMath.DefaultOrthoWidthMeters,
                     usedFovFallback: false,
                     poseEnu: pose,
-                    effectiveProjection: effectiveProjection)
+                    effectiveProjection: effectiveProjection,
+                    sunState: sunState)
             };
         }
 

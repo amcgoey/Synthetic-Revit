@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -12,7 +13,8 @@ namespace Synthetic.Features.TilesViewer.Contracts
         private static readonly JsonSerializerSettings SerializerSettings = new JsonSerializerSettings
         {
             Formatting = Formatting.None,
-            NullValueHandling = NullValueHandling.Ignore
+            NullValueHandling = NullValueHandling.Ignore,
+            DateParseHandling = DateParseHandling.None
         };
 
         public static string Serialize(TilesViewerIpcEnvelope message)
@@ -32,24 +34,26 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 return null;
             }
 
-            JObject obj = JObject.Parse(json);
+            JObject obj = ParseObjectWithoutDateCoercion(json);
             if (!IsSupportedSchemaVersion(obj))
             {
                 return null;
             }
 
+            JsonSerializer serializer = JsonSerializer.Create(SerializerSettings);
             string? type = obj["type"]?.Value<string>();
             return type switch
             {
-                "init" => obj.ToObject<InitMessage>(),
-                "loadModel" => obj.ToObject<LoadModelMessage>(),
-                "updatePlacement" => obj.ToObject<UpdatePlacementMessage>(),
-                "flyToModel" => obj.ToObject<FlyToModelMessage>(),
-                "setPlanView" => obj.ToObject<SetPlanViewMessage>(),
-                "resetNorth" => obj.ToObject<ResetNorthMessage>(),
-                "setInteractionMode" => obj.ToObject<SetInteractionModeMessage>(),
-                "setLotBoundaries" => obj.ToObject<SetLotBoundariesMessage>(),
-                "setCamera" => obj.ToObject<SetCameraMessage>(),
+                "init" => obj.ToObject<InitMessage>(serializer),
+                "loadModel" => obj.ToObject<LoadModelMessage>(serializer),
+                "updatePlacement" => obj.ToObject<UpdatePlacementMessage>(serializer),
+                "flyToModel" => obj.ToObject<FlyToModelMessage>(serializer),
+                "setPlanView" => obj.ToObject<SetPlanViewMessage>(serializer),
+                "resetNorth" => obj.ToObject<ResetNorthMessage>(serializer),
+                "setInteractionMode" => obj.ToObject<SetInteractionModeMessage>(serializer),
+                "setLotBoundaries" => obj.ToObject<SetLotBoundariesMessage>(serializer),
+                "setCamera" => obj.ToObject<SetCameraMessage>(serializer),
+                "setSun" => obj.ToObject<SetSunMessage>(serializer),
                 _ => null
             };
         }
@@ -61,26 +65,34 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 return null;
             }
 
-            JObject obj = JObject.Parse(json);
+            JObject obj = ParseObjectWithoutDateCoercion(json);
             if (!IsSupportedSchemaVersion(obj))
             {
                 return null;
             }
 
+            JsonSerializer serializer = JsonSerializer.Create(SerializerSettings);
             string? type = obj["type"]?.Value<string>();
             return type switch
             {
-                "ready" => obj.ToObject<ReadyMessage>(),
-                "initialized" => obj.ToObject<InitializedMessage>(),
-                "tilesStatus" => obj.ToObject<TilesStatusMessage>(),
-                "interactionModeChanged" => obj.ToObject<InteractionModeChangedMessage>(),
-                "modelMoved" => obj.ToObject<ModelMovedMessage>(),
-                "lotBoundaryDrawn" => obj.ToObject<LotBoundaryDrawnMessage>(),
-                "streetGradePicked" => obj.ToObject<StreetGradePickedMessage>(),
-                "error" => obj.ToObject<ErrorMessage>(),
-                "log" => obj.ToObject<LogMessage>(),
+                "ready" => obj.ToObject<ReadyMessage>(serializer),
+                "initialized" => obj.ToObject<InitializedMessage>(serializer),
+                "tilesStatus" => obj.ToObject<TilesStatusMessage>(serializer),
+                "interactionModeChanged" => obj.ToObject<InteractionModeChangedMessage>(serializer),
+                "modelMoved" => obj.ToObject<ModelMovedMessage>(serializer),
+                "lotBoundaryDrawn" => obj.ToObject<LotBoundaryDrawnMessage>(serializer),
+                "streetGradePicked" => obj.ToObject<StreetGradePickedMessage>(serializer),
+                "error" => obj.ToObject<ErrorMessage>(serializer),
+                "log" => obj.ToObject<LogMessage>(serializer),
                 _ => null
             };
+        }
+
+        private static JObject ParseObjectWithoutDateCoercion(string json)
+        {
+            using var stringReader = new StringReader(json);
+            using var jsonReader = new JsonTextReader(stringReader) { DateParseHandling = DateParseHandling.None };
+            return JObject.Load(jsonReader);
         }
 
         private static bool IsSupportedSchemaVersion(JObject obj)

@@ -13,6 +13,7 @@
     { "$ref": "#/definitions/SetInteractionModeMessage" },
     { "$ref": "#/definitions/SetLotBoundariesMessage" },
     { "$ref": "#/definitions/SetCameraMessage" },
+    { "$ref": "#/definitions/SetSunMessage" },
     { "$ref": "#/definitions/ReadyMessage" },
     { "$ref": "#/definitions/InitializedMessage" },
     { "$ref": "#/definitions/TilesStatusMessage" },
@@ -285,6 +286,26 @@
             "verticalShiftRad": { "type": "number" },
             "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 },
             "preservePosition": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "SetSunMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setSun" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["isoUtc", "sourceLabel", "isOverride"],
+          "properties": {
+            "isoUtc": { "type": "string", "minLength": 1 },
+            "sourceLabel": { "type": "string", "minLength": 1 },
+            "isOverride": { "type": "boolean" }
           }
         }
       }

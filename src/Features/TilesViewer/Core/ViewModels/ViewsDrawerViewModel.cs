@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Windows.Input;
 using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Platform.Camera;
@@ -90,6 +91,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     {
         private readonly Action<TilesViewerViewOption?> _selectViewCallback;
         private readonly Action<SetCameraPayload> _sendSetCameraCallback;
+        private readonly Action<SetSunPayload> _sendSetSunCallback;
         private readonly Dictionary<string, ViewCameraSidecar> _sidecarsByViewId =
             new Dictionary<string, ViewCameraSidecar>(StringComparer.Ordinal);
         private readonly HashSet<string> _sessionEditedSidecarViewIds =
@@ -100,22 +102,37 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private ViewsDrawerViewItem? _selectedViewItem;
         private bool _suppressSelectionCallback;
         private bool _suppressFovCameraPush;
+        private bool _suppressSunPush;
         private bool _disposed;
         private double _hfovDegrees = CameraFovMath.DefaultHfovDegrees;
         private bool _syncRevitVfov;
         private CameraProjectionMode _effectiveProjection = CameraProjectionMode.ThreePoint;
         private string _revitAngleSummary = "Select a 3D view to synchronize camera framing.";
+        private RevitSunState? _activeSunState;
+        private string _projectClockOffsetLabel = "--";
+        private string _activeSunStatusLabel = "Select a 3D view to synchronize solar time.";
+        private bool _isLightingModeFallback;
+        private bool _hasTimeOfDayOverride;
+        private int _timeOfDayMinutes = 12 * 60;
+        private string _timeOfDayText = "12:00";
+        private DateTime? _overrideDate;
 
         public ViewsDrawerViewModel(
             Action<TilesViewerViewOption?> selectViewCallback,
-            Action<SetCameraPayload> sendSetCameraCallback)
+            Action<SetCameraPayload> sendSetCameraCallback,
+            Action<SetSunPayload>? sendSetSunCallback = null)
         {
             _selectViewCallback = selectViewCallback ?? throw new ArgumentNullException(nameof(selectViewCallback));
             _sendSetCameraCallback = sendSetCameraCallback ?? throw new ArgumentNullException(nameof(sendSetCameraCallback));
+            _sendSetSunCallback = sendSetSunCallback ?? (_ => { });
             ViewItems = new ObservableCollection<ViewsDrawerViewItem>();
+            UseRevitSunCommand = new RelayCommand(
+                _ => ResetToRevitSun(),
+                _ => HasSelectedView && _activeSunState != null && HasTimeOfDayOverride);
         }
 
         public ObservableCollection<ViewsDrawerViewItem> ViewItems { get; }
+        public ICommand UseRevitSunCommand { get; }
 
         public ViewsDrawerViewItem? SelectedViewItem
         {
@@ -128,8 +145,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(ActiveViewName));
                     OnPropertyChanged(nameof(IsHfovSliderEnabled));
                     OnPropertyChanged(nameof(IsMatchRevitAngleEnabled));
+                    OnPropertyChanged(nameof(IsTimeOfDayControlEnabled));
 
                     LoadActiveViewControlsFromState(value);
+                    CommandManager.InvalidateRequerySuggested();
 
                     if (!_suppressSelectionCallback && !_disposed)
                     {
@@ -197,6 +216,156 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             get => _revitAngleSummary;
             private set => SetProperty(ref _revitAngleSummary, value);
+        }
+
+        public bool IsTimeOfDayControlEnabled => HasSelectedView && _activeSunState != null;
+
+        public string ProjectClockOffsetLabel
+        {
+            get => _projectClockOffsetLabel;
+            private set => SetProperty(ref _projectClockOffsetLabel, value);
+        }
+
+        public string ActiveSunStatusLabel
+        {
+            get => _activeSunStatusLabel;
+            private set => SetProperty(ref _activeSunStatusLabel, value);
+        }
+
+        public bool IsLightingModeFallback
+        {
+            get => _isLightingModeFallback;
+            private set
+            {
+                if (SetProperty(ref _isLightingModeFallback, value))
+                {
+                    OnPropertyChanged(nameof(LightingModeIndicatorText));
+                }
+            }
+        }
+
+        public string LightingModeIndicatorText => IsLightingModeFallback
+            ? CameraSunMath.LightingModeIndicatorText
+            : string.Empty;
+
+        public bool HasTimeOfDayOverride
+        {
+            get => _hasTimeOfDayOverride;
+            private set
+            {
+                if (SetProperty(ref _hasTimeOfDayOverride, value))
+                {
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        public int TimeOfDayMinutes
+        {
+            get => _timeOfDayMinutes;
+            set
+            {
+                int clamped = CameraSunMath.ClampMinutesOfDay(value);
+                if (SetProperty(ref _timeOfDayMinutes, clamped))
+                {
+                    string formatted = CameraSunMath.FormatMinutesAsHHmm(clamped);
+                    if (!string.Equals(_timeOfDayText, formatted, StringComparison.Ordinal))
+                    {
+                        _timeOfDayText = formatted;
+                        OnPropertyChanged(nameof(TimeOfDayText));
+                    }
+
+                    if (!_suppressSunPush && !_disposed && SelectedViewItem != null && _activeSunState != null)
+                    {
+                        ApplyManualTimeOverride(SelectedViewItem.UniqueId, _activeSunState, _overrideDate ?? _activeSunState.EffectiveLocalDateTime.Date, clamped);
+                    }
+                }
+            }
+        }
+
+        public string TimeOfDayText
+        {
+            get => _timeOfDayText;
+            set
+            {
+                if (_suppressSunPush)
+                {
+                    SetProperty(ref _timeOfDayText, value ?? string.Empty);
+                    return;
+                }
+
+                if (_disposed || SelectedViewItem == null || _activeSunState == null)
+                {
+                    return;
+                }
+
+                if (!CameraSunMath.TryParseTimeOfDayMinutes(value, out int parsedMinutes))
+                {
+                    string current = CameraSunMath.FormatMinutesAsHHmm(_timeOfDayMinutes);
+                    _timeOfDayText = current;
+                    OnPropertyChanged(nameof(TimeOfDayText));
+                    return;
+                }
+
+                string canonical = CameraSunMath.FormatMinutesAsHHmm(parsedMinutes);
+                bool minutesChanged = _timeOfDayMinutes != parsedMinutes;
+                _timeOfDayMinutes = parsedMinutes;
+                _timeOfDayText = canonical;
+                if (minutesChanged)
+                {
+                    OnPropertyChanged(nameof(TimeOfDayMinutes));
+                }
+                OnPropertyChanged(nameof(TimeOfDayText));
+
+                ApplyManualTimeOverride(
+                    SelectedViewItem.UniqueId,
+                    _activeSunState,
+                    _overrideDate ?? _activeSunState.EffectiveLocalDateTime.Date,
+                    parsedMinutes);
+            }
+        }
+
+        public DateTime? OverrideDate
+        {
+            get => _overrideDate;
+            set
+            {
+                DateTime? normalized = value?.Date;
+                if (_suppressSunPush)
+                {
+                    SetProperty(ref _overrideDate, normalized);
+                    return;
+                }
+
+                if (_disposed || SelectedViewItem == null || _activeSunState == null)
+                {
+                    return;
+                }
+
+                DateTime targetDate = normalized ?? _activeSunState.EffectiveLocalDateTime.Date;
+                if (SetProperty(ref _overrideDate, targetDate))
+                {
+                    ApplyManualTimeOverride(SelectedViewItem.UniqueId, _activeSunState, targetDate, _timeOfDayMinutes);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Clears any manual time-of-day override on the active view and restores its Revit solar time.
+        /// </summary>
+        public void ResetToRevitSun()
+        {
+            if (_disposed || SelectedViewItem == null || _activeSunState == null)
+            {
+                return;
+            }
+
+            ViewCameraSidecar sidecar = GetOrCreateSidecar(SelectedViewItem.UniqueId);
+            sidecar.TimeOfDayOverrideIso = null;
+            _sessionEditedSidecarViewIds.Add(SelectedViewItem.UniqueId);
+
+            LoadSunControlsFromState(_activeSunState, sidecar);
+            _sendSetSunCallback(BuildSetSunPayload(_activeSunState, sidecar));
         }
 
         /// <summary>
@@ -298,9 +467,52 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     SyncRevitVfov = sidecar.SyncRevitVfov;
                     RevitAngleSummary = FormatRevitAngleSummary(snapshot);
                 });
+                LoadSunControlsFromState(snapshot.SunState, sidecar);
             }
 
             return BuildSetCameraPayload(snapshot, sidecar, effectiveProjection, preservePosition);
+        }
+
+        /// <summary>
+        /// Builds a <see cref="SetSunPayload"/> from the cached snapshot's solar state and the active view's
+        /// optional <see cref="ViewCameraSidecar.TimeOfDayOverrideIso"/>, or returns <c>null</c> if unavailable.
+        /// </summary>
+        public SetSunPayload? BuildCurrentSetSunPayload()
+        {
+            if (SelectedViewItem == null ||
+                !_snapshotsByViewId.TryGetValue(SelectedViewItem.UniqueId, out RevitCameraSnapshot? snapshot) ||
+                snapshot.SunState == null)
+            {
+                return null;
+            }
+
+            ViewCameraSidecar sidecar = GetOrCreateSidecar(snapshot.ViewUniqueId);
+            return BuildSetSunPayload(snapshot.SunState, sidecar);
+        }
+
+        public static SetSunPayload BuildSetSunPayload(RevitSunState sunState, ViewCameraSidecar? sidecar)
+        {
+            if (sunState == null) throw new ArgumentNullException(nameof(sunState));
+
+            if (sidecar != null &&
+                CameraSunMath.TryParseUtcIso8601(sidecar.TimeOfDayOverrideIso, out DateTime overrideUtc))
+            {
+                DateTime overrideLocal = CameraSunMath.UtcToLocal(overrideUtc, sunState.EffectiveUtcOffsetHours);
+                DateTime baseLocalDate = sunState.EffectiveLocalDateTime.Date;
+                return new SetSunPayload
+                {
+                    IsoUtc = CameraSunMath.FormatUtcIso8601(overrideUtc),
+                    SourceLabel = CameraSunMath.FormatManualOverrideLabel(overrideLocal, baseLocalDate),
+                    IsOverride = true
+                };
+            }
+
+            return new SetSunPayload
+            {
+                IsoUtc = sunState.IsoUtc,
+                SourceLabel = sunState.SourceLabel,
+                IsOverride = false
+            };
         }
 
         /// <summary>
@@ -403,6 +615,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     HfovDegrees = CameraFovMath.DefaultHfovDegrees;
                     SyncRevitVfov = false;
                     RevitAngleSummary = "Select a 3D view to synchronize camera framing.";
+                    LoadSunControlsFromState(null, null);
                     return;
                 }
 
@@ -415,10 +628,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (_snapshotsByViewId.TryGetValue(item.UniqueId, out RevitCameraSnapshot? snapshot))
                 {
                     RevitAngleSummary = FormatRevitAngleSummary(snapshot);
+                    LoadSunControlsFromState(snapshot.SunState, sidecar);
                 }
                 else
                 {
                     RevitAngleSummary = "Syncs Cesium camera framing with this Revit 3D view.";
+                    LoadSunControlsFromState(null, sidecar);
                 }
             });
         }
@@ -502,9 +717,93 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        private void ApplyManualTimeOverride(
+            string viewUniqueId,
+            RevitSunState sunState,
+            DateTime localDate,
+            int minutesOfDay)
+        {
+            ViewCameraSidecar sidecar = GetOrCreateSidecar(viewUniqueId);
+            sidecar.TimeOfDayOverrideIso = CameraSunMath.LocalDateAndMinutesToUtcIso8601(
+                localDate,
+                minutesOfDay,
+                sunState.EffectiveUtcOffsetHours);
+            _sessionEditedSidecarViewIds.Add(viewUniqueId);
+
+            SetSunPayload payload = BuildSetSunPayload(sunState, sidecar);
+            HasTimeOfDayOverride = payload.IsOverride;
+            ActiveSunStatusLabel = payload.SourceLabel;
+            _sendSetSunCallback(payload);
+        }
+
+        private void LoadSunControlsFromState(RevitSunState? sunState, ViewCameraSidecar? sidecar)
+        {
+            _activeSunState = sunState;
+            OnPropertyChanged(nameof(IsTimeOfDayControlEnabled));
+
+            WithSuppressedSunPush(() =>
+            {
+                if (sunState == null)
+                {
+                    ProjectClockOffsetLabel = "--";
+                    IsLightingModeFallback = false;
+                    HasTimeOfDayOverride = false;
+                    ActiveSunStatusLabel = HasSelectedView
+                        ? "Loading Revit solar time..."
+                        : "Select a 3D view to synchronize solar time.";
+                    TimeOfDayMinutes = 12 * 60;
+                    TimeOfDayText = "12:00";
+                    OverrideDate = null;
+                    return;
+                }
+
+                ProjectClockOffsetLabel = CameraSunMath.FormatUtcOffset(sunState.EffectiveUtcOffsetHours);
+                IsLightingModeFallback = sunState.IsFallbackLightingLocalTime;
+
+                DateTime displayLocal;
+                bool isOverride = false;
+                if (sidecar != null &&
+                    CameraSunMath.TryParseUtcIso8601(sidecar.TimeOfDayOverrideIso, out DateTime overrideUtc))
+                {
+                    displayLocal = CameraSunMath.UtcToLocal(overrideUtc, sunState.EffectiveUtcOffsetHours);
+                    isOverride = true;
+                }
+                else
+                {
+                    displayLocal = sunState.EffectiveLocalDateTime;
+                }
+
+                int minutes = CameraSunMath.ClampMinutesOfDay(displayLocal.Hour * 60 + displayLocal.Minute);
+                TimeOfDayMinutes = minutes;
+                TimeOfDayText = CameraSunMath.FormatMinutesAsHHmm(minutes);
+                OverrideDate = displayLocal.Date;
+                HasTimeOfDayOverride = isOverride;
+                ActiveSunStatusLabel = isOverride
+                    ? CameraSunMath.FormatManualOverrideLabel(displayLocal, sunState.EffectiveLocalDateTime.Date)
+                    : sunState.SourceLabel;
+            });
+
+            CommandManager.InvalidateRequerySuggested();
+        }
+
+        private void WithSuppressedSunPush(Action action)
+        {
+            bool prior = _suppressSunPush;
+            _suppressSunPush = true;
+            try
+            {
+                action();
+            }
+            finally
+            {
+                _suppressSunPush = prior;
+            }
+        }
+
         public void Dispose()
         {
             _disposed = true;
+            _activeSunState = null;
             _snapshotsByViewId.Clear();
             _sidecarsByViewId.Clear();
             _sessionEditedSidecarViewIds.Clear();

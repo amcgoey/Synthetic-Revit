@@ -9,6 +9,7 @@ import type {
   ModelPlacement,
   SetCameraPayload,
   SetLotBoundariesPayload,
+  SetSunPayload,
   UpdatePlacementPayload
 } from '../contracts/ipc';
 import type { HostBridge } from '../host/hostBridge';
@@ -32,6 +33,7 @@ export interface ViewerUiElements {
   planViewButton: HTMLButtonElement;
   resetNorthButton: HTMLButtonElement;
   projectionPill?: HTMLElement;
+  sunPill?: HTMLElement;
   drawBanner?: HTMLElement;
   finishDrawButton?: HTMLButtonElement;
   cancelDrawButton?: HTMLButtonElement;
@@ -53,6 +55,7 @@ export class CesiumViewerApp {
   private pendingInteractionMode: InteractionMode | null = null;
   private pendingLotBoundaries: SetLotBoundariesPayload | null = null;
   private pendingSetCamera: SetCameraPayload | null = null;
+  private pendingSetSun: SetSunPayload | null = null;
   private hasReceivedSetCamera = false;
   private pendingFinalMovePlacement = false;
 
@@ -99,6 +102,9 @@ export class CesiumViewerApp {
         break;
       case 'setCamera':
         this.setCamera(msg.payload);
+        break;
+      case 'setSun':
+        this.setSun(msg.payload);
         break;
     }
   }
@@ -182,6 +188,12 @@ export class CesiumViewerApp {
         this.cameraController.applySetCamera(this.pendingSetCamera);
         this.updateProjectionHud(this.pendingSetCamera.projection);
         this.pendingSetCamera = null;
+      }
+
+      if (this.pendingSetSun) {
+        this.applySunToClock(this.pendingSetSun);
+        this.updateSunHud(this.pendingSetSun);
+        this.pendingSetSun = null;
       }
 
       this.creditPollTimer = window.setInterval(() => this.updateAttribution(), 1000);
@@ -333,6 +345,35 @@ export class CesiumViewerApp {
       return;
     }
     this.cameraController.applySetCamera(payload);
+  }
+
+  private setSun(payload: SetSunPayload): void {
+    this.updateSunHud(payload);
+    if (!this.viewer) {
+      this.pendingSetSun = payload;
+      return;
+    }
+    this.applySunToClock(payload);
+  }
+
+  private applySunToClock(payload: SetSunPayload): void {
+    if (!this.viewer) {
+      return;
+    }
+    this.viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(payload.isoUtc);
+    this.viewer.clock.shouldAnimate = false;
+  }
+
+  private updateSunHud(payload: SetSunPayload): void {
+    if (!this.ui.sunPill) {
+      return;
+    }
+
+    const trimmed = payload.sourceLabel.trim();
+    this.ui.sunPill.textContent = trimmed.startsWith('Sun:') ? trimmed : `Sun: ${trimmed}`;
+    if (this.ui.sunPill.classList) {
+      this.ui.sunPill.classList.toggle('hud-pill-override', payload.isOverride);
+    }
   }
 
   private updateProjectionHud(projection: CameraProjectionMode): void {

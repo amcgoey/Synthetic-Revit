@@ -61,6 +61,11 @@
       pointer-events: none;
     }
 
+    .hud-pill-override {
+      border-color: #c2a26a;
+      color: #f1f1f1;
+    }
+
     .hud-btn {
       background: rgba(20, 26, 38, 0.85);
       color: #f0f4ff;
@@ -137,6 +142,7 @@
 
   <div id="hudControls">
     <span id="projectionPill" class="hud-pill" aria-live="polite">3-Point</span>
+    <span id="sunPill" class="hud-pill" aria-live="polite">Sun: --</span>
     <button id="btnPlanView" class="hud-btn" type="button">Plan View</button>
     <button id="btnResetNorth" class="hud-btn" type="button">Reset North</button>
   </div>

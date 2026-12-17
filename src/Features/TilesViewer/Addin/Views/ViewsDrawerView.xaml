@@ -185,6 +185,102 @@
                                Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
                 </StackPanel>
             </Border>
+
+            <!-- Time of Day Override Section -->
+            <Border Padding="10"
+                    Margin="0,12,0,0"
+                    CornerRadius="4"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                    Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                <StackPanel Orientation="Vertical">
+                    <DockPanel LastChildFill="True" Margin="0,0,0,8">
+                        <Border DockPanel.Dock="Right"
+                                Padding="6,2"
+                                Margin="8,0,0,0"
+                                CornerRadius="3"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                Background="{DynamicResource Synthetic.Brushes.ControlSurface}">
+                            <TextBlock Text="{Binding ProjectClockOffsetLabel}"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        </Border>
+                        <TextBlock Text="Time of Day Override"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                    </DockPanel>
+
+                    <Border Padding="8,5"
+                            Margin="0,0,0,8"
+                            CornerRadius="3"
+                            BorderThickness="1"
+                            BorderBrush="{DynamicResource Synthetic.Brushes.Warning}"
+                            Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                            Visibility="{Binding IsLightingModeFallback, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <TextBlock Text="{Binding LightingModeIndicatorText}"
+                                   FontSize="11"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Synthetic.Brushes.Warning}"/>
+                    </Border>
+
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding ActiveSunStatusLabel}"
+                                   FontSize="11.5"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        <TextBox Grid.Column="1"
+                                 Text="{Binding TimeOfDayText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                 IsEnabled="{Binding IsTimeOfDayControlEnabled}"
+                                 Width="58"
+                                 Padding="5,3"
+                                 HorizontalContentAlignment="Center"
+                                 ToolTip="Local time (HH:mm)"/>
+                    </Grid>
+
+                    <Slider Minimum="0"
+                            Maximum="1439"
+                            SmallChange="15"
+                            LargeChange="60"
+                            TickFrequency="60"
+                            IsSnapToTickEnabled="False"
+                            Value="{Binding TimeOfDayMinutes, Mode=TwoWay}"
+                            IsEnabled="{Binding IsTimeOfDayControlEnabled}"
+                            Margin="0,0,0,10"/>
+
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Date"
+                                   FontSize="11.5"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,10,0"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        <DatePicker Grid.Column="1"
+                                    SelectedDate="{Binding OverrideDate, Mode=TwoWay}"
+                                    IsEnabled="{Binding IsTimeOfDayControlEnabled}"
+                                    ToolTip="Optional solar date override (defaults to active Revit sun date)"/>
+                    </Grid>
+
+                    <Button Content="Use Revit Sun"
+                            Command="{Binding UseRevitSunCommand}"
+                            HorizontalAlignment="Stretch"
+                            Padding="8,5"
+                            ToolTip="Clear manual time-of-day override and restore active Revit view solar time"/>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

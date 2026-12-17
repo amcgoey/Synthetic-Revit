@@ -57,6 +57,7 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendSetInteractionMode(SetInteractionModePayload payload) { }
             public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { }
             public void SendSetCamera(SetCameraPayload payload) { }
+            public void SendSetSun(SetSunPayload payload) { }
             public void SendFlyToModel() { }
             public void Reload() { }
             public void Recreate() { }
@@ -190,6 +191,8 @@ namespace SyntheticTests.Features.TilesViewer
                     coordinator.ViewsDrawer.HfovDegrees = 82.0;
                     coordinator.ViewsDrawer.SyncRevitVfov = true;
                     coordinator.ViewsDrawer.SyncRevitVfov = false;
+                    coordinator.ViewsDrawer.TimeOfDayMinutes = 15 * 60 + 30;
+                    coordinator.ViewsDrawer.UseRevitSunCommand.Execute(null);
                     coordinator.ActiveInspectorTab = TilesViewerInspectorTab.Locate;
 
                     coordinator.PinAboveRevit = true;

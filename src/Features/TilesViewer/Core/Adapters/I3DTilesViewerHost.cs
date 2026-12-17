@@ -27,6 +27,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         void SendSetInteractionMode(SetInteractionModePayload payload);
         void SendSetLotBoundaries(SetLotBoundariesPayload payload);
         void SendSetCamera(SetCameraPayload payload);
+        void SendSetSun(SetSunPayload payload);
         void SendFlyToModel();
         void Reload();
         void Recreate();

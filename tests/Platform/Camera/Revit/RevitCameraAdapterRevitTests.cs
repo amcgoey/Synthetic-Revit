@@ -193,6 +193,77 @@ namespace SyntheticTests.Platform.Camera
         }
 
         [Test]
+        public void ReadCameraSnapshot_StillImageSunAndShadowSettings_ReadsUtcTimestampTimezoneAndDstWithoutMutating()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D perspectiveView = null!;
+            var targetStartUtc = new DateTime(2026, 6, 21, 18, 0, 0, DateTimeKind.Utc);
+            bool expectedUsesDst = false;
+
+            doc.ExecuteTransaction("Configure StillImage SunAndShadowSettings", FailurePipelines.ObserveOnly(), () =>
+            {
+                doc.SiteLocation.TimeZone = -5.0;
+
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                perspectiveView = View3D.CreatePerspective(doc, vft.Id);
+                perspectiveView.Name = "Solar StillImage View";
+
+                SunAndShadowSettings sun = perspectiveView.SunAndShadowSettings;
+                sun.SunAndShadowType = SunAndShadowType.StillImage;
+                sun.StartDateAndTime = targetStartUtc;
+                expectedUsesDst = sun.UsesDST;
+            });
+
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc);
+            CameraSnapshotOutcome outcome = adapter.ReadCameraSnapshot(perspectiveView.UniqueId, frame);
+
+            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+            Assert.IsNotNull(outcome.Snapshot?.SunState);
+
+            RevitSunState sunState = outcome.Snapshot!.SunState!;
+            Assert.AreEqual(RevitSunMode.StillImage, sunState.Mode);
+            Assert.IsFalse(sunState.IsFallbackLightingLocalTime);
+            Assert.AreEqual("2026-06-21T18:00:00Z", sunState.IsoUtc);
+            Assert.AreEqual(-5.0, sunState.TimeZoneHours, 1e-6);
+            Assert.AreEqual(expectedUsesDst, sunState.UsesDst);
+            Assert.AreEqual(expectedUsesDst ? -4.0 : -5.0, sunState.EffectiveUtcOffsetHours, 1e-6);
+            Assert.AreEqual(expectedUsesDst ? "Jun 21, 14:00" : "Jun 21, 13:00", sunState.SourceLabel);
+        }
+
+        [Test]
+        public void ReadCameraSnapshot_LightingSunAndShadowSettings_FallsBackToInjectedLocalClock()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D lightingView = null!;
+
+            doc.ExecuteTransaction("Configure Lighting SunAndShadowSettings", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                lightingView = View3D.CreatePerspective(doc, vft.Id);
+                lightingView.Name = "Solar Lighting View";
+
+                SunAndShadowSettings sun = lightingView.SunAndShadowSettings;
+                sun.SunAndShadowType = SunAndShadowType.Lighting;
+            });
+
+            var fixedLocalClock = new DateTimeOffset(2026, 7, 4, 15, 45, 0, TimeSpan.FromHours(-7));
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc, localClock: () => fixedLocalClock);
+            CameraSnapshotOutcome outcome = adapter.ReadCameraSnapshot(lightingView.UniqueId, frame);
+
+            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+            Assert.IsNotNull(outcome.Snapshot?.SunState);
+
+            RevitSunState sunState = outcome.Snapshot!.SunState!;
+            Assert.AreEqual(RevitSunMode.Lighting, sunState.Mode);
+            Assert.IsTrue(sunState.IsFallbackLightingLocalTime);
+            Assert.AreEqual("2026-07-04T22:45:00Z", sunState.IsoUtc);
+            Assert.AreEqual(-7.0, sunState.EffectiveUtcOffsetHours, 1e-6);
+            Assert.AreEqual("Jul 4, 15:45", sunState.SourceLabel);
+        }
+
+        [Test]
         public void SaveViewSidecars_RoundTripsExtensionsAndPrunesOrphanKeysOnWritableSaves()
         {
             Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
