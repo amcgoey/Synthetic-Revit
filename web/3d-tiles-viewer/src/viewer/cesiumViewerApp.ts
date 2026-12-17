@@ -1,6 +1,7 @@
 import type * as CesiumNS from 'cesium';
 import type {
   CameraProjectionMode,
+  CaptureImagePayload,
   GeoOrigin,
   HostMessage,
   InitPayload,
@@ -9,14 +10,18 @@ import type {
   ModelPlacement,
   SetCameraPayload,
   SetLotBoundariesPayload,
+  SetSafeFramePayload,
   SetSunPayload,
   UpdatePlacementPayload
 } from '../contracts/ipc';
 import type { HostBridge } from '../host/hostBridge';
 import { EnuInputController } from '../camera/enuInputController';
+import { extractAttributionText } from './attribution';
+import { CaptureController, CaptureError } from './captureController';
 import { InteractionToolController } from './interactionToolController';
 import { LotBoundaryClipper } from './lotBoundaryClipper';
 import { ModelRevisionState } from './modelRevisionState';
+import { computeSafeFrameLayout } from './safeFrameLayout';
 
 declare const Cesium: typeof CesiumNS & { VERSION?: string };
 
@@ -25,6 +30,16 @@ const DEFAULT_ORIGIN: GeoOrigin = {
   lonDeg: -71.0588801,
   ellipsoidHeightMeters: 0
 };
+
+export interface SafeFrameUiElements {
+  overlay: HTMLElement;
+  topBar: HTMLElement;
+  bottomBar: HTMLElement;
+  leftBar: HTMLElement;
+  rightBar: HTMLElement;
+  frameBox: HTMLElement;
+  badge: HTMLElement;
+}
 
 export interface ViewerUiElements {
   container: HTMLElement;
@@ -37,6 +52,19 @@ export interface ViewerUiElements {
   drawBanner?: HTMLElement;
   finishDrawButton?: HTMLButtonElement;
   cancelDrawButton?: HTMLButtonElement;
+  safeFrame?: SafeFrameUiElements;
+  captureOverlay?: HTMLElement;
+}
+
+export interface ResizeObserverLike {
+  observe(target: Element): void;
+  disconnect(): void;
+}
+
+export type ResizeObserverFactory = (callback: () => void) => ResizeObserverLike;
+
+export interface CesiumViewerAppOptions {
+  createResizeObserver?: ResizeObserverFactory;
 }
 
 export class CesiumViewerApp {
@@ -46,22 +74,45 @@ export class CesiumViewerApp {
 
   private viewer: CesiumNS.Viewer | null = null;
   private tileset: CesiumNS.Cesium3DTileset | null = null;
+  private hasPermanentTilesetError = false;
   private activeModel: CesiumNS.Model | null = null;
   private cameraController: EnuInputController | null = null;
   private toolController: InteractionToolController | null = null;
   private lotBoundaryClipper: LotBoundaryClipper | null = null;
+  private captureController: CaptureController | null = null;
+  private captureIpcLocked = false;
+  private deferredCaptureMessages: HostMessage[] = [];
   private creditPollTimer: number | null = null;
   private latestPlacement: ModelPlacement | null = null;
   private pendingInteractionMode: InteractionMode | null = null;
   private pendingLotBoundaries: SetLotBoundariesPayload | null = null;
   private pendingSetCamera: SetCameraPayload | null = null;
   private pendingSetSun: SetSunPayload | null = null;
+  private currentSafeFrame: SetSafeFramePayload | null = null;
+  private resizeObserver: ResizeObserverLike | null = null;
+  private readonly handleResize = (): void => {
+    this.renderSafeFrame();
+  };
   private hasReceivedSetCamera = false;
   private pendingFinalMovePlacement = false;
 
-  public constructor(bridge: HostBridge, ui: ViewerUiElements) {
+  public constructor(bridge: HostBridge, ui: ViewerUiElements, options?: CesiumViewerAppOptions) {
     this.bridge = bridge;
     this.ui = ui;
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', this.handleResize);
+    }
+
+    const createResizeObserver =
+      options?.createResizeObserver ??
+      (typeof ResizeObserver !== 'undefined'
+        ? (callback: () => void) => new ResizeObserver(callback)
+        : undefined);
+    if (createResizeObserver) {
+      this.resizeObserver = createResizeObserver(this.handleResize);
+      this.resizeObserver.observe(this.ui.container);
+    }
 
     this.ui.planViewButton.addEventListener('click', () => this.cameraController?.setPlanView());
     this.ui.resetNorthButton.addEventListener('click', () => this.cameraController?.resetNorth());
@@ -75,6 +126,16 @@ export class CesiumViewerApp {
   }
 
   private async handleMessage(msg: HostMessage): Promise<void> {
+    if (
+      this.captureIpcLocked &&
+      msg.type !== 'captureImage' &&
+      msg.type !== 'requestCameraState' &&
+      msg.type !== 'setSafeFrame'
+    ) {
+      this.deferredCaptureMessages.push(msg);
+      return;
+    }
+
     switch (msg.type) {
       case 'init':
         await this.initialize(msg.payload, msg.requestId);
@@ -109,6 +170,12 @@ export class CesiumViewerApp {
       case 'setSun':
         this.setSun(msg.payload);
         break;
+      case 'setSafeFrame':
+        this.setSafeFrame(msg.payload);
+        break;
+      case 'captureImage':
+        await this.handleCaptureImage(msg.payload, msg.requestId);
+        break;
     }
   }
 
@@ -134,7 +201,12 @@ export class CesiumViewerApp {
         navigationHelpButton: false,
         baseLayerPicker: false,
         shadows: true,
-        msaaSamples: 4
+        msaaSamples: 4,
+        contextOptions: {
+          webgl: {
+            preserveDrawingBuffer: true
+          }
+        }
       });
 
       this.viewer.scene.highDynamicRange = true;
@@ -182,6 +254,18 @@ export class CesiumViewerApp {
         }
       });
 
+      this.captureController = new CaptureController({
+        viewer: this.viewer,
+        container: this.ui.container,
+        captureOverlay: this.ui.captureOverlay,
+        cameraController: this.cameraController,
+        toolController: this.toolController,
+        getAttributionText: () => this.getAttributionText(),
+        setIpcLocked: (locked) => this.setCaptureIpcLocked(locked),
+        getTileset: () => this.tileset,
+        isTilesetLoadError: () => this.hasPermanentTilesetError
+      });
+
       if (this.pendingLotBoundaries) {
         this.lotBoundaryClipper.applyNow(
           this.pendingLotBoundaries,
@@ -223,6 +307,7 @@ export class CesiumViewerApp {
   private async loadGoogleTileset(payload: InitPayload): Promise<void> {
     if (!this.viewer) return;
 
+    this.hasPermanentTilesetError = false;
     this.updateTilesStatus('loading');
 
     try {
@@ -251,6 +336,7 @@ export class CesiumViewerApp {
 
       this.updateTilesStatus('loaded');
     } catch (err) {
+      this.hasPermanentTilesetError = true;
       const rawMsg = err instanceof Error ? err.message : String(err);
       const safeMsg = rawMsg.replace(/key=[^&\s]+/gi, 'key=REDACTED');
       this.updateTilesStatus('error', safeMsg);
@@ -524,13 +610,94 @@ export class CesiumViewerApp {
     this.ui.tilesBanner.style.display = 'block';
   }
 
+  private setSafeFrame(payload: SetSafeFramePayload): void {
+    this.currentSafeFrame = payload;
+    this.renderSafeFrame();
+  }
+
+  private renderSafeFrame(): void {
+    const sf = this.ui.safeFrame;
+    if (!sf) {
+      return;
+    }
+
+    const viewportWidth =
+      this.ui.container.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0);
+    const viewportHeight =
+      this.ui.container.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0);
+    const layout = computeSafeFrameLayout(viewportWidth, viewportHeight, this.currentSafeFrame);
+
+    if (!layout.visible) {
+      sf.overlay.style.display = 'none';
+      return;
+    }
+
+    sf.overlay.style.display = 'block';
+    sf.topBar.style.height = `${layout.barTopHeightPx}px`;
+    sf.bottomBar.style.height = `${layout.barBottomHeightPx}px`;
+    sf.leftBar.style.width = `${layout.barLeftWidthPx}px`;
+    sf.rightBar.style.width = `${layout.barRightWidthPx}px`;
+    sf.frameBox.style.left = `${layout.frameLeftPx}px`;
+    sf.frameBox.style.top = `${layout.frameTopPx}px`;
+    sf.frameBox.style.width = `${layout.frameWidthPx}px`;
+    sf.frameBox.style.height = `${layout.frameHeightPx}px`;
+    sf.badge.textContent = layout.badgeText;
+  }
+
+  private setCaptureIpcLocked(locked: boolean): void {
+    this.captureIpcLocked = locked;
+    if (!locked && this.deferredCaptureMessages.length > 0) {
+      const pending = this.deferredCaptureMessages.splice(0, this.deferredCaptureMessages.length);
+      for (const msg of pending) {
+        void this.handleMessage(msg);
+      }
+    }
+  }
+
+  private async handleCaptureImage(payload: CaptureImagePayload, requestId?: string): Promise<void> {
+    if (!requestId) {
+      this.bridge.sendError('INVALID_MESSAGE', 'captureImage requires a top-level requestId.');
+      return;
+    }
+
+    if (!this.captureController) {
+      this.bridge.sendError(
+        'CAPTURE_FAILED',
+        'Viewer must be initialized before captureImage.',
+        requestId
+      );
+      return;
+    }
+
+    try {
+      const result = await this.captureController.capture(payload);
+      this.bridge.sendCaptureResult(result, requestId);
+    } catch (err) {
+      const code = err instanceof CaptureError ? err.code : 'CAPTURE_FAILED';
+      const message = err instanceof Error ? err.message : String(err);
+      this.bridge.sendError(code, message, requestId);
+    }
+  }
+
+  private getAttributionText(): string {
+    const creditDisplay = (
+      this.viewer as unknown as {
+        creditDisplay?: { container?: { innerHTML?: string; textContent?: string } };
+      } | null
+    )?.creditDisplay;
+    return extractAttributionText(creditDisplay?.container, this.tileset?.asset?.copyright);
+  }
+
   private updateAttribution(): void {
-    const copyright = this.tileset?.asset?.copyright;
-    const trimmed = typeof copyright === 'string' ? copyright.trim() : '';
-    this.ui.copyrightText.textContent = trimmed.length > 0 ? trimmed : 'Map data © Google';
+    this.ui.copyrightText.textContent = this.getAttributionText();
   }
 
   public dispose(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', this.handleResize);
+    }
     this.pendingFinalMovePlacement = false;
     if (this.creditPollTimer !== null) {
       clearInterval(this.creditPollTimer);

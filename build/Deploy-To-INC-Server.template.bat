@@ -7,6 +7,15 @@ if not defined UNC_SERVER_PATH set "UNC_SERVER_PATH=[UNC_SERVER_PATH]"
 if "%LOCAL_OUTPUT_PATH:~-1%"=="\" if not "%LOCAL_OUTPUT_PATH:~-2%"==":\" set "LOCAL_OUTPUT_PATH=%LOCAL_OUTPUT_PATH:~0,-1%"
 if "%UNC_SERVER_PATH:~-1%"=="\" if not "%UNC_SERVER_PATH:~-2%"==":\" set "UNC_SERVER_PATH=%UNC_SERVER_PATH:~0,-1%"
 
+if not exist "%LOCAL_OUTPUT_PATH%\Synthetic\Payload\Shared\3DTilesViewer\index.html" (
+    echo ERROR: Compiled 3D Tiles Viewer entry point not found: "%LOCAL_OUTPUT_PATH%\Synthetic\Payload\Shared\3DTilesViewer\index.html". Run build\Build-WebViewer.ps1 first.
+    exit /b 16
+)
+if not exist "%LOCAL_OUTPUT_PATH%\Synthetic\Payload\Shared\3DTilesViewer\Cesium\Cesium.js" (
+    echo ERROR: Compiled 3D Tiles Viewer Cesium runtime not found: "%LOCAL_OUTPUT_PATH%\Synthetic\Payload\Shared\3DTilesViewer\Cesium\Cesium.js". Run build\Build-WebViewer.ps1 first.
+    exit /b 16
+)
+
 REM 1. Mirror Bootstrap/v1 and Payload/<Year> outputs to UNC share (exclude .addin manifests)
 robocopy "%LOCAL_OUTPUT_PATH%\Synthetic" "%UNC_SERVER_PATH%\Synthetic" /MIR /XF *.addin /R:3 /W:2 /NP
 if errorlevel 8 exit /b %ERRORLEVEL%

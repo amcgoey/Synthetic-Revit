@@ -7,6 +7,7 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.Services;
+using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
 
@@ -40,6 +41,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         public TilesViewerDocumentContext HarvestViewerContext()
         {
             CameraViewsAndSidecarsOutcome cameraContext = _cameraAdapter.ReadViewsAndSidecars();
+            LogMalformedFramingExtensions(cameraContext);
             string? activeViewUniqueId = cameraContext.ActiveViewUniqueId
                 ?? (_document.ActiveView != null && _document.ActiveView.IsValidObject
                     ? _document.ActiveView.UniqueId
@@ -75,7 +77,45 @@ namespace Synthetic.Features.TilesViewer.Adapters
 
         public CameraViewsAndSidecarsOutcome ReadCameraContext()
         {
-            return _cameraAdapter.ReadViewsAndSidecars();
+            CameraViewsAndSidecarsOutcome cameraContext = _cameraAdapter.ReadViewsAndSidecars();
+            LogMalformedFramingExtensions(cameraContext);
+            return cameraContext;
+        }
+
+        private void LogMalformedFramingExtensions(CameraViewsAndSidecarsOutcome? cameraContext)
+        {
+            if (cameraContext == null || !cameraContext.Succeeded || cameraContext.SidecarStore?.Sidecars == null)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<string, ViewCameraSidecar> kvp in cameraContext.SidecarStore.Sidecars)
+            {
+                if (string.IsNullOrWhiteSpace(kvp.Key) || kvp.Value?.Extensions == null)
+                {
+                    continue;
+                }
+
+                if (!kvp.Value.Extensions.TryGetValue(ViewsDrawerViewModel.TilesViewerExtensionKey, out string? rawJson))
+                {
+                    continue;
+                }
+
+                if (!TilesViewerExportFramingSerializer.TryDeserialize(rawJson, out _, out string? warningReason))
+                {
+                    string reason = (warningReason ?? "Malformed payload").Replace('\r', ' ').Replace('\n', ' ').Trim();
+                    string line = $"[TILES_VIEWER_WARNING] Malformed export framing sidecar for view '{kvp.Key}': {reason}";
+                    try
+                    {
+                        _document.Application.WriteJournalComment(line, false);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            $"[TilesViewer] Failed to write Revit Journal warning: {ex.Message}");
+                    }
+                }
+            }
         }
 
         public CameraSnapshotOutcome ReadViewCameraSnapshot(string viewUniqueId, GeolocationFrame frame)

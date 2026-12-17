@@ -258,3 +258,7 @@ _Avoid_: Live geometry sync, view re-export flag
 **Drift Banner**:
 A non-blocking warning banner in the **3D Tiles Viewer** Locate drawer displayed when live native Revit site location, active project location, survey point, or coordinate system diverges from the stored **Geolocation Anchor** baseline, offering *Re-sync to Revit*, *Keep Synthetic*, or *Adopt Revit Changes*.
 _Avoid_: Sync popup, coordinate conflict modal, location alert
+
+**Safe Frame**:
+An optional darkened letterbox or pillarbox framing overlay in the **3D Tiles Viewer** viewport that previews the exact WYSIWYG crop boundaries of a fixed or custom export resolution without changing the live camera or appearing in exported images.
+_Avoid_: Crop box, letterbox mask, export frame

@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Synthetic.Features.TilesViewer;
+using Synthetic.Features.TilesViewer.Contracts;
 using Synthetic.Features.TilesViewer.Models;
+using Synthetic.Features.TilesViewer.Services;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
@@ -2062,6 +2066,506 @@ namespace SyntheticTests.Features.TilesViewer
             Synthetic.Features.TilesViewer.Contracts.SetCameraPayload replayedAfterReset = host.SentCameras.Last();
             Assert.AreEqual(CameraFovMath.DefaultOrthoWidthMeters, replayedAfterReset.OrthoWidthMeters, 1e-6);
             Assert.AreNotEqual(25.0, replayedAfterReset.Pose.PositionEnu.East);
+        }
+
+        [Test]
+        public void ExportTab_AndActiveSafeFrame_ReplayAfterProcessFailed_WithoutAlteringInitOrderWhenInactive()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.ActiveInspectorTab = TilesViewerInspectorTab.Export;
+            Assert.IsTrue(coordinator.IsExportTabActive);
+            Assert.IsFalse(coordinator.IsLocateTabActive);
+            Assert.IsFalse(coordinator.IsViewsTabActive);
+
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.CallLog.Clear();
+            host.RaiseInitialized();
+            Assert.AreEqual(
+                new[] { "loadModel", "setLotBoundaries", "setCamera", "setSun" },
+                host.CallLog,
+                "Inactive Safe Frame must not alter initial OnHostInitialized call order.");
+
+            // Enable Safe Frame -> emits setSafeFrame immediately
+            coordinator.ExportDrawer.ShowSafeFrame = true;
+            Assert.AreEqual(1, host.SentSafeFrames.Count);
+            Assert.IsTrue(host.SentSafeFrames[0].Enabled);
+            Assert.AreEqual(1920, host.SentSafeFrames[0].TargetWidthPx);
+            Assert.AreEqual(1080, host.SentSafeFrames[0].TargetHeightPx);
+
+            // Crash & reload -> replays active Safe Frame after setSun
+            host.RaiseProcessFailed("RenderProcessExited");
+            host.RaiseReady();
+            host.CallLog.Clear();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(
+                new[] { "loadModel", "setLotBoundaries", "setCamera", "setSun", "setSafeFrame" },
+                host.CallLog);
+            Assert.AreEqual(2, host.SentSafeFrames.Count);
+            Assert.IsTrue(host.SentSafeFrames[1].Enabled);
+        }
+
+        [Test]
+        public async Task ExportPng_WritesDeterministicPng_PersistsPrefs_AndOpensCompletionDialog()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportCoord_{Guid.NewGuid():N}");
+            string prefsPath = Path.Combine(tempDir, "prefs.json");
+            string outDir = Path.Combine(tempDir, "Exports");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = BuildContext("view-1", new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+                };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                var host = new Fake3DTilesViewerHost
+                {
+                    NextCaptureResultToReturn = new CaptureImageResult
+                    {
+                        PngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01 },
+                        WidthPx = 1920,
+                        HeightPx = 1080,
+                        AttributionText = "Map data © Google"
+                    }
+                };
+
+                var prefsStore = new TilesViewerUserPrefsStore(prefsPath);
+                var completionDialog = new FakeExportCompletionDialogService();
+                var fixedNow = new DateTime(2026, 12, 17, 15, 30, 45);
+
+                using var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    new FakeGoogleMapsConfigProvider(),
+                    userPrefsStore: prefsStore,
+                    exportCompletionDialogService: completionDialog,
+                    localNow: () => fixedNow);
+
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+
+                coordinator.ExportDrawer.OutputFolder = outDir;
+                coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.FullHd;
+                Assert.AreEqual(string.Empty, prefsStore.Load().LastOutputFolder);
+                Assert.IsTrue(coordinator.ExportDrawer.CanExport, $"CanExport=false (IsInit={coordinator.HasLoadedModel}, IsRevitBusy={coordinator.IsRevitBusy}, IsExporting={coordinator.IsExporting})");
+
+                await coordinator.ExportPngAsync();
+
+                string expectedPath = Path.Combine(outDir, "TestProject.rvt_Perspective 1_1920x1080_20261217_153045.png");
+                Assert.IsTrue(File.Exists(expectedPath), $"Expected file missing: {expectedPath}. Status='{coordinator.ExportDrawer.ExportStatusMessage}', Error='{coordinator.ExportDrawer.ExportErrorMessage}'");
+                Assert.AreEqual(1, completionDialog.ShownDialogs.Count);
+                Assert.AreEqual(expectedPath, completionDialog.ShownDialogs[0].PrimaryFilePath);
+                Assert.IsFalse(coordinator.ExportDrawer.IsExporting);
+                Assert.IsFalse(coordinator.ExportDrawer.HasExportError);
+                Assert.AreEqual(outDir, prefsStore.Load().LastOutputFolder);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public async Task ExportPng_OnTimedOutAndDegradedCapture_SavesBestEffortPngAndOpensDialogWithWarnings()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportWarn_{Guid.NewGuid():N}");
+            string outDir = Path.Combine(tempDir, "Out");
+            string prefsPath = Path.Combine(tempDir, "prefs.json");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = BuildContext("view-1", new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+                };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                byte[] validPng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01 };
+                var host = new Fake3DTilesViewerHost
+                {
+                    NextCaptureResultToReturn = new CaptureImageResult
+                    {
+                        PngBytes = validPng,
+                        WidthPx = 1920,
+                        HeightPx = 1080,
+                        TilesTimedOut = true,
+                        TilesDegraded = true,
+                        AttributionText = "Map data © Google"
+                    }
+                };
+
+                var prefsStore = new TilesViewerUserPrefsStore(prefsPath);
+                var completionDialog = new FakeExportCompletionDialogService();
+                var fixedNow = new DateTime(2026, 12, 17, 15, 30, 45);
+
+                using var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    new FakeGoogleMapsConfigProvider(),
+                    userPrefsStore: prefsStore,
+                    exportCompletionDialogService: completionDialog,
+                    localNow: () => fixedNow);
+
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+
+                coordinator.ExportDrawer.OutputFolder = outDir;
+                coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.FullHd;
+
+                await coordinator.ExportPngAsync();
+
+                string expectedPath = Path.Combine(outDir, "TestProject.rvt_Perspective 1_1920x1080_20261217_153045.png");
+                Assert.IsTrue(File.Exists(expectedPath));
+                Assert.AreEqual(1, completionDialog.ShownDialogs.Count);
+                ExportCompletionViewModel shown = completionDialog.ShownDialogs[0];
+                Assert.IsTrue(shown.HasWarnings);
+                Assert.AreEqual("Export Completed with Warnings", shown.HeaderTitle);
+                Assert.AreEqual(2, shown.WarningNotices.Count);
+                StringAssert.Contains("timed out", shown.WarningNotices[0]);
+                StringAssert.Contains("failed to load", shown.WarningNotices[1]);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public async Task ExportPng_OnDiskWriteFailure_ShowsRedactedInlineError_SkipsDialog_AndLeavesPrefsUnchanged()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportErr_{Guid.NewGuid():N}");
+            string prefsPath = Path.Combine(tempDir, "prefs.json");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var prefsStore = new TilesViewerUserPrefsStore(prefsPath);
+                prefsStore.Save(new TilesViewerUserPrefs { LastOutputFolder = @"C:\GoodFolder" });
+
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = BuildContext("view-1", new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+                };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                var host = new Fake3DTilesViewerHost();
+                var completionDialog = new FakeExportCompletionDialogService();
+
+                using var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    new FakeGoogleMapsConfigProvider(),
+                    userPrefsStore: prefsStore,
+                    exportCompletionDialogService: completionDialog);
+
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+
+                // Set a path > 250 chars so ResolveUniqueFilePath throws PathTooLongException
+                string impossibleFolder = @"C:\" + new string('x', 240);
+                host.CaptureImageHandler = (_, __) =>
+                    throw new InvalidOperationException("CAPTURE_FAILED: key AIzaFakeKey1234567890 failed");
+
+                coordinator.ExportDrawer.OutputFolder = impossibleFolder;
+                Assert.AreEqual(@"C:\GoodFolder", prefsStore.Load().LastOutputFolder);
+                Assert.IsTrue(coordinator.ExportDrawer.CanExport, $"CanExport=false (HasLoadedModel={coordinator.HasLoadedModel}, IsRevitBusy={coordinator.IsRevitBusy}, IsExporting={coordinator.IsExporting})");
+
+                await coordinator.ExportPngAsync();
+
+                Assert.IsFalse(coordinator.ExportDrawer.IsExporting);
+                Assert.IsTrue(coordinator.ExportDrawer.HasExportError, $"Expected error, got Status='{coordinator.ExportDrawer.ExportStatusMessage}', CoordStatus='{coordinator.StatusMessage}'");
+                StringAssert.DoesNotContain("AIzaFakeKey1234567890", coordinator.ExportDrawer.ExportErrorMessage);
+                Assert.AreEqual(0, completionDialog.ShownDialogs.Count);
+                Assert.AreEqual(@"C:\GoodFolder", prefsStore.Load().LastOutputFolder);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public async Task Dispose_CancelsInFlightCaptureWithoutWritingStrayFilesOrOpeningDialog()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"TilesExportCancel_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var adapter = new FakeTilesViewerAdapter
+                {
+                    ContextToReturn = BuildContext("view-1", new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true))
+                };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                var host = new Fake3DTilesViewerHost();
+                var tcs = new TaskCompletionSource<CaptureImageResult>();
+                host.CaptureImageHandler = (_, ct) =>
+                {
+                    ct.Register(() => tcs.TrySetCanceled(ct));
+                    return tcs.Task;
+                };
+
+                var completionDialog = new FakeExportCompletionDialogService();
+                var coordinator = new TilesViewerCoordinator(
+                    dispatcher,
+                    host,
+                    new FakeGoogleMapsConfigProvider(),
+                    exportCompletionDialogService: completionDialog);
+
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+                coordinator.ExportDrawer.OutputFolder = tempDir;
+
+                Task exportTask = coordinator.ExportPngAsync();
+                coordinator.Dispose();
+                await exportTask;
+
+                Assert.AreEqual(0, Directory.GetFiles(tempDir, "*.png").Length);
+                Assert.AreEqual(0, completionDialog.ShownDialogs.Count);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public async Task SaveFramingToViewAsync_CommitsOnlyFramingToBaseline_WithoutCommittingUncommittedViewsTweaks()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view1);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // Uncommitted Views camera tweak (HFOV 95) + uncommitted Export framing (UltraHd)
+            coordinator.ViewsDrawer.HfovDegrees = 95.0;
+            coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.UltraHd;
+            Assert.IsTrue(coordinator.ViewsDrawer.HasUnsavedSidecarChanges);
+            Assert.IsTrue(coordinator.ExportDrawer.HasUnsavedFramingChanges);
+            Assert.IsTrue(coordinator.ExportDrawer.CanSaveFramingToView);
+
+            bool saved = await coordinator.SaveFramingToViewAsync();
+
+            Assert.IsTrue(saved);
+            Assert.AreEqual(1, adapter.SavedSidecarStores.Count);
+            ViewCameraSidecar savedView1 = adapter.SavedSidecarStores[0].Sidecars["view-1"];
+            Assert.AreEqual(CameraFovMath.DefaultHfovDegrees, savedView1.HfovDegrees, 1e-6, "Uncommitted Views HFOV must NOT be committed.");
+            Assert.IsTrue(savedView1.Extensions.TryGetValue(ViewsDrawerViewModel.TilesViewerExtensionKey, out string? rawFraming));
+            Assert.IsTrue(TilesViewerExportFramingSerializer.TryDeserialize(rawFraming, out TilesViewerExportFraming? parsed, out _));
+            Assert.AreEqual(ExportResolutionPreset.UltraHd, parsed!.Preset);
+
+            // Export framing is clean, while Views draft remains dirty
+            Assert.IsFalse(coordinator.ExportDrawer.HasUnsavedFramingChanges);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasUnsavedSidecarChanges);
+        }
+
+        [Test]
+        public async Task RequestCloseAsync_WithOnlyExportFramingDirty_FoldsIntoUnifiedSaveDiscardCancel()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view1);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var promptService = new FakeUserPromptService { SaveDiscardCancelResult = UnsavedChangesChoice.Cancel };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                promptService: promptService);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.UltraHd;
+            Assert.IsTrue(coordinator.ExportDrawer.HasUnsavedFramingChanges);
+
+            // Cancel keeps window open and preserves framing draft
+            bool cancelIntercepted = coordinator.TryHandleManualClose(() => { }, out Task<bool> cancelTask);
+            Assert.IsTrue(cancelIntercepted);
+            Assert.IsFalse(await cancelTask);
+            Assert.AreEqual(1, promptService.SaveDiscardCancelPrompts.Count);
+            Assert.IsTrue(coordinator.ExportDrawer.HasUnsavedFramingChanges);
+
+            // Discard clears framing draft and closes
+            promptService.SaveDiscardCancelResult = UnsavedChangesChoice.Discard;
+            bool discardIntercepted = coordinator.TryHandleManualClose(() => { }, out Task<bool> discardTask);
+            Assert.IsFalse(discardIntercepted);
+            Assert.IsTrue(await discardTask);
+            Assert.IsFalse(coordinator.ExportDrawer.HasUnsavedFramingChanges);
+            Assert.AreEqual(ExportResolutionPreset.FullHd, coordinator.ExportDrawer.SelectedPreset);
+            Assert.AreEqual(0, adapter.SavedSidecarStores.Count);
+
+            // Make framing dirty again -> Save persists Extensions["tilesViewer"] and closes
+            coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.Custom;
+            coordinator.ExportDrawer.WidthPx = 1280;
+            promptService.SaveDiscardCancelResult = UnsavedChangesChoice.Save;
+            bool closedWithoutPrompt = false;
+            bool saveIntercepted = coordinator.TryHandleManualClose(() => closedWithoutPrompt = true, out Task<bool> saveTask);
+            Assert.IsTrue(saveIntercepted);
+            Assert.IsTrue(await saveTask);
+            Assert.IsTrue(closedWithoutPrompt);
+            Assert.IsFalse(coordinator.ExportDrawer.HasUnsavedFramingChanges);
+            Assert.AreEqual(1, adapter.SavedSidecarStores.Count);
+            Assert.IsTrue(adapter.SavedSidecarStores[0].Sidecars["view-1"].Extensions.ContainsKey(ViewsDrawerViewModel.TilesViewerExtensionKey));
+        }
+
+        [Test]
+        public void TrySwitchDocument_WithExportFramingDirty_FoldsIntoUnifiedSaveAndHonorsReadOnlySchema()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view1);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var promptService = new FakeUserPromptService
+            {
+                ConfirmationResult = true,
+                SaveDiscardCancelResult = UnsavedChangesChoice.Save
+            };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                promptService: promptService);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.UltraHd;
+            TilesViewerPinnedDocumentSaveRequest? captured = null;
+            bool switched = coordinator.TrySwitchDocument(
+                "DocA.rvt",
+                "DocB.rvt",
+                () => { },
+                () => { },
+                req =>
+                {
+                    captured = req;
+                    return new TilesViewerPinnedDocumentSaveOutcome
+                    {
+                        Succeeded = true,
+                        ViewsAttempted = true,
+                        ViewsSucceeded = true
+                    };
+                });
+
+            Assert.IsTrue(switched);
+            Assert.IsNotNull(captured);
+            Assert.IsTrue(captured!.HasSidecarStore);
+            Assert.IsTrue(captured.SidecarStore!.Sidecars["view-1"].Extensions.ContainsKey(ViewsDrawerViewModel.TilesViewerExtensionKey));
+            Assert.IsFalse(coordinator.ExportDrawer.HasUnsavedFramingChanges);
+
+            // Read-only schema skips framing save and treats switch as clean
+            coordinator.ExportDrawer.SetReadOnlySchema(true);
+            coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.Custom;
+            promptService.SaveDiscardCancelPrompts.Clear();
+            promptService.ConfirmedPrompts.Clear();
+            int syncCalls = 0;
+            bool switchedReadOnly = coordinator.TrySwitchDocument(
+                "DocA.rvt",
+                "DocB.rvt",
+                () => { },
+                () => { },
+                _ =>
+                {
+                    syncCalls++;
+                    return new TilesViewerPinnedDocumentSaveOutcome { Succeeded = true };
+                });
+
+            Assert.IsTrue(switchedReadOnly);
+            Assert.AreEqual(0, syncCalls);
+            Assert.AreEqual(1, promptService.ConfirmedPrompts.Count);
+            Assert.IsEmpty(promptService.SaveDiscardCancelPrompts);
+        }
+
+        [Test]
+        public async Task UpdateRevitViewAsync_And_SaveAsNewViewAsync_IncludeExportFramingDraft()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view1);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var textPrompt = new FakeTextInputPromptService { ResponseToReturn = "Perspective 1 - Copy" };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                textInputPromptService: textPrompt);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            var sampleCameraState = new CameraStatePayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 50.0 },
+                    ForwardEnu = new EnuVec3Payload { East = 0.0, North = 1.0, Up = 0.0 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                },
+                HfovDeg = 70.0,
+                VfovDeg = 42.0,
+                Projection = ViewerCameraProjections.ThreePoint
+            };
+
+            // Dirty Export framing -> UpdateRevitViewAsync persists it and clears framing draft
+            coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.UltraHd;
+            host.NextCameraStateToReturn = sampleCameraState;
+            Assert.IsTrue(await coordinator.UpdateRevitViewAsync());
+            Assert.AreEqual(1, adapter.UpdateRevitViewCalls.Count);
+            Assert.IsTrue(adapter.UpdateRevitViewCalls[0].Request.ViewSidecarToSave!.Extensions.TryGetValue(
+                ViewsDrawerViewModel.TilesViewerExtensionKey,
+                out string? updatedJson));
+            Assert.IsTrue(TilesViewerExportFramingSerializer.TryDeserialize(updatedJson, out TilesViewerExportFraming? updatedFraming, out _));
+            Assert.AreEqual(ExportResolutionPreset.UltraHd, updatedFraming!.Preset);
+            Assert.IsFalse(coordinator.ExportDrawer.HasUnsavedFramingChanges);
+
+            // Dirty Export framing again -> SaveAsNewViewAsync clones it onto the new view
+            coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.Custom;
+            coordinator.ExportDrawer.WidthPx = 1280;
+            host.NextCameraStateToReturn = sampleCameraState;
+            Assert.IsTrue(await coordinator.SaveAsNewViewAsync());
+            Assert.AreEqual(1, adapter.SaveAsNewViewCalls.Count);
+            Assert.IsTrue(adapter.SaveAsNewViewCalls[0].Request.ViewSidecarToSave!.Extensions.TryGetValue(
+                ViewsDrawerViewModel.TilesViewerExtensionKey,
+                out string? clonedJson));
+            Assert.IsTrue(TilesViewerExportFramingSerializer.TryDeserialize(clonedJson, out TilesViewerExportFraming? clonedFraming, out _));
+            Assert.AreEqual(ExportResolutionPreset.Custom, clonedFraming!.Preset);
+            Assert.AreEqual(1280, clonedFraming.WidthPx);
         }
 
         private sealed class RecordingPromptService : IUserPromptService

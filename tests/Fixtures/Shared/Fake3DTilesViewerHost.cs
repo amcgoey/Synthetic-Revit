@@ -38,6 +38,10 @@ namespace SyntheticTests.Fixtures
         public List<SetLotBoundariesPayload> SentLotBoundaries { get; } = new List<SetLotBoundariesPayload>();
         public List<SetCameraPayload> SentCameras { get; } = new List<SetCameraPayload>();
         public List<SetSunPayload> SentSuns { get; } = new List<SetSunPayload>();
+        public List<SetSafeFramePayload> SentSafeFrames { get; } = new List<SetSafeFramePayload>();
+        public List<CaptureImageRequest> SentCaptures { get; } = new List<CaptureImageRequest>();
+        public CaptureImageResult? NextCaptureResultToReturn { get; set; }
+        public Func<CaptureImageRequest, CancellationToken, Task<CaptureImageResult>>? CaptureImageHandler { get; set; }
         public List<string> CallLog { get; } = new List<string>();
 
         public void Start() { StartCount++; CallLog.Add("start"); }
@@ -48,6 +52,7 @@ namespace SyntheticTests.Fixtures
         public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { SentLotBoundaries.Add(payload); CallLog.Add("setLotBoundaries"); }
         public void SendSetCamera(SetCameraPayload payload) { SentCameras.Add(payload); CallLog.Add("setCamera"); }
         public void SendSetSun(SetSunPayload payload) { SentSuns.Add(payload); CallLog.Add("setSun"); }
+        public void SendSetSafeFrame(SetSafeFramePayload payload) { SentSafeFrames.Add(payload); CallLog.Add("setSafeFrame"); }
         public Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default)
         {
             RequestCameraStateCallCount++;
@@ -63,6 +68,28 @@ namespace SyntheticTests.Fixtures
             }
 
             return Task.FromResult(NextCameraStateToReturn);
+        }
+        public Task<CaptureImageResult> CaptureImageAsync(CaptureImageRequest request, CancellationToken cancellationToken = default)
+        {
+            SentCaptures.Add(request);
+            CallLog.Add("captureImage");
+            if (CaptureImageHandler != null)
+            {
+                return CaptureImageHandler(request, cancellationToken);
+            }
+
+            if (NextCaptureResultToReturn != null)
+            {
+                return Task.FromResult(NextCaptureResultToReturn);
+            }
+
+            return Task.FromResult(new CaptureImageResult
+            {
+                PngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A },
+                WidthPx = request.UseViewportSize ? 1200 : request.WidthPx,
+                HeightPx = request.UseViewportSize ? 800 : request.HeightPx,
+                AttributionText = "Map data © Google"
+            });
         }
         public void SendFlyToModel() { FlyToModelCount++; CallLog.Add("flyToModel"); }
         public void Reload() { ReloadCount++; CallLog.Add("reload"); }

@@ -1,4 +1,7 @@
 export const IPC_SCHEMA_VERSION = 1 as const;
+export const MIN_EXPORT_WIDTH_PX = 320;
+export const MIN_EXPORT_HEIGHT_PX = 240;
+export const MAX_EXPORT_EDGE_PX = 4096;
 
 export interface GeoOrigin {
   latDeg: number;
@@ -87,6 +90,32 @@ export interface SetSunPayload {
   isOverride: boolean;
 }
 
+export type SafeFramePreset = 'viewport' | 'fullHd' | 'ultraHd' | 'custom';
+
+export interface SetSafeFramePayload {
+  enabled: boolean;
+  targetWidthPx: number;
+  targetHeightPx: number;
+  preset: SafeFramePreset;
+}
+
+export interface CaptureImagePayload {
+  widthPx: number;
+  heightPx: number;
+  useViewportSize: boolean;
+  timeoutMs: number;
+}
+
+export interface CaptureResultPayload {
+  pngBase64: string;
+  widthPx: number;
+  heightPx: number;
+  tilesTimedOut: boolean;
+  tilesDegraded: boolean;
+  attributionText: string;
+  warningMessage?: string;
+}
+
 export interface CameraChangedPayload {
   pose: CameraPoseEnuPayload;
   verticalShiftRad: number;
@@ -114,6 +143,8 @@ export interface HostMessagePayloads {
   setCamera: SetCameraPayload;
   requestCameraState: EmptyPayload;
   setSun: SetSunPayload;
+  setSafeFrame: SetSafeFramePayload;
+  captureImage: CaptureImagePayload;
 }
 
 export type HostMessageType = keyof HostMessagePayloads;
@@ -140,6 +171,7 @@ export interface ViewerMessagePayloads {
   lotBoundaryDrawn: { verticesEnu: EnuPoint2D[] };
   cameraState: CameraStatePayload;
   cameraChanged: CameraChangedPayload;
+  captureResult: CaptureResultPayload;
   error: { code: string; message: string };
   log: { level: LogLevel; message: string };
 }
@@ -450,6 +482,87 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
           isoUtc: payload.isoUtc,
           sourceLabel: payload.sourceLabel,
           isOverride: payload.isOverride
+        }
+      };
+    }
+    case 'setSafeFrame': {
+      if (!isRecord(payload)) return null;
+      if (
+        typeof payload.enabled !== 'boolean' ||
+        typeof payload.targetWidthPx !== 'number' ||
+        !Number.isInteger(payload.targetWidthPx) ||
+        typeof payload.targetHeightPx !== 'number' ||
+        !Number.isInteger(payload.targetHeightPx) ||
+        (payload.preset !== 'viewport' &&
+          payload.preset !== 'fullHd' &&
+          payload.preset !== 'ultraHd' &&
+          payload.preset !== 'custom')
+      ) {
+        return null;
+      }
+      const allowZeroDimensions = payload.preset === 'viewport' || payload.enabled === false;
+      const validWidth =
+        (allowZeroDimensions && payload.targetWidthPx === 0) ||
+        (payload.targetWidthPx >= MIN_EXPORT_WIDTH_PX && payload.targetWidthPx <= MAX_EXPORT_EDGE_PX);
+      const validHeight =
+        (allowZeroDimensions && payload.targetHeightPx === 0) ||
+        (payload.targetHeightPx >= MIN_EXPORT_HEIGHT_PX && payload.targetHeightPx <= MAX_EXPORT_EDGE_PX);
+      if (!validWidth || !validHeight) {
+        return null;
+      }
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'setSafeFrame',
+        ...(requestId ? { requestId } : {}),
+        payload: {
+          enabled: payload.enabled,
+          targetWidthPx: payload.targetWidthPx,
+          targetHeightPx: payload.targetHeightPx,
+          preset: payload.preset
+        }
+      };
+    }
+    case 'captureImage': {
+      if (!requestId || !isRecord(payload)) return null;
+      if (
+        typeof payload.useViewportSize !== 'boolean' ||
+        typeof payload.widthPx !== 'number' ||
+        !Number.isInteger(payload.widthPx) ||
+        typeof payload.heightPx !== 'number' ||
+        !Number.isInteger(payload.heightPx) ||
+        typeof payload.timeoutMs !== 'number' ||
+        !Number.isInteger(payload.timeoutMs) ||
+        payload.timeoutMs < 1000 ||
+        payload.timeoutMs > 120000
+      ) {
+        return null;
+      }
+      if (payload.useViewportSize) {
+        if (
+          payload.widthPx < 0 ||
+          payload.widthPx > MAX_EXPORT_EDGE_PX ||
+          payload.heightPx < 0 ||
+          payload.heightPx > MAX_EXPORT_EDGE_PX
+        ) {
+          return null;
+        }
+      } else if (
+        payload.widthPx < MIN_EXPORT_WIDTH_PX ||
+        payload.widthPx > MAX_EXPORT_EDGE_PX ||
+        payload.heightPx < MIN_EXPORT_HEIGHT_PX ||
+        payload.heightPx > MAX_EXPORT_EDGE_PX
+      ) {
+        return null;
+      }
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'captureImage',
+        requestId,
+        payload: {
+          widthPx: payload.widthPx,
+          heightPx: payload.heightPx,
+          useViewportSize: payload.useViewportSize,
+          timeoutMs: payload.timeoutMs
         }
       };
     }

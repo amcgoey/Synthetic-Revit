@@ -1608,4 +1608,310 @@ describe('CesiumViewerApp', () => {
 
     app.dispose();
   });
+
+  it('renders and updates Safe Frame DOM overlay on setSafeFrame and hides when disabled or viewport', async () => {
+    const ui = createFakeUi();
+    (ui.container as unknown as { clientWidth: number; clientHeight: number }).clientWidth = 800;
+    (ui.container as unknown as { clientWidth: number; clientHeight: number }).clientHeight = 600;
+    const makeDiv = () => ({ style: {} as CSSStyleDeclaration, textContent: '' }) as unknown as HTMLElement;
+    ui.safeFrame = {
+      overlay: makeDiv(),
+      topBar: makeDiv(),
+      bottomBar: makeDiv(),
+      leftBar: makeDiv(),
+      rightBar: makeDiv(),
+      frameBox: makeDiv(),
+      badge: makeDiv()
+    };
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, ui);
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSafeFrame',
+      payload: { enabled: true, targetWidthPx: 1920, targetHeightPx: 1080, preset: 'fullHd' }
+    });
+    await flushMicrotasks();
+
+    expect(ui.safeFrame.overlay.style.display).toBe('block');
+    expect(ui.safeFrame.frameBox.style.width).toBe('800px');
+    expect(ui.safeFrame.frameBox.style.height).toBe('450px');
+    expect(ui.safeFrame.frameBox.style.top).toBe('75px');
+    expect(ui.safeFrame.topBar.style.height).toBe('75px');
+    expect(ui.safeFrame.bottomBar.style.height).toBe('75px');
+    expect(ui.safeFrame.badge.textContent).toBe('1920×1080');
+
+    // Viewport preset hides overlay
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSafeFrame',
+      payload: { enabled: true, targetWidthPx: 1920, targetHeightPx: 1080, preset: 'viewport' }
+    });
+    await flushMicrotasks();
+    expect(ui.safeFrame.overlay.style.display).toBe('none');
+
+    // Disabled hides overlay
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSafeFrame',
+      payload: { enabled: false, targetWidthPx: 1920, targetHeightPx: 1080, preset: 'fullHd' }
+    });
+    await flushMicrotasks();
+    expect(ui.safeFrame.overlay.style.display).toBe('none');
+
+    app.dispose();
+  });
+
+  it('enables preserveDrawingBuffer and sends CAPTURE_FAILED when captureImage arrives before init', async () => {
+    const viewerCtor = vi.fn().mockImplementation(() => ({
+      destroy: vi.fn(),
+      resize: vi.fn(),
+      resolutionScale: 1,
+      canvas: { getContext: vi.fn(() => null) },
+      camera: { frustum: { fov: 1, aspectRatio: 1 } },
+      scene: {
+        highDynamicRange: false,
+        postProcessStages: { tonemapper: null },
+        primitives: { add: vi.fn(), remove: vi.fn() },
+        render: vi.fn()
+      }
+    }));
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Viewer: viewerCtor,
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      },
+      Cartesian3: Object.assign(vi.fn(), { fromDegrees: vi.fn().mockReturnValue({}) }),
+      Transforms: { eastNorthUpToFixedFrame: vi.fn().mockReturnValue({}) },
+      Matrix3: { fromRotationZ: vi.fn().mockReturnValue({}) },
+      Matrix4: Object.assign(vi.fn(), {
+        fromTranslation: vi.fn().mockReturnValue({}),
+        fromRotationTranslation: vi.fn().mockReturnValue({}),
+        multiply: vi.fn().mockReturnValue({})
+      }),
+      Axis: { Y: 'Y', X: 'X' },
+      ScreenSpaceEventHandler: vi.fn().mockImplementation(() => ({
+        setInputAction: vi.fn(),
+        destroy: vi.fn()
+      })),
+      ScreenSpaceEventType: {},
+      JulianDate: { fromIso8601: vi.fn() }
+    });
+
+    const ui = createFakeUi();
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, ui);
+
+    // Before init -> CAPTURE_FAILED
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'captureImage',
+      requestId: 'req-pre-init',
+      payload: { widthPx: 1920, heightPx: 1080, useViewportSize: false, timeoutMs: 15000 }
+    });
+    await flushMicrotasks();
+
+    const errMsg = fake.sent.find((m) => m.type === 'error');
+    expect(errMsg).toEqual({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'error',
+      requestId: 'req-pre-init',
+      payload: {
+        code: 'CAPTURE_FAILED',
+        message: 'Viewer must be initialized before captureImage.'
+      }
+    });
+
+    // Init -> verify preserveDrawingBuffer: true
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      requestId: 'req-init',
+      payload: { apiKey: 'test-key', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    expect(viewerCtor).toHaveBeenCalledWith(
+      ui.container,
+      expect.objectContaining({
+        contextOptions: { webgl: { preserveDrawingBuffer: true } }
+      })
+    );
+
+    app.dispose();
+  });
+
+  it('extracts, HTML-strips, and deduplicates attribution from viewer.creditDisplay.container with tileset and default fallbacks', async () => {
+    const creditContainer = {
+      innerHTML:
+        '<span>&copy; Google</span><span>Airbus</span><span>&copy; Google</span><a class="cesium-credit-lightbox-link">Data attribution</a>',
+      textContent: '© GoogleAirbus© GoogleData attribution'
+    };
+
+    const tilesetAsset: { copyright?: string } = { copyright: 'Tileset Fallback © Google' };
+    let intervalCallback: (() => void) | null = null;
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn((cb: () => void) => {
+        intervalCallback = cb;
+        return 1;
+      }),
+      clearInterval: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        resize: vi.fn(),
+        canvas: { clientWidth: 1200, clientHeight: 800, width: 1200, height: 800, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+        camera: { frustum: {}, position: {}, direction: {}, up: {}, setView: vi.fn() },
+        clock: { currentTime: null, shouldAnimate: false },
+        creditDisplay: { container: creditContainer },
+        scene: {
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          canvas: { clientWidth: 1200, clientHeight: 800, width: 1200, height: 800, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+          screenSpaceCameraController: { enableInputs: true },
+          render: vi.fn()
+        }
+      })),
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: tilesetAsset
+        })
+      },
+      Cartesian3: Object.assign(vi.fn(), { fromDegrees: vi.fn().mockReturnValue({}) }),
+      Transforms: { eastNorthUpToFixedFrame: vi.fn().mockReturnValue({}) },
+      Matrix3: { fromRotationZ: vi.fn().mockReturnValue({}) },
+      Matrix4: Object.assign(vi.fn(), {
+        fromTranslation: vi.fn().mockReturnValue({}),
+        fromRotationTranslation: vi.fn().mockReturnValue({}),
+        multiply: vi.fn().mockReturnValue({}),
+        inverseTransformation: vi.fn().mockReturnValue({})
+      }),
+      Axis: { Y: 'Y', X: 'X' },
+      PerspectiveFrustum: vi.fn(),
+      OrthographicFrustum: vi.fn(),
+      ScreenSpaceEventHandler: vi.fn().mockImplementation(() => ({
+        setInputAction: vi.fn(),
+        destroy: vi.fn()
+      })),
+      ScreenSpaceEventType: {},
+      JulianDate: { fromIso8601: vi.fn() }
+    });
+
+    const ui = createFakeUi();
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, ui);
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      requestId: 'req-attr',
+      payload: { apiKey: 'test-key', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    expect(ui.copyrightText.textContent).toBe('© Google • Airbus');
+
+    // Empty creditDisplay falls back to tileset.asset.copyright
+    creditContainer.innerHTML = '';
+    creditContainer.textContent = '';
+    (intervalCallback as (() => void) | null)?.();
+    expect(ui.copyrightText.textContent).toBe('Tileset Fallback © Google');
+
+    // Empty both falls back to 'Map data © Google'
+    tilesetAsset.copyright = '';
+    (intervalCallback as (() => void) | null)?.();
+    expect(ui.copyrightText.textContent).toBe('Map data © Google');
+
+    app.dispose();
+  });
+
+  it('observes container resize via injected ResizeObserver to relayout Safe Frame and disconnects on dispose', async () => {
+    const ui = createFakeUi();
+    const container = ui.container as unknown as { clientWidth: number; clientHeight: number };
+    container.clientWidth = 900;
+    container.clientHeight = 450;
+
+    const makeSafeFrameEl = () => ({ style: { display: '', height: '', width: '', left: '', top: '' }, textContent: '' }) as unknown as HTMLElement;
+    ui.safeFrame = {
+      overlay: makeSafeFrameEl(),
+      topBar: makeSafeFrameEl(),
+      bottomBar: makeSafeFrameEl(),
+      leftBar: makeSafeFrameEl(),
+      rightBar: makeSafeFrameEl(),
+      frameBox: makeSafeFrameEl(),
+      badge: makeSafeFrameEl()
+    };
+
+    let resizeCallback: (() => void) | null = null;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, ui, {
+      createResizeObserver: (cb) => {
+        resizeCallback = cb;
+        return { observe, disconnect };
+      }
+    });
+
+    expect(observe).toHaveBeenCalledWith(ui.container);
+    expect(resizeCallback).not.toBeNull();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSafeFrame',
+      payload: {
+        enabled: true,
+        targetWidthPx: 1920,
+        targetHeightPx: 1080,
+        preset: 'fullHd'
+      }
+    });
+    await flushMicrotasks();
+
+    expect(ui.safeFrame.overlay.style.display).toBe('block');
+    expect(ui.safeFrame.frameBox.style.width).toBe('800px');
+    expect(ui.safeFrame.frameBox.style.height).toBe('450px');
+
+    // Simulate container resize without window resize event
+    container.clientWidth = 1600;
+    container.clientHeight = 900;
+    resizeCallback!();
+
+    expect(ui.safeFrame.frameBox.style.width).toBe('1600px');
+    expect(ui.safeFrame.frameBox.style.height).toBe('900px');
+
+    app.dispose();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
 });

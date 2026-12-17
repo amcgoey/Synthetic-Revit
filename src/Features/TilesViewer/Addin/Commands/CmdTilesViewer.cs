@@ -5,6 +5,7 @@ using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Synthetic.Features.TilesViewer.Adapters;
+using Synthetic.Features.TilesViewer.Services;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Features.TilesViewer.Views;
 using Synthetic.Platform.GoogleMaps;
@@ -160,7 +161,16 @@ namespace Synthetic.Features.TilesViewer.Commands
                 var textInputPromptService = new SuppressibleTextInputPromptService(
                     () => ProgressCoordinator.SuppressUI,
                     new WindowsTextInputPromptService(resolveOwnerHandle));
+                var folderDialogService = new SuppressibleFolderDialogService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsFolderDialogService(resolveOwnerHandle));
+                var exportCompletionDialogService = new SuppressibleExportCompletionDialogService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsExportCompletionDialogService(resolveOwnerHandle));
                 var host = new WebView2TilesViewerHost(element => window?.SetHostContent(element));
+                TilesViewerUserPrefsStore? userPrefsStore = ProgressCoordinator.SuppressUI
+                    ? null
+                    : new TilesViewerUserPrefsStore();
                 var coordinator = new TilesViewerCoordinator(
                     dispatcher,
                     host,
@@ -168,7 +178,10 @@ namespace Synthetic.Features.TilesViewer.Commands
                     promptService: promptService,
                     quotaGuard: WorkstationGoogleMapsServices.SharedQuotaGuard,
                     selectionService: selectionService,
-                    textInputPromptService: textInputPromptService);
+                    textInputPromptService: textInputPromptService,
+                    userPrefsStore: userPrefsStore,
+                    folderDialogService: folderDialogService,
+                    exportCompletionDialogService: exportCompletionDialogService);
 
                 window = new TilesViewerWindow(uiapp.MainWindowHandle, dispatcher)
                 {

@@ -261,6 +261,85 @@ namespace Synthetic.Features.TilesViewer.Contracts
         public SetSunPayload Payload { get; set; } = new SetSunPayload();
     }
 
+    public static class SafeFramePresets
+    {
+        public const string Viewport = "viewport";
+        public const string FullHd = "fullHd";
+        public const string UltraHd = "ultraHd";
+        public const string Custom = "custom";
+    }
+
+    public sealed class SetSafeFramePayload
+    {
+        [JsonProperty("enabled")]
+        public bool Enabled { get; set; }
+
+        [JsonProperty("targetWidthPx")]
+        public int TargetWidthPx { get; set; } = 1920;
+
+        [JsonProperty("targetHeightPx")]
+        public int TargetHeightPx { get; set; } = 1080;
+
+        [JsonProperty("preset")]
+        public string Preset { get; set; } = SafeFramePresets.FullHd;
+    }
+
+    public sealed class SetSafeFrameMessage : TilesViewerIpcEnvelope
+    {
+        public SetSafeFrameMessage()
+        {
+            Type = "setSafeFrame";
+        }
+
+        [JsonProperty("payload")]
+        public SetSafeFramePayload Payload { get; set; } = new SetSafeFramePayload();
+    }
+
+    public sealed class CaptureImagePayload
+    {
+        [JsonProperty("widthPx")]
+        public int WidthPx { get; set; }
+
+        [JsonProperty("heightPx")]
+        public int HeightPx { get; set; }
+
+        [JsonProperty("useViewportSize")]
+        public bool UseViewportSize { get; set; }
+
+        [JsonProperty("timeoutMs")]
+        public int TimeoutMs { get; set; } = 15000;
+    }
+
+    public sealed class CaptureImageMessage : TilesViewerIpcEnvelope
+    {
+        public CaptureImageMessage()
+        {
+            Type = "captureImage";
+        }
+
+        [JsonProperty("payload")]
+        public CaptureImagePayload Payload { get; set; } = new CaptureImagePayload();
+    }
+
+    public sealed class CaptureImageRequest
+    {
+        public int WidthPx { get; set; }
+        public int HeightPx { get; set; }
+        public bool UseViewportSize { get; set; }
+        public int TimeoutMs { get; set; } = 15000;
+    }
+
+    public sealed class CaptureImageResult
+    {
+        public byte[] PngBytes { get; set; } = Array.Empty<byte>();
+        public int WidthPx { get; set; }
+        public int HeightPx { get; set; }
+        public bool TilesTimedOut { get; set; }
+        public bool TilesDegraded { get; set; }
+        public string AttributionText { get; set; } = string.Empty;
+        public string? WarningMessage { get; set; }
+    }
+
     public sealed class UpdatePlacementPayload
     {
         [JsonProperty("placement")]
@@ -469,6 +548,41 @@ namespace Synthetic.Features.TilesViewer.Contracts
 
         [JsonProperty("payload")]
         public CameraChangedPayload Payload { get; set; } = new CameraChangedPayload();
+    }
+
+    public sealed class CaptureResultPayload
+    {
+        [JsonProperty("pngBase64")]
+        public string PngBase64 { get; set; } = string.Empty;
+
+        [JsonProperty("widthPx")]
+        public int WidthPx { get; set; }
+
+        [JsonProperty("heightPx")]
+        public int HeightPx { get; set; }
+
+        [JsonProperty("tilesTimedOut")]
+        public bool TilesTimedOut { get; set; }
+
+        [JsonProperty("tilesDegraded")]
+        public bool TilesDegraded { get; set; }
+
+        [JsonProperty("attributionText")]
+        public string AttributionText { get; set; } = string.Empty;
+
+        [JsonProperty("warningMessage", NullValueHandling = NullValueHandling.Ignore)]
+        public string? WarningMessage { get; set; }
+    }
+
+    public sealed class CaptureResultMessage : TilesViewerIpcEnvelope
+    {
+        public CaptureResultMessage()
+        {
+            Type = "captureResult";
+        }
+
+        [JsonProperty("payload")]
+        public CaptureResultPayload Payload { get; set; } = new CaptureResultPayload();
     }
 
     public sealed class ReadyMessage : TilesViewerIpcEnvelope

@@ -62,8 +62,11 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { }
             public void SendSetCamera(SetCameraPayload payload) { }
             public void SendSetSun(SetSunPayload payload) { }
+            public void SendSetSafeFrame(SetSafeFramePayload payload) { }
             public Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default) =>
                 Task.FromResult<CameraStatePayload?>(null);
+            public Task<CaptureImageResult> CaptureImageAsync(CaptureImageRequest request, CancellationToken cancellationToken = default) =>
+                Task.FromResult(new CaptureImageResult());
             public void SendFlyToModel() { }
             public void Reload() { }
             public void Recreate() { }

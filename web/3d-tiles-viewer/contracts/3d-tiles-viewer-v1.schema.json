@@ -15,6 +15,8 @@
     { "$ref": "#/definitions/SetCameraMessage" },
     { "$ref": "#/definitions/RequestCameraStateMessage" },
     { "$ref": "#/definitions/SetSunMessage" },
+    { "$ref": "#/definitions/SetSafeFrameMessage" },
+    { "$ref": "#/definitions/CaptureImageMessage" },
     { "$ref": "#/definitions/ReadyMessage" },
     { "$ref": "#/definitions/InitializedMessage" },
     { "$ref": "#/definitions/TilesStatusMessage" },
@@ -24,6 +26,7 @@
     { "$ref": "#/definitions/LotBoundaryDrawnMessage" },
     { "$ref": "#/definitions/CameraStateMessage" },
     { "$ref": "#/definitions/CameraChangedMessage" },
+    { "$ref": "#/definitions/CaptureResultMessage" },
     { "$ref": "#/definitions/ErrorMessage" },
     { "$ref": "#/definitions/LogMessage" }
   ],
@@ -314,6 +317,53 @@
         }
       }
     },
+    "SafeFramePreset": {
+      "type": "string",
+      "enum": ["viewport", "fullHd", "ultraHd", "custom"]
+    },
+    "SetSafeFrameMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setSafeFrame" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "targetWidthPx", "targetHeightPx", "preset"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "targetWidthPx": {
+              "anyOf": [
+                { "const": 0 },
+                { "type": "integer", "minimum": 320, "maximum": 4096 }
+              ]
+            },
+            "targetHeightPx": {
+              "anyOf": [
+                { "const": 0 },
+                { "type": "integer", "minimum": 240, "maximum": 4096 }
+              ]
+            },
+            "preset": { "$ref": "#/definitions/SafeFramePreset" }
+          },
+          "if": {
+            "properties": {
+              "enabled": { "const": true },
+              "preset": { "enum": ["fullHd", "ultraHd", "custom"] }
+            }
+          },
+          "then": {
+            "properties": {
+              "targetWidthPx": { "type": "integer", "minimum": 320, "maximum": 4096 },
+              "targetHeightPx": { "type": "integer", "minimum": 240, "maximum": 4096 }
+            }
+          }
+        }
+      }
+    },
     "RequestCameraStateMessage": {
       "type": "object",
       "additionalProperties": false,
@@ -323,6 +373,38 @@
         "type": { "const": "requestCameraState" },
         "requestId": { "$ref": "#/definitions/RequestId" },
         "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "CaptureImageMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "requestId", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "captureImage" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["widthPx", "heightPx", "useViewportSize", "timeoutMs"],
+          "properties": {
+            "widthPx": { "type": "integer", "minimum": 0, "maximum": 4096 },
+            "heightPx": { "type": "integer", "minimum": 0, "maximum": 4096 },
+            "useViewportSize": { "type": "boolean" },
+            "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000 }
+          },
+          "if": {
+            "properties": {
+              "useViewportSize": { "const": false }
+            }
+          },
+          "then": {
+            "properties": {
+              "widthPx": { "type": "integer", "minimum": 320, "maximum": 4096 },
+              "heightPx": { "type": "integer", "minimum": 240, "maximum": 4096 }
+            }
+          }
+        }
       }
     },
     "ReadyMessage": {
@@ -497,6 +579,37 @@
             "pose": { "$ref": "#/definitions/CameraPoseEnu" },
             "verticalShiftRad": { "type": "number" },
             "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    },
+    "CaptureResultMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "requestId", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "captureResult" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pngBase64",
+            "widthPx",
+            "heightPx",
+            "tilesTimedOut",
+            "tilesDegraded",
+            "attributionText"
+          ],
+          "properties": {
+            "pngBase64": { "type": "string", "minLength": 1 },
+            "widthPx": { "type": "integer", "minimum": 1, "maximum": 4096 },
+            "heightPx": { "type": "integer", "minimum": 1, "maximum": 4096 },
+            "tilesTimedOut": { "type": "boolean" },
+            "tilesDegraded": { "type": "boolean" },
+            "attributionText": { "type": "string" },
+            "warningMessage": { "type": "string" }
           }
         }
       }

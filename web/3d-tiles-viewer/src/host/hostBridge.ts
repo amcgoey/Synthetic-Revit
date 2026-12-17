@@ -3,6 +3,7 @@ import {
   parseHostMessage,
   type CameraChangedPayload,
   type CameraStatePayload,
+  type CaptureResultPayload,
   type EnuPoint2D,
   type HostMessage,
   type InteractionMode,
@@ -71,6 +72,7 @@ export function createBrowserHostTransport(): HostTransport {
             data.type === 'lotBoundaryDrawn' ||
             data.type === 'cameraState' ||
             data.type === 'cameraChanged' ||
+            data.type === 'captureResult' ||
             data.type === 'error' ||
             data.type === 'log')
         ) {
@@ -164,6 +166,10 @@ export class HostBridge {
 
   public sendCameraState(payload: CameraStatePayload, requestId: string): void {
     this.transport.postMessage(createViewerMessage('cameraState', payload, requestId));
+  }
+
+  public sendCaptureResult(payload: CaptureResultPayload, requestId: string): void {
+    this.transport.postMessage(createViewerMessage('captureResult', payload, requestId));
   }
 
   public dispose(): void {

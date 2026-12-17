@@ -134,10 +134,94 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+
+    #safeFrameOverlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 20;
+      display: none;
+    }
+
+    .safe-frame-bar {
+      position: absolute;
+      background: rgba(0, 0, 0, 0.52);
+    }
+
+    #safeFrameTopBar {
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 0;
+    }
+
+    #safeFrameBottomBar {
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 0;
+    }
+
+    #safeFrameLeftBar {
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 0;
+    }
+
+    #safeFrameRightBar {
+      top: 0;
+      bottom: 0;
+      right: 0;
+      width: 0;
+    }
+
+    #safeFrameBox {
+      position: absolute;
+      border: 2px solid #e65100;
+      box-sizing: border-box;
+    }
+
+    #safeFrameBadge {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      background: rgba(230, 81, 0, 0.92);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 3px;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    #captureOverlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 19, 26, 0.94);
+      color: #f0f4ff;
+      font-size: 14px;
+      font-weight: 600;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      pointer-events: all;
+    }
   </style>
 </head>
 <body>
   <div id="cesiumContainer"></div>
+  <div id="safeFrameOverlay" aria-hidden="true">
+    <div id="safeFrameTopBar" class="safe-frame-bar"></div>
+    <div id="safeFrameBottomBar" class="safe-frame-bar"></div>
+    <div id="safeFrameLeftBar" class="safe-frame-bar"></div>
+    <div id="safeFrameRightBar" class="safe-frame-bar"></div>
+    <div id="safeFrameBox">
+      <span id="safeFrameBadge"></span>
+    </div>
+  </div>
   <div id="tilesBanner"></div>
 
   <div id="hudControls">
@@ -157,6 +241,7 @@
     <img id="googleLogoBadge" src="./assets/google-maps-logo.svg" alt="Google Maps" />
     <div id="copyrightText">Map data © Google</div>
   </div>
+  <div id="captureOverlay" aria-live="polite"></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

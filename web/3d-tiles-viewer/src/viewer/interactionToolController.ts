@@ -47,6 +47,7 @@ export class InteractionToolController {
   private drawVertices: EnuPoint2D[] = [];
   private rightDownPos: { x: number; y: number } | null = null;
   private disposed = false;
+  private captureLocked = false;
 
   private readonly onMouseDownBound: (e: MouseEvent) => void;
   private readonly onMouseMoveBound: (e: MouseEvent) => void;
@@ -91,6 +92,10 @@ export class InteractionToolController {
 
   public get drawVertexCount(): number {
     return this.drawVertices.length;
+  }
+
+  public setCaptureLocked(locked: boolean): void {
+    this.captureLocked = locked;
   }
 
   public setMode(nextMode: InteractionMode): void {
@@ -161,7 +166,7 @@ export class InteractionToolController {
   }
 
   private handleMouseDown(e: MouseEvent): void {
-    if (this.disposed) {
+    if (this.disposed || this.captureLocked) {
       return;
     }
 
@@ -268,7 +273,7 @@ export class InteractionToolController {
   }
 
   private handleMouseMove(e: MouseEvent): void {
-    if (this.disposed) {
+    if (this.disposed || this.captureLocked) {
       return;
     }
 
@@ -307,7 +312,7 @@ export class InteractionToolController {
   }
 
   private handleMouseUp(e: MouseEvent): void {
-    if (this.disposed) {
+    if (this.disposed || this.captureLocked) {
       return;
     }
 
@@ -340,7 +345,7 @@ export class InteractionToolController {
   }
 
   private handleDoubleClick(e: MouseEvent): void {
-    if (this.disposed || this._mode !== 'drawLotBoundary') {
+    if (this.disposed || this.captureLocked || this._mode !== 'drawLotBoundary') {
       return;
     }
     if (typeof e.button === 'number' && e.button !== 0) {
@@ -352,7 +357,7 @@ export class InteractionToolController {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    if (this.disposed || this._mode === 'navigate') {
+    if (this.disposed || this.captureLocked || this._mode === 'navigate') {
       return;
     }
     if (e.code !== 'Escape' && e.key !== 'Escape') {
