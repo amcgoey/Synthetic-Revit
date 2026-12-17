@@ -6,6 +6,7 @@ using NUnit.Framework;
 using Synthetic.Features.TilesViewer;
 using Synthetic.Features.TilesViewer.Models;
 using Synthetic.Features.TilesViewer.ViewModels;
+using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
 using Synthetic.Platform.GoogleMaps;
 using Synthetic.Platform.Revit;
@@ -1222,12 +1223,216 @@ namespace SyntheticTests.Features.TilesViewer
         }
 
         [Test]
+        public async Task TryHandleManualClose_WhenOnlyViewsDirty_HandlesCancelSaveFailureSaveSuccessAndDiscard()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var promptService = new FakeUserPromptService
+            {
+                SaveDiscardCancelResult = UnsavedChangesChoice.Cancel
+            };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                promptService: promptService);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            coordinator.ViewsDrawer.HfovDegrees = 92.0;
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+
+            int closeWithoutPromptCount = 0;
+
+            // Cancel -> aborts close and retains Views edits
+            bool cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> cancelCompletion);
+            Assert.IsTrue(cancelImmediate);
+            Assert.IsFalse(await cancelCompletion);
+            Assert.AreEqual(1, promptService.SaveDiscardCancelPrompts.Count);
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+            Assert.IsEmpty(adapter.SavedSidecarStores);
+            Assert.AreEqual(0, closeWithoutPromptCount);
+
+            // Save fails -> aborts close with Views error banner and does not close
+            adapter.SidecarSaveOutcomeOverride = new CameraSidecarSaveOutcome
+            {
+                Succeeded = false,
+                ErrorMessage = "Simulated Views sidecar save failure."
+            };
+            promptService.SaveDiscardCancelResult = UnsavedChangesChoice.Save;
+            cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> failCompletion);
+            Assert.IsTrue(cancelImmediate);
+            Assert.IsFalse(await failCompletion);
+            Assert.AreEqual(0, closeWithoutPromptCount);
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
+            StringAssert.Contains("Simulated Views sidecar save failure.", coordinator.ViewsDrawer.ErrorBannerMessage);
+
+            // Save succeeds -> saves Views sidecars only (not Locate anchor) and closes via closeWithoutPrompt
+            adapter.SidecarSaveOutcomeOverride = null;
+            cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> saveCompletion);
+            Assert.IsTrue(cancelImmediate);
+            Assert.IsTrue(await saveCompletion);
+            Assert.AreEqual(1, closeWithoutPromptCount);
+            Assert.IsEmpty(adapter.SavedAnchors);
+            Assert.AreEqual(1, adapter.SavedSidecarStores.Count);
+            Assert.AreEqual(92.0, adapter.SavedSidecarStores[0].Sidecars["view-1"].HfovDegrees, 1e-6);
+            Assert.IsFalse(coordinator.ViewsDrawer.IsDirty);
+
+            // Make Views dirty again, then Discard -> discards unsaved sidecars and allows immediate close
+            coordinator.ViewsDrawer.HfovDegrees = 110.0;
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+            promptService.SaveDiscardCancelResult = UnsavedChangesChoice.Discard;
+            cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> discardCompletion);
+            Assert.IsFalse(cancelImmediate);
+            Assert.IsTrue(await discardCompletion);
+            Assert.IsFalse(coordinator.ViewsDrawer.IsDirty);
+            Assert.AreEqual(92.0, coordinator.ViewsDrawer.HfovDegrees, 1e-6);
+            Assert.AreEqual(1, adapter.SavedSidecarStores.Count);
+        }
+
+        [Test]
+        public async Task TryHandleManualClose_WhenBothLocateAndViewsDirty_SavesSequentiallyAndAbortsIfViewsSaveFails()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var promptService = new FakeUserPromptService
+            {
+                SaveDiscardCancelResult = UnsavedChangesChoice.Save
+            };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                promptService: promptService);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 40.0;
+            coordinator.ViewsDrawer.HfovDegrees = 88.0;
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+
+            // Locate succeeds, Views fails -> aborts close, Locate is clean, Views shows error banner
+            adapter.SidecarSaveOutcomeOverride = new CameraSidecarSaveOutcome
+            {
+                Succeeded = false,
+                ErrorMessage = "Views sidecar write error."
+            };
+
+            int closeWithoutPromptCount = 0;
+            bool cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> partialFailCompletion);
+            Assert.IsTrue(cancelImmediate);
+            Assert.IsFalse(await partialFailCompletion);
+            Assert.AreEqual(0, closeWithoutPromptCount);
+            Assert.AreEqual(1, adapter.SavedAnchors.Count);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
+
+            // Make Locate dirty again and allow both saves to succeed sequentially
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 45.0;
+            adapter.SidecarSaveOutcomeOverride = null;
+
+            cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> bothSaveCompletion);
+            Assert.IsTrue(cancelImmediate);
+            Assert.IsTrue(await bothSaveCompletion);
+            Assert.AreEqual(1, closeWithoutPromptCount);
+            Assert.AreEqual(2, adapter.SavedAnchors.Count);
+            Assert.AreEqual(45.0, adapter.SavedAnchors[1].TrueNorthAngleDegrees, 1e-6);
+            Assert.AreEqual(1, adapter.SavedSidecarStores.Count);
+            Assert.AreEqual(88.0, adapter.SavedSidecarStores[0].Sidecars["view-1"].HfovDegrees, 1e-6);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsFalse(coordinator.ViewsDrawer.IsDirty);
+
+            // Both dirty + Discard -> discards edits in BOTH drawers and allows immediate close
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 60.0;
+            coordinator.ViewsDrawer.HfovDegrees = 105.0;
+            promptService.SaveDiscardCancelResult = UnsavedChangesChoice.Discard;
+            cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> discardCompletion);
+            Assert.IsFalse(cancelImmediate);
+            Assert.IsTrue(await discardCompletion);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsFalse(coordinator.ViewsDrawer.IsDirty);
+            Assert.AreEqual(45.0, coordinator.LocateDrawer.TrueNorthAngleDegrees, 1e-6);
+            Assert.AreEqual(88.0, coordinator.ViewsDrawer.HfovDegrees, 1e-6);
+        }
+
+        [Test]
+        public async Task TryHandleManualClose_WhenViewsDirtyWithReadOnlySchema_SkipsViewsPromptAndSave()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view);
+            ctx.CameraContext = new CameraViewsAndSidecarsOutcome
+            {
+                Succeeded = true,
+                StorageState = ViewCameraSidecarStorageState.NewerSchemaVersion,
+                SidecarStore = new ViewCameraSidecarStore
+                {
+                    SchemaVersion = 2,
+                    StoredSchemaVersion = 2,
+                    IsReadOnlySchema = true
+                },
+                ErrorMessage = "Newer camera schema v2."
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var promptService = new FakeUserPromptService
+            {
+                SaveDiscardCancelResult = UnsavedChangesChoice.Save
+            };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                promptService: promptService);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsTrue(coordinator.ViewsDrawer.IsReadOnlySchema);
+            coordinator.ViewsDrawer.HfovDegrees = 96.0;
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+
+            // Only Views dirty + IsReadOnlySchema => no prompt, immediate close, no save
+            int closeWithoutPromptCount = 0;
+            bool cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> roOnlyCompletion);
+            Assert.IsFalse(cancelImmediate);
+            Assert.IsTrue(await roOnlyCompletion);
+            Assert.IsEmpty(promptService.SaveDiscardCancelPrompts);
+            Assert.IsEmpty(adapter.SavedSidecarStores);
+
+            // Locate dirty + Views dirty with IsReadOnlySchema => prompts and saves ONLY Locate, skipping Views
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 22.0;
+            cancelImmediate = coordinator.TryHandleManualClose(() => closeWithoutPromptCount++, out Task<bool> locateOnlyCompletion);
+            Assert.IsTrue(cancelImmediate);
+            Assert.IsTrue(await locateOnlyCompletion);
+            Assert.AreEqual(1, promptService.SaveDiscardCancelPrompts.Count);
+            Assert.AreEqual(1, adapter.SavedAnchors.Count);
+            Assert.IsEmpty(adapter.SavedSidecarStores);
+            Assert.AreEqual(1, closeWithoutPromptCount);
+        }
+
+        [Test]
         public void TrySwitchDocument_WhenDirtyAndCancelled_ChecksIsDirtyBeforeUnsubscribeAndKeepsBridgeSubscribed()
         {
             var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
             var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
             var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
-            var promptService = new FakeUserPromptService { ConfirmationResult = false };
+            var promptService = new FakeUserPromptService { SaveDiscardCancelResult = UnsavedChangesChoice.Cancel };
 
             using var coordinator = new TilesViewerCoordinator(
                 dispatcher,
@@ -1239,33 +1444,43 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
 
             var events = new List<string>();
+            int syncSaveCalls = 0;
             bool switched = coordinator.TrySwitchDocument(
                 "DocA.rvt",
                 "DocB.rvt",
                 () => events.Add("unsubscribe"),
-                () => events.Add("closeWithoutPrompt"));
+                () => events.Add("closeWithoutPrompt"),
+                _ =>
+                {
+                    syncSaveCalls++;
+                    return new TilesViewerPinnedDocumentSaveOutcome { Succeeded = true };
+                });
 
             Assert.IsFalse(switched);
             Assert.IsEmpty(events, "Cancelling switch must not unsubscribe event bridge or close the viewer.");
-            Assert.IsEmpty(adapter.SavedAnchors, "Document switch must never dispatch a Document A save while Document B is active.");
-            Assert.AreEqual(1, promptService.ConfirmedPrompts.Count);
-            StringAssert.Contains("unsaved", promptService.ConfirmedPrompts[0]);
-            StringAssert.Contains("DocA.rvt", promptService.ConfirmedPrompts[0]);
-            StringAssert.Contains("DocB.rvt", promptService.ConfirmedPrompts[0]);
+            Assert.AreEqual(0, syncSaveCalls);
+            Assert.IsEmpty(adapter.SavedAnchors, "Document switch must never dispatch a Document A save through the async dispatcher.");
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.AreEqual(1, promptService.SaveDiscardCancelPrompts.Count);
+            StringAssert.Contains("unsaved", promptService.SaveDiscardCancelPrompts[0]);
+            StringAssert.Contains("DocA.rvt", promptService.SaveDiscardCancelPrompts[0]);
+            StringAssert.Contains("DocB.rvt", promptService.SaveDiscardCancelPrompts[0]);
         }
 
         [Test]
-        public void TrySwitchDocument_WhenDirtyAndConfirmed_ChecksIsDirtyBeforeUnsubscribeThenClosesWithoutPromptWithoutSaving()
+        public void TrySwitchDocument_WhenDirtyAndDiscarded_ChecksIsDirtyBeforeUnsubscribeThenDiscardsAndClosesWithoutSaving()
         {
             var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
             var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
             var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
             var events = new List<string>();
-            var promptService = new RecordingPromptService(() =>
-            {
-                events.Add($"prompt:dirty={true}");
-                return true;
-            });
+            var promptService = new RecordingPromptService(
+                onConfirm: () => true,
+                onSaveDiscardCancel: () =>
+                {
+                    events.Add($"prompt:dirty={true}");
+                    return UnsavedChangesChoice.Discard;
+                });
 
             using var coordinator = new TilesViewerCoordinator(
                 dispatcher,
@@ -1276,16 +1491,256 @@ namespace SyntheticTests.Features.TilesViewer
             coordinator.LocateDrawer.TrueNorthAngleDegrees = 25.0;
             Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
 
+            int syncSaveCalls = 0;
             bool switched = coordinator.TrySwitchDocument(
                 "DocA.rvt",
                 "DocB.rvt",
                 () => events.Add("unsubscribe"),
-                () => events.Add("closeWithoutPrompt"));
+                () => events.Add("closeWithoutPrompt"),
+                _ =>
+                {
+                    syncSaveCalls++;
+                    return new TilesViewerPinnedDocumentSaveOutcome { Succeeded = true };
+                });
 
             Assert.IsTrue(switched);
             Assert.AreEqual(new[] { "prompt:dirty=True", "unsubscribe", "closeWithoutPrompt" }, events);
-            Assert.IsEmpty(adapter.SavedAnchors, "Document switch must never dispatch a Document A save while Document B is active.");
-            StringAssert.Contains("Discard", promptService.LastTitle);
+            Assert.AreEqual(0, syncSaveCalls);
+            Assert.IsEmpty(adapter.SavedAnchors, "Discard must not save to Document A.");
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            StringAssert.Contains("Unsaved", promptService.LastTitle);
+        }
+
+        [Test]
+        public void TrySwitchDocument_WhenBothDrawersDirtyAndSaveChosen_InvokesSynchronousPinnedDocHelperAndClosesOnSuccess()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var events = new List<string>();
+            var promptService = new RecordingPromptService(
+                onConfirm: () => true,
+                onSaveDiscardCancel: () =>
+                {
+                    events.Add("prompt:save");
+                    return UnsavedChangesChoice.Save;
+                });
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                promptService: promptService);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 37.5;
+            coordinator.ViewsDrawer.HfovDegrees = 94.0;
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+
+            TilesViewerPinnedDocumentSaveRequest? capturedRequest = null;
+            bool switched = coordinator.TrySwitchDocument(
+                "DocA.rvt",
+                "DocB.rvt",
+                () => events.Add("unsubscribe"),
+                () => events.Add("closeWithoutPrompt"),
+                request =>
+                {
+                    events.Add("syncSave");
+                    capturedRequest = request;
+                    return new TilesViewerPinnedDocumentSaveOutcome
+                    {
+                        Succeeded = true,
+                        LocateAttempted = request.HasGeolocationAnchor,
+                        LocateSucceeded = request.HasGeolocationAnchor,
+                        ViewsAttempted = request.HasSidecarStore,
+                        ViewsSucceeded = request.HasSidecarStore
+                    };
+                });
+
+            Assert.IsTrue(switched);
+            Assert.AreEqual(new[] { "prompt:save", "syncSave", "unsubscribe", "closeWithoutPrompt" }, events);
+            Assert.IsNotNull(capturedRequest);
+            Assert.IsTrue(capturedRequest!.HasGeolocationAnchor);
+            Assert.AreEqual(37.5, capturedRequest.GeolocationAnchor!.TrueNorthAngleDegrees, 1e-6);
+            Assert.IsTrue(capturedRequest.HasSidecarStore);
+            Assert.AreEqual(94.0, capturedRequest.SidecarStore!.Sidecars["view-1"].HfovDegrees, 1e-6);
+            Assert.IsEmpty(adapter.SavedAnchors, "Must save synchronously via injected helper, never via CoalescedExternalEventDispatcher.");
+            Assert.IsEmpty(adapter.SavedSidecarStores, "Must save synchronously via injected helper, never via CoalescedExternalEventDispatcher.");
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsFalse(coordinator.ViewsDrawer.IsDirty);
+        }
+
+        [Test]
+        public void TrySwitchDocument_WhenViewsDirtyWithReadOnlySchema_SkipsViewsSaveAndPromptAppropriately()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext ctx = BuildContext("view-1", view);
+            ctx.CameraContext = new CameraViewsAndSidecarsOutcome
+            {
+                Succeeded = true,
+                StorageState = ViewCameraSidecarStorageState.NewerSchemaVersion,
+                SidecarStore = new ViewCameraSidecarStore
+                {
+                    SchemaVersion = 2,
+                    StoredSchemaVersion = 2,
+                    IsReadOnlySchema = true
+                },
+                ErrorMessage = "Newer camera schema v2."
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var promptService = new FakeUserPromptService
+            {
+                ConfirmationResult = true,
+                SaveDiscardCancelResult = UnsavedChangesChoice.Save
+            };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                promptService: promptService);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsTrue(coordinator.ViewsDrawer.IsReadOnlySchema);
+            coordinator.ViewsDrawer.HfovDegrees = 100.0;
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+
+            // Only Views dirty + IsReadOnlySchema => treated as clean switch (ConfirmAction), never calls sync save
+            int syncSaveCount = 0;
+            bool switchedClean = coordinator.TrySwitchDocument(
+                "DocA.rvt",
+                "DocB.rvt",
+                () => { },
+                () => { },
+                _ =>
+                {
+                    syncSaveCount++;
+                    return new TilesViewerPinnedDocumentSaveOutcome { Succeeded = true };
+                });
+
+            Assert.IsTrue(switchedClean);
+            Assert.AreEqual(0, syncSaveCount);
+            Assert.AreEqual(1, promptService.ConfirmedPrompts.Count);
+            Assert.IsEmpty(promptService.SaveDiscardCancelPrompts);
+
+            // Locate dirty + Views dirty with IsReadOnlySchema => prompts Save/Discard/Cancel and saves ONLY Locate
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 18.0;
+            TilesViewerPinnedDocumentSaveRequest? captured = null;
+            bool switchedLocateOnly = coordinator.TrySwitchDocument(
+                "DocA.rvt",
+                "DocB.rvt",
+                () => { },
+                () => { },
+                req =>
+                {
+                    captured = req;
+                    return new TilesViewerPinnedDocumentSaveOutcome
+                    {
+                        Succeeded = true,
+                        LocateAttempted = true,
+                        LocateSucceeded = true
+                    };
+                });
+
+            Assert.IsTrue(switchedLocateOnly);
+            Assert.AreEqual(1, promptService.SaveDiscardCancelPrompts.Count);
+            Assert.IsNotNull(captured);
+            Assert.IsTrue(captured!.HasGeolocationAnchor);
+            Assert.IsFalse(captured.HasSidecarStore, "Read-only schema Views drawer must be skipped during pinned-document save.");
+        }
+
+        [Test]
+        public void TrySwitchDocument_WhenSynchronousSaveFailsOrDocReadOnlyOrDelegateMissing_AbortsSwitchWithErrorBanner()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+            var promptService = new FakeUserPromptService
+            {
+                SaveDiscardCancelResult = UnsavedChangesChoice.Save
+            };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                promptService: promptService);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            coordinator.LocateDrawer.TrueNorthAngleDegrees = 29.0;
+            coordinator.ViewsDrawer.HfovDegrees = 85.0;
+
+            var events = new List<string>();
+
+            // 1. Read-only / invalid pinned document fails before saving either drawer -> aborts switch, surfaces banners
+            bool switchedReadOnly = coordinator.TrySwitchDocument(
+                "DocA.rvt",
+                "DocB.rvt",
+                () => events.Add("unsubscribe"),
+                () => events.Add("closeWithoutPrompt"),
+                _ => new TilesViewerPinnedDocumentSaveOutcome
+                {
+                    Succeeded = false,
+                    ErrorMessage = "Document 'DocA.rvt' is read-only and cannot be saved."
+                });
+
+            Assert.IsFalse(switchedReadOnly);
+            Assert.IsEmpty(events);
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty);
+            Assert.IsTrue(coordinator.LocateDrawer.HasErrorBanner);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
+            StringAssert.Contains("read-only", coordinator.LocateDrawer.ErrorBannerMessage);
+            StringAssert.Contains("read-only", coordinator.ViewsDrawer.ErrorBannerMessage);
+
+            // 2. Partial failure: Locate succeeds, Views fails -> aborts switch, Locate becomes clean, Views shows error banner
+            bool switchedPartial = coordinator.TrySwitchDocument(
+                "DocA.rvt",
+                "DocB.rvt",
+                () => events.Add("unsubscribe"),
+                () => events.Add("closeWithoutPrompt"),
+                _ => new TilesViewerPinnedDocumentSaveOutcome
+                {
+                    Succeeded = false,
+                    LocateAttempted = true,
+                    LocateSucceeded = true,
+                    ViewsAttempted = true,
+                    ViewsSucceeded = false,
+                    ViewsErrorMessage = "Views DataStorage transaction rolled back.",
+                    ErrorMessage = "Views DataStorage transaction rolled back."
+                });
+
+            Assert.IsFalse(switchedPartial);
+            Assert.IsEmpty(events);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty, "Locate succeeded and must be marked clean.");
+            Assert.IsTrue(coordinator.ViewsDrawer.IsDirty, "Views failed and must retain unsaved edits.");
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
+            StringAssert.Contains("Views DataStorage transaction rolled back.", coordinator.ViewsDrawer.ErrorBannerMessage);
+
+            // 3. Missing synchronous save helper -> aborts switch safely with error banner
+            bool switchedMissingDelegate = coordinator.TrySwitchDocument(
+                "DocA.rvt",
+                "DocB.rvt",
+                () => events.Add("unsubscribe"),
+                () => events.Add("closeWithoutPrompt"),
+                saveDirtyPinnedDocument: null);
+
+            Assert.IsFalse(switchedMissingDelegate);
+            Assert.IsEmpty(events);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
         }
 
         [Test]
@@ -1486,15 +1941,142 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(expectedYaw, host.SentLoadModels[0].Payload.Placement.InternalToEnuYawRad, 1e-9);
         }
 
+        [Test]
+        public void ProcessFailed_OnHostInitialized_ReplaysLoadModelLotBoundariesCameraAndSunInStrictOrder_WithLatestPoseAndOverrides()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+
+            // Initial startup ordering: Ready sends ONLY init; Initialized sends loadModel -> setLotBoundaries -> setCamera -> setSun (no duplicate lotBoundaries after camera/sun)
+            host.CallLog.Clear();
+            host.RaiseReady();
+            Assert.AreEqual(new[] { "init" }, host.CallLog);
+
+            host.CallLog.Clear();
+            host.RaiseInitialized();
+            Assert.AreEqual(
+                new[] { "loadModel", "setLotBoundaries", "setCamera", "setSun" },
+                host.CallLog,
+                "Initial OnHostInitialized must flush loadModel -> setLotBoundaries -> setCamera -> setSun in strict order.");
+
+            // Apply unsaved sidecar overrides (2-Point, HFOV 96, manual sun 16:30) and user navigation pose/shift via cameraChanged
+            coordinator.ViewsDrawer.HfovDegrees = 96.0;
+            coordinator.ViewsDrawer.SetProjection(CameraProjectionMode.TwoPoint);
+            coordinator.ViewsDrawer.TimeOfDayMinutes = 16 * 60 + 30;
+            host.RaiseCameraChanged(new Synthetic.Features.TilesViewer.Contracts.CameraChangedPayload
+            {
+                Pose = new Synthetic.Features.TilesViewer.Contracts.CameraPoseEnuPayload
+                {
+                    PositionEnu = new Synthetic.Features.TilesViewer.Contracts.EnuVec3Payload { East = 12.5, North = -34.0, Up = 18.25 },
+                    ForwardEnu = new Synthetic.Features.TilesViewer.Contracts.EnuVec3Payload { East = 0.6, North = 0.8, Up = 0.0 },
+                    UpEnu = new Synthetic.Features.TilesViewer.Contracts.EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                },
+                VerticalShiftRad = 0.27,
+                OrthoWidthMeters = 75.0
+            });
+
+            // Crash & reload: edit HFOV while host is down to also ensure PreservePosition is forced false on replay
+            host.RaiseProcessFailed("RenderProcessExited");
+            coordinator.ViewsDrawer.HfovDegrees = 102.0;
+
+            host.CallLog.Clear();
+            host.RaiseReady();
+            Assert.AreEqual(
+                new[] { "init" },
+                host.CallLog,
+                "OnHostReady must send ONLY init (never setCamera or setSun).");
+
+            host.CallLog.Clear();
+            host.RaiseInitialized();
+            Assert.AreEqual(
+                new[] { "loadModel", "setLotBoundaries", "setCamera", "setSun" },
+                host.CallLog,
+                "Post-ProcessFailed OnHostInitialized must replay loadModel -> setLotBoundaries -> setCamera -> setSun in strict order.");
+
+            Synthetic.Features.TilesViewer.Contracts.SetCameraPayload replayedCam = host.SentCameras.Last();
+            Assert.IsFalse(replayedCam.PreservePosition, "Crash replay must set PreservePosition = false so reloaded Cesium applies full pose.");
+            Assert.AreEqual(102.0, replayedCam.HfovDeg, 1e-6);
+            Assert.AreEqual(Synthetic.Features.TilesViewer.Contracts.ViewerCameraProjections.TwoPoint, replayedCam.Projection);
+            Assert.AreEqual(0.27, replayedCam.VerticalShiftRad, 1e-6);
+            Assert.AreEqual(12.5, replayedCam.Pose.PositionEnu.East, 1e-6);
+            Assert.AreEqual(-34.0, replayedCam.Pose.PositionEnu.North, 1e-6);
+            Assert.AreEqual(18.25, replayedCam.Pose.PositionEnu.Up, 1e-6);
+            Assert.AreEqual(0.6, replayedCam.Pose.ForwardEnu.East, 1e-6);
+            Assert.AreEqual(0.8, replayedCam.Pose.ForwardEnu.North, 1e-6);
+            Assert.AreEqual(0.0, replayedCam.Pose.ForwardEnu.Up, 1e-6);
+
+            Synthetic.Features.TilesViewer.Contracts.SetSunPayload replayedSun = host.SentSuns.Last();
+            Assert.IsTrue(replayedSun.IsOverride);
+            Assert.AreEqual("2026-06-21T20:30:00Z", replayedSun.IsoUtc);
+            Assert.AreEqual("Manual 16:30", replayedSun.SourceLabel);
+        }
+
+        [Test]
+        public void ProcessFailed_OrthographicWidthZoomAndResetToRevitView_ReplaysAccurateOrthoWidthAndClearsDriftOnReset()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = BuildContext("view-1", view) };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // Switch to Orthographic and zoom width to 135m via cameraChanged
+            coordinator.ViewsDrawer.SetProjection(CameraProjectionMode.Orthographic);
+            host.RaiseCameraChanged(new Synthetic.Features.TilesViewer.Contracts.CameraChangedPayload
+            {
+                Pose = new Synthetic.Features.TilesViewer.Contracts.CameraPoseEnuPayload
+                {
+                    PositionEnu = new Synthetic.Features.TilesViewer.Contracts.EnuVec3Payload { East = 25.0, North = -10.0, Up = 40.0 },
+                    ForwardEnu = new Synthetic.Features.TilesViewer.Contracts.EnuVec3Payload { East = 0.0, North = 1.0, Up = -0.5 },
+                    UpEnu = new Synthetic.Features.TilesViewer.Contracts.EnuVec3Payload { East = 0.0, North = 0.5, Up = 1.0 }
+                },
+                VerticalShiftRad = 0.0,
+                OrthoWidthMeters = 135.0
+            });
+
+            host.RaiseProcessFailed("RenderProcessExited");
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Synthetic.Features.TilesViewer.Contracts.SetCameraPayload replayedOrtho = host.SentCameras.Last();
+            Assert.AreEqual(Synthetic.Features.TilesViewer.Contracts.ViewerCameraProjections.Orthographic, replayedOrtho.Projection);
+            Assert.AreEqual(135.0, replayedOrtho.OrthoWidthMeters, 1e-6);
+            Assert.AreEqual(25.0, replayedOrtho.Pose.PositionEnu.East, 1e-6);
+            Assert.IsFalse(replayedOrtho.PreservePosition);
+
+            // ResetToRevitView clears navigated pose drift so a subsequent ProcessFailed replays canonical Revit pose/width
+            coordinator.ResetToRevitView();
+            host.RaiseProcessFailed("RenderProcessExited");
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Synthetic.Features.TilesViewer.Contracts.SetCameraPayload replayedAfterReset = host.SentCameras.Last();
+            Assert.AreEqual(CameraFovMath.DefaultOrthoWidthMeters, replayedAfterReset.OrthoWidthMeters, 1e-6);
+            Assert.AreNotEqual(25.0, replayedAfterReset.Pose.PositionEnu.East);
+        }
+
         private sealed class RecordingPromptService : IUserPromptService
         {
             private readonly Func<bool> _onConfirm;
+            private readonly Func<UnsavedChangesChoice>? _onSaveDiscardCancel;
             public string LastMessage { get; private set; } = string.Empty;
             public string LastTitle { get; private set; } = string.Empty;
 
-            public RecordingPromptService(Func<bool> onConfirm)
+            public RecordingPromptService(
+                Func<bool> onConfirm,
+                Func<UnsavedChangesChoice>? onSaveDiscardCancel = null)
             {
                 _onConfirm = onConfirm;
+                _onSaveDiscardCancel = onSaveDiscardCancel;
             }
 
             public void ShowMessage(string message, string title) { }
@@ -1506,7 +2088,12 @@ namespace SyntheticTests.Features.TilesViewer
                 return _onConfirm();
             }
 
-            public UnsavedChangesChoice PromptSaveDiscardCancel(string message, string title) => UnsavedChangesChoice.Discard;
+            public UnsavedChangesChoice PromptSaveDiscardCancel(string message, string title)
+            {
+                LastMessage = message;
+                LastTitle = title;
+                return _onSaveDiscardCancel != null ? _onSaveDiscardCancel() : UnsavedChangesChoice.Discard;
+            }
         }
     }
 }

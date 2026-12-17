@@ -1262,6 +1262,169 @@ namespace SyntheticTests.Features.TilesViewer
             System.Windows.Threading.Dispatcher.PushFrame(frame);
         }
 
+        [Test]
+        public void RevitPinnedDocumentSaveHelper_SavesGeolocationAnchorAndViewSidecarsSynchronouslyOnLiveDocument()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            var adapter = new RevitTilesViewerAdapter(doc);
+            TilesViewerDocumentContext context = adapter.HarvestViewerContext();
+            Assert.IsNotEmpty(context.EligibleViews, "Expected at least one eligible 3D view in template.");
+
+            string activeViewId = context.EligibleViews[0].UniqueId;
+            var anchor = new GeolocationAnchor
+            {
+                SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                TrueNorthAngleDegrees = 31.5,
+                Provenance = "Manual"
+            };
+            var sidecarStore = new ViewCameraSidecarStore();
+            sidecarStore.Sidecars[activeViewId] = new ViewCameraSidecar
+            {
+                HfovDegrees = 86.0,
+                SyncRevitVfov = false,
+                ProjectionOverride = CameraProjectionMode.TwoPoint,
+                VerticalShiftRad = 0.14,
+                TimeOfDayOverrideIso = "2026-06-21T19:45:00Z",
+                Extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [ViewsDrawerViewModel.TilesViewerExtensionKey] = "{\"pinnedSwitch\":true}"
+                }
+            };
+
+            int suppressInvocations = 0;
+            var request = new TilesViewerPinnedDocumentSaveRequest
+            {
+                GeolocationAnchor = anchor,
+                SidecarStore = sidecarStore
+            };
+
+            TilesViewerPinnedDocumentSaveOutcome outcome = RevitPinnedDocumentSaveHelper.Save(
+                doc,
+                request,
+                suppressDocumentChanged: () =>
+                {
+                    suppressInvocations++;
+                    return new NoOpDisposable();
+                });
+
+            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+            Assert.IsTrue(outcome.LocateAttempted);
+            Assert.IsTrue(outcome.LocateSucceeded);
+            Assert.IsTrue(outcome.ViewsAttempted);
+            Assert.IsTrue(outcome.ViewsSucceeded);
+            Assert.AreEqual(2, suppressInvocations, "Both Locate and Views saves must invoke document-changed suppression.");
+
+            // Verify both payloads actually persisted in Extensible Storage on the live document
+            var geoAdapter = new RevitGeolocationAdapter(doc);
+            GeolocationReadContextOutcome reloadedGeo = geoAdapter.ReadContext();
+            Assert.AreEqual(GeolocationStorageState.Valid, reloadedGeo.StorageState);
+            Assert.IsNotNull(reloadedGeo.StoredAnchor);
+            Assert.AreEqual(31.5, reloadedGeo.StoredAnchor!.TrueNorthAngleDegrees, 1e-6);
+
+            var cameraAdapter = new RevitCameraAdapter(doc);
+            CameraViewsAndSidecarsOutcome reloadedCamera = cameraAdapter.ReadViewsAndSidecars();
+            Assert.IsTrue(reloadedCamera.Succeeded, reloadedCamera.ErrorMessage);
+            Assert.AreEqual(ViewCameraSidecarStorageState.Valid, reloadedCamera.StorageState);
+            Assert.IsTrue(reloadedCamera.SidecarStore.Sidecars.ContainsKey(activeViewId));
+            ViewCameraSidecar persisted = reloadedCamera.SidecarStore.Sidecars[activeViewId];
+            Assert.AreEqual(86.0, persisted.HfovDegrees, 1e-6);
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, persisted.ProjectionOverride);
+            Assert.AreEqual(0.14, persisted.VerticalShiftRad!.Value, 1e-6);
+            Assert.AreEqual("2026-06-21T19:45:00Z", persisted.TimeOfDayOverrideIso);
+            Assert.AreEqual("{\"pinnedSwitch\":true}", persisted.Extensions[ViewsDrawerViewModel.TilesViewerExtensionKey]);
+
+            // Newer-schema sidecar payload must fail safely without overwriting
+            var newerSchemaRequest = new TilesViewerPinnedDocumentSaveRequest
+            {
+                SidecarStore = new ViewCameraSidecarStore
+                {
+                    SchemaVersion = 2,
+                    StoredSchemaVersion = 2,
+                    IsReadOnlySchema = true
+                }
+            };
+            TilesViewerPinnedDocumentSaveOutcome roSchemaOutcome = RevitPinnedDocumentSaveHelper.Save(doc, newerSchemaRequest);
+            Assert.IsFalse(roSchemaOutcome.Succeeded);
+            Assert.IsTrue(roSchemaOutcome.ViewsAttempted);
+            Assert.IsFalse(roSchemaOutcome.ViewsSucceeded);
+            Assert.IsTrue(roSchemaOutcome.ViewsIsReadOnlySchema);
+        }
+
+        [Test]
+        public void RevitPinnedDocumentSaveHelper_NullClosedAndReadOnlyDocuments_FailSafelyWithoutThrowing()
+        {
+            var request = new TilesViewerPinnedDocumentSaveRequest
+            {
+                GeolocationAnchor = new GeolocationAnchor
+                {
+                    SchemaVersion = GeolocationAnchor.CurrentSchemaVersion,
+                    LatitudeDegrees = 42.3601,
+                    LongitudeDegrees = -71.0589
+                },
+                SidecarStore = new ViewCameraSidecarStore()
+            };
+
+            // 1. Null document
+            TilesViewerPinnedDocumentSaveOutcome nullOutcome = RevitPinnedDocumentSaveHelper.Save(null, request);
+            Assert.IsFalse(nullOutcome.Succeeded);
+            Assert.IsFalse(nullOutcome.LocateAttempted);
+            Assert.IsFalse(nullOutcome.ViewsAttempted);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(nullOutcome.ErrorMessage));
+
+            // 2. Closed / invalid document
+            Document tempDoc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            tempDoc.Close(false);
+            Assert.IsFalse(tempDoc.IsValidObject);
+
+            TilesViewerPinnedDocumentSaveOutcome closedOutcome = RevitPinnedDocumentSaveHelper.Save(tempDoc, request);
+            Assert.IsFalse(closedOutcome.Succeeded);
+            Assert.IsFalse(closedOutcome.LocateAttempted);
+            Assert.IsFalse(closedOutcome.ViewsAttempted);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(closedOutcome.ErrorMessage));
+
+            // 3. Read-only document
+            string tempDir = Path.Combine(Path.GetTempPath(), "SyntheticPinnedDocRo_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string tempRvtPath = Path.Combine(tempDir, "ReadOnlyPinnedDoc.rvt");
+            Document? roDoc = null;
+            try
+            {
+                Document seedDoc = NewTrackedProjectDocument(UnitSystem.Imperial);
+                seedDoc.SaveAs(tempRvtPath, new SaveAsOptions { OverwriteExistingFile = true });
+                seedDoc.Close(false);
+
+                File.SetAttributes(tempRvtPath, FileAttributes.ReadOnly);
+                roDoc = TrackDocument(App.OpenDocumentFile(tempRvtPath));
+                Assert.IsTrue(roDoc.IsReadOnly, "Expected opened read-only .rvt file to report Document.IsReadOnly == true.");
+
+                TilesViewerPinnedDocumentSaveOutcome roOutcome = RevitPinnedDocumentSaveHelper.Save(roDoc, request);
+                Assert.IsFalse(roOutcome.Succeeded);
+                Assert.IsFalse(roOutcome.LocateAttempted);
+                Assert.IsFalse(roOutcome.ViewsAttempted);
+                StringAssert.Contains("read-only", roOutcome.ErrorMessage);
+            }
+            finally
+            {
+                if (roDoc != null && roDoc.IsValidObject)
+                {
+                    roDoc.Close(false);
+                }
+
+                if (File.Exists(tempRvtPath))
+                {
+                    File.SetAttributes(tempRvtPath, FileAttributes.Normal);
+                    File.Delete(tempRvtPath);
+                }
+
+                if (Directory.Exists(tempDir))
+                {
+                    try { Directory.Delete(tempDir, recursive: true); } catch { /* best-effort cleanup */ }
+                }
+            }
+        }
+
         private sealed class NoOpDisposable : IDisposable
         {
             public void Dispose() { }

@@ -438,9 +438,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             if (_disposed ||
                 ViewsDrawer.IsReadOnlySchema ||
-                !ViewsDrawer.HasUnsavedSidecarChanges ||
-                IsRevitBusy)
+                !ViewsDrawer.HasUnsavedSidecarChanges)
             {
+                return false;
+            }
+
+            if (IsRevitBusy)
+            {
+                ViewsDrawer.SetErrorBanner("Revit is busy; unable to save view settings right now.");
+                StatusMessage = "Revit is busy; try Save View Settings again.";
                 return false;
             }
 
@@ -870,7 +876,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         /// <summary>
-        /// Evaluates a manual window close request while <see cref="LocateDrawer"/> may have unsaved edits.
+        /// Evaluates a manual window close request while <see cref="LocateDrawer"/> and/or <see cref="ViewsDrawer"/>
+        /// may have unsaved writable edits.
         /// Returns <c>true</c> if the immediate synchronous close must be cancelled (because the user
         /// cancelled or an asynchronous save-before-close was initiated).
         /// </summary>
@@ -893,15 +900,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return true;
             }
 
-            if (!LocateDrawer.IsDirty)
+            bool hasDirtyLocate = HasWritableDirtyLocate();
+            bool hasDirtyViews = HasWritableDirtyViews();
+            if (!hasDirtyLocate && !hasDirtyViews)
             {
                 completion = Task.FromResult(true);
                 return false;
             }
 
-            UnsavedChangesChoice choice = _promptService?.PromptSaveDiscardCancel(
-                "You have unsaved Locate edits. Choose Yes to Save Location, No to Discard changes, or Cancel to keep the viewer open.",
-                "Unsaved Locate Changes") ?? UnsavedChangesChoice.Discard;
+            (string message, string title) = FormatManualClosePrompt(hasDirtyLocate, hasDirtyViews);
+            UnsavedChangesChoice choice = _promptService?.PromptSaveDiscardCancel(message, title)
+                ?? UnsavedChangesChoice.Discard;
 
             switch (choice)
             {
@@ -921,17 +930,61 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 case UnsavedChangesChoice.Discard:
                 default:
+                    LocateDrawer.DiscardUnsavedChanges();
+                    ViewsDrawer.DiscardUnsavedSidecars();
                     completion = Task.FromResult(true);
                     return false;
             }
+        }
+
+        private bool HasWritableDirtyLocate() => LocateDrawer.IsDirty && !LocateDrawer.IsReadOnlySchema;
+
+        private bool HasWritableDirtyViews() => ViewsDrawer.IsDirty && !ViewsDrawer.IsReadOnlySchema;
+
+        private static (string Message, string Title) FormatManualClosePrompt(bool hasDirtyLocate, bool hasDirtyViews)
+        {
+            if (hasDirtyLocate && hasDirtyViews)
+            {
+                return (
+                    "You have unsaved Locate and Views edits. Choose Yes to Save Changes, No to Discard changes, or Cancel to keep the viewer open.",
+                    "Unsaved Viewer Changes");
+            }
+
+            if (hasDirtyViews)
+            {
+                return (
+                    "You have unsaved Views edits. Choose Yes to Save View Settings, No to Discard changes, or Cancel to keep the viewer open.",
+                    "Unsaved Views Changes");
+            }
+
+            return (
+                "You have unsaved Locate edits. Choose Yes to Save Location, No to Discard changes, or Cancel to keep the viewer open.",
+                "Unsaved Locate Changes");
         }
 
         private async Task<bool> SaveAndCloseAsync(Action closeWithoutPrompt)
         {
             try
             {
-                bool saved = await LocateDrawer.SaveLocationAsync();
-                if (saved && !_disposed)
+                if (HasWritableDirtyLocate())
+                {
+                    bool locateSaved = await LocateDrawer.SaveLocationAsync();
+                    if (!locateSaved || _disposed)
+                    {
+                        return false;
+                    }
+                }
+
+                if (HasWritableDirtyViews())
+                {
+                    bool viewsSaved = await SaveViewSettingsAsync();
+                    if (!viewsSaved || _disposed)
+                    {
+                        return false;
+                    }
+                }
+
+                if (!_disposed)
                 {
                     closeWithoutPrompt();
                     return true;
@@ -947,14 +1000,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         /// <summary>
         /// Evaluates a switch from the currently pinned document to <paramref name="targetDocumentTitle"/>.
-        /// Checks <see cref="LocateDrawerViewModel.IsDirty"/> before unsubscribing the document event bridge
-        /// and never dispatches a save for the inactive pinned document, closing via <paramref name="closeWithoutPrompt"/>.
+        /// Prompts Save / Discard / Cancel whenever <see cref="LocateDrawer"/> or writable <see cref="ViewsDrawer"/>
+        /// has unsaved edits, executing <paramref name="saveDirtyPinnedDocument"/> synchronously against the still-open
+        /// pinned document on Save (keeping <c>CoalescedExternalEventDispatcher</c>'s <c>PinnedDocument</c> guard intact)
+        /// and aborting the switch on failure.
         /// </summary>
         public bool TrySwitchDocument(
             string currentDocumentTitle,
             string targetDocumentTitle,
             Action unsubscribeEventBridge,
-            Action closeWithoutPrompt)
+            Action closeWithoutPrompt,
+            Func<TilesViewerPinnedDocumentSaveRequest, TilesViewerPinnedDocumentSaveOutcome>? saveDirtyPinnedDocument = null)
         {
             if (unsubscribeEventBridge == null)
             {
@@ -968,24 +1024,237 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             if (!_disposed)
             {
-                bool isDirty = LocateDrawer.IsDirty;
-                string message = isDirty
-                    ? $"3D Tiles Viewer is currently open for '{currentDocumentTitle}' with unsaved Locate edits. Discard those unsaved edits and open '{targetDocumentTitle}' instead?"
-                    : $"3D Tiles Viewer is currently open for '{currentDocumentTitle}'. Close it and open '{targetDocumentTitle}' instead?";
-                string title = isDirty
-                    ? "Discard Unsaved Locate Changes"
-                    : "Switch 3D Tiles Viewer Document";
+                bool hasDirtyLocate = HasWritableDirtyLocate();
+                bool hasDirtyViews = HasWritableDirtyViews();
 
-                bool confirmed = _promptService?.ConfirmAction(message, title) ?? true;
-                if (!confirmed)
+                if (!hasDirtyLocate && !hasDirtyViews)
                 {
-                    return false;
+                    string cleanMessage =
+                        $"3D Tiles Viewer is currently open for '{currentDocumentTitle}'. Close it and open '{targetDocumentTitle}' instead?";
+                    bool confirmed = _promptService?.ConfirmAction(cleanMessage, "Switch 3D Tiles Viewer Document") ?? true;
+                    if (!confirmed)
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    (string dirtyMessage, string dirtyTitle) = FormatDocumentSwitchPrompt(
+                        currentDocumentTitle,
+                        targetDocumentTitle,
+                        hasDirtyLocate,
+                        hasDirtyViews);
+
+                    UnsavedChangesChoice choice = _promptService?.PromptSaveDiscardCancel(dirtyMessage, dirtyTitle)
+                        ?? UnsavedChangesChoice.Discard;
+
+                    switch (choice)
+                    {
+                        case UnsavedChangesChoice.Cancel:
+                            return false;
+
+                        case UnsavedChangesChoice.Discard:
+                            LocateDrawer.DiscardUnsavedChanges();
+                            ViewsDrawer.DiscardUnsavedSidecars();
+                            break;
+
+                        case UnsavedChangesChoice.Save:
+                            if (!TryExecuteSynchronousPinnedDocumentSave(
+                                    hasDirtyLocate,
+                                    hasDirtyViews,
+                                    saveDirtyPinnedDocument))
+                            {
+                                return false;
+                            }
+
+                            break;
+                    }
                 }
             }
 
             unsubscribeEventBridge();
             closeWithoutPrompt();
             return true;
+        }
+
+        private static (string Message, string Title) FormatDocumentSwitchPrompt(
+            string currentDocumentTitle,
+            string targetDocumentTitle,
+            bool hasDirtyLocate,
+            bool hasDirtyViews)
+        {
+            if (hasDirtyLocate && hasDirtyViews)
+            {
+                return (
+                    $"3D Tiles Viewer is currently open for '{currentDocumentTitle}' with unsaved Locate and Views edits. Choose Yes to Save changes to '{currentDocumentTitle}' and switch to '{targetDocumentTitle}', No to Discard edits and switch, or Cancel to stay on '{currentDocumentTitle}'.",
+                    "Unsaved Viewer Changes");
+            }
+
+            if (hasDirtyViews)
+            {
+                return (
+                    $"3D Tiles Viewer is currently open for '{currentDocumentTitle}' with unsaved Views edits. Choose Yes to Save View Settings to '{currentDocumentTitle}' and switch to '{targetDocumentTitle}', No to Discard edits and switch, or Cancel to stay on '{currentDocumentTitle}'.",
+                    "Unsaved Views Changes");
+            }
+
+            return (
+                $"3D Tiles Viewer is currently open for '{currentDocumentTitle}' with unsaved Locate edits. Choose Yes to Save Location to '{currentDocumentTitle}' and switch to '{targetDocumentTitle}', No to Discard edits and switch, or Cancel to stay on '{currentDocumentTitle}'.",
+                "Unsaved Locate Changes");
+        }
+
+        private bool TryExecuteSynchronousPinnedDocumentSave(
+            bool hasDirtyLocate,
+            bool hasDirtyViews,
+            Func<TilesViewerPinnedDocumentSaveRequest, TilesViewerPinnedDocumentSaveOutcome>? saveDirtyPinnedDocument)
+        {
+            var request = new TilesViewerPinnedDocumentSaveRequest();
+
+            if (hasDirtyLocate)
+            {
+                GeolocationAnchor? anchorToSave = LocateDrawer.BuildAnchorForSave();
+                if (anchorToSave == null)
+                {
+                    string message = "Geolocation Anchor cannot be saved in the current state.";
+                    LocateDrawer.SetErrorBanner(message);
+                    DiagnosticMessage = message;
+                    StatusMessage = "Document switch aborted; save failed.";
+                    return false;
+                }
+
+                request.GeolocationAnchor = anchorToSave;
+            }
+
+            if (hasDirtyViews)
+            {
+                request.SidecarStore = ViewsDrawer.BuildSidecarStoreForSave();
+            }
+
+            if (!request.HasGeolocationAnchor && !request.HasSidecarStore)
+            {
+                return true;
+            }
+
+            if (saveDirtyPinnedDocument == null)
+            {
+                string missingMessage = "Unable to save changes to the pinned Revit document before switching.";
+                if (request.HasGeolocationAnchor)
+                {
+                    LocateDrawer.SetErrorBanner(missingMessage);
+                }
+
+                if (request.HasSidecarStore)
+                {
+                    ViewsDrawer.SetErrorBanner(missingMessage);
+                }
+
+                DiagnosticMessage = missingMessage;
+                StatusMessage = "Document switch aborted; save failed.";
+                return false;
+            }
+
+            if (request.HasGeolocationAnchor)
+            {
+                LocateDrawer.SetErrorBanner(string.Empty);
+            }
+
+            if (request.HasSidecarStore)
+            {
+                ViewsDrawer.SetErrorBanner(string.Empty);
+            }
+
+            TilesViewerPinnedDocumentSaveOutcome? outcome;
+            try
+            {
+                outcome = saveDirtyPinnedDocument(request);
+            }
+            catch (Exception ex)
+            {
+                string scrubbedEx = Scrub(ex.Message);
+                if (request.HasGeolocationAnchor)
+                {
+                    LocateDrawer.SetErrorBanner(scrubbedEx);
+                }
+
+                if (request.HasSidecarStore)
+                {
+                    ViewsDrawer.SetErrorBanner(scrubbedEx);
+                }
+
+                DiagnosticMessage = scrubbedEx;
+                StatusMessage = "Document switch aborted; save failed.";
+                return false;
+            }
+
+            if (outcome == null)
+            {
+                string nullOutcomeMsg = "Pinned document save returned no outcome.";
+                if (request.HasGeolocationAnchor)
+                {
+                    LocateDrawer.SetErrorBanner(nullOutcomeMsg);
+                }
+
+                if (request.HasSidecarStore)
+                {
+                    ViewsDrawer.SetErrorBanner(nullOutcomeMsg);
+                }
+
+                DiagnosticMessage = nullOutcomeMsg;
+                StatusMessage = "Document switch aborted; save failed.";
+                return false;
+            }
+
+            if (outcome.LocateAttempted && outcome.LocateSucceeded && request.GeolocationAnchor != null)
+            {
+                LocateDrawer.MarkAnchorSaved(request.GeolocationAnchor, outcome.LocateOutcome?.RefreshedContext);
+            }
+
+            if (outcome.ViewsAttempted && outcome.ViewsSucceeded && request.SidecarStore != null)
+            {
+                request.SidecarStore.PruneOrphans(EligibleViews.Select(v => v.UniqueId));
+                ViewsDrawer.MarkSidecarsSaved(request.SidecarStore);
+            }
+
+            if (outcome.Succeeded)
+            {
+                return true;
+            }
+
+            string fallbackError = Scrub(outcome.ErrorMessage ?? "Failed to save changes to the pinned Revit document.");
+
+            if (outcome.LocateAttempted && !outcome.LocateSucceeded)
+            {
+                LocateDrawer.SetErrorBanner(Scrub(outcome.LocateErrorMessage ?? fallbackError));
+            }
+
+            if (outcome.ViewsAttempted && !outcome.ViewsSucceeded)
+            {
+                if (outcome.ViewsIsReadOnlySchema)
+                {
+                    int version = Math.Max(outcome.ViewsStoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
+                    ViewsDrawer.SetReadOnlySchemaState(true, version, Scrub(outcome.ViewsErrorMessage ?? fallbackError));
+                }
+                else
+                {
+                    ViewsDrawer.SetErrorBanner(Scrub(outcome.ViewsErrorMessage ?? fallbackError));
+                }
+            }
+
+            if (!outcome.LocateAttempted && !outcome.ViewsAttempted)
+            {
+                if (request.HasGeolocationAnchor)
+                {
+                    LocateDrawer.SetErrorBanner(fallbackError);
+                }
+
+                if (request.HasSidecarStore)
+                {
+                    ViewsDrawer.SetErrorBanner(fallbackError);
+                }
+            }
+
+            DiagnosticMessage = fallbackError;
+            StatusMessage = "Document switch aborted; save failed.";
+            return false;
         }
 
         public void RetryViewer()
@@ -1452,11 +1721,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 LocateDrawer.ResetInteractionModeToNavigate();
             }
 
-            bool sentCameraThisInit = false;
-            bool sentSunThisInit = false;
+            // 1. Model load or placement update
             if (_pendingLoadModel != null && _pendingGlbBytes != null)
             {
-                (sentCameraThisInit, sentSunThisInit) = TryFlushPendingLoadModel();
+                TryFlushPendingLoadModel(sendLotBoundariesAndCameraSun: false);
             }
             else if (_lastSentLoadModel != null && _lastSentGlbBytes != null)
             {
@@ -1490,45 +1758,37 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 LocateDrawer.ReplayPlacementIfDirty();
             }
 
+            // 2. Lot boundaries strictly after loadModel and before setCamera/setSun
             LocateDrawer.PushLotBoundaries();
 
-            if (!sentCameraThisInit)
+            // 3. Replay active setCamera (always preservePosition = false on fresh host init)
+            SetCameraPayload? pendingCam = _pendingSetCamera;
+            _pendingSetCamera = null;
+            if (pendingCam != null || wasCrashReplay || _lastSentSetCamera != null)
             {
-                if (_pendingSetCamera != null)
+                SetCameraPayload? replayCam = ViewsDrawer.BuildCurrentSetCameraPayload(preservePosition: false)
+                    ?? pendingCam
+                    ?? _lastSentSetCamera;
+                if (replayCam != null)
                 {
-                    SetCameraPayload pendingCam = _pendingSetCamera;
-                    _pendingSetCamera = null;
-                    _lastSentSetCamera = pendingCam;
-                    _host.SendSetCamera(pendingCam);
-                }
-                else if (wasCrashReplay || _lastSentSetCamera != null)
-                {
-                    SetCameraPayload? replayCam = ViewsDrawer.BuildCurrentSetCameraPayload(preservePosition: false) ?? _lastSentSetCamera;
-                    if (replayCam != null)
-                    {
-                        _lastSentSetCamera = replayCam;
-                        _host.SendSetCamera(replayCam);
-                    }
+                    replayCam.PreservePosition = false;
+                    _lastSentSetCamera = replayCam;
+                    _host.SendSetCamera(replayCam);
                 }
             }
 
-            if (!sentSunThisInit)
+            // 4. Replay active setSun strictly after setCamera
+            SetSunPayload? pendingSun = _pendingSetSun;
+            _pendingSetSun = null;
+            if (pendingSun != null || wasCrashReplay || _lastSentSetSun != null)
             {
-                if (_pendingSetSun != null)
+                SetSunPayload? replaySun = ViewsDrawer.BuildCurrentSetSunPayload()
+                    ?? pendingSun
+                    ?? _lastSentSetSun;
+                if (replaySun != null)
                 {
-                    SetSunPayload pendingSun = _pendingSetSun;
-                    _pendingSetSun = null;
-                    _lastSentSetSun = pendingSun;
-                    _host.SendSetSun(pendingSun);
-                }
-                else if (wasCrashReplay || _lastSentSetSun != null)
-                {
-                    SetSunPayload? replaySun = ViewsDrawer.BuildCurrentSetSunPayload() ?? _lastSentSetSun;
-                    if (replaySun != null)
-                    {
-                        _lastSentSetSun = replaySun;
-                        _host.SendSetSun(replaySun);
-                    }
+                    _lastSentSetSun = replaySun;
+                    _host.SendSetSun(replaySun);
                 }
             }
         }
@@ -1569,11 +1829,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
-        private (bool SentCamera, bool SentSun) TryFlushPendingLoadModel()
+        private void TryFlushPendingLoadModel(bool sendLotBoundariesAndCameraSun = true)
         {
             if (!_isReady || !_isInitialized || _pendingLoadModel == null || _pendingGlbBytes == null)
             {
-                return (false, false);
+                return;
             }
 
             LoadModelPayload payload = _pendingLoadModel;
@@ -1593,31 +1853,30 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _lastSentGlbBytes = bytes;
 
             _host.SendLoadModel(payload, bytes);
-            _host.SendSetLotBoundaries(LocateDrawer.BuildCurrentLotBoundariesPayload());
 
-            bool sentCamera = false;
-            if (_pendingSetCamera != null)
+            if (sendLotBoundariesAndCameraSun)
             {
-                SetCameraPayload cameraPayload = _pendingSetCamera;
-                _pendingSetCamera = null;
-                _lastSentSetCamera = cameraPayload;
-                _host.SendSetCamera(cameraPayload);
-                sentCamera = true;
-            }
+                _host.SendSetLotBoundaries(LocateDrawer.BuildCurrentLotBoundariesPayload());
 
-            bool sentSun = false;
-            if (_pendingSetSun != null)
-            {
-                SetSunPayload sunPayload = _pendingSetSun;
-                _pendingSetSun = null;
-                _lastSentSetSun = sunPayload;
-                _host.SendSetSun(sunPayload);
-                sentSun = true;
+                if (_pendingSetCamera != null)
+                {
+                    SetCameraPayload cameraPayload = _pendingSetCamera;
+                    _pendingSetCamera = null;
+                    _lastSentSetCamera = cameraPayload;
+                    _host.SendSetCamera(cameraPayload);
+                }
+
+                if (_pendingSetSun != null)
+                {
+                    SetSunPayload sunPayload = _pendingSetSun;
+                    _pendingSetSun = null;
+                    _lastSentSetSun = sunPayload;
+                    _host.SendSetSun(sunPayload);
+                }
             }
 
             HasLoadedModel = true;
             StatusMessage = $"Loaded '{_lastLoadedView?.Name ?? SelectedView?.Name ?? "Model"}' (rev {payload.Revision}).";
-            return (sentCamera, sentSun);
         }
 
         private void OnHostTilesStatus(string status, string? message)
