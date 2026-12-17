@@ -1186,6 +1186,114 @@ namespace SyntheticTests.Features.TilesViewer
             }
         }
 
+        [Test]
+        public void RevitTilesViewerAdapter_SaveAsNewView3D_SuppressesDocumentChangedAndKeepsIsModelDirtyFalse(UIApplication uiapp)
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D sourceView = null!;
+
+            doc.ExecuteTransaction("Create Source View For SaveAs Suppression", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .First(t => t.ViewFamily == ViewFamily.ThreeDimensional);
+                sourceView = View3D.CreatePerspective(doc, vft.Id);
+                sourceView.Name = "SaveAs Suppress Source";
+            });
+
+            var noOpHost = new NoOpHost();
+            var fakeConfig = new FakeConfigProvider
+            {
+                Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+            };
+
+            TilesViewerDocumentEventBridge? bridge = null;
+            var realAdapter = new RevitTilesViewerAdapter(
+                doc,
+                suppressDocumentChanged: () => bridge?.BeginSuppressDocumentChanged() ?? new NoOpDisposable());
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(realAdapter);
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                noOpHost,
+                fakeConfig,
+                scheduleDebounce: (_, callback) =>
+                {
+                    callback();
+                    return new NoOpDisposable();
+                });
+
+            var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+            {
+                DataContext = coordinator
+            };
+
+            bridge = new TilesViewerDocumentEventBridge(window, coordinator, doc);
+            window.Closed += (_, __) => bridge.MarkWindowClosed();
+            bridge.Subscribe(uiapp.Application);
+
+            try
+            {
+                coordinator.InitializeSession();
+                Assert.IsFalse(coordinator.IsModelDirty);
+
+                var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+                var pose = CameraFovMath.BuildPoseFromRevitOrientation(
+                    new EnuPointMeters(14.0, -22.0, 9.0),
+                    new EnuDirection(0.0, 1.0, -0.1).Normalized(),
+                    new EnuDirection(0.0, 0.0, 1.0));
+
+                CameraWriteOutcome outcome = realAdapter.SaveAsNewView3D(
+                    new SaveAsNewViewRequest
+                    {
+                        SourceViewUniqueId = sourceView.UniqueId,
+                        NewViewName = "SaveAs Suppress Copy",
+                        PoseEnu = pose,
+                        HfovDegrees = 75.0,
+                        VfovDegrees = 46.0,
+                        EffectiveProjection = CameraProjectionMode.ThreePoint,
+                        ViewSidecarToSave = new ViewCameraSidecar { HfovDegrees = 75.0 }
+                    },
+                    frame);
+
+                Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+                PumpDispatcher(window.Dispatcher);
+                Assert.IsFalse(
+                    coordinator.IsModelDirty,
+                    "Viewer-initiated SaveAsNewView3D must suppress DocumentChanged so IsModelDirty stays false.");
+            }
+            finally
+            {
+                bridge.UnsubscribeInRevitContext(uiapp.Application);
+                if (window.IsLoaded)
+                {
+                    window.CloseWithoutPrompt();
+                }
+            }
+        }
+
+        [Test]
+        public void SuppressibleTextInputPromptService_WhenSuppressUiTrue_ReturnsNullWithoutOpeningModal()
+        {
+            bool priorSuppress = ProgressCoordinator.SuppressUI;
+            try
+            {
+                ProgressCoordinator.SuppressUI = true;
+                var inner = new FakeTextInputPromptService { ResponseToReturn = "ShouldNotBeCalled" };
+                var suppressible = new SuppressibleTextInputPromptService(() => ProgressCoordinator.SuppressUI, inner);
+
+                string? result = suppressible.PromptText("Save As New View3D", "Enter name:", "View - Copy");
+
+                Assert.IsNull(result);
+                Assert.AreEqual(0, inner.CallCount);
+            }
+            finally
+            {
+                ProgressCoordinator.SuppressUI = priorSuppress;
+            }
+        }
+
         private static List<XYZ> ExtractRawInternalTessellationPoints(PropertyLine propertyLine)
         {
             var points = new List<XYZ>();

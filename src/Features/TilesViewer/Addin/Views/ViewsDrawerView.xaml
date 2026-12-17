@@ -131,6 +131,12 @@
                             Command="{Binding UpdateRevitViewCommand}"
                             ToolTip="{Binding UpdateRevitViewToolTip}"
                             ToolTipService.ShowOnDisabled="True"/>
+                    <Button Content="Save As New View3D"
+                            Padding="10,4"
+                            Margin="0,0,6,4"
+                            Command="{Binding SaveAsNewViewCommand}"
+                            ToolTip="{Binding SaveAsNewViewToolTip}"
+                            ToolTipService.ShowOnDisabled="True"/>
                     <Button Content="Reset to Revit View"
                             Padding="10,4"
                             Margin="0,0,6,4"

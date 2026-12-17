@@ -114,6 +114,17 @@ namespace Synthetic.Features.TilesViewer.Adapters
             }
         }
 
+        public CameraWriteOutcome SaveAsNewView3D(SaveAsNewViewRequest request, GeolocationFrame frame)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+
+            using (_suppressDocumentChanged?.Invoke())
+            {
+                return _cameraAdapter.SaveAsNewView3D(request, frame);
+            }
+        }
+
         public TilesViewerCameraAndExportOutcome ReadViewCameraSnapshotAndExportGlb(
             string viewUniqueId,
             GeolocationFrame? frame,

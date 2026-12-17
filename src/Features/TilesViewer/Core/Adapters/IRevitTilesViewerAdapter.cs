@@ -39,6 +39,13 @@ namespace Synthetic.Features.TilesViewer.Adapters
         CameraWriteOutcome UpdateRevitView(UpdateRevitViewRequest request, GeolocationFrame frame);
 
         /// <summary>
+        /// Creates a new Perspective or Isometric Revit <c>View3D</c> from the live viewer camera pose,
+        /// optionally copying the source view's active <c>SectionBox</c> and persisting cloned sidecar settings
+        /// under the new view's <c>UniqueId</c>, suppressing <c>DocumentChanged</c> for Synthetic's own transaction.
+        /// </summary>
+        CameraWriteOutcome SaveAsNewView3D(SaveAsNewViewRequest request, GeolocationFrame frame);
+
+        /// <summary>
         /// Executes a single serialized Revit turn that refreshes context, probes the selected <c>View3D</c>'s camera snapshot
         /// aligned to <paramref name="frame"/> (falling back to the harvested placement frame), and exports its <c>.glb</c> geometry.
         /// </summary>
