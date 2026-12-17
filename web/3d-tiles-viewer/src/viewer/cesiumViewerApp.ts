@@ -106,8 +106,12 @@ export class CesiumViewerApp {
       this.cameraController = new EnuInputController(this.viewer);
       this.toolController = new InteractionToolController(this.viewer, this.cameraController, {
         getPlacement: () => this.latestPlacement,
+        getActiveModel: () => this.activeModel,
         onModelMoved: (deltaEastMeters, deltaNorthMeters, final) => {
           this.bridge.sendModelMoved(deltaEastMeters, deltaNorthMeters, final);
+        },
+        onStreetGradePicked: (wgs84EllipsoidHeightMeters) => {
+          this.bridge.sendStreetGradePicked(wgs84EllipsoidHeightMeters);
         },
         onModeChanged: (mode) => {
           this.bridge.sendInteractionModeChanged(mode);

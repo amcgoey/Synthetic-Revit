@@ -73,6 +73,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "tilesStatus" => obj.ToObject<TilesStatusMessage>(),
                 "interactionModeChanged" => obj.ToObject<InteractionModeChangedMessage>(),
                 "modelMoved" => obj.ToObject<ModelMovedMessage>(),
+                "streetGradePicked" => obj.ToObject<StreetGradePickedMessage>(),
                 "error" => obj.ToObject<ErrorMessage>(),
                 "log" => obj.ToObject<LogMessage>(),
                 _ => null

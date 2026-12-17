@@ -39,6 +39,7 @@ describe('v1 IPC contract schema and fixtures', () => {
       'viewer.log.json',
       'viewer.modelMoved.json',
       'viewer.ready.json',
+      'viewer.streetGradePicked.json',
       'viewer.tilesStatus.error.json',
       'viewer.tilesStatus.loaded.json',
       'viewer.tilesStatus.loading.json'
@@ -67,6 +68,11 @@ describe('v1 IPC contract schema and fixtures', () => {
     expect(parseHostMessage({ schemaVersion: 1, type: 'unknownCommand', payload: {} })).toBeNull();
     expect(parseHostMessage({ schemaVersion: 1, type: 'init', payload: { apiKey: '' } })).toBeNull();
     expect(parseHostMessage({ schemaVersion: 1, type: 'setInteractionMode', payload: { mode: 'invalidMode' } })).toBeNull();
+    expect(parseHostMessage({ schemaVersion: 1, type: 'setInteractionMode', payload: { mode: 'pickStreetGrade' } })).toEqual({
+      schemaVersion: 1,
+      type: 'setInteractionMode',
+      payload: { mode: 'pickStreetGrade' }
+    });
   });
 
   it('creates schema-valid viewer messages', () => {
@@ -86,7 +92,10 @@ describe('v1 IPC contract schema and fixtures', () => {
     });
     expect(validate(movedMsg)).toBe(true);
 
-    const modeMsg = createViewerMessage('interactionModeChanged', { mode: 'navigate' });
+    const modeMsg = createViewerMessage('interactionModeChanged', { mode: 'pickStreetGrade' });
     expect(validate(modeMsg)).toBe(true);
+
+    const gradeMsg = createViewerMessage('streetGradePicked', { wgs84EllipsoidHeightMeters: -18.75 });
+    expect(validate(gradeMsg)).toBe(true);
   });
 });

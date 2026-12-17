@@ -36,7 +36,7 @@ export interface UpdatePlacementPayload {
 }
 
 export type EmptyPayload = Record<string, never>;
-export type InteractionMode = 'navigate' | 'moveModel';
+export type InteractionMode = 'navigate' | 'moveModel' | 'pickStreetGrade';
 
 export interface SetInteractionModePayload {
   mode: InteractionMode;
@@ -72,6 +72,7 @@ export interface ViewerMessagePayloads {
   tilesStatus: { status: TilesStatusValue; message?: string };
   interactionModeChanged: { mode: InteractionMode };
   modelMoved: { deltaEastMeters: number; deltaNorthMeters: number; final: boolean };
+  streetGradePicked: { wgs84EllipsoidHeightMeters: number };
   error: { code: string; message: string };
   log: { level: LogLevel; message: string };
 }
@@ -96,7 +97,7 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function isInteractionMode(value: unknown): value is InteractionMode {
-  return value === 'navigate' || value === 'moveModel';
+  return value === 'navigate' || value === 'moveModel' || value === 'pickStreetGrade';
 }
 
 function isEmptyRecord(value: unknown): value is EmptyPayload {

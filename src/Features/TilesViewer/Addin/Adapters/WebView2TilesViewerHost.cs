@@ -41,6 +41,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         public event Action<string, string?>? TilesStatusReceived;
         public event Action<string>? InteractionModeChangedReceived;
         public event Action<double, double, bool>? ModelMovedReceived;
+        public event Action<double>? StreetGradePickedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
         public event Action<string>? ProcessFailed;
@@ -437,6 +438,9 @@ namespace Synthetic.Features.TilesViewer.Adapters
                             movedMsg.Payload.DeltaEastMeters,
                             movedMsg.Payload.DeltaNorthMeters,
                             movedMsg.Payload.Final);
+                        break;
+                    case StreetGradePickedMessage gradeMsg:
+                        StreetGradePickedReceived?.Invoke(gradeMsg.Payload.Wgs84EllipsoidHeightMeters);
                         break;
                     case ErrorMessage errMsg:
                         ErrorReceived?.Invoke(errMsg.Payload.Code, errMsg.Payload.Message);
