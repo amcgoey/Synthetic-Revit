@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Synthetic.Features.TilesViewer.Adapters;
@@ -27,6 +28,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> _dispatcher;
         private readonly I3DTilesViewerHost _host;
         private readonly IGoogleMapsConfigProvider _configProvider;
+        private readonly IUserPromptService? _promptService;
         private readonly Func<DateTimeOffset> _utcNow;
         private readonly Func<TimeSpan, Action, IDisposable> _scheduleDebounce;
         private readonly Queue<DateTimeOffset> _crashTimestamps = new Queue<DateTimeOffset>();
@@ -46,6 +48,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _isModelDirty;
         private bool _pinAboveRevit;
         private bool _suppressSelectionExport;
+        private bool _needsReplayAfterProcessFailed;
         private int _modelRevision;
         private ViewerRecoveryAction _pendingRecoveryAction = ViewerRecoveryAction.None;
         private string _documentTitle = string.Empty;
@@ -61,6 +64,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private LoadModelPayload? _lastSentLoadModel;
         private byte[]? _lastSentGlbBytes;
         private IDisposable? _dirtyDebounceTimer;
+        private Task<bool>? _saveAndCloseTask;
 
         public TilesViewerCoordinator(
             ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
@@ -68,11 +72,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             IGoogleMapsConfigProvider configProvider,
             Func<DateTimeOffset>? utcNow = null,
             Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null,
-            IUserPromptService? promptService = null)
+            IUserPromptService? promptService = null,
+            GoogleMapsQuotaGuard? quotaGuard = null,
+            ISingleItemSelectionService? selectionService = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
             _configProvider = configProvider ?? throw new ArgumentNullException(nameof(configProvider));
+            _promptService = promptService;
             _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
             _scheduleDebounce = scheduleDebounce ?? CreateDispatcherDebounceTimer;
 
@@ -83,7 +90,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 promptService,
                 Scrub,
                 status => StatusMessage = status,
-                () => _disposed);
+                () => _disposed,
+                quotaGuard,
+                SyncPlacementBannersFromLocateDrawer,
+                selectionService);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
@@ -306,6 +316,125 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        /// <summary>
+        /// Evaluates a manual window close request while <see cref="LocateDrawer"/> may have unsaved edits.
+        /// Returns <c>true</c> if the immediate synchronous close must be cancelled (because the user
+        /// cancelled or an asynchronous save-before-close was initiated).
+        /// </summary>
+        public bool TryHandleManualClose(Action closeWithoutPrompt, out Task<bool> completion)
+        {
+            if (closeWithoutPrompt == null)
+            {
+                throw new ArgumentNullException(nameof(closeWithoutPrompt));
+            }
+
+            if (_disposed)
+            {
+                completion = Task.FromResult(true);
+                return false;
+            }
+
+            if (_saveAndCloseTask != null)
+            {
+                completion = _saveAndCloseTask;
+                return true;
+            }
+
+            if (!LocateDrawer.IsDirty)
+            {
+                completion = Task.FromResult(true);
+                return false;
+            }
+
+            UnsavedChangesChoice choice = _promptService?.PromptSaveDiscardCancel(
+                "You have unsaved Locate edits. Choose Yes to Save Location, No to Discard changes, or Cancel to keep the viewer open.",
+                "Unsaved Locate Changes") ?? UnsavedChangesChoice.Discard;
+
+            switch (choice)
+            {
+                case UnsavedChangesChoice.Cancel:
+                    completion = Task.FromResult(false);
+                    return true;
+
+                case UnsavedChangesChoice.Save:
+                    Task<bool> saveTask = SaveAndCloseAsync(closeWithoutPrompt);
+                    if (!saveTask.IsCompleted)
+                    {
+                        _saveAndCloseTask = saveTask;
+                    }
+
+                    completion = saveTask;
+                    return true;
+
+                case UnsavedChangesChoice.Discard:
+                default:
+                    completion = Task.FromResult(true);
+                    return false;
+            }
+        }
+
+        private async Task<bool> SaveAndCloseAsync(Action closeWithoutPrompt)
+        {
+            try
+            {
+                bool saved = await LocateDrawer.SaveLocationAsync();
+                if (saved && !_disposed)
+                {
+                    closeWithoutPrompt();
+                    return true;
+                }
+
+                return false;
+            }
+            finally
+            {
+                _saveAndCloseTask = null;
+            }
+        }
+
+        /// <summary>
+        /// Evaluates a switch from the currently pinned document to <paramref name="targetDocumentTitle"/>.
+        /// Checks <see cref="LocateDrawerViewModel.IsDirty"/> before unsubscribing the document event bridge
+        /// and never dispatches a save for the inactive pinned document, closing via <paramref name="closeWithoutPrompt"/>.
+        /// </summary>
+        public bool TrySwitchDocument(
+            string currentDocumentTitle,
+            string targetDocumentTitle,
+            Action unsubscribeEventBridge,
+            Action closeWithoutPrompt)
+        {
+            if (unsubscribeEventBridge == null)
+            {
+                throw new ArgumentNullException(nameof(unsubscribeEventBridge));
+            }
+
+            if (closeWithoutPrompt == null)
+            {
+                throw new ArgumentNullException(nameof(closeWithoutPrompt));
+            }
+
+            if (!_disposed)
+            {
+                bool isDirty = LocateDrawer.IsDirty;
+                string message = isDirty
+                    ? $"3D Tiles Viewer is currently open for '{currentDocumentTitle}' with unsaved Locate edits. Discard those unsaved edits and open '{targetDocumentTitle}' instead?"
+                    : $"3D Tiles Viewer is currently open for '{currentDocumentTitle}'. Close it and open '{targetDocumentTitle}' instead?";
+                string title = isDirty
+                    ? "Discard Unsaved Locate Changes"
+                    : "Switch 3D Tiles Viewer Document";
+
+                bool confirmed = _promptService?.ConfirmAction(message, title) ?? true;
+                if (!confirmed)
+                {
+                    return false;
+                }
+            }
+
+            unsubscribeEventBridge();
+            closeWithoutPrompt();
+            return true;
+        }
+
         public void RetryViewer()
         {
             if (_disposed || _pendingRecoveryAction == ViewerRecoveryAction.None)
@@ -320,7 +449,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _isReady = false;
             _isInitialized = false;
             HasLoadedModel = false;
-            LocateDrawer.ResetInteractionModeOnViewerReload();
+            _needsReplayAfterProcessFailed = true;
+            LocateDrawer.ResetInteractionModeToNavigate();
             StatusMessage = action == ViewerRecoveryAction.Recreate
                 ? "Recreating 3D Tiles Viewer..."
                 : "Reloading 3D Tiles Viewer...";
@@ -388,13 +518,33 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 ExportAndLoadView(SelectedView);
             }
-            else if (EligibleViews.Count == 0)
-            {
-                StatusMessage = "No eligible 3D Views found in this project.";
-            }
             else
             {
-                StatusMessage = "Select a 3D View to load";
+                SyncPlacementBannersFromLocateDrawer();
+                StatusMessage = EligibleViews.Count == 0
+                    ? "No eligible 3D Views found in this project."
+                    : "Select a 3D View to load";
+            }
+        }
+
+        private void SyncPlacementBannersFromLocateDrawer()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            TilesViewerPlacementOutcome placement = LocateDrawer.BuildCurrentPlacement();
+            if (!placement.CanLoadModel || placement.Placement == null)
+            {
+                return;
+            }
+
+            UnsavedLocationBannerMessage = Scrub(placement.UnsavedBannerMessage);
+            DefaultPreviewBannerMessage = Scrub(placement.DefaultPreviewBannerMessage);
+            if (_pendingLoadModel != null)
+            {
+                _pendingLoadModel.Placement = placement.Placement;
             }
         }
 
@@ -568,6 +718,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _isInitialized = true;
             CommandManager.InvalidateRequerySuggested();
 
+            bool wasCrashReplay = _needsReplayAfterProcessFailed;
+            if (wasCrashReplay)
+            {
+                _needsReplayAfterProcessFailed = false;
+                LocateDrawer.ResetInteractionModeToNavigate();
+            }
+
             if (_pendingLoadModel != null && _pendingGlbBytes != null)
             {
                 TryFlushPendingLoadModel();
@@ -578,11 +735,29 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (latest.CanLoadModel && latest.Placement != null)
                 {
                     _lastSentLoadModel.Placement = latest.Placement;
+                    UnsavedLocationBannerMessage = Scrub(latest.UnsavedBannerMessage);
+                    DefaultPreviewBannerMessage = Scrub(latest.DefaultPreviewBannerMessage);
                 }
 
                 _host.SendLoadModel(_lastSentLoadModel, _lastSentGlbBytes);
                 HasLoadedModel = true;
                 StatusMessage = $"Reloaded model (CesiumJS {cesiumVersion}).";
+            }
+            else if (LocateDrawer.HasOnlineSeededPlacement)
+            {
+                TilesViewerPlacementOutcome latest = LocateDrawer.BuildCurrentPlacement();
+                if (latest.CanLoadModel && latest.Placement != null)
+                {
+                    _host.SendUpdatePlacement(new UpdatePlacementPayload
+                    {
+                        Placement = latest.Placement,
+                        FlyTo = true
+                    });
+                }
+            }
+            else if (wasCrashReplay)
+            {
+                LocateDrawer.ReplayPlacementIfDirty();
             }
         }
 
@@ -597,6 +772,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             byte[] bytes = _pendingGlbBytes;
             _pendingLoadModel = null;
             _pendingGlbBytes = null;
+
+            TilesViewerPlacementOutcome latest = LocateDrawer.BuildCurrentPlacement();
+            if (latest.CanLoadModel && latest.Placement != null)
+            {
+                payload.Placement = latest.Placement;
+                UnsavedLocationBannerMessage = Scrub(latest.UnsavedBannerMessage);
+                DefaultPreviewBannerMessage = Scrub(latest.DefaultPreviewBannerMessage);
+            }
 
             _lastSentLoadModel = payload;
             _lastSentGlbBytes = bytes;
@@ -698,7 +881,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _isReady = false;
             _isInitialized = false;
             HasLoadedModel = false;
-            LocateDrawer.ResetInteractionModeOnViewerReload();
+            _needsReplayAfterProcessFailed = true;
+            LocateDrawer.ResetInteractionModeToNavigate();
             CommandManager.InvalidateRequerySuggested();
 
             if (string.Equals(reason, "BrowserProcessExited", StringComparison.OrdinalIgnoreCase))
@@ -743,6 +927,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             _disposed = true;
+            LocateDrawer.Dispose();
             _dirtyDebounceTimer?.Dispose();
             _dirtyDebounceTimer = null;
             _pendingLoadModel = null;

@@ -182,7 +182,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
 
             if (window.Dispatcher.CheckAccess())
             {
-                window.Close();
+                window.CloseWithoutPrompt();
             }
             else
             {
@@ -190,7 +190,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 {
                     if (window.IsLoaded)
                     {
-                        window.Close();
+                        window.CloseWithoutPrompt();
                     }
                 }));
             }
