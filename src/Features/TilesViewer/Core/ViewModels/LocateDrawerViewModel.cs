@@ -1119,6 +1119,69 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             return true;
         }
 
+        /// <summary>
+        /// Builds a cloned <see cref="GeolocationAnchor"/> ready for persistence (with current native Revit baseline
+        /// attached), or returns <c>null</c> if the drawer is not in a writable state.
+        /// </summary>
+        public GeolocationAnchor? BuildAnchorForSave()
+        {
+            if (!CanEditLocation || _draftAnchor == null)
+            {
+                return null;
+            }
+
+            GeolocationAnchor toSave = _draftAnchor.Clone();
+            if (_latestGeoContext != null && _latestGeoContext.Succeeded && !_latestGeoContext.IsUnsupportedDocument)
+            {
+                toSave.NativeBaseline = GeolocationDriftDetector.CreateBaseline(_latestGeoContext);
+            }
+
+            return toSave;
+        }
+
+        /// <summary>
+        /// Promotes a synchronously saved <see cref="GeolocationAnchor"/> into the saved baseline and clears dirty state.
+        /// </summary>
+        public void MarkAnchorSaved(GeolocationAnchor savedAnchor, TilesViewerDocumentContext? refreshedContext = null)
+        {
+            if (savedAnchor == null) throw new ArgumentNullException(nameof(savedAnchor));
+            if (_disposed || _isDisposed())
+            {
+                return;
+            }
+
+            _draftGeneration++;
+            IsDirty = false;
+            ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
+            _dragStartAnchorSnapshot = null;
+            _dragStartWasDirty = false;
+            if (refreshedContext != null)
+            {
+                ApplyContext(refreshedContext);
+            }
+            else
+            {
+                _savedAnchor = savedAnchor.Clone();
+                HasSavedAnchor = true;
+                UpdateStatusBadge();
+            }
+
+            PlacementUpdated?.Invoke(BuildCurrentPlacement());
+            _onDraftPlacementChanged?.Invoke();
+            _setStatus?.Invoke("Geolocation Anchor saved.");
+        }
+
+        public void SetErrorBanner(string? message)
+        {
+            if (_disposed || _isDisposed())
+            {
+                return;
+            }
+
+            ErrorBannerMessage = _scrub(message);
+        }
+
         public async Task<bool> SaveLocationAsync()
         {
             if (_isDisposed())
@@ -1126,7 +1189,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 return false;
             }
 
-            if (!CanEditLocation || _draftAnchor == null)
+            GeolocationAnchor? toSave = BuildAnchorForSave();
+            if (toSave == null)
             {
                 ErrorBannerMessage = "Geolocation Anchor cannot be saved in the current state.";
                 return false;
@@ -1143,12 +1207,6 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             SetLocalOperationBusy(true);
             try
             {
-                GeolocationAnchor toSave = _draftAnchor.Clone();
-                if (_latestGeoContext != null && _latestGeoContext.Succeeded && !_latestGeoContext.IsUnsupportedDocument)
-                {
-                    toSave.NativeBaseline = GeolocationDriftDetector.CreateBaseline(_latestGeoContext);
-                }
-
                 RevitDispatchOutcome<TilesViewerGeolocationMutationOutcome> dispatchOutcome =
                     await _dispatcher.DispatchAsync<GeolocationAnchor, TilesViewerGeolocationMutationOutcome>(
                         toSave,
@@ -1182,24 +1240,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     return false;
                 }
 
-                _draftGeneration++;
-                IsDirty = false;
-                _dragStartAnchorSnapshot = null;
-                _dragStartWasDirty = false;
-                if (result.RefreshedContext != null)
-                {
-                    ApplyContext(result.RefreshedContext);
-                }
-                else
-                {
-                    _savedAnchor = toSave;
-                    HasSavedAnchor = true;
-                    UpdateStatusBadge();
-                }
-
-                PlacementUpdated?.Invoke(BuildCurrentPlacement());
-                _onDraftPlacementChanged?.Invoke();
-                _setStatus?.Invoke("Geolocation Anchor saved.");
+                MarkAnchorSaved(toSave, result.RefreshedContext);
                 return true;
             }
             catch (Exception ex)
@@ -1242,6 +1283,34 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _onDraftPlacementChanged?.Invoke();
             PushPlacementUpdate(flyTo: false);
             _setStatus?.Invoke("Reverted unsaved Locate edits.");
+        }
+
+        /// <summary>
+        /// Discards all unsaved Locate edits in memory (for example when choosing Discard on window close or document switch).
+        /// </summary>
+        public void DiscardUnsavedChanges()
+        {
+            if (_disposed || _isDisposed())
+            {
+                return;
+            }
+
+            _draftGeneration++;
+            CancelPendingLookup();
+            ClearSearchCandidates();
+            ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
+            _dragStartAnchorSnapshot = null;
+            _dragStartWasDirty = false;
+
+            GeolocationAnchor? baseline = _savedAnchor ?? _initialSeedAnchor;
+            if (baseline != null)
+            {
+                SetDraftAnchor(baseline.Clone());
+            }
+
+            IsDirty = false;
+            UpdateStatusBadge();
         }
 
         public async Task<bool> ClearSavedLocationAsync()

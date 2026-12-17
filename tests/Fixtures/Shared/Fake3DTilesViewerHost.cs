@@ -32,19 +32,20 @@ namespace SyntheticTests.Fixtures
         public List<SetLotBoundariesPayload> SentLotBoundaries { get; } = new List<SetLotBoundariesPayload>();
         public List<SetCameraPayload> SentCameras { get; } = new List<SetCameraPayload>();
         public List<SetSunPayload> SentSuns { get; } = new List<SetSunPayload>();
+        public List<string> CallLog { get; } = new List<string>();
 
-        public void Start() => StartCount++;
-        public void SendInit(InitPayload payload) => SentInits.Add(payload);
-        public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) => SentLoadModels.Add((payload, glbBytes));
-        public void SendUpdatePlacement(UpdatePlacementPayload payload) => SentUpdatePlacements.Add(payload);
-        public void SendSetInteractionMode(SetInteractionModePayload payload) => SentInteractionModes.Add(payload);
-        public void SendSetLotBoundaries(SetLotBoundariesPayload payload) => SentLotBoundaries.Add(payload);
-        public void SendSetCamera(SetCameraPayload payload) => SentCameras.Add(payload);
-        public void SendSetSun(SetSunPayload payload) => SentSuns.Add(payload);
-        public void SendFlyToModel() => FlyToModelCount++;
-        public void Reload() => ReloadCount++;
-        public void Recreate() => RecreateCount++;
-        public void Dispose() => Disposed = true;
+        public void Start() { StartCount++; CallLog.Add("start"); }
+        public void SendInit(InitPayload payload) { SentInits.Add(payload); CallLog.Add("init"); }
+        public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) { SentLoadModels.Add((payload, glbBytes)); CallLog.Add("loadModel"); }
+        public void SendUpdatePlacement(UpdatePlacementPayload payload) { SentUpdatePlacements.Add(payload); CallLog.Add("updatePlacement"); }
+        public void SendSetInteractionMode(SetInteractionModePayload payload) { SentInteractionModes.Add(payload); CallLog.Add("setInteractionMode"); }
+        public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { SentLotBoundaries.Add(payload); CallLog.Add("setLotBoundaries"); }
+        public void SendSetCamera(SetCameraPayload payload) { SentCameras.Add(payload); CallLog.Add("setCamera"); }
+        public void SendSetSun(SetSunPayload payload) { SentSuns.Add(payload); CallLog.Add("setSun"); }
+        public void SendFlyToModel() { FlyToModelCount++; CallLog.Add("flyToModel"); }
+        public void Reload() { ReloadCount++; CallLog.Add("reload"); }
+        public void Recreate() { RecreateCount++; CallLog.Add("recreate"); }
+        public void Dispose() { Disposed = true; CallLog.Add("dispose"); }
 
         public void RaiseReady() => ReadyReceived?.Invoke();
         public void RaiseInitialized(string cesiumVersion = "1.148.1") => InitializedReceived?.Invoke(cesiumVersion);
