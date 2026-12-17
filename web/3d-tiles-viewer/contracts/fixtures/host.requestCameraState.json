@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "type": "requestCameraState",
+  "requestId": "req-camera-state-001",
+  "payload": {}
+}

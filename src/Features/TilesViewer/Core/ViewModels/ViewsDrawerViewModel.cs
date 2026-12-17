@@ -109,6 +109,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly Action<bool>? _autoSyncViewGeometryChangedCallback;
         private readonly Action<SetSunPayload> _sendSetSunCallback;
         private readonly Func<Task<bool>>? _saveViewSettingsCallback;
+        private readonly Func<Task<bool>>? _updateRevitViewCallback;
         private readonly Action? _resetToRevitViewCallback;
         private readonly Dictionary<string, ViewCameraSidecar> _baselineSidecarsByViewId =
             new Dictionary<string, ViewCameraSidecar>(StringComparer.Ordinal);
@@ -116,6 +117,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             new Dictionary<string, ViewCameraSidecar>(StringComparer.Ordinal);
         private readonly Dictionary<string, RevitCameraSnapshot> _snapshotsByViewId =
             new Dictionary<string, RevitCameraSnapshot>(StringComparer.Ordinal);
+        private readonly Dictionary<string, RevitCameraViewInfo> _viewInfoByViewId =
+            new Dictionary<string, RevitCameraViewInfo>(StringComparer.Ordinal);
 
         private ViewsDrawerViewItem? _selectedViewItem;
         private bool _suppressSelectionCallback;
@@ -155,7 +158,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             Action<bool>? autoSyncViewGeometryChangedCallback = null,
             Action<SetSunPayload>? sendSetSunCallback = null,
             Func<Task<bool>>? saveViewSettingsCallback = null,
-            Action? resetToRevitViewCallback = null)
+            Action? resetToRevitViewCallback = null,
+            Func<Task<bool>>? updateRevitViewCallback = null)
         {
             _selectViewCallback = selectViewCallback ?? throw new ArgumentNullException(nameof(selectViewCallback));
             _sendSetCameraCallback = sendSetCameraCallback ?? throw new ArgumentNullException(nameof(sendSetCameraCallback));
@@ -163,6 +167,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _sendSetSunCallback = sendSetSunCallback ?? (_ => { });
             _saveViewSettingsCallback = saveViewSettingsCallback;
             _resetToRevitViewCallback = resetToRevitViewCallback;
+            _updateRevitViewCallback = updateRevitViewCallback;
             ViewItems = new ObservableCollection<ViewsDrawerViewItem>();
             UseRevitSunCommand = new RelayCommand(
                 _ => ResetToRevitSun(),
@@ -183,6 +188,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             SaveViewSettingsCommand = new RelayCommand(
                 _ => _ = SaveViewSettingsAsync(),
                 _ => CanSaveViewSettings);
+            UpdateRevitViewCommand = new RelayCommand(
+                _ => _ = UpdateRevitViewAsync(),
+                _ => CanUpdateRevitView);
             ResetToRevitViewCommand = new RelayCommand(
                 _ => _resetToRevitViewCallback?.Invoke(),
                 _ => CanResetToRevitView);
@@ -196,6 +204,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand SelectOrthographicCommand { get; }
         public ICommand MatchRevitProjectionCommand { get; }
         public ICommand SaveViewSettingsCommand { get; }
+        public ICommand UpdateRevitViewCommand { get; }
         public ICommand ResetToRevitViewCommand { get; }
 
         public event EventHandler? LocalOperationBusyChanged;
@@ -258,6 +267,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(ShowUnsavedSidecarIndicator));
                     OnPropertyChanged(nameof(CanSaveViewSettings));
                     OnPropertyChanged(nameof(SaveViewSettingsToolTip));
+                    OnPropertyChanged(nameof(CanUpdateRevitView));
+                    OnPropertyChanged(nameof(UpdateRevitViewToolTip));
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
@@ -314,6 +325,79 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public bool CanResetToRevitView => HasSelectedView && !IsBusy;
 
+        public bool CanUpdateRevitView
+        {
+            get
+            {
+                if (!HasSelectedView || IsBusy || SelectedViewItem == null)
+                {
+                    return false;
+                }
+
+                if (!TryGetViewWriteability(
+                    SelectedViewItem.UniqueId,
+                    out bool isPerspective,
+                    out bool isLocked,
+                    out bool canSaveOrientation))
+                {
+                    return false;
+                }
+
+                if (isLocked || !canSaveOrientation)
+                {
+                    return false;
+                }
+
+                return CameraFovMath.IsProjectionCompatibleWithView(isPerspective, _effectiveProjection);
+            }
+        }
+
+        public string UpdateRevitViewToolTip
+        {
+            get
+            {
+                if (!HasSelectedView || SelectedViewItem == null)
+                {
+                    return "Select a 3D view to update in Revit.";
+                }
+
+                if (IsBusy)
+                {
+                    return "Wait for the current operation to finish before updating the Revit view.";
+                }
+
+                TryGetViewWriteability(
+                    SelectedViewItem.UniqueId,
+                    out bool isPerspective,
+                    out bool isLocked,
+                    out bool canSaveOrientation);
+
+                if (isLocked)
+                {
+                    return "Disabled: this Revit 3D view is locked. Unlock the view in Revit or use Save As New View3D.";
+                }
+
+                if (!canSaveOrientation)
+                {
+                    return "Disabled: this Revit 3D view (such as {3D}) cannot save its orientation. Use Save As New View3D instead.";
+                }
+
+                if (!CameraFovMath.IsProjectionCompatibleWithView(isPerspective, _effectiveProjection))
+                {
+                    return isPerspective
+                        ? "Disabled: Orthographic projection cannot be written to a Perspective Revit view. Switch back to 3-Point/2-Point or use Save As New View3D."
+                        : "Disabled: Perspective projection cannot be written to an Orthographic Revit view. Switch back to Orthographic or use Save As New View3D.";
+                }
+
+                if (IsReadOnlySchema)
+                {
+                    return $"Update native Revit 3D view orientation and framing from the viewer camera (view sidecar write will be skipped because storage uses newer schema v{StoredSchemaVersion}).";
+                }
+
+                return "Capture the current viewer camera pose and field of view and write them back to this Revit 3D view.";
+            }
+        }
+
         public string SaveViewSettingsToolTip
         {
             get
@@ -348,6 +432,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(IsProjectionOverridden));
                     OnPropertyChanged(nameof(CanResetProjectionToRevit));
                     OnPropertyChanged(nameof(CanResetToRevitView));
+                    OnPropertyChanged(nameof(CanUpdateRevitView));
+                    OnPropertyChanged(nameof(UpdateRevitViewToolTip));
                     OnPropertyChanged(nameof(HfovDisplayLabel));
 
                     LoadActiveViewControlsFromState(value);
@@ -662,6 +748,18 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     effectiveStoredVersion,
                     isReadOnly ? cameraCtx.ErrorMessage : null);
 
+                _viewInfoByViewId.Clear();
+                if (cameraCtx.Views != null)
+                {
+                    foreach (RevitCameraViewInfo info in cameraCtx.Views)
+                    {
+                        if (!string.IsNullOrWhiteSpace(info.ViewUniqueId))
+                        {
+                            _viewInfoByViewId[info.ViewUniqueId] = info;
+                        }
+                    }
+                }
+
                 _baselineSidecarsByViewId.Clear();
                 if (store?.Sidecars != null)
                 {
@@ -709,6 +807,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             OnPropertyChanged(nameof(HasViews));
             OnPropertyChanged(nameof(HasNoViews));
+            OnPropertyChanged(nameof(CanUpdateRevitView));
+            OnPropertyChanged(nameof(UpdateRevitViewToolTip));
+            CommandManager.InvalidateRequerySuggested();
         }
 
         /// <summary>
@@ -856,6 +957,162 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             return _saveViewSettingsCallback();
+        }
+
+        /// <summary>
+        /// Captures the live viewer camera and writes it back to the selected Revit <c>View3D</c>.
+        /// </summary>
+        public Task<bool> UpdateRevitViewAsync()
+        {
+            if (_disposed || !CanUpdateRevitView || _updateRevitViewCallback == null)
+            {
+                return Task.FromResult(false);
+            }
+
+            return _updateRevitViewCallback();
+        }
+
+        /// <summary>
+        /// Resolves immutable perspective, lock, and <c>CanSaveOrientation</c> flags for <paramref name="viewUniqueId"/>
+        /// from the latest snapshot or harvested camera context.
+        /// </summary>
+        public bool TryGetViewWriteability(
+            string viewUniqueId,
+            out bool isPerspective,
+            out bool isLocked,
+            out bool canSaveOrientation)
+        {
+            if (_snapshotsByViewId.TryGetValue(viewUniqueId, out RevitCameraSnapshot? snapshot))
+            {
+                isPerspective = snapshot.IsPerspective;
+                isLocked = snapshot.IsLocked;
+                canSaveOrientation = snapshot.CanSaveOrientation;
+                return true;
+            }
+
+            if (_viewInfoByViewId.TryGetValue(viewUniqueId, out RevitCameraViewInfo? info))
+            {
+                isPerspective = info.IsPerspective;
+                isLocked = info.IsLocked;
+                canSaveOrientation = info.CanSaveOrientation;
+                return true;
+            }
+
+            ViewsDrawerViewItem? item = ViewItems.FirstOrDefault(
+                v => string.Equals(v.UniqueId, viewUniqueId, StringComparison.Ordinal));
+            if (item != null)
+            {
+                isPerspective = item.IsPerspective;
+                isLocked = false;
+                canSaveOrientation = !item.IsDefault3D;
+                return true;
+            }
+
+            isPerspective = false;
+            isLocked = false;
+            canSaveOrientation = false;
+            return false;
+        }
+
+        /// <summary>
+        /// Builds a normalized <see cref="ViewCameraSidecar"/> for <paramref name="viewUniqueId"/> incorporating
+        /// the live captured projection and two-point vertical shift for same-transaction persistence.
+        /// </summary>
+        public ViewCameraSidecar BuildEffectiveSidecarForView(
+            string viewUniqueId,
+            CameraProjectionMode effectiveProjection,
+            double verticalShiftRad)
+        {
+            ViewCameraSidecar sidecar = GetEffectiveSidecar(viewUniqueId).Clone();
+            if (effectiveProjection == CameraProjectionMode.TwoPoint)
+            {
+                sidecar.VerticalShiftRad = CameraFovMath.ClampVerticalShiftRad(verticalShiftRad);
+            }
+            else
+            {
+                sidecar.VerticalShiftRad = null;
+            }
+
+            sidecar.Normalize();
+            return sidecar;
+        }
+
+        /// <summary>
+        /// Returns the cached canonical Revit pitch (in radians) from the last harvested snapshot for
+        /// <paramref name="viewUniqueId"/>, or <c>null</c> if unavailable.
+        /// </summary>
+        public double? GetCachedSnapshotPitchRad(string viewUniqueId)
+        {
+            if (string.IsNullOrWhiteSpace(viewUniqueId))
+            {
+                return null;
+            }
+
+            return _snapshotsByViewId.TryGetValue(viewUniqueId, out RevitCameraSnapshot? snapshot)
+                ? snapshot.PoseEnu.PitchRad
+                : (double?)null;
+        }
+
+        /// <summary>
+        /// Promotes a single view's saved <see cref="ViewCameraSidecar"/> into the baseline and clears that
+        /// view's pending draft without disturbing unsaved drafts on other views.
+        /// </summary>
+        public void MarkViewSidecarSaved(string viewUniqueId, ViewCameraSidecar savedSidecar)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(viewUniqueId) || savedSidecar == null)
+            {
+                return;
+            }
+
+            ViewCameraSidecar normalized = savedSidecar.Clone();
+            normalized.Normalize();
+            _baselineSidecarsByViewId[viewUniqueId] = normalized;
+            _draftSidecarsByViewId.Remove(viewUniqueId);
+            ErrorBannerMessage = string.Empty;
+            if (!IsReadOnlySchema)
+            {
+                StoredSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion;
+            }
+
+            UpdateUnsavedSidecarChangesState();
+            RefreshViewItemSummaries();
+        }
+
+        /// <summary>
+        /// Refreshes the cached <see cref="RevitCameraSnapshot"/> baseline after an in-place <c>UpdateRevitView</c>
+        /// commit without pushing a redundant camera reset back to CesiumJS.
+        /// </summary>
+        public void UpdateSnapshotBaseline(RevitCameraSnapshot snapshot)
+        {
+            if (_disposed || snapshot == null)
+            {
+                return;
+            }
+
+            _snapshotsByViewId[snapshot.ViewUniqueId] = snapshot;
+            _viewInfoByViewId[snapshot.ViewUniqueId] = new RevitCameraViewInfo(
+                snapshot.ViewUniqueId,
+                snapshot.ViewName,
+                snapshot.IsDefault3D,
+                snapshot.IsPerspective,
+                snapshot.IsLocked,
+                snapshot.CanSaveOrientation,
+                snapshot.HasSectionBox,
+                isActive: true);
+
+            if (SelectedViewItem != null &&
+                string.Equals(SelectedViewItem.UniqueId, snapshot.ViewUniqueId, StringComparison.Ordinal))
+            {
+                WithSuppressedFovPush(() =>
+                {
+                    ActiveOrthoWidthMeters = snapshot.OrthoWidthMeters;
+                    RevitAngleSummary = FormatRevitAngleSummary(snapshot);
+                });
+            }
+
+            OnPropertyChanged(nameof(CanUpdateRevitView));
+            OnPropertyChanged(nameof(UpdateRevitViewToolTip));
+            CommandManager.InvalidateRequerySuggested();
         }
 
         public void SetSharedRevitBusy(bool isBusy)
@@ -1032,6 +1289,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
 
             _snapshotsByViewId[snapshot.ViewUniqueId] = snapshot;
+            _viewInfoByViewId[snapshot.ViewUniqueId] = new RevitCameraViewInfo(
+                snapshot.ViewUniqueId,
+                snapshot.ViewName,
+                snapshot.IsDefault3D,
+                snapshot.IsPerspective,
+                snapshot.IsLocked,
+                snapshot.CanSaveOrientation,
+                snapshot.HasSectionBox,
+                isActive: SelectedViewItem != null &&
+                          string.Equals(SelectedViewItem.UniqueId, snapshot.ViewUniqueId, StringComparison.Ordinal));
             ViewCameraSidecar sidecar = GetEffectiveSidecar(snapshot.ViewUniqueId);
             CameraProjectionMode nativeProjection = ResolveNativeProjection(snapshot.IsPerspective);
             CameraProjectionMode effectiveProjection = sidecar.ProjectionOverride ?? snapshot.EffectiveProjection;
@@ -1063,6 +1330,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     RevitAngleSummary = FormatRevitAngleSummary(snapshot);
                 });
                 LoadSunControlsFromState(snapshot.SunState, sidecar);
+                OnPropertyChanged(nameof(CanUpdateRevitView));
+                OnPropertyChanged(nameof(UpdateRevitViewToolTip));
+                CommandManager.InvalidateRequerySuggested();
             }
 
             return BuildSetCameraPayload(snapshot, sidecar, effectiveProjection, preservePosition);
@@ -1345,6 +1615,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             OnPropertyChanged(nameof(IsBusy));
             OnPropertyChanged(nameof(IsLocalOperationBusy));
             OnPropertyChanged(nameof(CanSaveViewSettings));
+            OnPropertyChanged(nameof(CanUpdateRevitView));
+            OnPropertyChanged(nameof(UpdateRevitViewToolTip));
             OnPropertyChanged(nameof(CanResetToRevitView));
             CommandManager.InvalidateRequerySuggested();
         }
@@ -1465,6 +1737,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             OnPropertyChanged(nameof(IsProjectionOverridden));
             OnPropertyChanged(nameof(CanResetProjectionToRevit));
+            OnPropertyChanged(nameof(CanUpdateRevitView));
+            OnPropertyChanged(nameof(UpdateRevitViewToolTip));
             OnPropertyChanged(nameof(IsHfovSliderEnabled));
             OnPropertyChanged(nameof(IsMatchRevitAngleEnabled));
             OnPropertyChanged(nameof(HfovDisplayLabel));

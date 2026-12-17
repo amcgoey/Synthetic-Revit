@@ -113,7 +113,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 autoSync => AutoSyncViewGeometry = autoSync,
                 SendSunFromViewsDrawer,
                 SaveViewSettingsAsync,
-                ResetToRevitView);
+                ResetToRevitView,
+                UpdateRevitViewAsync);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -508,6 +509,248 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 ViewsDrawer.SetLocalOperationBusy(false);
             }
+        }
+
+        /// <summary>
+        /// Captures the live CesiumJS viewer camera via <c>requestCameraState</c> and writes the orthonormal
+        /// pose, FOV/orthographic width, and view sidecar back to the selected compatible writable Revit <c>View3D</c>
+        /// under a <see cref="ViewsDrawer"/> local-busy lock and <see cref="RevitDispatchMode.RejectIfBusy"/>.
+        /// </summary>
+        public async Task<bool> UpdateRevitViewAsync()
+        {
+            if (_disposed || SelectedView == null || !ViewsDrawer.CanUpdateRevitView || IsRevitBusy)
+            {
+                return false;
+            }
+
+            if (!_isInitialized)
+            {
+                ViewsDrawer.SetErrorBanner("3D Tiles Viewer is not initialized yet. Wait for the viewer to finish loading and try again.");
+                StatusMessage = "Viewer not ready.";
+                return false;
+            }
+
+            GeolocationFrame? liveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame;
+            if (liveFrame == null)
+            {
+                string message = "Geolocation frame is unavailable for camera write-back.";
+                ViewsDrawer.SetErrorBanner(message);
+                DiagnosticMessage = message;
+                StatusMessage = "Geolocation required.";
+                return false;
+            }
+
+            string capturedViewUniqueId = SelectedView.UniqueId;
+            string capturedViewName = SelectedView.Name;
+            ViewsDrawer.SetErrorBanner(string.Empty);
+            ViewsDrawer.SetLocalOperationBusy(true);
+
+            try
+            {
+                StatusMessage = $"Capturing camera from viewer for '{capturedViewName}'...";
+                CameraStatePayload? cameraState;
+                try
+                {
+                    cameraState = await _host.RequestCameraStateAsync(CancellationToken.None);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (!_disposed)
+                    {
+                        ViewsDrawer.SetErrorBanner("Camera capture was cancelled or timed out before the viewer responded. Try Update Revit View again.");
+                        StatusMessage = "Camera capture cancelled.";
+                    }
+
+                    return false;
+                }
+
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                // Post-await invariance guards: viewer must still be initialized and SelectedView unchanged.
+                if (!_isInitialized)
+                {
+                    ViewsDrawer.SetErrorBanner("3D Tiles Viewer reloaded or became unavailable during camera capture. Try Update Revit View again.");
+                    StatusMessage = "Viewer interrupted.";
+                    return false;
+                }
+
+                if (SelectedView == null ||
+                    !string.Equals(SelectedView.UniqueId, capturedViewUniqueId, StringComparison.Ordinal))
+                {
+                    ViewsDrawer.SetErrorBanner("Active 3D view changed during camera capture; Update Revit View was cancelled.");
+                    StatusMessage = "Update cancelled (view changed).";
+                    return false;
+                }
+
+                if (cameraState == null || cameraState.Pose == null)
+                {
+                    ViewsDrawer.SetErrorBanner("Unable to capture live camera state from the 3D Tiles Viewer.");
+                    StatusMessage = "Camera capture failed.";
+                    return false;
+                }
+
+                CameraProjectionMode effectiveProjection = ParseProjectionFromIpc(
+                    cameraState.Projection,
+                    ViewsDrawer.EffectiveProjection);
+
+                if (ViewsDrawer.TryGetViewWriteability(
+                    capturedViewUniqueId,
+                    out bool isPerspective,
+                    out bool isLocked,
+                    out bool canSaveOrientation))
+                {
+                    if (isLocked ||
+                        !canSaveOrientation ||
+                        !CameraFovMath.IsProjectionCompatibleWithView(isPerspective, effectiveProjection))
+                    {
+                        ViewsDrawer.SetErrorBanner(ViewsDrawer.UpdateRevitViewToolTip);
+                        StatusMessage = "View cannot be updated.";
+                        return false;
+                    }
+                }
+
+                CameraPoseEnu capturedPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                    positionEnu: new EnuPointMeters(
+                        cameraState.Pose.PositionEnu.East,
+                        cameraState.Pose.PositionEnu.North,
+                        cameraState.Pose.PositionEnu.Up),
+                    forwardEnu: new EnuDirection(
+                        cameraState.Pose.ForwardEnu.East,
+                        cameraState.Pose.ForwardEnu.North,
+                        cameraState.Pose.ForwardEnu.Up),
+                    upEnu: new EnuDirection(
+                        cameraState.Pose.UpEnu.East,
+                        cameraState.Pose.UpEnu.North,
+                        cameraState.Pose.UpEnu.Up),
+                    orthographicWidthMeters: cameraState.OrthoWidthMeters,
+                    verticalShiftRad: effectiveProjection == CameraProjectionMode.TwoPoint
+                        ? cameraState.VerticalShiftRad
+                        : 0.0);
+
+                ViewCameraSidecar sidecarToSave = ViewsDrawer.BuildEffectiveSidecarForView(
+                    capturedViewUniqueId,
+                    effectiveProjection,
+                    cameraState.VerticalShiftRad);
+
+                double? originalRevitPitchRad = ViewsDrawer.GetCachedSnapshotPitchRad(capturedViewUniqueId);
+                GeolocationFrame effectiveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame ?? liveFrame;
+
+                var request = new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = capturedViewUniqueId,
+                    PoseEnu = capturedPose,
+                    HfovDegrees = cameraState.HfovDeg,
+                    VfovDegrees = cameraState.VfovDeg,
+                    SyncRevitVfov = sidecarToSave.SyncRevitVfov,
+                    EffectiveProjection = effectiveProjection,
+                    VerticalShiftRad = effectiveProjection == CameraProjectionMode.TwoPoint
+                        ? CameraFovMath.ClampVerticalShiftRad(cameraState.VerticalShiftRad)
+                        : 0.0,
+                    OrthoWidthMeters = CameraFovMath.ClampOrthoWidthMeters(cameraState.OrthoWidthMeters),
+                    OriginalRevitPitchRad = originalRevitPitchRad,
+                    ViewSidecarToSave = sidecarToSave
+                };
+
+                StatusMessage = $"Updating Revit view '{capturedViewName}'...";
+                RevitDispatchOutcome<(CameraWriteOutcome WriteOutcome, CameraSnapshotOutcome? RefreshedSnapshot)> dispatchOutcome =
+                    await _dispatcher.DispatchAsync<
+                        (UpdateRevitViewRequest Request, GeolocationFrame Frame),
+                        (CameraWriteOutcome WriteOutcome, CameraSnapshotOutcome? RefreshedSnapshot)>(
+                        (request, effectiveFrame),
+                        (adapter, input, _, __) =>
+                        {
+                            CameraWriteOutcome write = adapter.UpdateRevitView(input.Request, input.Frame);
+                            CameraSnapshotOutcome? refreshed = write.Succeeded
+                                ? adapter.ReadViewCameraSnapshot(input.Request.ViewUniqueId, input.Frame)
+                                : null;
+                            return (write, refreshed);
+                        },
+                        RevitDispatchMode.RejectIfBusy);
+
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value.WriteOutcome == null)
+                {
+                    string reason = dispatchOutcome.Status == DispatchStatus.BusyRejected
+                        ? "Revit is busy; try Update Revit View again."
+                        : (dispatchOutcome.ErrorMessage ?? FormatDispatchRejectionStatus(dispatchOutcome.Status));
+                    ViewsDrawer.SetErrorBanner(Scrub(reason));
+                    StatusMessage = "Failed to update Revit view.";
+                    return false;
+                }
+
+                CameraWriteOutcome writeOutcome = dispatchOutcome.Value.WriteOutcome;
+                if (!writeOutcome.Succeeded)
+                {
+                    ViewsDrawer.SetErrorBanner(Scrub(writeOutcome.ErrorMessage ?? $"Failed to update Revit view '{capturedViewName}'."));
+                    StatusMessage = "Failed to update Revit view.";
+                    return false;
+                }
+
+                ViewsDrawer.ClearCameraPoseDrift();
+
+                if (writeOutcome.SidecarSkippedReadOnlySchema)
+                {
+                    int version = Math.Max(writeOutcome.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
+                    ViewsDrawer.SetReadOnlySchemaState(true, version, Scrub(writeOutcome.WarningMessage));
+                    StatusMessage = $"Updated Revit view '{writeOutcome.ViewName}' (sidecar skipped: schema v{version}).";
+                }
+                else
+                {
+                    ViewsDrawer.MarkViewSidecarSaved(capturedViewUniqueId, sidecarToSave);
+                    StatusMessage = $"Updated Revit view '{writeOutcome.ViewName}'.";
+                }
+
+                CameraSnapshotOutcome? refreshedSnapshot = dispatchOutcome.Value.RefreshedSnapshot;
+                if (refreshedSnapshot != null &&
+                    refreshedSnapshot.Succeeded &&
+                    refreshedSnapshot.Snapshot != null)
+                {
+                    ViewsDrawer.UpdateSnapshotBaseline(refreshedSnapshot.Snapshot);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_disposed)
+                {
+                    ViewsDrawer.SetErrorBanner(Scrub(ex.Message));
+                    StatusMessage = "Failed to update Revit view.";
+                }
+
+                return false;
+            }
+            finally
+            {
+                ViewsDrawer.SetLocalOperationBusy(false);
+            }
+        }
+
+        private static CameraProjectionMode ParseProjectionFromIpc(string? ipcProjection, CameraProjectionMode fallback)
+        {
+            if (string.Equals(ipcProjection, ViewerCameraProjections.TwoPoint, StringComparison.OrdinalIgnoreCase))
+            {
+                return CameraProjectionMode.TwoPoint;
+            }
+
+            if (string.Equals(ipcProjection, ViewerCameraProjections.Orthographic, StringComparison.OrdinalIgnoreCase))
+            {
+                return CameraProjectionMode.Orthographic;
+            }
+
+            if (string.Equals(ipcProjection, ViewerCameraProjections.ThreePoint, StringComparison.OrdinalIgnoreCase))
+            {
+                return CameraProjectionMode.ThreePoint;
+            }
+
+            return fallback;
         }
 
         /// <summary>

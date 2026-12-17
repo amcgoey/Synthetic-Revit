@@ -13,6 +13,7 @@
     { "$ref": "#/definitions/SetInteractionModeMessage" },
     { "$ref": "#/definitions/SetLotBoundariesMessage" },
     { "$ref": "#/definitions/SetCameraMessage" },
+    { "$ref": "#/definitions/RequestCameraStateMessage" },
     { "$ref": "#/definitions/SetSunMessage" },
     { "$ref": "#/definitions/ReadyMessage" },
     { "$ref": "#/definitions/InitializedMessage" },
@@ -21,6 +22,7 @@
     { "$ref": "#/definitions/ModelMovedMessage" },
     { "$ref": "#/definitions/StreetGradePickedMessage" },
     { "$ref": "#/definitions/LotBoundaryDrawnMessage" },
+    { "$ref": "#/definitions/CameraStateMessage" },
     { "$ref": "#/definitions/CameraChangedMessage" },
     { "$ref": "#/definitions/ErrorMessage" },
     { "$ref": "#/definitions/LogMessage" }
@@ -312,6 +314,17 @@
         }
       }
     },
+    "RequestCameraStateMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "requestId", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "requestCameraState" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
     "ReadyMessage": {
       "type": "object",
       "additionalProperties": false,
@@ -434,6 +447,36 @@
               "minItems": 3,
               "items": { "$ref": "#/definitions/EnuPoint2D" }
             }
+          }
+        }
+      }
+    },
+    "CameraStateMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "requestId", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "cameraState" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pose",
+            "hfovDeg",
+            "vfovDeg",
+            "projection",
+            "verticalShiftRad",
+            "orthoWidthMeters"
+          ],
+          "properties": {
+            "pose": { "$ref": "#/definitions/CameraPoseEnu" },
+            "hfovDeg": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+            "vfovDeg": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+            "projection": { "$ref": "#/definitions/CameraProjectionMode" },
+            "verticalShiftRad": { "type": "number" },
+            "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 }
           }
         }
       }

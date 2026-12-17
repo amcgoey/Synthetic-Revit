@@ -53,6 +53,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "setInteractionMode" => obj.ToObject<SetInteractionModeMessage>(serializer),
                 "setLotBoundaries" => obj.ToObject<SetLotBoundariesMessage>(serializer),
                 "setCamera" => obj.ToObject<SetCameraMessage>(serializer),
+                "requestCameraState" => obj.ToObject<RequestCameraStateMessage>(serializer),
                 "setSun" => obj.ToObject<SetSunMessage>(serializer),
                 _ => null
             };
@@ -82,6 +83,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "modelMoved" => obj.ToObject<ModelMovedMessage>(serializer),
                 "lotBoundaryDrawn" => obj.ToObject<LotBoundaryDrawnMessage>(serializer),
                 "streetGradePicked" => obj.ToObject<StreetGradePickedMessage>(serializer),
+                "cameraState" => obj.ToObject<CameraStateMessage>(serializer),
                 "cameraChanged" => obj.ToObject<CameraChangedMessage>(serializer),
                 "error" => obj.ToObject<ErrorMessage>(serializer),
                 "log" => obj.ToObject<LogMessage>(serializer),

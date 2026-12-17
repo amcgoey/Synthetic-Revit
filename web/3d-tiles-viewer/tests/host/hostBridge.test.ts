@@ -157,9 +157,27 @@ describe('HostBridge', () => {
       orthoWidthMeters: 50
     });
 
+    bridge.sendCameraState(
+      {
+        pose: {
+          positionEnu: { east: 10, north: 20, up: 5 },
+          forwardEnu: { east: 0, north: 1, up: 0 },
+          upEnu: { east: 0, north: 0, up: 1 }
+        },
+        hfovDeg: 70,
+        vfovDeg: 43.6,
+        projection: 'threePoint',
+        verticalShiftRad: 0,
+        orthoWidthMeters: 50
+      },
+      'req-echo-cam-state'
+    );
+
     expect(received).toHaveLength(0);
-    expect(posted).toHaveLength(1);
+    expect(posted).toHaveLength(2);
     expect((posted[0] as ViewerMessage).type).toBe('cameraChanged');
+    expect((posted[1] as ViewerMessage).type).toBe('cameraState');
+    expect((posted[1] as ViewerMessage).requestId).toBe('req-echo-cam-state');
     expect(posted.some((m) => (m as ViewerMessage).type === 'error')).toBe(false);
 
     bridge.dispose();

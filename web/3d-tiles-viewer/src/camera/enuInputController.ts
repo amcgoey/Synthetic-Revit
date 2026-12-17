@@ -3,6 +3,7 @@ import type {
   CameraChangedPayload,
   CameraFovMode,
   CameraProjectionMode,
+  CameraStatePayload,
   SetCameraPayload
 } from '../contracts/ipc';
 import {
@@ -370,6 +371,39 @@ export class EnuInputController {
     };
   }
 
+  public getCameraState(): CameraStatePayload {
+    const forward = forwardFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
+    const up = cameraUpFromHeadingPitch(this.pose.headingRad, this.pose.pitchRad);
+    const aspect = this.getViewportAspect();
+    const { hfovDeg, vfovDeg } = this.resolveCurrentFovDegrees(aspect);
+
+    return {
+      pose: {
+        positionEnu: {
+          east: this.pose.position.east,
+          north: this.pose.position.north,
+          up: this.pose.position.up
+        },
+        forwardEnu: {
+          east: forward.east,
+          north: forward.north,
+          up: forward.up
+        },
+        upEnu: {
+          east: up.east,
+          north: up.north,
+          up: up.up
+        }
+      },
+      hfovDeg,
+      vfovDeg,
+      projection: this.activeProjection,
+      verticalShiftRad:
+        this.activeProjection === 'twoPoint' ? clampVerticalShiftRad(this.verticalShiftRad) : 0,
+      orthoWidthMeters: clampOrthoWidthMeters(this.orthoWidthMeters)
+    };
+  }
+
   public dispose(): void {
     this.cancelPendingCameraChanged();
     if (this.rafId !== null) {
@@ -392,6 +426,30 @@ export class EnuInputController {
     const width = canvas.clientWidth > 0 ? canvas.clientWidth : canvas.width;
     const height = canvas.clientHeight > 0 ? canvas.clientHeight : canvas.height;
     return width > 0 && height > 0 ? width / height : 16 / 9;
+  }
+
+  private resolveCurrentFovDegrees(aspect: number): { hfovDeg: number; vfovDeg: number } {
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+    const degToRad = Math.PI / 180;
+    const radToDeg = 180 / Math.PI;
+    const clampDeg = (deg: number, fallback: number): number =>
+      Number.isFinite(deg) ? Math.max(1, Math.min(179, deg)) : fallback;
+
+    if (this.activeFovMode === 'vfov') {
+      const vfovDeg = clampDeg(this.activeVfovDeg, 45);
+      const hfovRad = 2 * Math.atan(Math.tan((vfovDeg * degToRad) / 2) * safeAspect);
+      return {
+        hfovDeg: clampDeg(hfovRad * radToDeg, 70),
+        vfovDeg
+      };
+    }
+
+    const hfovDeg = clampDeg(this.activeHfovDeg, 70);
+    const vfovRad = 2 * Math.atan(Math.tan((hfovDeg * degToRad) / 2) / safeAspect);
+    return {
+      hfovDeg,
+      vfovDeg: clampDeg(vfovRad * radToDeg, 45)
+    };
   }
 
   private syncFrustumForProjection(): void {

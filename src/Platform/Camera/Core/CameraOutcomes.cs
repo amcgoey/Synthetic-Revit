@@ -149,4 +149,43 @@ namespace Synthetic.Platform.Camera
         public FailureProcessingReport? FailureReport { get; set; }
         public string? ErrorMessage { get; set; }
     }
+
+    /// <summary>
+    /// Pure request DTO for writing a viewer camera pose, FOV/orthographic width, and optional sidecar
+    /// back to an existing compatible writable Revit <c>View3D</c>.
+    /// </summary>
+    public sealed class UpdateRevitViewRequest
+    {
+        public string ViewUniqueId { get; set; } = string.Empty;
+        public CameraPoseEnu? PoseEnu { get; set; }
+        public double HfovDegrees { get; set; } = CameraFovMath.DefaultHfovDegrees;
+        public double VfovDegrees { get; set; } = CameraFovMath.FallbackVfovDegrees;
+        public bool SyncRevitVfov { get; set; }
+        public CameraProjectionMode EffectiveProjection { get; set; } = CameraProjectionMode.ThreePoint;
+        public double VerticalShiftRad { get; set; }
+        public double OrthoWidthMeters { get; set; } = CameraFovMath.DefaultOrthoWidthMeters;
+        public double? OriginalRevitPitchRad { get; set; }
+        public ViewCameraSidecar? ViewSidecarToSave { get; set; }
+    }
+
+    /// <summary>
+    /// Typed outcome returned by <see cref="IRevitCameraAdapter.UpdateRevitView"/>.
+    /// </summary>
+    public sealed class CameraWriteOutcome
+    {
+        public bool Succeeded { get; set; }
+        public string ViewUniqueId { get; set; } = string.Empty;
+        public string ViewName { get; set; } = string.Empty;
+        public bool IsUnsupportedDocument { get; set; }
+        public bool IsReadOnlyDocument { get; set; }
+        public bool IsViewNotFound { get; set; }
+        public bool IsLocked { get; set; }
+        public bool CannotSaveOrientation { get; set; }
+        public bool IsProjectionMismatch { get; set; }
+        public bool SidecarSkippedReadOnlySchema { get; set; }
+        public int StoredSchemaVersion { get; set; }
+        public string? WarningMessage { get; set; }
+        public string? ErrorMessage { get; set; }
+        public FailureProcessingReport? FailureReport { get; set; }
+    }
 }

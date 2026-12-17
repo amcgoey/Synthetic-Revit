@@ -103,6 +103,17 @@ namespace Synthetic.Features.TilesViewer.Adapters
             }
         }
 
+        public CameraWriteOutcome UpdateRevitView(UpdateRevitViewRequest request, GeolocationFrame frame)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+
+            using (_suppressDocumentChanged?.Invoke())
+            {
+                return _cameraAdapter.UpdateRevitView(request, frame);
+            }
+        }
+
         public TilesViewerCameraAndExportOutcome ReadViewCameraSnapshotAndExportGlb(
             string viewUniqueId,
             GeolocationFrame? frame,

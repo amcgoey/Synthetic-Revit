@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Synthetic.Features.TilesViewer.Contracts;
 
 namespace Synthetic.Features.TilesViewer.Adapters
@@ -16,6 +18,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         event Action<double, double, bool>? ModelMovedReceived;
         event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
         event Action<double>? StreetGradePickedReceived;
+        event EventHandler<CameraStatePayload>? CameraStateReceived;
         event EventHandler<CameraChangedPayload>? CameraChangedReceived;
         event Action<string, string>? ErrorReceived;
         event Action<string, string>? LogReceived;
@@ -29,6 +32,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         void SendSetLotBoundaries(SetLotBoundariesPayload payload);
         void SendSetCamera(SetCameraPayload payload);
         void SendSetSun(SetSunPayload payload);
+        Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default);
         void SendFlyToModel();
         void Reload();
         void Recreate();

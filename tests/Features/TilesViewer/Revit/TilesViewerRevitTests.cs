@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Interop;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -47,6 +48,7 @@ namespace SyntheticTests.Features.TilesViewer
             public event Action<double, double, bool>? ModelMovedReceived { add { } remove { } }
             public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived { add { } remove { } }
             public event Action<double>? StreetGradePickedReceived { add { } remove { } }
+            public event EventHandler<CameraStatePayload>? CameraStateReceived { add { } remove { } }
             public event EventHandler<CameraChangedPayload>? CameraChangedReceived { add { } remove { } }
             public event Action<string, string>? ErrorReceived { add { } remove { } }
             public event Action<string, string>? LogReceived { add { } remove { } }
@@ -60,6 +62,8 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { }
             public void SendSetCamera(SetCameraPayload payload) { }
             public void SendSetSun(SetSunPayload payload) { }
+            public Task<CameraStatePayload?> RequestCameraStateAsync(CancellationToken cancellationToken = default) =>
+                Task.FromResult<CameraStatePayload?>(null);
             public void SendFlyToModel() { }
             public void Reload() { }
             public void Recreate() { }
@@ -1092,6 +1096,92 @@ namespace SyntheticTests.Features.TilesViewer
                     Assert.IsFalse(
                         matchesUntransformedInternal,
                         "Imported vertex matched untransformed Internal coordinates instead of Shared Feet.");
+                }
+            }
+        }
+
+        [Test]
+        public void RevitTilesViewerAdapter_UpdateRevitView_SuppressesDocumentChangedAndKeepsIsModelDirtyFalse(UIApplication uiapp)
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D targetView = null!;
+
+            doc.ExecuteTransaction("Create Writable Perspective View", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .First(t => t.ViewFamily == ViewFamily.ThreeDimensional);
+                targetView = View3D.CreatePerspective(doc, vft.Id);
+                targetView.Name = "Update Suppress Persp";
+            });
+
+            var noOpHost = new NoOpHost();
+            var fakeConfig = new FakeConfigProvider
+            {
+                Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+            };
+
+            TilesViewerDocumentEventBridge? bridge = null;
+            var realAdapter = new RevitTilesViewerAdapter(
+                doc,
+                suppressDocumentChanged: () => bridge?.BeginSuppressDocumentChanged() ?? new NoOpDisposable());
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(realAdapter);
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                noOpHost,
+                fakeConfig,
+                scheduleDebounce: (_, callback) =>
+                {
+                    callback();
+                    return new NoOpDisposable();
+                });
+
+            var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+            {
+                DataContext = coordinator
+            };
+
+            bridge = new TilesViewerDocumentEventBridge(window, coordinator, doc);
+            window.Closed += (_, __) => bridge.MarkWindowClosed();
+            bridge.Subscribe(uiapp.Application);
+
+            try
+            {
+                coordinator.InitializeSession();
+                Assert.IsFalse(coordinator.IsModelDirty);
+
+                var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+                var pose = CameraFovMath.BuildPoseFromRevitOrientation(
+                    new EnuPointMeters(14.0, -22.0, 9.0),
+                    new EnuDirection(0.0, 1.0, -0.1).Normalized(),
+                    new EnuDirection(0.0, 0.0, 1.0));
+
+                CameraWriteOutcome outcome = realAdapter.UpdateRevitView(
+                    new UpdateRevitViewRequest
+                    {
+                        ViewUniqueId = targetView.UniqueId,
+                        PoseEnu = pose,
+                        HfovDegrees = 75.0,
+                        VfovDegrees = 46.0,
+                        EffectiveProjection = CameraProjectionMode.ThreePoint,
+                        ViewSidecarToSave = new ViewCameraSidecar { HfovDegrees = 75.0 }
+                    },
+                    frame);
+
+                Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+                PumpDispatcher(window.Dispatcher);
+                Assert.IsFalse(
+                    coordinator.IsModelDirty,
+                    "Viewer-initiated UpdateRevitView must suppress DocumentChanged so IsModelDirty stays false.");
+            }
+            finally
+            {
+                bridge.UnsubscribeInRevitContext(uiapp.Application);
+                if (window.IsLoaded)
+                {
+                    window.CloseWithoutPrompt();
                 }
             }
         }

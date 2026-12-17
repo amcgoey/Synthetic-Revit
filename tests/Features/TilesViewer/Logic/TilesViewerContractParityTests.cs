@@ -22,6 +22,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("host.loadModel.json")]
         [TestCase("host.updatePlacement.json")]
         [TestCase("host.flyToModel.json")]
+        [TestCase("host.requestCameraState.json")]
         [TestCase("host.setCamera.json")]
         [TestCase("host.setSun.json")]
         [TestCase("host.setInteractionMode.json")]
@@ -53,6 +54,7 @@ namespace SyntheticTests.Features.TilesViewer
         [TestCase("viewer.lotBoundaryDrawn.json")]
         [TestCase("viewer.modelMoved.json")]
         [TestCase("viewer.streetGradePicked.json")]
+        [TestCase("viewer.cameraState.json")]
         [TestCase("viewer.cameraChanged.json")]
         public void ViewerMessages_DeserializeAndRoundTrip_MatchesGoldenFixture(string fileName)
         {
@@ -192,6 +194,48 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual("2026-06-21T19:30:00Z", roundTripped.Payload.IsoUtc);
             Assert.AreEqual("Manual 15:30", roundTripped.Payload.SourceLabel);
             Assert.IsTrue(roundTripped.Payload.IsOverride);
+        }
+
+        [Test]
+        public void RequestCameraStateAndCameraState_RoundTripPreservingTopLevelRequestId()
+        {
+            var request = new RequestCameraStateMessage
+            {
+                RequestId = "req-capture-99"
+            };
+            string reqJson = TilesViewerContractSerializer.Serialize(request);
+            TilesViewerIpcEnvelope? parsedReq = TilesViewerContractSerializer.DeserializeHostMessage(reqJson);
+            Assert.IsInstanceOf<RequestCameraStateMessage>(parsedReq);
+            Assert.AreEqual("req-capture-99", parsedReq!.RequestId);
+
+            var response = new CameraStateMessage
+            {
+                RequestId = "req-capture-99",
+                Payload = new CameraStatePayload
+                {
+                    Pose = new CameraPoseEnuPayload
+                    {
+                        PositionEnu = new EnuVec3Payload { East = 10.5, North = -20.25, Up = 5.0 },
+                        ForwardEnu = new EnuVec3Payload { East = 0.0, North = 1.0, Up = 0.0 },
+                        UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                    },
+                    HfovDeg = 72.0,
+                    VfovDeg = 44.5,
+                    Projection = ViewerCameraProjections.TwoPoint,
+                    VerticalShiftRad = 0.18,
+                    OrthoWidthMeters = 62.5
+                }
+            };
+            string respJson = TilesViewerContractSerializer.Serialize(response);
+            TilesViewerIpcEnvelope? parsedResp = TilesViewerContractSerializer.DeserializeViewerMessage(respJson);
+            Assert.IsInstanceOf<CameraStateMessage>(parsedResp);
+            var typedResp = (CameraStateMessage)parsedResp!;
+            Assert.AreEqual("req-capture-99", typedResp.RequestId);
+            Assert.AreEqual(72.0, typedResp.Payload.HfovDeg, 1e-9);
+            Assert.AreEqual(44.5, typedResp.Payload.VfovDeg, 1e-9);
+            Assert.AreEqual(ViewerCameraProjections.TwoPoint, typedResp.Payload.Projection);
+            Assert.AreEqual(0.18, typedResp.Payload.VerticalShiftRad, 1e-9);
+            Assert.AreEqual(62.5, typedResp.Payload.OrthoWidthMeters, 1e-9);
         }
     }
 }
