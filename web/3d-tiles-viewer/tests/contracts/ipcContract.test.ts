@@ -31,12 +31,14 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.loadModel.json',
       'host.resetNorth.json',
       'host.setInteractionMode.json',
+      'host.setLotBoundaries.json',
       'host.setPlanView.json',
       'host.updatePlacement.json',
       'viewer.error.json',
       'viewer.initialized.json',
       'viewer.interactionModeChanged.json',
       'viewer.log.json',
+      'viewer.lotBoundaryDrawn.json',
       'viewer.modelMoved.json',
       'viewer.ready.json',
       'viewer.streetGradePicked.json',
@@ -68,11 +70,74 @@ describe('v1 IPC contract schema and fixtures', () => {
     expect(parseHostMessage({ schemaVersion: 1, type: 'unknownCommand', payload: {} })).toBeNull();
     expect(parseHostMessage({ schemaVersion: 1, type: 'init', payload: { apiKey: '' } })).toBeNull();
     expect(parseHostMessage({ schemaVersion: 1, type: 'setInteractionMode', payload: { mode: 'invalidMode' } })).toBeNull();
-    expect(parseHostMessage({ schemaVersion: 1, type: 'setInteractionMode', payload: { mode: 'pickStreetGrade' } })).toEqual({
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setLotBoundaries',
+        payload: {
+          enabled: true,
+          polygons: [
+            {
+              id: 'lot-bad',
+              name: 'Too Few',
+              enabled: true,
+              verticesEnu: [
+                { east: 0, north: 0 },
+                { east: 10, north: 0 }
+              ]
+            }
+          ]
+        }
+      })
+    ).toBeNull();
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setInteractionMode',
+        payload: { mode: 'drawLotBoundary' }
+      })
+    ).not.toBeNull();
+    expect(
+      parseHostMessage({
+        schemaVersion: 1,
+        type: 'setInteractionMode',
+        payload: { mode: 'pickStreetGrade' }
+      })
+    ).toEqual({
       schemaVersion: 1,
       type: 'setInteractionMode',
       payload: { mode: 'pickStreetGrade' }
     });
+
+    const bundledUpdate = {
+      schemaVersion: 1,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 42.36, lonDeg: -71.06, ellipsoidHeightMeters: 0 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        },
+        flyTo: false,
+        lotBoundaries: {
+          enabled: true,
+          polygons: [
+            {
+              id: 'lot-1',
+              name: 'Parcel 1',
+              enabled: true,
+              verticesEnu: [
+                { east: 0, north: 0 },
+                { east: 10, north: 0 },
+                { east: 10, north: 10 }
+              ]
+            }
+          ]
+        }
+      }
+    };
+    expect(parseHostMessage(bundledUpdate)).not.toBeNull();
+    expect(validate(bundledUpdate)).toBe(true);
   });
 
   it('creates schema-valid viewer messages', () => {
@@ -92,10 +157,22 @@ describe('v1 IPC contract schema and fixtures', () => {
     });
     expect(validate(movedMsg)).toBe(true);
 
-    const modeMsg = createViewerMessage('interactionModeChanged', { mode: 'pickStreetGrade' });
+    const modeMsg = createViewerMessage('interactionModeChanged', { mode: 'drawLotBoundary' });
     expect(validate(modeMsg)).toBe(true);
+
+    const pickModeMsg = createViewerMessage('interactionModeChanged', { mode: 'pickStreetGrade' });
+    expect(validate(pickModeMsg)).toBe(true);
 
     const gradeMsg = createViewerMessage('streetGradePicked', { wgs84EllipsoidHeightMeters: -18.75 });
     expect(validate(gradeMsg)).toBe(true);
+
+    const drawnMsg = createViewerMessage('lotBoundaryDrawn', {
+      verticesEnu: [
+        { east: 0, north: 0 },
+        { east: 10, north: 0 },
+        { east: 10, north: 10 }
+      ]
+    });
+    expect(validate(drawnMsg)).toBe(true);
   });
 });

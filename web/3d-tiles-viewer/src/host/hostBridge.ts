@@ -1,6 +1,7 @@
 import {
   createViewerMessage,
   parseHostMessage,
+  type EnuPoint2D,
   type HostMessage,
   type InteractionMode,
   type LogLevel,
@@ -65,6 +66,7 @@ export function createBrowserHostTransport(): HostTransport {
             data.type === 'interactionModeChanged' ||
             data.type === 'modelMoved' ||
             data.type === 'streetGradePicked' ||
+            data.type === 'lotBoundaryDrawn' ||
             data.type === 'error' ||
             data.type === 'log')
         ) {
@@ -143,6 +145,12 @@ export class HostBridge {
   public sendStreetGradePicked(wgs84EllipsoidHeightMeters: number, requestId?: string): void {
     this.transport.postMessage(
       createViewerMessage('streetGradePicked', { wgs84EllipsoidHeightMeters }, requestId)
+    );
+  }
+
+  public sendLotBoundaryDrawn(verticesEnu: EnuPoint2D[], requestId?: string): void {
+    this.transport.postMessage(
+      createViewerMessage('lotBoundaryDrawn', { verticesEnu }, requestId)
     );
   }
 

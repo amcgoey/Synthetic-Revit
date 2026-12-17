@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -41,6 +42,7 @@ namespace SyntheticTests.Features.TilesViewer
             public event Action<string, string?>? TilesStatusReceived { add { } remove { } }
             public event Action<string>? InteractionModeChangedReceived { add { } remove { } }
             public event Action<double, double, bool>? ModelMovedReceived { add { } remove { } }
+            public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived { add { } remove { } }
             public event Action<double>? StreetGradePickedReceived { add { } remove { } }
             public event Action<string, string>? ErrorReceived { add { } remove { } }
             public event Action<string, string>? LogReceived { add { } remove { } }
@@ -51,6 +53,7 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) { }
             public void SendUpdatePlacement(UpdatePlacementPayload payload) { }
             public void SendSetInteractionMode(SetInteractionModePayload payload) { }
+            public void SendSetLotBoundaries(SetLotBoundariesPayload payload) { }
             public void SendFlyToModel() { }
             public void Reload() { }
             public void Recreate() { }
@@ -161,6 +164,12 @@ namespace SyntheticTests.Features.TilesViewer
                 coordinator.LocateDrawer.SearchQuery = "Boston";
                 coordinator.LocateDrawer.SearchCandidates.Add(
                     new GoogleMapsGeocodeCandidate("Boston, MA, USA", 42.3601, -71.0589));
+                coordinator.LocateDrawer.ApplyLotBoundaryDrawn(new[]
+                {
+                    new EnuPoint2DPayload { East = 0.0, North = 0.0 },
+                    new EnuPoint2DPayload { East = 15.0, North = 0.0 },
+                    new EnuPoint2DPayload { East = 15.0, North = 15.0 }
+                });
                 Assert.IsTrue(coordinator.HasUnsavedLocationBanner);
                 Assert.IsTrue(coordinator.HasDefaultPreviewBanner);
                 using var harness = new WpfBindingSmokeHarness();

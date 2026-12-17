@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -41,6 +42,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         public event Action<string, string?>? TilesStatusReceived;
         public event Action<string>? InteractionModeChangedReceived;
         public event Action<double, double, bool>? ModelMovedReceived;
+        public event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
         public event Action<double>? StreetGradePickedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
@@ -107,6 +109,16 @@ namespace Synthetic.Features.TilesViewer.Adapters
         {
             if (payload == null) throw new ArgumentNullException(nameof(payload));
             PostEnvelope(new SetInteractionModeMessage
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Payload = payload
+            });
+        }
+
+        public void SendSetLotBoundaries(SetLotBoundariesPayload payload)
+        {
+            if (payload == null) throw new ArgumentNullException(nameof(payload));
+            PostEnvelope(new SetLotBoundariesMessage
             {
                 RequestId = Guid.NewGuid().ToString("N"),
                 Payload = payload
@@ -438,6 +450,9 @@ namespace Synthetic.Features.TilesViewer.Adapters
                             movedMsg.Payload.DeltaEastMeters,
                             movedMsg.Payload.DeltaNorthMeters,
                             movedMsg.Payload.Final);
+                        break;
+                    case LotBoundaryDrawnMessage drawnMsg:
+                        LotBoundaryDrawnReceived?.Invoke(drawnMsg.Payload.VerticesEnu);
                         break;
                     case StreetGradePickedMessage gradeMsg:
                         StreetGradePickedReceived?.Invoke(gradeMsg.Payload.Wgs84EllipsoidHeightMeters);

@@ -48,6 +48,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "setPlanView" => obj.ToObject<SetPlanViewMessage>(),
                 "resetNorth" => obj.ToObject<ResetNorthMessage>(),
                 "setInteractionMode" => obj.ToObject<SetInteractionModeMessage>(),
+                "setLotBoundaries" => obj.ToObject<SetLotBoundariesMessage>(),
                 _ => null
             };
         }
@@ -73,6 +74,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "tilesStatus" => obj.ToObject<TilesStatusMessage>(),
                 "interactionModeChanged" => obj.ToObject<InteractionModeChangedMessage>(),
                 "modelMoved" => obj.ToObject<ModelMovedMessage>(),
+                "lotBoundaryDrawn" => obj.ToObject<LotBoundaryDrawnMessage>(),
                 "streetGradePicked" => obj.ToObject<StreetGradePickedMessage>(),
                 "error" => obj.ToObject<ErrorMessage>(),
                 "log" => obj.ToObject<LogMessage>(),

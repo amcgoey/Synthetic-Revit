@@ -184,5 +184,44 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(10.0, original.LotBoundaries[0].Vertices[0].EastFeet, 1e-9);
             Assert.AreEqual("Internal", original.NativeBaseline!.ActiveSiteName);
         }
+
+        [Test]
+        public void LotBoundariesEnabled_AndPolygonIsEnabled_DefaultTrueWhenOmitted_AndRoundTripExplicitFalseAndClone()
+        {
+            const string legacyJson = @"{
+  ""SchemaVersion"": 1,
+  ""LatitudeDegrees"": 42.3601,
+  ""LongitudeDegrees"": -71.0589,
+  ""LotBoundaries"": [
+    {
+      ""Id"": ""lot-legacy"",
+      ""Name"": ""Legacy Parcel"",
+      ""Vertices"": [
+        { ""EastFeet"": 0.0, ""NorthFeet"": 0.0 },
+        { ""EastFeet"": 50.0, ""NorthFeet"": 0.0 },
+        { ""EastFeet"": 50.0, ""NorthFeet"": 50.0 }
+      ]
+    }
+  ]
+}";
+
+            GeolocationAnchorParseResult legacyParsed = GeolocationAnchorSerializer.Deserialize(legacyJson);
+            Assert.AreEqual(GeolocationStorageState.Valid, legacyParsed.State);
+            Assert.IsTrue(legacyParsed.Anchor!.LotBoundariesEnabled);
+            Assert.IsTrue(legacyParsed.Anchor.LotBoundaries[0].IsEnabled);
+
+            legacyParsed.Anchor.LotBoundariesEnabled = false;
+            legacyParsed.Anchor.LotBoundaries[0].IsEnabled = false;
+
+            GeolocationAnchor cloned = legacyParsed.Anchor.Clone();
+            Assert.IsFalse(cloned.LotBoundariesEnabled);
+            Assert.IsFalse(cloned.LotBoundaries[0].IsEnabled);
+
+            string serialized = GeolocationAnchorSerializer.Serialize(cloned);
+            GeolocationAnchorParseResult roundTripped = GeolocationAnchorSerializer.Deserialize(serialized);
+            Assert.AreEqual(GeolocationStorageState.Valid, roundTripped.State);
+            Assert.IsFalse(roundTripped.Anchor!.LotBoundariesEnabled);
+            Assert.IsFalse(roundTripped.Anchor.LotBoundaries[0].IsEnabled);
+        }
     }
 }

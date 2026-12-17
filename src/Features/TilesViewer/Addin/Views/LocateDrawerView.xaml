@@ -453,6 +453,107 @@
                                    Visibility="{Binding HasVerticalNudgeValidationError, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                     </StackPanel>
                 </Border>
+
+                <!-- Lot Boundaries -->
+                <Border Padding="10,8"
+                        Margin="0,0,0,12"
+                        CornerRadius="4"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                        Background="{DynamicResource Synthetic.Brushes.ControlSurfaceLighter}">
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="Lot Boundaries"
+                                   FontWeight="SemiBold"
+                                   FontSize="12"
+                                   Margin="0,0,0,4"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        <TextBlock Text="Trace parcel boundaries on the map to hide existing 3D Tiles buildings inside the lot."
+                                   TextWrapping="Wrap"
+                                   FontSize="11"
+                                   Margin="0,0,0,6"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+
+                        <CheckBox Content="Hide existing buildings inside lot"
+                                  Margin="0,0,0,8"
+                                  IsEnabled="{Binding CanEditLocation}"
+                                  IsChecked="{Binding LotBoundariesEnabled, Mode=TwoWay}"
+                                  Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+
+                        <Button Content="{Binding DrawLotBoundaryButtonText}"
+                                Command="{Binding ToggleDrawLotBoundaryCommand}"
+                                Padding="10,4"
+                                HorizontalAlignment="Stretch">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsDrawLotBoundaryActive}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{DynamicResource Synthetic.Brushes.AccentActive}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+
+                        <TextBlock Text="Click vertices on the map. Double-click, right-click, or click Finish in viewport to complete. Press Esc to cancel."
+                                   TextWrapping="Wrap"
+                                   FontSize="11"
+                                   Margin="0,6,0,0"
+                                   Foreground="{DynamicResource Synthetic.Brushes.AccentActive}"
+                                   Visibility="{Binding IsDrawLotBoundaryActive, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+
+                        <TextBlock Text="No lot boundaries defined yet."
+                                   FontSize="11"
+                                   Margin="0,8,0,0"
+                                   Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                                   Visibility="{Binding HasNoLotBoundaries, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+
+                        <ItemsControl ItemsSource="{Binding LotBoundaries}"
+                                      Margin="0,8,0,0"
+                                      Visibility="{Binding HasLotBoundaries, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Padding="6,4"
+                                            Margin="0,0,0,4"
+                                            CornerRadius="3"
+                                            BorderThickness="1"
+                                            BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                            Background="{DynamicResource Synthetic.Brushes.ControlSurface}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox Grid.Column="0"
+                                                      VerticalAlignment="Center"
+                                                      Margin="0,0,6,0"
+                                                      IsEnabled="{Binding DataContext.CanEditLocation, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                      IsChecked="{Binding IsEnabled, Mode=TwoWay}"/>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}"
+                                                           FontSize="11"
+                                                           FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                                                <TextBlock Text="{Binding SummaryText}"
+                                                           FontSize="10"
+                                                           Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="2"
+                                                    Content="Delete"
+                                                    Padding="8,2"
+                                                    FontSize="11"
+                                                    VerticalAlignment="Center"
+                                                    Command="{Binding DataContext.DeleteLotBoundaryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </ScrollViewer>
     </Grid>

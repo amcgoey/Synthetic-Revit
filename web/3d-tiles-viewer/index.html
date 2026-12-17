@@ -63,6 +63,28 @@
       background: rgba(45, 58, 82, 0.95);
     }
 
+    .hud-btn:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    #drawBanner {
+      position: fixed;
+      top: 46px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.92);
+      color: #f0f4ff;
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      z-index: 30;
+    }
+
     #attributionHud {
       position: fixed;
       left: 10px;
@@ -103,6 +125,12 @@
   <div id="hudControls">
     <button id="btnPlanView" class="hud-btn" type="button">Plan View</button>
     <button id="btnResetNorth" class="hud-btn" type="button">Reset North</button>
+  </div>
+
+  <div id="drawBanner">
+    <span>Click vertices to trace lot boundary · Double-click or Right-click to finish · Esc to cancel</span>
+    <button id="btnFinishDraw" class="hud-btn" type="button" disabled>Finish</button>
+    <button id="btnCancelDraw" class="hud-btn" type="button">Cancel</button>
   </div>
 
   <div id="attributionHud">

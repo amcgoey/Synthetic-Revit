@@ -171,12 +171,14 @@ namespace SyntheticTests.Platform.Geolocation
                 ReferenceLevelName = "Link Ground",
                 ReferenceLevelInternalZFeet = 5.0,
                 GroundElevationAslMeters = 12.0,
+                LotBoundariesEnabled = false,
                 LotBoundaries = new[]
                 {
                     new LotBoundaryPolygon
                     {
                         Id = "lot-unshared",
                         Name = "Lot 1",
+                        IsEnabled = false,
                         Vertices = new[]
                         {
                             new LotBoundaryVertex(150.0, 250.0),
@@ -218,6 +220,8 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual("UnsharedLink.rvt", acquired.SourceModelTitle);
             Assert.AreEqual("unshared-uid", acquired.SourceDocumentUniqueId);
             Assert.AreEqual(-35.0, acquired.ReferenceLevelInternalZFeet, 1e-6);
+            Assert.IsFalse(acquired.LotBoundariesEnabled);
+            Assert.IsFalse(acquired.LotBoundaries[0].IsEnabled);
 
             // Verify physical alignment: Link Internal (0, 0, 5) and Host Internal (20, 30, -35)
             // must map to the exact same WGS84 coordinate!

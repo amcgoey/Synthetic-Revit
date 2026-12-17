@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Synthetic.Features.TilesViewer.Contracts;
 
 namespace Synthetic.Features.TilesViewer.Adapters
@@ -13,6 +14,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         event Action<string, string?>? TilesStatusReceived;
         event Action<string>? InteractionModeChangedReceived;
         event Action<double, double, bool>? ModelMovedReceived;
+        event Action<IReadOnlyList<EnuPoint2DPayload>>? LotBoundaryDrawnReceived;
         event Action<double>? StreetGradePickedReceived;
         event Action<string, string>? ErrorReceived;
         event Action<string, string>? LogReceived;
@@ -23,6 +25,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         void SendLoadModel(LoadModelPayload payload, byte[] glbBytes);
         void SendUpdatePlacement(UpdatePlacementPayload payload);
         void SendSetInteractionMode(SetInteractionModePayload payload);
+        void SendSetLotBoundaries(SetLotBoundariesPayload payload);
         void SendFlyToModel();
         void Reload();
         void Recreate();

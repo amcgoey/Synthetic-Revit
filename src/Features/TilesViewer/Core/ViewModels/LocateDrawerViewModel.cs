@@ -85,6 +85,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _isSearching;
         private bool _hasOnlineSeededPlacement;
         private bool _suppressDraftUpdates;
+        private bool _lotBoundariesEnabled = true;
         private double _trueNorthAngleDegrees;
         private string _trueNorthAngleText = "0.0";
         private string _searchQuery = string.Empty;
@@ -130,6 +131,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             SearchCandidates = new ObservableCollection<GoogleMapsGeocodeCandidate>();
             SearchCandidates.CollectionChanged += (_, __) => OnPropertyChanged(nameof(HasSearchCandidates));
+            LotBoundaries = new ObservableCollection<LotBoundaryItemViewModel>();
+            LotBoundaries.CollectionChanged += (_, __) =>
+            {
+                OnPropertyChanged(nameof(HasLotBoundaries));
+                OnPropertyChanged(nameof(HasNoLotBoundaries));
+            };
+
             AvailableLevels = new ObservableCollection<RevitLevelInfo>();
             DisplayUnitOptions = new[]
             {
@@ -159,6 +167,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ToggleMoveModelCommand = new RelayCommand(
                 _ => ToggleMoveModel(),
                 _ => (CanEditLocation && !IsRevitBusy) || IsMoveModelActive);
+            ToggleDrawLotBoundaryCommand = new RelayCommand(
+                _ => ToggleDrawLotBoundary(),
+                _ => (CanEditLocation && !IsRevitBusy) || IsDrawLotBoundaryActive);
+            DeleteLotBoundaryCommand = new RelayCommand(
+                param => DeleteLotBoundary(param as LotBoundaryItemViewModel),
+                param => param is LotBoundaryItemViewModel && CanEditLocation && !IsRevitBusy);
             TogglePickStreetGradeCommand = new RelayCommand(
                 _ => TogglePickStreetGrade(),
                 _ => (CanEditGroundLevel && !IsRevitBusy) || IsPickStreetGradeActive);
@@ -183,6 +197,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand KeepSyntheticCommand { get; }
         public ICommand AdoptRevitChangesCommand { get; }
         public ICommand ToggleMoveModelCommand { get; }
+        public ICommand ToggleDrawLotBoundaryCommand { get; }
+        public ICommand DeleteLotBoundaryCommand { get; }
         public ICommand TogglePickStreetGradeCommand { get; }
         public ICommand AcquireFromModelCommand { get; }
         public ICommand RedetectLocationCommand { get; }
@@ -190,10 +206,32 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand SelectSearchCandidateCommand { get; }
 
         public ObservableCollection<GoogleMapsGeocodeCandidate> SearchCandidates { get; }
+        public ObservableCollection<LotBoundaryItemViewModel> LotBoundaries { get; }
         public ObservableCollection<RevitLevelInfo> AvailableLevels { get; }
         public IReadOnlyList<DisplayUnitOption> DisplayUnitOptions { get; }
 
         public bool HasSearchCandidates => SearchCandidates.Count > 0;
+        public bool HasLotBoundaries => LotBoundaries.Count > 0;
+        public bool HasNoLotBoundaries => LotBoundaries.Count == 0;
+
+        public bool LotBoundariesEnabled
+        {
+            get => _lotBoundariesEnabled;
+            set
+            {
+                if (SetProperty(ref _lotBoundariesEnabled, value) &&
+                    !_suppressDraftUpdates &&
+                    _draftAnchor != null &&
+                    CanEditLocation)
+                {
+                    _draftGeneration++;
+                    _draftAnchor.LotBoundariesEnabled = value;
+                    IsDirty = true;
+                    _onDraftPlacementChanged?.Invoke();
+                    PushLotBoundaries();
+                }
+            }
+        }
 
         public string SharedCoordinatesCalloutText =>
             "Geolocation Anchor binds to Revit's active Shared Site without moving Revit model geometry.";
@@ -438,6 +476,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     OnPropertyChanged(nameof(IsMoveModelActive));
                     OnPropertyChanged(nameof(MoveModelButtonText));
+                    OnPropertyChanged(nameof(IsDrawLotBoundaryActive));
+                    OnPropertyChanged(nameof(DrawLotBoundaryButtonText));
                     OnPropertyChanged(nameof(IsPickStreetGradeActive));
                     OnPropertyChanged(nameof(PickStreetGradeButtonText));
                     CommandManager.InvalidateRequerySuggested();
@@ -449,6 +489,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             string.Equals(_activeInteractionMode, ViewerInteractionModes.MoveModel, StringComparison.Ordinal);
 
         public string MoveModelButtonText => IsMoveModelActive ? "Done Moving Model" : "Move Model on Map";
+
+        public bool IsDrawLotBoundaryActive =>
+            string.Equals(_activeInteractionMode, ViewerInteractionModes.DrawLotBoundary, StringComparison.Ordinal);
+
+        public string DrawLotBoundaryButtonText => IsDrawLotBoundaryActive ? "Cancel Drawing" : "Draw Boundary on Map";
 
         public bool IsPickStreetGradeActive =>
             string.Equals(_activeInteractionMode, ViewerInteractionModes.PickStreetGrade, StringComparison.Ordinal);
@@ -1261,6 +1306,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
                 else
                 {
+                    SyncLotBoundariesFromDraft();
                     OnPropertyChanged(nameof(NeedsRefinement));
                     OnPropertyChanged(nameof(SourceModelTitle));
                     UpdateStatusBadge();
@@ -1268,6 +1314,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 _onDraftPlacementChanged?.Invoke();
                 PushPlacementUpdate(flyTo: false);
+                PushLotBoundaries();
                 _setStatus?.Invoke("Cleared saved Geolocation Anchor.");
                 return true;
             }
@@ -1508,6 +1555,182 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        public void ToggleDrawLotBoundary()
+        {
+            if (IsDrawLotBoundaryActive)
+            {
+                SetInteractionMode(ViewerInteractionModes.Navigate);
+            }
+            else if (CanEditLocation && !IsRevitBusy)
+            {
+                SetInteractionMode(ViewerInteractionModes.DrawLotBoundary);
+            }
+        }
+
+        public void DeleteLotBoundary(LotBoundaryItemViewModel? item)
+        {
+            if (item == null || !CanEditLocation || IsRevitBusy || _draftAnchor == null)
+            {
+                return;
+            }
+
+            IReadOnlyList<LotBoundaryPolygon> current = _draftAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
+            var remaining = new List<LotBoundaryPolygon>(current.Count);
+            bool removed = false;
+            foreach (LotBoundaryPolygon poly in current)
+            {
+                if (!removed && string.Equals(poly.Id, item.Id, StringComparison.Ordinal))
+                {
+                    removed = true;
+                    continue;
+                }
+
+                remaining.Add(poly);
+            }
+
+            if (!removed)
+            {
+                return;
+            }
+
+            _draftGeneration++;
+            _draftAnchor.LotBoundaries = remaining.ToArray();
+            IsDirty = true;
+            SyncLotBoundariesFromDraft();
+            _onDraftPlacementChanged?.Invoke();
+            PushLotBoundaries();
+            _setStatus?.Invoke($"Removed '{item.Name}'.");
+        }
+
+        public void ApplyLotBoundaryDrawn(IReadOnlyList<EnuPoint2DPayload>? verticesEnu)
+        {
+            if (_isDisposed() || !CanEditLocation || _latestGeoContext == null || _draftAnchor == null)
+            {
+                return;
+            }
+
+            LotBoundaryPolygonValidationResult validation = LotBoundaryPolygonValidator.ValidateAndNormalizeEnuRing(verticesEnu);
+            if (!validation.IsValid)
+            {
+                ErrorBannerMessage = validation.ErrorMessage ?? "Drawn lot boundary is invalid.";
+                _setStatus?.Invoke(ErrorBannerMessage);
+                return;
+            }
+
+            ErrorBannerMessage = string.Empty;
+            var frame = new GeolocationFrame(
+                _draftAnchor,
+                internalOriginSharedEastFeet: _latestGeoContext.ActiveLocationEastWestFeet,
+                internalOriginSharedNorthFeet: _latestGeoContext.ActiveLocationNorthSouthFeet,
+                internalOriginSharedElevationFeet: _latestGeoContext.ActiveLocationElevationFeet,
+                nativeTrueNorthDegrees: _latestGeoContext.NativeTrueNorthDegrees);
+
+            IReadOnlyList<EnuPoint2DPayload> ring = validation.NormalizedVerticesEnu;
+            var sharedVertices = new LotBoundaryVertex[ring.Count];
+            for (int i = 0; i < ring.Count; i++)
+            {
+                GeoPoint3D shared = frame.EnuToRevitShared(new EnuPointMeters(ring[i].East, ring[i].North, 0.0));
+                sharedVertices[i] = new LotBoundaryVertex(shared.X, shared.Y);
+            }
+
+            IReadOnlyList<LotBoundaryPolygon> existing = _draftAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
+            string name = NextDrawnLotName(existing);
+            var addedPolygon = new LotBoundaryPolygon
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Name = name,
+                IsEnabled = true,
+                Vertices = sharedVertices
+            };
+
+            var updatedList = new List<LotBoundaryPolygon>(existing.Count + 1);
+            updatedList.AddRange(existing);
+            updatedList.Add(addedPolygon);
+
+            _draftGeneration++;
+            _draftAnchor.LotBoundaries = updatedList.ToArray();
+            IsDirty = true;
+            SyncLotBoundariesFromDraft();
+            _onDraftPlacementChanged?.Invoke();
+            PushLotBoundaries();
+            _setStatus?.Invoke($"Added '{name}' ({sharedVertices.Length} vertices).");
+        }
+
+        public void PushLotBoundaries()
+        {
+            if (_isDisposed())
+            {
+                return;
+            }
+
+            _host.SendSetLotBoundaries(BuildCurrentLotBoundariesPayload());
+        }
+
+        public SetLotBoundariesPayload BuildCurrentLotBoundariesPayload()
+        {
+            if (_latestGeoContext == null || !_latestGeoContext.Succeeded || IsReadOnlySchema || _draftAnchor == null)
+            {
+                return new SetLotBoundariesPayload
+                {
+                    Enabled = true,
+                    Polygons = Array.Empty<LotBoundaryPolygonPayload>()
+                };
+            }
+
+            IReadOnlyList<LotBoundaryPolygon> sourcePolygons = _draftAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
+            if (sourcePolygons.Count == 0)
+            {
+                return new SetLotBoundariesPayload
+                {
+                    Enabled = _draftAnchor.LotBoundariesEnabled,
+                    Polygons = Array.Empty<LotBoundaryPolygonPayload>()
+                };
+            }
+
+            var frame = new GeolocationFrame(
+                _draftAnchor,
+                internalOriginSharedEastFeet: _latestGeoContext.ActiveLocationEastWestFeet,
+                internalOriginSharedNorthFeet: _latestGeoContext.ActiveLocationNorthSouthFeet,
+                internalOriginSharedElevationFeet: _latestGeoContext.ActiveLocationElevationFeet,
+                nativeTrueNorthDegrees: _latestGeoContext.NativeTrueNorthDegrees);
+
+            IReadOnlyList<ProjectedLotBoundary> projected = frame.ProjectLotBoundariesToEnu(sourcePolygons);
+            var payloads = new List<LotBoundaryPolygonPayload>(projected.Count);
+            for (int i = 0; i < projected.Count; i++)
+            {
+                ProjectedLotBoundary poly = projected[i];
+                if (poly.Vertices == null || poly.Vertices.Count < 3)
+                {
+                    continue;
+                }
+
+                var verticesEnu = new EnuPoint2DPayload[poly.Vertices.Count];
+                for (int j = 0; j < poly.Vertices.Count; j++)
+                {
+                    EnuPointMeters v = poly.Vertices[j];
+                    verticesEnu[j] = new EnuPoint2DPayload
+                    {
+                        East = v.EastMeters,
+                        North = v.NorthMeters
+                    };
+                }
+
+                payloads.Add(new LotBoundaryPolygonPayload
+                {
+                    Id = string.IsNullOrWhiteSpace(poly.Id) ? $"lot-{i + 1}" : poly.Id,
+                    Name = poly.Name ?? string.Empty,
+                    Enabled = poly.IsEnabled,
+                    VerticesEnu = verticesEnu
+                });
+            }
+
+            return new SetLotBoundariesPayload
+            {
+                Enabled = _draftAnchor.LotBoundariesEnabled,
+                Polygons = payloads.ToArray()
+            };
+        }
+
         public void TogglePickStreetGrade()
         {
             if (IsPickStreetGradeActive)
@@ -1669,6 +1892,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (string.Equals(mode, ViewerInteractionModes.MoveModel, StringComparison.Ordinal))
             {
                 return ViewerInteractionModes.MoveModel;
+            }
+
+            if (string.Equals(mode, ViewerInteractionModes.DrawLotBoundary, StringComparison.Ordinal))
+            {
+                return ViewerInteractionModes.DrawLotBoundary;
             }
 
             if (string.Equals(mode, ViewerInteractionModes.PickStreetGrade, StringComparison.Ordinal))
@@ -1836,6 +2064,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             try
             {
                 TrueNorthAngleDegrees = anchor.TrueNorthAngleDegrees;
+                SyncLotBoundariesFromDraft();
                 VerticalDatumMode = anchor.VerticalDatumMode;
                 SyncSelectedLevelFromAnchor(anchor);
                 GroundElevationAslMeters = anchor.GroundElevationAslMeters;
@@ -1928,6 +2157,94 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             OnPropertyChanged(nameof(VerticalNudgeText));
         }
 
+        private void SyncLotBoundariesFromDraft()
+        {
+            bool previousSuppress = _suppressDraftUpdates;
+            _suppressDraftUpdates = true;
+            try
+            {
+                LotBoundariesEnabled = _draftAnchor?.LotBoundariesEnabled ?? true;
+                LotBoundaries.Clear();
+                IReadOnlyList<LotBoundaryPolygon>? polygons = _draftAnchor?.LotBoundaries;
+                if (polygons != null)
+                {
+                    for (int i = 0; i < polygons.Count; i++)
+                    {
+                        LotBoundaryPolygon poly = polygons[i];
+                        if (poly == null) continue;
+                        string id = string.IsNullOrWhiteSpace(poly.Id) ? $"lot-{i + 1}" : poly.Id;
+                        poly.Id = id;
+                        string name = string.IsNullOrWhiteSpace(poly.Name) ? $"Lot {i + 1}" : poly.Name;
+                        poly.Name = name;
+                        LotBoundaries.Add(new LotBoundaryItemViewModel(
+                            id,
+                            name,
+                            poly.IsEnabled,
+                            poly.Vertices?.Count ?? 0,
+                            OnLotBoundaryItemEnabledChanged));
+                    }
+                }
+            }
+            finally
+            {
+                _suppressDraftUpdates = previousSuppress;
+            }
+        }
+
+        private void OnLotBoundaryItemEnabledChanged(LotBoundaryItemViewModel item, bool isEnabled)
+        {
+            if (_suppressDraftUpdates || !CanEditLocation || _draftAnchor == null)
+            {
+                return;
+            }
+
+            IReadOnlyList<LotBoundaryPolygon> polygons = _draftAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
+            bool changed = false;
+            foreach (LotBoundaryPolygon poly in polygons)
+            {
+                if (string.Equals(poly.Id, item.Id, StringComparison.Ordinal))
+                {
+                    if (poly.IsEnabled != isEnabled)
+                    {
+                        poly.IsEnabled = isEnabled;
+                        changed = true;
+                    }
+                    break;
+                }
+            }
+
+            if (!changed)
+            {
+                return;
+            }
+
+            _draftGeneration++;
+            IsDirty = true;
+            _onDraftPlacementChanged?.Invoke();
+            PushLotBoundaries();
+        }
+
+        private static string NextDrawnLotName(IReadOnlyList<LotBoundaryPolygon> existing)
+        {
+            const string prefix = "Drawn Lot ";
+            int maxIndex = 0;
+            foreach (LotBoundaryPolygon poly in existing)
+            {
+                if (poly != null &&
+                    !string.IsNullOrWhiteSpace(poly.Name) &&
+                    poly.Name.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    string suffix = poly.Name.Substring(prefix.Length).Trim();
+                    if (int.TryParse(suffix, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n > maxIndex)
+                    {
+                        maxIndex = n;
+                    }
+                }
+            }
+
+            return $"{prefix}{maxIndex + 1}";
+        }
+
         private void PushPlacementUpdate(bool flyTo)
         {
             TilesViewerPlacementOutcome placement = BuildCurrentPlacement();
@@ -1940,7 +2257,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.SendUpdatePlacement(new UpdatePlacementPayload
             {
                 Placement = placement.Placement,
-                FlyTo = flyTo ? true : (bool?)null
+                FlyTo = flyTo ? true : (bool?)null,
+                LotBoundaries = BuildCurrentLotBoundariesPayload()
             });
         }
 

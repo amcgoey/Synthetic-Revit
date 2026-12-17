@@ -110,6 +110,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.TilesStatusReceived += OnHostTilesStatus;
             _host.InteractionModeChangedReceived += OnHostInteractionModeChanged;
             _host.ModelMovedReceived += OnHostModelMoved;
+            _host.LotBoundaryDrawnReceived += OnHostLotBoundaryDrawn;
             _host.StreetGradePickedReceived += OnHostStreetGradePicked;
             _host.ErrorReceived += OnHostError;
             _host.LogReceived += OnHostLog;
@@ -545,6 +546,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     ? "No eligible 3D Views found in this project."
                     : "Select a 3D View to load";
             }
+
+            if (_isInitialized)
+            {
+                LocateDrawer.PushLotBoundaries();
+            }
         }
 
         private void SyncPlacementBannersFromLocateDrawer()
@@ -783,7 +789,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     _host.SendUpdatePlacement(new UpdatePlacementPayload
                     {
                         Placement = latest.Placement,
-                        FlyTo = true
+                        FlyTo = true,
+                        LotBoundaries = LocateDrawer.BuildCurrentLotBoundariesPayload()
                     });
                 }
             }
@@ -791,6 +798,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 LocateDrawer.ReplayPlacementIfDirty();
             }
+
+            LocateDrawer.PushLotBoundaries();
         }
 
         private void TryFlushPendingLoadModel()
@@ -817,6 +826,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _lastSentGlbBytes = bytes;
 
             _host.SendLoadModel(payload, bytes);
+            _host.SendSetLotBoundaries(LocateDrawer.BuildCurrentLotBoundariesPayload());
             HasLoadedModel = true;
             StatusMessage = $"Loaded '{SelectedView?.Name ?? "Model"}' (rev {payload.Revision}).";
         }
@@ -859,6 +869,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             LocateDrawer.ApplyModelMoved(deltaEastMeters, deltaNorthMeters, final);
+        }
+
+        private void OnHostLotBoundaryDrawn(IReadOnlyList<EnuPoint2DPayload> verticesEnu)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            LocateDrawer.ApplyLotBoundaryDrawn(verticesEnu);
         }
 
         private void OnHostStreetGradePicked(double wgs84EllipsoidHeightMeters)
@@ -1028,6 +1048,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _host.TilesStatusReceived -= OnHostTilesStatus;
             _host.InteractionModeChangedReceived -= OnHostInteractionModeChanged;
             _host.ModelMovedReceived -= OnHostModelMoved;
+            _host.LotBoundaryDrawnReceived -= OnHostLotBoundaryDrawn;
             _host.StreetGradePickedReceived -= OnHostStreetGradePicked;
             _host.ErrorReceived -= OnHostError;
             _host.LogReceived -= OnHostLog;

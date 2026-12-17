@@ -309,6 +309,134 @@ describe('InteractionToolController', () => {
     toolController.dispose();
   });
 
+  it('supports drawLotBoundary with ENU-plane void fallback, <= 4px right-click guard, double-click/Finish, and Escape cancel', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { canvas, windowStub } = createDomStubEnvironment();
+    vi.stubGlobal('window', windowStub);
+
+    const placement = makePlacement(42.3600825, -71.0588801, 10);
+    const originEcef = RealCesium.Cartesian3.fromDegrees(
+      placement.origin.lonDeg,
+      placement.origin.latDeg,
+      placement.origin.ellipsoidHeightMeters
+    );
+    const enuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+
+    // Map clientX/clientY to ENU: east = (x - 100) * 0.5, north = (100 - y) * 0.5
+    const rayForClient = (x: number, y: number) => {
+      const targetEast = (x - 100) * 0.5;
+      const targetNorth = (100 - y) * 0.5;
+      const origin = RealCesium.Matrix4.multiplyByPoint(
+        enuToFixed,
+        new RealCesium.Cartesian3(targetEast, targetNorth, 50),
+        new RealCesium.Cartesian3()
+      );
+      const dir = RealCesium.Matrix4.multiplyByPointAsVector(
+        enuToFixed,
+        new RealCesium.Cartesian3(0, 0, -1),
+        new RealCesium.Cartesian3()
+      );
+      return new RealCesium.Ray(origin, dir);
+    };
+
+    // First vertex hits 3D Tiles via pickPosition; subsequent vertices return undefined (excised void) -> ENU plane fallback
+    const pickPosition = vi
+      .fn()
+      .mockReturnValueOnce(
+        RealCesium.Matrix4.multiplyByPoint(enuToFixed, new RealCesium.Cartesian3(0, 0, 5), new RealCesium.Cartesian3())
+      )
+      .mockReturnValue(undefined);
+
+    const viewer = {
+      scene: {
+        canvas,
+        pickPositionSupported: true,
+        pickPosition
+      },
+      camera: {
+        getPickRay: vi.fn((pos: RealCesium.Cartesian2) => rayForClient(pos.x, pos.y))
+      }
+    } as unknown as RealCesium.Viewer;
+
+    const cameraController = {
+      setPrimaryDragEnabled: vi.fn()
+    } as unknown as EnuInputController;
+
+    const drawnPolygons: Array<Array<{ east: number; north: number }>> = [];
+    const modes: string[] = [];
+    const previews: Array<{ count: number; hasHover: boolean }> = [];
+
+    const toolController = new InteractionToolController(viewer, cameraController, {
+      getPlacement: () => placement,
+      onModelMoved: vi.fn(),
+      onModeChanged: (m) => modes.push(m),
+      onLotBoundaryDrawn: (verts) => drawnPolygons.push(verts),
+      onDrawPreviewChanged: (verts, hover) => previews.push({ count: verts.length, hasHover: hover !== null })
+    });
+
+    toolController.setMode('drawLotBoundary');
+    expect(toolController.mode).toBe('drawLotBoundary');
+    expect(cameraController.setPrimaryDragEnabled).toHaveBeenLastCalledWith(false);
+    expect(canvas.style.cursor).toBe('crosshair');
+
+    // Click 2 vertices
+    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('mousedown', { button: 0, clientX: 140, clientY: 100, detail: 1, preventDefault: vi.fn() });
+
+    // Right-click <= 4px with < 3 vertices MUST stay in drawLotBoundary mode
+    canvas.dispatch('mousedown', { button: 2, clientX: 150, clientY: 150, preventDefault: vi.fn() });
+    windowStub.dispatch('mouseup', { button: 2, clientX: 152, clientY: 151 });
+    expect(toolController.mode).toBe('drawLotBoundary');
+    expect(drawnPolygons).toHaveLength(0);
+
+    // Click 3rd vertex (over void -> ENU fallback: x=140, y=60 => east=20, north=20)
+    canvas.dispatch('mousedown', { button: 0, clientX: 140, clientY: 60, detail: 1, preventDefault: vi.fn() });
+
+    // Right-drag > 4px (free look) MUST NOT finish drawing
+    canvas.dispatch('mousedown', { button: 2, clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    windowStub.dispatch('mouseup', { button: 2, clientX: 210, clientY: 200 });
+    expect(toolController.mode).toBe('drawLotBoundary');
+    expect(drawnPolygons).toHaveLength(0);
+
+    // Right-click <= 4px (exact 4px: dx=3, dy=4 -> 5px > 4; dx=4, dy=0 -> 4px <= 4) finishes cleanly
+    canvas.dispatch('mousedown', { button: 2, clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    windowStub.dispatch('mouseup', { button: 2, clientX: 204, clientY: 200 });
+
+    expect(toolController.mode).toBe('navigate');
+    expect(cameraController.setPrimaryDragEnabled).toHaveBeenLastCalledWith(true);
+    expect(drawnPolygons).toHaveLength(1);
+    expect(drawnPolygons[0]).toHaveLength(3);
+    expect(drawnPolygons[0][0].east).toBeCloseTo(0, 5);
+    expect(drawnPolygons[0][0].north).toBeCloseTo(0, 5);
+    expect(drawnPolygons[0][1].east).toBeCloseTo(20, 5);
+    expect(drawnPolygons[0][1].north).toBeCloseTo(0, 5);
+    expect(drawnPolygons[0][2].east).toBeCloseTo(20, 5);
+    expect(drawnPolygons[0][2].north).toBeCloseTo(20, 5);
+
+    // Double-click finishes cleanly without adding duplicate vertex
+    toolController.setMode('drawLotBoundary');
+    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 80, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 80, detail: 2, preventDefault: vi.fn() });
+    canvas.dispatch('dblclick', { button: 0, clientX: 120, clientY: 80, preventDefault: vi.fn() });
+    expect(drawnPolygons).toHaveLength(2);
+    expect(drawnPolygons[1]).toHaveLength(3);
+    expect(toolController.mode).toBe('navigate');
+
+    // Escape cancels cleanly without emitting lotBoundaryDrawn
+    toolController.setMode('drawLotBoundary');
+    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 80, detail: 1, preventDefault: vi.fn() });
+    windowStub.dispatch('keydown', { code: 'Escape', key: 'Escape' });
+    expect(toolController.mode).toBe('navigate');
+    expect(drawnPolygons).toHaveLength(2);
+    expect(previews[previews.length - 1]).toEqual({ count: 0, hasHover: false });
+
+    toolController.dispose();
+  });
+
   it('picks street grade excluding activeModel from depth picking, ignores sky hits, preserves camera nav, and exits on Escape', () => {
     vi.stubGlobal('Cesium', RealCesium);
     const { canvas, windowStub } = createDomStubEnvironment();
