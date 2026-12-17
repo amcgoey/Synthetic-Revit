@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "type": "modelMoved",
+  "payload": {
+    "deltaEastMeters": 12.5,
+    "deltaNorthMeters": -4.25,
+    "final": true
+  }
+}

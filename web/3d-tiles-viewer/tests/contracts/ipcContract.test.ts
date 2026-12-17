@@ -30,11 +30,14 @@ describe('v1 IPC contract schema and fixtures', () => {
       'host.init.json',
       'host.loadModel.json',
       'host.resetNorth.json',
+      'host.setInteractionMode.json',
       'host.setPlanView.json',
       'host.updatePlacement.json',
       'viewer.error.json',
       'viewer.initialized.json',
+      'viewer.interactionModeChanged.json',
       'viewer.log.json',
+      'viewer.modelMoved.json',
       'viewer.ready.json',
       'viewer.tilesStatus.error.json',
       'viewer.tilesStatus.loaded.json',
@@ -63,6 +66,7 @@ describe('v1 IPC contract schema and fixtures', () => {
     expect(parseHostMessage({ schemaVersion: 2, type: 'flyToModel', payload: {} })).toBeNull();
     expect(parseHostMessage({ schemaVersion: 1, type: 'unknownCommand', payload: {} })).toBeNull();
     expect(parseHostMessage({ schemaVersion: 1, type: 'init', payload: { apiKey: '' } })).toBeNull();
+    expect(parseHostMessage({ schemaVersion: 1, type: 'setInteractionMode', payload: { mode: 'invalidMode' } })).toBeNull();
   });
 
   it('creates schema-valid viewer messages', () => {
@@ -74,5 +78,15 @@ describe('v1 IPC contract schema and fixtures', () => {
       payload: { status: 'loaded' }
     });
     expect(validate(msg)).toBe(true);
+
+    const movedMsg = createViewerMessage('modelMoved', {
+      deltaEastMeters: 3.5,
+      deltaNorthMeters: -1.25,
+      final: false
+    });
+    expect(validate(movedMsg)).toBe(true);
+
+    const modeMsg = createViewerMessage('interactionModeChanged', { mode: 'navigate' });
+    expect(validate(modeMsg)).toBe(true);
   });
 });

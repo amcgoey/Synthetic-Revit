@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "type": "setInteractionMode",
+  "requestId": "req-set-mode-1",
+  "payload": {
+    "mode": "moveModel"
+  }
+}

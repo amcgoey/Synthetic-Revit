@@ -39,6 +39,8 @@ namespace SyntheticTests.Features.TilesViewer
             public event Action? ReadyReceived { add { } remove { } }
             public event Action<string>? InitializedReceived { add { } remove { } }
             public event Action<string, string?>? TilesStatusReceived { add { } remove { } }
+            public event Action<string>? InteractionModeChangedReceived { add { } remove { } }
+            public event Action<double, double, bool>? ModelMovedReceived { add { } remove { } }
             public event Action<string, string>? ErrorReceived { add { } remove { } }
             public event Action<string, string>? LogReceived { add { } remove { } }
             public event Action<string>? ProcessFailed { add { } remove { } }
@@ -47,6 +49,7 @@ namespace SyntheticTests.Features.TilesViewer
             public void SendInit(InitPayload payload) { }
             public void SendLoadModel(LoadModelPayload payload, byte[] glbBytes) { }
             public void SendUpdatePlacement(UpdatePlacementPayload payload) { }
+            public void SendSetInteractionMode(SetInteractionModePayload payload) { }
             public void SendFlyToModel() { }
             public void Reload() { }
             public void Recreate() { }

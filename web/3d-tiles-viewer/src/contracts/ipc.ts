@@ -36,6 +36,11 @@ export interface UpdatePlacementPayload {
 }
 
 export type EmptyPayload = Record<string, never>;
+export type InteractionMode = 'navigate' | 'moveModel';
+
+export interface SetInteractionModePayload {
+  mode: InteractionMode;
+}
 
 export interface HostMessagePayloads {
   init: InitPayload;
@@ -44,6 +49,7 @@ export interface HostMessagePayloads {
   flyToModel: EmptyPayload;
   setPlanView: EmptyPayload;
   resetNorth: EmptyPayload;
+  setInteractionMode: SetInteractionModePayload;
 }
 
 export type HostMessageType = keyof HostMessagePayloads;
@@ -64,6 +70,8 @@ export interface ViewerMessagePayloads {
   ready: EmptyPayload;
   initialized: { cesiumVersion: string };
   tilesStatus: { status: TilesStatusValue; message?: string };
+  interactionModeChanged: { mode: InteractionMode };
+  modelMoved: { deltaEastMeters: number; deltaNorthMeters: number; final: boolean };
   error: { code: string; message: string };
   log: { level: LogLevel; message: string };
 }
@@ -85,6 +93,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isInteractionMode(value: unknown): value is InteractionMode {
+  return value === 'navigate' || value === 'moveModel';
 }
 
 function isEmptyRecord(value: unknown): value is EmptyPayload {
@@ -229,6 +241,17 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
         type: candidate.type,
         ...(requestId ? { requestId } : {}),
         payload: {}
+      };
+    }
+    case 'setInteractionMode': {
+      if (!isRecord(payload) || !isInteractionMode(payload.mode)) return null;
+      return {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        type: 'setInteractionMode',
+        ...(requestId ? { requestId } : {}),
+        payload: {
+          mode: payload.mode
+        }
       };
     }
     default:

@@ -2,6 +2,7 @@ import {
   createViewerMessage,
   parseHostMessage,
   type HostMessage,
+  type InteractionMode,
   type LogLevel,
   type TilesStatusValue,
   type ViewerMessage
@@ -61,6 +62,8 @@ export function createBrowserHostTransport(): HostTransport {
           (data.type === 'ready' ||
             data.type === 'initialized' ||
             data.type === 'tilesStatus' ||
+            data.type === 'interactionModeChanged' ||
+            data.type === 'modelMoved' ||
             data.type === 'error' ||
             data.type === 'log')
         ) {
@@ -119,6 +122,21 @@ export class HostBridge {
 
   public sendLog(level: LogLevel, message: string, requestId?: string): void {
     this.transport.postMessage(createViewerMessage('log', { level, message }, requestId));
+  }
+
+  public sendInteractionModeChanged(mode: InteractionMode, requestId?: string): void {
+    this.transport.postMessage(createViewerMessage('interactionModeChanged', { mode }, requestId));
+  }
+
+  public sendModelMoved(
+    deltaEastMeters: number,
+    deltaNorthMeters: number,
+    final: boolean,
+    requestId?: string
+  ): void {
+    this.transport.postMessage(
+      createViewerMessage('modelMoved', { deltaEastMeters, deltaNorthMeters, final }, requestId)
+    );
   }
 
   public dispose(): void {

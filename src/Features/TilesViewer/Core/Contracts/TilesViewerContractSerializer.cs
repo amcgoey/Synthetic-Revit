@@ -47,6 +47,7 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "flyToModel" => obj.ToObject<FlyToModelMessage>(),
                 "setPlanView" => obj.ToObject<SetPlanViewMessage>(),
                 "resetNorth" => obj.ToObject<ResetNorthMessage>(),
+                "setInteractionMode" => obj.ToObject<SetInteractionModeMessage>(),
                 _ => null
             };
         }
@@ -70,6 +71,8 @@ namespace Synthetic.Features.TilesViewer.Contracts
                 "ready" => obj.ToObject<ReadyMessage>(),
                 "initialized" => obj.ToObject<InitializedMessage>(),
                 "tilesStatus" => obj.ToObject<TilesStatusMessage>(),
+                "interactionModeChanged" => obj.ToObject<InteractionModeChangedMessage>(),
+                "modelMoved" => obj.ToObject<ModelMovedMessage>(),
                 "error" => obj.ToObject<ErrorMessage>(),
                 "log" => obj.ToObject<LogMessage>(),
                 _ => null

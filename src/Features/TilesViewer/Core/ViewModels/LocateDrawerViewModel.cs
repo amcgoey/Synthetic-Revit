@@ -58,6 +58,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private GeolocationAnchor? _savedAnchor;
         private GeolocationAnchor? _initialSeedAnchor;
         private GeolocationAnchor? _draftAnchor;
+        private GeolocationAnchor? _dragStartAnchorSnapshot;
+        private bool _dragStartWasDirty;
 
         private bool _hasContext;
         private bool _hasSavedAnchor;
@@ -73,7 +75,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private LocateStatusBadge _statusBadgeKind = LocateStatusBadge.NotYetLocated;
         private string _statusBadgeText = "Not Yet Located";
         private string _errorBannerMessage = string.Empty;
-        private string _activeInteractionMode = NavigateInteractionMode;
+        private string _activeInteractionMode = ViewerInteractionModes.Navigate;
 
         public LocateDrawerViewModel(
             ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
@@ -111,6 +113,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ClearSavedLocationCommand = new RelayCommand(
                 _ => _ = ClearSavedLocationAsync(),
                 _ => (HasSavedAnchor || IsReadOnlySchema) && !IsRevitBusy);
+            ToggleMoveModelCommand = new RelayCommand(
+                _ => ToggleMoveModel(),
+                _ => (CanEditLocation && !IsRevitBusy) || IsMoveModelActive);
             AcquireFromModelCommand = new RelayCommand(
                 _ => _ = AcquireFromModelAsync(),
                 _ => CanEditLocation && !IsRevitBusy && !IsSearching);
@@ -129,6 +134,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand SyncToRevitCommand { get; }
         public ICommand ResetLocationCommand { get; }
         public ICommand ClearSavedLocationCommand { get; }
+        public ICommand ToggleMoveModelCommand { get; }
         public ICommand AcquireFromModelCommand { get; }
         public ICommand RedetectLocationCommand { get; }
         public ICommand SearchAddressCommand { get; }
@@ -259,12 +265,24 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             set
             {
                 string normalized = string.IsNullOrWhiteSpace(value) ? NavigateInteractionMode : value;
-                SetProperty(ref _activeInteractionMode, normalized);
+                if (SetProperty(ref _activeInteractionMode, normalized))
+                {
+                    OnPropertyChanged(nameof(IsMoveModelActive));
+                    OnPropertyChanged(nameof(MoveModelButtonText));
+                    CommandManager.InvalidateRequerySuggested();
+                }
             }
         }
 
+        public bool IsMoveModelActive =>
+            string.Equals(_activeInteractionMode, ViewerInteractionModes.MoveModel, StringComparison.Ordinal);
+
+        public string MoveModelButtonText => IsMoveModelActive ? "Done Moving Model" : "Move Model on Map";
+
         public void ResetInteractionModeToNavigate()
         {
+            _dragStartAnchorSnapshot = null;
+            _dragStartWasDirty = false;
             ActiveInteractionMode = NavigateInteractionMode;
         }
 
@@ -658,6 +676,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 _draftGeneration++;
                 IsDirty = false;
+                _dragStartAnchorSnapshot = null;
+                _dragStartWasDirty = false;
                 if (result.RefreshedContext != null)
                 {
                     ApplyContext(result.RefreshedContext);
@@ -704,6 +724,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _draftGeneration++;
             CancelPendingLookup();
             ErrorBannerMessage = string.Empty;
+            _dragStartAnchorSnapshot = null;
+            _dragStartWasDirty = false;
             SetDraftAnchor(baseline.Clone());
             IsDirty = false;
             UpdateStatusBadge();
@@ -764,6 +786,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 HasSavedAnchor = false;
                 _savedAnchor = null;
                 _initialSeedAnchor = null;
+                _dragStartAnchorSnapshot = null;
+                _dragStartWasDirty = false;
                 _draftAnchor = null;
                 IsReadOnlySchema = false;
 
@@ -796,6 +820,127 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 IsRevitBusy = false;
             }
+        }
+
+        public void ToggleMoveModel()
+        {
+            if (IsMoveModelActive)
+            {
+                SetInteractionMode(ViewerInteractionModes.Navigate);
+            }
+            else if (CanEditLocation && !IsRevitBusy)
+            {
+                SetInteractionMode(ViewerInteractionModes.MoveModel);
+            }
+        }
+
+        public void SetInteractionMode(string mode)
+        {
+            string normalized = NormalizeInteractionMode(mode);
+            if (!CanEditLocation && !string.Equals(normalized, ViewerInteractionModes.Navigate, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (string.Equals(_activeInteractionMode, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (string.Equals(normalized, ViewerInteractionModes.Navigate, StringComparison.Ordinal))
+            {
+                _dragStartAnchorSnapshot = null;
+                _dragStartWasDirty = false;
+            }
+
+            ActiveInteractionMode = normalized;
+            _host.SendSetInteractionMode(new SetInteractionModePayload { Mode = normalized });
+        }
+
+        public void ApplyInteractionModeChanged(string mode)
+        {
+            if (_isDisposed())
+            {
+                return;
+            }
+
+            string normalized = NormalizeInteractionMode(mode);
+            if (string.Equals(normalized, ViewerInteractionModes.Navigate, StringComparison.Ordinal))
+            {
+                _dragStartAnchorSnapshot = null;
+                _dragStartWasDirty = false;
+            }
+
+            ActiveInteractionMode = normalized;
+        }
+
+        public void ApplyModelMoved(double deltaEastMeters, double deltaNorthMeters, bool final)
+        {
+            if (_isDisposed() || !CanEditLocation || _latestGeoContext == null || _draftAnchor == null)
+            {
+                return;
+            }
+
+            if (double.IsNaN(deltaEastMeters) || double.IsInfinity(deltaEastMeters) ||
+                double.IsNaN(deltaNorthMeters) || double.IsInfinity(deltaNorthMeters))
+            {
+                return;
+            }
+
+            if (_dragStartAnchorSnapshot == null)
+            {
+                _dragStartAnchorSnapshot = _draftAnchor.Clone();
+                _dragStartWasDirty = IsDirty;
+            }
+
+            GeolocationAnchor snapshot = _dragStartAnchorSnapshot;
+            bool isZeroDelta = Math.Abs(deltaEastMeters) <= 1e-9 && Math.Abs(deltaNorthMeters) <= 1e-9;
+
+            if (isZeroDelta)
+            {
+                _draftAnchor.LatitudeDegrees = snapshot.LatitudeDegrees;
+                _draftAnchor.LongitudeDegrees = snapshot.LongitudeDegrees;
+                _draftAnchor.Provenance = snapshot.Provenance;
+                IsDirty = _dragStartWasDirty;
+            }
+            else
+            {
+                _draftGeneration++;
+                CancelPendingLookup();
+                ClearSearchCandidates();
+
+                var dragStartFrame = new GeolocationFrame(
+                    snapshot,
+                    internalOriginSharedEastFeet: _latestGeoContext.ActiveLocationEastWestFeet,
+                    internalOriginSharedNorthFeet: _latestGeoContext.ActiveLocationNorthSouthFeet,
+                    internalOriginSharedElevationFeet: _latestGeoContext.ActiveLocationElevationFeet,
+                    nativeTrueNorthDegrees: _latestGeoContext.NativeTrueNorthDegrees);
+
+                Wgs84Coordinate movedCoord = dragStartFrame.EnuToWgs84(
+                    new EnuPointMeters(deltaEastMeters, deltaNorthMeters, 0.0));
+
+                _draftAnchor.LatitudeDegrees = movedCoord.LatitudeDegrees;
+                _draftAnchor.LongitudeDegrees = movedCoord.LongitudeDegrees;
+                _draftAnchor.Provenance = "Manual";
+                IsDirty = true;
+            }
+
+            OnPropertyChanged(nameof(CoordinatesSummary));
+            _onDraftPlacementChanged?.Invoke();
+            PushPlacementUpdate(flyTo: false);
+
+            if (final)
+            {
+                _dragStartAnchorSnapshot = null;
+                _dragStartWasDirty = false;
+            }
+        }
+
+        private static string NormalizeInteractionMode(string? mode)
+        {
+            return string.Equals(mode, ViewerInteractionModes.MoveModel, StringComparison.Ordinal)
+                ? ViewerInteractionModes.MoveModel
+                : ViewerInteractionModes.Navigate;
         }
 
         public async Task<bool> AcquireFromModelAsync()
@@ -946,6 +1091,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void SetDraftAnchor(GeolocationAnchor anchor)
         {
+            _dragStartAnchorSnapshot = null;
+            _dragStartWasDirty = false;
             _draftAnchor = anchor;
             _suppressDraftUpdates = true;
             try

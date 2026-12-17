@@ -39,6 +39,8 @@ namespace Synthetic.Features.TilesViewer.Adapters
         public event Action? ReadyReceived;
         public event Action<string>? InitializedReceived;
         public event Action<string, string?>? TilesStatusReceived;
+        public event Action<string>? InteractionModeChangedReceived;
+        public event Action<double, double, bool>? ModelMovedReceived;
         public event Action<string, string>? ErrorReceived;
         public event Action<string, string>? LogReceived;
         public event Action<string>? ProcessFailed;
@@ -94,6 +96,16 @@ namespace Synthetic.Features.TilesViewer.Adapters
         {
             if (payload == null) throw new ArgumentNullException(nameof(payload));
             PostEnvelope(new UpdatePlacementMessage
+            {
+                RequestId = Guid.NewGuid().ToString("N"),
+                Payload = payload
+            });
+        }
+
+        public void SendSetInteractionMode(SetInteractionModePayload payload)
+        {
+            if (payload == null) throw new ArgumentNullException(nameof(payload));
+            PostEnvelope(new SetInteractionModeMessage
             {
                 RequestId = Guid.NewGuid().ToString("N"),
                 Payload = payload
@@ -416,6 +428,15 @@ namespace Synthetic.Features.TilesViewer.Adapters
                         break;
                     case TilesStatusMessage statusMsg:
                         TilesStatusReceived?.Invoke(statusMsg.Payload.Status, statusMsg.Payload.Message);
+                        break;
+                    case InteractionModeChangedMessage modeMsg:
+                        InteractionModeChangedReceived?.Invoke(modeMsg.Payload.Mode);
+                        break;
+                    case ModelMovedMessage movedMsg:
+                        ModelMovedReceived?.Invoke(
+                            movedMsg.Payload.DeltaEastMeters,
+                            movedMsg.Payload.DeltaNorthMeters,
+                            movedMsg.Payload.Final);
                         break;
                     case ErrorMessage errMsg:
                         ErrorReceived?.Invoke(errMsg.Payload.Code, errMsg.Payload.Message);
