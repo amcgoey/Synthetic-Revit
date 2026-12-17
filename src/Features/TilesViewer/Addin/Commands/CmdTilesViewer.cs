@@ -138,23 +138,28 @@ namespace Synthetic.Features.TilesViewer.Commands
                         WorkstationGoogleMapsConfigProvider.Shared.GetConfig().ApiKey));
 
                 TilesViewerWindow? window = null;
+                Func<IntPtr> resolveOwnerHandle = () =>
+                {
+                    if (window != null && window.IsLoaded)
+                    {
+                        IntPtr viewerHandle = new WindowInteropHelper(window).Handle;
+                        if (viewerHandle != IntPtr.Zero)
+                        {
+                            return viewerHandle;
+                        }
+                    }
+
+                    return uiapp.MainWindowHandle != IntPtr.Zero
+                        ? uiapp.MainWindowHandle
+                        : RevitWindowHelper.MainWindowHandle;
+                };
+
                 var selectionService = new SuppressibleSingleItemSelectionService(
                     () => ProgressCoordinator.SuppressUI,
-                    new WindowsSingleItemSelectionService(() =>
-                    {
-                        if (window != null && window.IsLoaded)
-                        {
-                            IntPtr viewerHandle = new WindowInteropHelper(window).Handle;
-                            if (viewerHandle != IntPtr.Zero)
-                            {
-                                return viewerHandle;
-                            }
-                        }
-
-                        return uiapp.MainWindowHandle != IntPtr.Zero
-                            ? uiapp.MainWindowHandle
-                            : RevitWindowHelper.MainWindowHandle;
-                    }));
+                    new WindowsSingleItemSelectionService(resolveOwnerHandle));
+                var textInputPromptService = new SuppressibleTextInputPromptService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsTextInputPromptService(resolveOwnerHandle));
                 var host = new WebView2TilesViewerHost(element => window?.SetHostContent(element));
                 var coordinator = new TilesViewerCoordinator(
                     dispatcher,
@@ -162,7 +167,8 @@ namespace Synthetic.Features.TilesViewer.Commands
                     WorkstationGoogleMapsConfigProvider.Shared,
                     promptService: promptService,
                     quotaGuard: WorkstationGoogleMapsServices.SharedQuotaGuard,
-                    selectionService: selectionService);
+                    selectionService: selectionService,
+                    textInputPromptService: textInputPromptService);
 
                 window = new TilesViewerWindow(uiapp.MainWindowHandle, dispatcher)
                 {

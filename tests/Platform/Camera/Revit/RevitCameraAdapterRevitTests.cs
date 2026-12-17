@@ -759,6 +759,286 @@ namespace SyntheticTests.Platform.Camera
             Assert.AreEqual(2, storageAfter.SidecarStore.StoredSchemaVersion);
         }
 
+        [Test]
+        public void SaveAsNewView3D_PerspectiveAndTwoPoint_CreatesPerspectiveView_CopiesSectionBox_AndPersistsClonedSidecarWithNullUiDocument()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D sourceWithSectionBox = null!;
+            View3D sourceWithoutSectionBox = null!;
+
+            doc.ExecuteTransaction("Create Source 3D Views For SaveAs", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                sourceWithSectionBox = View3D.CreateIsometric(doc, vft.Id);
+                sourceWithSectionBox.Name = "Source SectionBox Ortho";
+                var sectionBox = new BoundingBoxXYZ
+                {
+                    Min = new XYZ(-25.0, -15.0, 0.0),
+                    Max = new XYZ(35.0, 45.0, 30.0)
+                };
+                sourceWithSectionBox.SetSectionBox(sectionBox);
+                sourceWithSectionBox.IsSectionBoxActive = true;
+
+                sourceWithoutSectionBox = View3D.CreatePerspective(doc, vft.Id);
+                sourceWithoutSectionBox.Name = "Source Unboxed Persp";
+                sourceWithoutSectionBox.IsSectionBoxActive = false;
+            });
+
+            var frame = new GeolocationFrame(
+                new GeolocationAnchor
+                {
+                    LatitudeDegrees = 42.3601,
+                    LongitudeDegrees = -71.0589,
+                    TrueNorthAngleDegrees = 20.0
+                });
+
+            // Isolated document with UiDocument == null must succeed safely without throwing
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+
+            double twoPointShiftRad = 18.0 * Math.PI / 180.0;
+            CameraPoseEnu twoPointPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(16.0, -28.0, 10.5),
+                new EnuDirection(0.0, 1.0, 0.0),
+                new EnuDirection(0.0, 0.0, 1.0),
+                verticalShiftRad: twoPointShiftRad);
+
+            CameraWriteOutcome twoPointOutcome = adapter.SaveAsNewView3D(
+                new SaveAsNewViewRequest
+                {
+                    SourceViewUniqueId = sourceWithSectionBox.UniqueId,
+                    NewViewName = "Saved TwoPoint Copy",
+                    PoseEnu = twoPointPose,
+                    HfovDegrees = 82.0,
+                    VfovDegrees = 52.0,
+                    SyncRevitVfov = false,
+                    EffectiveProjection = CameraProjectionMode.TwoPoint,
+                    VerticalShiftRad = twoPointShiftRad,
+                    OrthoWidthMeters = 50.0,
+                    ViewSidecarToSave = new ViewCameraSidecar
+                    {
+                        HfovDegrees = 82.0,
+                        SyncRevitVfov = false,
+                        ProjectionOverride = CameraProjectionMode.TwoPoint,
+                        VerticalShiftRad = twoPointShiftRad,
+                        TimeOfDayOverrideIso = "2026-06-21T20:00:00Z",
+                        Extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["tilesViewer"] = "{\"preset\":\"veras\"}"
+                        }
+                    }
+                },
+                frame);
+
+            Assert.IsTrue(twoPointOutcome.Succeeded, twoPointOutcome.ErrorMessage);
+            Assert.IsTrue(twoPointOutcome.IsPerspective);
+            Assert.IsTrue(twoPointOutcome.CopiedSectionBox);
+            Assert.IsFalse(twoPointOutcome.SidecarSkippedReadOnlySchema);
+            Assert.AreEqual("Saved TwoPoint Copy", twoPointOutcome.ViewName);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(twoPointOutcome.ViewUniqueId));
+
+            View3D? createdPersp = doc.GetElement(twoPointOutcome.ViewUniqueId) as View3D;
+            Assert.IsNotNull(createdPersp);
+            Assert.IsTrue(createdPersp!.IsPerspective);
+            Assert.IsTrue(createdPersp.IsSectionBoxActive);
+            BoundingBoxXYZ copiedBox = createdPersp.GetSectionBox();
+            Assert.AreEqual(-25.0, copiedBox.Min.X, 1e-4);
+            Assert.AreEqual(-15.0, copiedBox.Min.Y, 1e-4);
+            Assert.AreEqual(0.0, copiedBox.Min.Z, 1e-4);
+            Assert.AreEqual(35.0, copiedBox.Max.X, 1e-4);
+            Assert.AreEqual(45.0, copiedBox.Max.Y, 1e-4);
+            Assert.AreEqual(30.0, copiedBox.Max.Z, 1e-4);
+
+            ViewOrientation3D createdOrient = createdPersp.GetOrientation();
+            Assert.AreEqual(1.0, createdOrient.ForwardDirection.GetLength(), 1e-6);
+            Assert.AreEqual(1.0, createdOrient.UpDirection.GetLength(), 1e-6);
+            Assert.AreEqual(0.0, createdOrient.ForwardDirection.DotProduct(createdOrient.UpDirection), 1e-6);
+            Assert.IsTrue(createdPersp.CropBoxActive);
+            Assert.AreEqual(-0.1, createdPersp.CropBox.Max.Z, 1e-4);
+
+            CameraSnapshotOutcome reread = adapter.ReadCameraSnapshot(createdPersp.UniqueId, frame);
+            Assert.IsTrue(reread.Succeeded, reread.ErrorMessage);
+            Assert.AreEqual(16.0, reread.Snapshot!.PoseEnu.PositionEnu.EastMeters, 1e-3);
+            Assert.AreEqual(-28.0, reread.Snapshot.PoseEnu.PositionEnu.NorthMeters, 1e-3);
+            Assert.AreEqual(10.5, reread.Snapshot.PoseEnu.PositionEnu.UpMeters, 1e-3);
+            Assert.AreEqual(twoPointShiftRad, reread.Snapshot.PoseEnu.PitchRad, 1e-3);
+
+            CameraViewsAndSidecarsOutcome sidecarsAfter = adapter.ReadViewsAndSidecars();
+            Assert.IsTrue(sidecarsAfter.SidecarStore.Sidecars.TryGetValue(createdPersp.UniqueId, out ViewCameraSidecar? savedSidecar));
+            Assert.AreEqual(82.0, savedSidecar!.HfovDegrees, 1e-6);
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, savedSidecar.ProjectionOverride);
+            Assert.AreEqual(twoPointShiftRad, savedSidecar.VerticalShiftRad!.Value, 1e-6);
+            Assert.AreEqual("2026-06-21T20:00:00Z", savedSidecar.TimeOfDayOverrideIso);
+            Assert.AreEqual("{\"preset\":\"veras\"}", savedSidecar.Extensions["tilesViewer"]);
+
+            // ThreePoint from a source view without an active SectionBox leaves SectionBox inactive
+            CameraPoseEnu threePointPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(5.0, -15.0, 8.0),
+                new EnuDirection(0.0, 1.0, -0.1).Normalized(),
+                new EnuDirection(0.0, 0.0, 1.0));
+            CameraWriteOutcome threePointOutcome = adapter.SaveAsNewView3D(
+                new SaveAsNewViewRequest
+                {
+                    SourceViewUniqueId = sourceWithoutSectionBox.UniqueId,
+                    NewViewName = "Saved ThreePoint Copy",
+                    PoseEnu = threePointPose,
+                    HfovDegrees = 70.0,
+                    VfovDegrees = 45.0,
+                    EffectiveProjection = CameraProjectionMode.ThreePoint
+                },
+                frame);
+            Assert.IsTrue(threePointOutcome.Succeeded, threePointOutcome.ErrorMessage);
+            Assert.IsTrue(threePointOutcome.IsPerspective);
+            Assert.IsFalse(threePointOutcome.CopiedSectionBox);
+            View3D? createdThreePoint = doc.GetElement(threePointOutcome.ViewUniqueId) as View3D;
+            Assert.IsNotNull(createdThreePoint);
+            Assert.IsTrue(createdThreePoint!.IsPerspective);
+            Assert.IsFalse(createdThreePoint.IsSectionBoxActive);
+        }
+
+        [Test]
+        public void SaveAsNewView3D_Orthographic_CreatesIsometricView_CopiesSectionBox_AndScalesCropWidthWithoutPerspectiveNearPlane()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D sourcePersp = null!;
+
+            doc.ExecuteTransaction("Create Perspective Source With SectionBox", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                sourcePersp = View3D.CreatePerspective(doc, vft.Id);
+                sourcePersp.Name = "Source Persp For Ortho SaveAs";
+                sourcePersp.SetSectionBox(new BoundingBoxXYZ
+                {
+                    Min = new XYZ(-10.0, -20.0, -5.0),
+                    Max = new XYZ(40.0, 30.0, 25.0)
+                });
+                sourcePersp.IsSectionBoxActive = true;
+            });
+
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+            CameraPoseEnu orthoPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(30.0, -30.0, 25.0),
+                new EnuDirection(-0.5, 0.5, -0.5).Normalized(),
+                new EnuDirection(0.0, 0.0, 1.0),
+                orthographicWidthMeters: 60.96); // 200 ft
+
+            CameraWriteOutcome outcome = adapter.SaveAsNewView3D(
+                new SaveAsNewViewRequest
+                {
+                    SourceViewUniqueId = sourcePersp.UniqueId,
+                    NewViewName = "Saved Isometric Copy",
+                    PoseEnu = orthoPose,
+                    EffectiveProjection = CameraProjectionMode.Orthographic,
+                    OrthoWidthMeters = 60.96,
+                    ViewSidecarToSave = new ViewCameraSidecar { HfovDegrees = 70.0 }
+                },
+                frame);
+
+            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+            Assert.IsFalse(outcome.IsPerspective);
+            Assert.IsTrue(outcome.CopiedSectionBox);
+
+            View3D? createdOrtho = doc.GetElement(outcome.ViewUniqueId) as View3D;
+            Assert.IsNotNull(createdOrtho);
+            Assert.IsFalse(createdOrtho!.IsPerspective);
+            Assert.IsTrue(createdOrtho.IsSectionBoxActive);
+            BoundingBoxXYZ copiedBox = createdOrtho.GetSectionBox();
+            Assert.AreEqual(-10.0, copiedBox.Min.X, 1e-4);
+            Assert.AreEqual(40.0, copiedBox.Max.X, 1e-4);
+            double widthFeet = createdOrtho.CropBox.Max.X - createdOrtho.CropBox.Min.X;
+            Assert.AreEqual(200.0, widthFeet, 1e-3);
+            Assert.That(
+                createdOrtho.CropBox.Max.Z,
+                Is.Not.EqualTo(-0.1).Within(1e-3),
+                "Isometric SaveAs must never apply perspective nearFt = -0.1 bounds.");
+        }
+
+        [Test]
+        public void SaveAsNewView3D_InvalidNamesAndCollisions_FailCleanly()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            doc.ExecuteTransaction("Create Existing Named View", FailurePipelines.ObserveOnly(), () =>
+            {
+                View3D existing = View3D.CreatePerspective(doc, Get3DViewFamilyType(doc).Id);
+                existing.Name = "Existing Camera View";
+            });
+
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+            CameraPoseEnu pose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(0, -20, 10),
+                new EnuDirection(0, 1, 0),
+                new EnuDirection(0, 0, 1));
+
+            CameraWriteOutcome blankOutcome = adapter.SaveAsNewView3D(
+                new SaveAsNewViewRequest { NewViewName = "   ", PoseEnu = pose },
+                frame);
+            Assert.IsFalse(blankOutcome.Succeeded);
+            Assert.IsTrue(blankOutcome.IsInvalidViewName);
+
+            CameraWriteOutcome invalidCharOutcome = adapter.SaveAsNewView3D(
+                new SaveAsNewViewRequest { NewViewName = "Invalid:View{Name}", PoseEnu = pose },
+                frame);
+            Assert.IsFalse(invalidCharOutcome.Succeeded);
+            Assert.IsTrue(invalidCharOutcome.IsInvalidViewName);
+
+            CameraWriteOutcome collisionOutcome = adapter.SaveAsNewView3D(
+                new SaveAsNewViewRequest { NewViewName = "existing camera view", PoseEnu = pose },
+                frame);
+            Assert.IsFalse(collisionOutcome.Succeeded);
+            Assert.IsTrue(collisionOutcome.IsNameConflict);
+        }
+
+        [Test]
+        public void SaveAsNewView3D_OnNewerSchemaVersion_CreatesNativeViewAndSkipsSidecarWithoutOverwriting()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            const string futurePayload = "{\"SchemaVersion\": 2, \"Sidecars\": {\"future-view\": {\"HfovDegrees\": 68.0}}}";
+
+            doc.ExecuteTransaction("Write Future Schema Sidecar", FailurePipelines.ObserveOnly(), () =>
+            {
+                Schema schema = SyntheticCameraStorage.GetOrCreateSchema();
+                DataStorage storage = DataStorage.Create(doc);
+                storage.Name = SyntheticCameraStorage.DataStorageName;
+                var entity = new Entity(schema);
+                entity.Set(schema.GetField(SyntheticCameraStorage.JsonDataFieldName), futurePayload);
+                storage.SetEntity(entity);
+            });
+
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+            CameraPoseEnu pose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(12.0, -18.0, 9.0),
+                new EnuDirection(0.0, 1.0, 0.0),
+                new EnuDirection(0.0, 0.0, 1.0));
+
+            CameraWriteOutcome outcome = adapter.SaveAsNewView3D(
+                new SaveAsNewViewRequest
+                {
+                    NewViewName = "Future Schema SaveAs Copy",
+                    PoseEnu = pose,
+                    HfovDegrees = 76.0,
+                    VfovDegrees = 48.0,
+                    EffectiveProjection = CameraProjectionMode.ThreePoint,
+                    ViewSidecarToSave = new ViewCameraSidecar { HfovDegrees = 76.0 }
+                },
+                frame);
+
+            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+            Assert.IsTrue(outcome.SidecarSkippedReadOnlySchema);
+            Assert.AreEqual(2, outcome.StoredSchemaVersion);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(outcome.WarningMessage));
+
+            View3D? created = doc.GetElement(outcome.ViewUniqueId) as View3D;
+            Assert.IsNotNull(created);
+            Assert.AreEqual("Future Schema SaveAs Copy", created!.Name);
+
+            // Newer schema DataStorage payload was NOT overwritten
+            CameraViewsAndSidecarsOutcome storageAfter = adapter.ReadViewsAndSidecars();
+            Assert.AreEqual(ViewCameraSidecarStorageState.NewerSchemaVersion, storageAfter.StorageState);
+            Assert.AreEqual(2, storageAfter.SidecarStore.StoredSchemaVersion);
+        }
+
         private static ViewFamilyType Get3DViewFamilyType(Document doc) =>
             new FilteredElementCollector(doc)
                 .OfClass(typeof(ViewFamilyType))

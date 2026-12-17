@@ -29,5 +29,13 @@ namespace Synthetic.Platform.Camera
         /// compatible writable Revit <c>View3D</c> in a single guarded transaction.
         /// </summary>
         CameraWriteOutcome UpdateRevitView(UpdateRevitViewRequest request, GeolocationFrame frame);
+
+        /// <summary>
+        /// Creates a new Perspective (<c>ThreePoint</c>/<c>TwoPoint</c>) or Isometric (<c>Orthographic</c>)
+        /// Revit <c>View3D</c> from the default 3D <c>ViewFamilyType</c>, optionally copies the source view's
+        /// active <c>SectionBox</c>, applies orientation and crop bounds, and persists the cloned sidecar
+        /// under the new view's <c>UniqueId</c> in a single guarded transaction.
+        /// </summary>
+        CameraWriteOutcome SaveAsNewView3D(SaveAsNewViewRequest request, GeolocationFrame frame);
     }
 }

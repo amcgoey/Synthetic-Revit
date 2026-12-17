@@ -169,19 +169,44 @@ namespace Synthetic.Platform.Camera
     }
 
     /// <summary>
-    /// Typed outcome returned by <see cref="IRevitCameraAdapter.UpdateRevitView"/>.
+    /// Pure request DTO for creating a brand-new Perspective or Orthographic Revit <c>View3D</c>
+    /// from the live viewer camera pose, FOV/orthographic width, optional source <c>SectionBox</c>,
+    /// and cloned <see cref="ViewCameraSidecar"/>.
+    /// </summary>
+    public sealed class SaveAsNewViewRequest
+    {
+        public string? SourceViewUniqueId { get; set; }
+        public string NewViewName { get; set; } = string.Empty;
+        public CameraPoseEnu? PoseEnu { get; set; }
+        public double HfovDegrees { get; set; } = CameraFovMath.DefaultHfovDegrees;
+        public double VfovDegrees { get; set; } = CameraFovMath.FallbackVfovDegrees;
+        public bool SyncRevitVfov { get; set; }
+        public CameraProjectionMode EffectiveProjection { get; set; } = CameraProjectionMode.ThreePoint;
+        public double VerticalShiftRad { get; set; }
+        public double OrthoWidthMeters { get; set; } = CameraFovMath.DefaultOrthoWidthMeters;
+        public double? UneditedOriginalPitchRad { get; set; }
+        public ViewCameraSidecar? ViewSidecarToSave { get; set; }
+    }
+
+    /// <summary>
+    /// Typed outcome returned by <see cref="IRevitCameraAdapter.UpdateRevitView"/>
+    /// and <see cref="IRevitCameraAdapter.SaveAsNewView3D"/>.
     /// </summary>
     public sealed class CameraWriteOutcome
     {
         public bool Succeeded { get; set; }
         public string ViewUniqueId { get; set; } = string.Empty;
         public string ViewName { get; set; } = string.Empty;
+        public bool IsPerspective { get; set; }
+        public bool CopiedSectionBox { get; set; }
         public bool IsUnsupportedDocument { get; set; }
         public bool IsReadOnlyDocument { get; set; }
         public bool IsViewNotFound { get; set; }
         public bool IsLocked { get; set; }
         public bool CannotSaveOrientation { get; set; }
         public bool IsProjectionMismatch { get; set; }
+        public bool IsInvalidViewName { get; set; }
+        public bool IsNameConflict { get; set; }
         public bool SidecarSkippedReadOnlySchema { get; set; }
         public int StoredSchemaVersion { get; set; }
         public string? WarningMessage { get; set; }

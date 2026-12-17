@@ -574,11 +574,360 @@ namespace Synthetic.Platform.Camera
                 Succeeded = true,
                 ViewUniqueId = view.UniqueId,
                 ViewName = view.Name,
+                IsPerspective = view.IsPerspective,
                 SidecarSkippedReadOnlySchema = sidecarSkippedReadOnlySchema,
                 StoredSchemaVersion = storedSchemaVersion,
                 WarningMessage = warningMessage,
                 FailureReport = failureReport
             };
+        }
+
+        /// <inheritdoc />
+        public CameraWriteOutcome SaveAsNewView3D(SaveAsNewViewRequest request, GeolocationFrame frame)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+
+            if (!_document.IsValidObject)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = request.NewViewName,
+                    ErrorMessage = "Revit document is no longer valid."
+                };
+            }
+
+            if (_document.IsFamilyDocument)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = request.NewViewName,
+                    IsUnsupportedDocument = true,
+                    ErrorMessage = "Creating 3D camera views is only supported in Revit project documents (.rvt), not family documents (.rfa)."
+                };
+            }
+
+            if (_document.IsReadOnly)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = request.NewViewName,
+                    IsReadOnlyDocument = true,
+                    ErrorMessage = $"Document '{_document.Title}' is read-only and cannot create new 3D views."
+                };
+            }
+
+            if (request.PoseEnu == null)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = request.NewViewName,
+                    ErrorMessage = "Camera pose cannot be null."
+                };
+            }
+
+            string trimmedName = (request.NewViewName ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(trimmedName))
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    IsInvalidViewName = true,
+                    ErrorMessage = "View name cannot be blank."
+                };
+            }
+
+            if (RevitViewNameHelper.ContainsProhibitedCharacters(trimmedName) || !NamingUtils.IsValidName(trimmedName))
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = trimmedName,
+                    IsInvalidViewName = true,
+                    ErrorMessage = $"View name '{trimmedName}' contains prohibited characters ({RevitViewNameHelper.ProhibitedCharactersDisplay})."
+                };
+            }
+
+            List<RevitCameraViewInfo> existingViews = CollectEligibleViews(_document, activeViewUniqueId: null);
+            if (existingViews.Any(v => string.Equals(v.ViewName, trimmedName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = trimmedName,
+                    IsNameConflict = true,
+                    ErrorMessage = $"A 3D view named '{trimmedName}' already exists. Enter a different name."
+                };
+            }
+
+            ElementId viewFamilyTypeId = ResolveDefault3DViewFamilyTypeId(_document);
+            if (viewFamilyTypeId == ElementId.InvalidElementId)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = trimmedName,
+                    ErrorMessage = "No 3D ViewFamilyType was found in this Revit project."
+                };
+            }
+
+            View3D? sourceView = !string.IsNullOrWhiteSpace(request.SourceViewUniqueId)
+                ? _document.GetElement(request.SourceViewUniqueId) as View3D
+                : null;
+            if (sourceView != null && (!sourceView.IsValidObject || sourceView.IsTemplate))
+            {
+                sourceView = null;
+            }
+
+            bool copySectionBox = sourceView != null && sourceView.IsSectionBoxActive;
+            BoundingBoxXYZ? sourceSectionBox = copySectionBox ? sourceView!.GetSectionBox() : null;
+
+            GeoPoint3D eyeInternal = frame.EnuToRevitInternal(request.PoseEnu.PositionEnu);
+
+            EnuDirection targetForwardEnu;
+            EnuDirection targetUpEnu;
+            if (request.EffectiveProjection == CameraProjectionMode.TwoPoint)
+            {
+                double? originalPitchRad = request.UneditedOriginalPitchRad;
+                if (!originalPitchRad.HasValue && sourceView != null)
+                {
+                    ViewOrientation3D currentOrientation = sourceView.GetOrientation();
+                    EnuDirection currentFwdEnu = frame.RevitInternalDirectionToEnu(
+                        currentOrientation.ForwardDirection.X,
+                        currentOrientation.ForwardDirection.Y,
+                        currentOrientation.ForwardDirection.Z).Normalized();
+                    EnuDirection currentUpEnu = frame.RevitInternalDirectionToEnu(
+                        currentOrientation.UpDirection.X,
+                        currentOrientation.UpDirection.Y,
+                        currentOrientation.UpDirection.Z).Normalized();
+                    CameraFovMath.ComputeHeadingAndPitch(currentFwdEnu, currentUpEnu, out _, out double probedPitchRad);
+                    originalPitchRad = probedPitchRad;
+                }
+
+                CameraFovMath.ReconstructForwardUpFromTwoPoint(
+                    request.PoseEnu.ForwardEnu,
+                    request.VerticalShiftRad,
+                    originalPitchRad,
+                    out targetForwardEnu,
+                    out targetUpEnu);
+            }
+            else
+            {
+                targetForwardEnu = request.PoseEnu.ForwardEnu.Normalized();
+                targetUpEnu = request.PoseEnu.UpEnu.Normalized();
+            }
+
+            GeolocationVector3D rawFwdInternal = frame.EnuDirectionToRevitInternal(targetForwardEnu);
+            GeolocationVector3D rawUpInternal = frame.EnuDirectionToRevitInternal(targetUpEnu);
+            CameraFovMath.OrthonormalizeForwardUp(
+                rawFwdInternal,
+                rawUpInternal,
+                out GeolocationVector3D unitFwdInternal,
+                out GeolocationVector3D unitUpInternal);
+
+            var newOrientation = new ViewOrientation3D(
+                new XYZ(eyeInternal.X, eyeInternal.Y, eyeInternal.Z),
+                new XYZ(unitUpInternal.X, unitUpInternal.Y, unitUpInternal.Z),
+                new XYZ(unitFwdInternal.X, unitFwdInternal.Y, unitFwdInternal.Z));
+
+            bool sidecarSkippedReadOnlySchema = false;
+            int storedSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion;
+            string? warningMessage = null;
+            ViewCameraSidecarStore? updatedStore = null;
+            ViewCameraSidecar? sidecarToSave = null;
+
+            if (request.ViewSidecarToSave != null)
+            {
+                Schema? existingSchema = SyntheticCameraStorage.LookupSchema();
+                ReadStoredSidecars(
+                    _document,
+                    existingSchema,
+                    out ViewCameraSidecarStorageState existingState,
+                    out ViewCameraSidecarStore existingStore,
+                    out _);
+
+                bool isReadOnlySchema =
+                    existingState == ViewCameraSidecarStorageState.NewerSchemaVersion ||
+                    existingStore.IsReadOnlySchema ||
+                    existingStore.StoredSchemaVersion > ViewCameraSidecarStore.CurrentSchemaVersion;
+
+                if (isReadOnlySchema)
+                {
+                    sidecarSkippedReadOnlySchema = true;
+                    storedSchemaVersion = Math.Max(existingStore.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
+                    warningMessage =
+                        $"Created Revit view '{trimmedName}', but skipped saving view camera settings because project storage uses newer SchemaVersion {storedSchemaVersion} (> {ViewCameraSidecarStore.CurrentSchemaVersion}).";
+                }
+                else
+                {
+                    updatedStore = existingStore.CloneNormalized();
+                    sidecarToSave = request.ViewSidecarToSave.Clone();
+                    sidecarToSave.Normalize();
+                }
+            }
+
+            bool createPerspective = request.EffectiveProjection == CameraProjectionMode.ThreePoint ||
+                                     request.EffectiveProjection == CameraProjectionMode.TwoPoint;
+
+            View3D? createdView = null;
+            FailureProcessingReport? failureReport = null;
+            try
+            {
+                failureReport = _document.ExecuteTransaction(
+                    $"Save As New View3D '{trimmedName}'",
+                    FailurePipelines.ObserveOnly(),
+                    () =>
+                    {
+                        createdView = createPerspective
+                            ? View3D.CreatePerspective(_document, viewFamilyTypeId)
+                            : View3D.CreateIsometric(_document, viewFamilyTypeId);
+                        createdView.Name = trimmedName;
+
+                        if (copySectionBox && sourceSectionBox != null)
+                        {
+                            createdView.SetSectionBox(sourceSectionBox);
+                            createdView.IsSectionBoxActive = true;
+                        }
+
+                        createdView.SetOrientation(newOrientation);
+                        _document.Regenerate();
+
+                        if (createPerspective)
+                        {
+                            createdView.CropBoxActive = true;
+                            SymmetricCropBoundsFeet targetBounds = CameraFovMath.ComputePerspectiveWriteBackCropBounds(
+                                activeHfovDegrees: request.HfovDegrees,
+                                activeVfovDegrees: request.VfovDegrees,
+                                syncRevitVfov: request.SyncRevitVfov,
+                                hasExistingCropBox: false,
+                                existingCropWidthFeet: 0.0,
+                                existingCropHeightFeet: 0.0,
+                                existingCropMinZFeet: -CameraFovMath.DefaultFarFeet);
+
+                            BoundingBoxXYZ crop = createdView.CropBox;
+                            crop.Min = new XYZ(targetBounds.MinXFeet, targetBounds.MinYFeet, targetBounds.MinZFeet);
+                            crop.Max = new XYZ(targetBounds.MaxXFeet, targetBounds.MaxYFeet, targetBounds.MaxZFeet);
+                            createdView.CropBox = crop;
+                        }
+                        else
+                        {
+                            BoundingBoxXYZ crop = createdView.CropBox;
+                            SymmetricCropBoundsFeet targetBounds = CameraFovMath.ComputeScaledOrthographicCropBounds(
+                                orthoWidthMeters: request.OrthoWidthMeters,
+                                existingMinXFeet: crop?.Min.X ?? -50.0,
+                                existingMinYFeet: crop?.Min.Y ?? -50.0,
+                                existingMinZFeet: crop?.Min.Z ?? -1000.0,
+                                existingMaxXFeet: crop?.Max.X ?? 50.0,
+                                existingMaxYFeet: crop?.Max.Y ?? 50.0,
+                                existingMaxZFeet: crop?.Max.Z ?? 1000.0);
+
+                            if (crop != null)
+                            {
+                                crop.Min = new XYZ(targetBounds.MinXFeet, targetBounds.MinYFeet, targetBounds.MinZFeet);
+                                crop.Max = new XYZ(targetBounds.MaxXFeet, targetBounds.MaxYFeet, targetBounds.MaxZFeet);
+                                createdView.CropBox = crop;
+                            }
+                        }
+
+                        createdView.SaveOrientation();
+
+                        if (updatedStore != null && sidecarToSave != null)
+                        {
+                            updatedStore.Sidecars[createdView.UniqueId] = sidecarToSave;
+                            List<string> validViewIds = CollectEligibleViews(_document, activeViewUniqueId: null)
+                                .Select(v => v.ViewUniqueId)
+                                .ToList();
+                            if (!validViewIds.Contains(createdView.UniqueId, StringComparer.Ordinal))
+                            {
+                                validViewIds.Add(createdView.UniqueId);
+                            }
+
+                            updatedStore.PruneOrphans(validViewIds);
+                            string sidecarJson = ViewCameraSidecarSerializer.Serialize(updatedStore);
+                            WriteSidecarJsonToDataStorage(sidecarJson);
+                        }
+                    });
+            }
+            catch (Autodesk.Revit.Exceptions.ArgumentException argEx)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = trimmedName,
+                    IsInvalidViewName = true,
+                    FailureReport = failureReport,
+                    ErrorMessage = $"Failed to create Revit view '{trimmedName}': {argEx.Message}"
+                };
+            }
+            catch (Exception ex)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = trimmedName,
+                    IsReadOnlyDocument = _document.IsReadOnly,
+                    FailureReport = failureReport,
+                    ErrorMessage = $"Failed to create Revit view '{trimmedName}': {ex.Message}"
+                };
+            }
+
+            if (createdView == null || !createdView.IsValidObject)
+            {
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = trimmedName,
+                    FailureReport = failureReport,
+                    ErrorMessage = $"Failed to create Revit view '{trimmedName}'."
+                };
+            }
+
+            // Post-commit viewport switch outside the transaction (safe when UiDocument is null on isolated documents).
+            if (UiDocument != null &&
+                UiDocument.Document != null &&
+                UiDocument.Document.IsValidObject &&
+                UiDocument.Document.Equals(_document))
+            {
+                UiDocument.RequestViewChange(createdView);
+            }
+
+            return new CameraWriteOutcome
+            {
+                Succeeded = true,
+                ViewUniqueId = createdView.UniqueId,
+                ViewName = createdView.Name,
+                IsPerspective = createdView.IsPerspective,
+                CopiedSectionBox = copySectionBox,
+                SidecarSkippedReadOnlySchema = sidecarSkippedReadOnlySchema,
+                StoredSchemaVersion = storedSchemaVersion,
+                WarningMessage = warningMessage,
+                FailureReport = failureReport
+            };
+        }
+
+        private static ElementId ResolveDefault3DViewFamilyTypeId(Document doc)
+        {
+            ElementId defaultId = doc.GetDefaultElementTypeId(ElementTypeGroup.ViewType3D);
+            if (defaultId != null && defaultId != ElementId.InvalidElementId)
+            {
+                if (doc.GetElement(defaultId) is ViewFamilyType defaultType &&
+                    defaultType.IsValidObject &&
+                    defaultType.ViewFamily == ViewFamily.ThreeDimensional)
+                {
+                    return defaultType.Id;
+                }
+            }
+
+            ViewFamilyType? fallback = new FilteredElementCollector(doc)
+                .OfClass(typeof(ViewFamilyType))
+                .Cast<ViewFamilyType>()
+                .FirstOrDefault(vft => vft.IsValidObject && vft.ViewFamily == ViewFamily.ThreeDimensional);
+
+            return fallback != null ? fallback.Id : ElementId.InvalidElementId;
         }
 
         /// <summary>

@@ -32,6 +32,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly I3DTilesViewerHost _host;
         private readonly IGoogleMapsConfigProvider _configProvider;
         private readonly IUserPromptService? _promptService;
+        private readonly ITextInputPromptService? _textInputPromptService;
         private readonly Func<DateTimeOffset> _utcNow;
         private readonly Func<TimeSpan, Action, IDisposable> _scheduleDebounce;
         private readonly Queue<DateTimeOffset> _crashTimestamps = new Queue<DateTimeOffset>();
@@ -87,12 +88,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null,
             IUserPromptService? promptService = null,
             GoogleMapsQuotaGuard? quotaGuard = null,
-            ISingleItemSelectionService? selectionService = null)
+            ISingleItemSelectionService? selectionService = null,
+            ITextInputPromptService? textInputPromptService = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
             _configProvider = configProvider ?? throw new ArgumentNullException(nameof(configProvider));
             _promptService = promptService;
+            _textInputPromptService = textInputPromptService;
             _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
             _scheduleDebounce = scheduleDebounce ?? CreateDispatcherDebounceTimer;
 
@@ -114,7 +117,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 SendSunFromViewsDrawer,
                 SaveViewSettingsAsync,
                 ResetToRevitView,
-                UpdateRevitViewAsync);
+                UpdateRevitViewAsync,
+                SaveAsNewViewAsync);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting && !IsRevitBusy);
@@ -737,6 +741,306 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 ViewsDrawer.SetLocalOperationBusy(false);
             }
+        }
+
+        /// <summary>
+        /// Prompts for a collision-free view name, captures the live CesiumJS viewer camera via
+        /// <c>requestCameraState</c>, creates a new Perspective or Isometric Revit <c>View3D</c> copying any
+        /// active <c>SectionBox</c> and cloned sidecar under a <see cref="ViewsDrawer"/> local-busy lock,
+        /// refreshes <see cref="EligibleViews"/>, switches selection to the new view, and updates
+        /// <see cref="LoadedGeometryViewUniqueId"/> deterministically per <see cref="AutoSyncViewGeometry"/>.
+        /// </summary>
+        public async Task<bool> SaveAsNewViewAsync()
+        {
+            if (_disposed || SelectedView == null || !ViewsDrawer.CanSaveAsNewView || IsRevitBusy)
+            {
+                return false;
+            }
+
+            if (!_isInitialized)
+            {
+                ViewsDrawer.SetErrorBanner("3D Tiles Viewer is not initialized yet. Wait for the viewer to finish loading and try again.");
+                StatusMessage = "Viewer not ready.";
+                return false;
+            }
+
+            GeolocationFrame? liveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame;
+            if (liveFrame == null)
+            {
+                string message = "Geolocation frame is unavailable for saving a new 3D view.";
+                ViewsDrawer.SetErrorBanner(message);
+                DiagnosticMessage = message;
+                StatusMessage = "Geolocation required.";
+                return false;
+            }
+
+            if (_textInputPromptService == null)
+            {
+                ViewsDrawer.SetErrorBanner("Unable to prompt for a new 3D view name.");
+                StatusMessage = "Prompt unavailable.";
+                return false;
+            }
+
+            string capturedViewUniqueId = SelectedView.UniqueId;
+            string capturedViewName = SelectedView.Name;
+            List<string> existingNames = EligibleViews.Select(v => v.Name).ToList();
+            string suggestedName = RevitViewNameHelper.SuggestCopyName(capturedViewName, existingNames);
+
+            string? promptedName = _textInputPromptService.PromptText(
+                title: "Save As New View3D",
+                promptMessage: $"Enter a name for the new Revit 3D view (copying from '{capturedViewName}'):",
+                initialValue: suggestedName,
+                validator: candidate => RevitViewNameHelper.ValidateNewViewName(candidate, existingNames));
+
+            if (promptedName == null)
+            {
+                // User dismissed/cancelled the dialog cleanly.
+                return false;
+            }
+
+            string? validationError = RevitViewNameHelper.ValidateNewViewName(promptedName, existingNames);
+            if (validationError != null)
+            {
+                ViewsDrawer.SetErrorBanner(validationError);
+                StatusMessage = "Invalid view name.";
+                return false;
+            }
+
+            if (_disposed ||
+                !_isInitialized ||
+                SelectedView == null ||
+                !string.Equals(SelectedView.UniqueId, capturedViewUniqueId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            string newViewName = promptedName.Trim();
+            ViewsDrawer.SetErrorBanner(string.Empty);
+            ViewsDrawer.SetLocalOperationBusy(true);
+
+            TilesViewerViewOption? createdViewOption = null;
+            bool sidecarSkippedReadOnlySchema = false;
+            int readOnlySchemaVersion = 0;
+            string? readOnlySchemaWarning = null;
+
+            try
+            {
+                StatusMessage = $"Capturing camera from viewer for '{newViewName}'...";
+                CameraStatePayload? cameraState;
+                try
+                {
+                    cameraState = await _host.RequestCameraStateAsync(CancellationToken.None);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (!_disposed)
+                    {
+                        ViewsDrawer.SetErrorBanner("Camera capture was cancelled or timed out before the viewer responded. Try Save As New View3D again.");
+                        StatusMessage = "Camera capture cancelled.";
+                    }
+
+                    return false;
+                }
+
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                // Post-await invariance guards: viewer must still be initialized and SelectedView unchanged.
+                if (!_isInitialized)
+                {
+                    ViewsDrawer.SetErrorBanner("3D Tiles Viewer reloaded or became unavailable during camera capture. Try Save As New View3D again.");
+                    StatusMessage = "Viewer interrupted.";
+                    return false;
+                }
+
+                if (SelectedView == null ||
+                    !string.Equals(SelectedView.UniqueId, capturedViewUniqueId, StringComparison.Ordinal))
+                {
+                    ViewsDrawer.SetErrorBanner("Active 3D view changed during camera capture; Save As New View3D was cancelled.");
+                    StatusMessage = "Save As cancelled (view changed).";
+                    return false;
+                }
+
+                if (cameraState == null || cameraState.Pose == null)
+                {
+                    ViewsDrawer.SetErrorBanner("Unable to capture live camera state from the 3D Tiles Viewer.");
+                    StatusMessage = "Camera capture failed.";
+                    return false;
+                }
+
+                CameraProjectionMode effectiveProjection = ParseProjectionFromIpc(
+                    cameraState.Projection,
+                    ViewsDrawer.EffectiveProjection);
+
+                CameraPoseEnu capturedPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                    positionEnu: new EnuPointMeters(
+                        cameraState.Pose.PositionEnu.East,
+                        cameraState.Pose.PositionEnu.North,
+                        cameraState.Pose.PositionEnu.Up),
+                    forwardEnu: new EnuDirection(
+                        cameraState.Pose.ForwardEnu.East,
+                        cameraState.Pose.ForwardEnu.North,
+                        cameraState.Pose.ForwardEnu.Up),
+                    upEnu: new EnuDirection(
+                        cameraState.Pose.UpEnu.East,
+                        cameraState.Pose.UpEnu.North,
+                        cameraState.Pose.UpEnu.Up),
+                    orthographicWidthMeters: cameraState.OrthoWidthMeters,
+                    verticalShiftRad: effectiveProjection == CameraProjectionMode.TwoPoint
+                        ? cameraState.VerticalShiftRad
+                        : 0.0);
+
+                ViewCameraSidecar clonedSidecar = ViewsDrawer.BuildClonedSidecarForNewView(
+                    capturedViewUniqueId,
+                    effectiveProjection,
+                    cameraState.VerticalShiftRad);
+
+                double? uneditedOriginalPitchRad = ViewsDrawer.GetCachedSnapshotPitchRad(capturedViewUniqueId);
+                GeolocationFrame effectiveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame ?? liveFrame;
+
+                var request = new SaveAsNewViewRequest
+                {
+                    SourceViewUniqueId = capturedViewUniqueId,
+                    NewViewName = newViewName,
+                    PoseEnu = capturedPose,
+                    HfovDegrees = cameraState.HfovDeg,
+                    VfovDegrees = cameraState.VfovDeg,
+                    SyncRevitVfov = clonedSidecar.SyncRevitVfov,
+                    EffectiveProjection = effectiveProjection,
+                    VerticalShiftRad = effectiveProjection == CameraProjectionMode.TwoPoint
+                        ? CameraFovMath.ClampVerticalShiftRad(cameraState.VerticalShiftRad)
+                        : 0.0,
+                    OrthoWidthMeters = CameraFovMath.ClampOrthoWidthMeters(cameraState.OrthoWidthMeters),
+                    UneditedOriginalPitchRad = uneditedOriginalPitchRad,
+                    ViewSidecarToSave = clonedSidecar
+                };
+
+                StatusMessage = $"Creating Revit 3D view '{newViewName}'...";
+                RevitDispatchOutcome<(CameraWriteOutcome WriteOutcome, TilesViewerDocumentContext? RefreshedContext, CameraSnapshotOutcome? NewViewSnapshot)> dispatchOutcome =
+                    await _dispatcher.DispatchAsync<
+                        (SaveAsNewViewRequest Request, GeolocationFrame Frame),
+                        (CameraWriteOutcome WriteOutcome, TilesViewerDocumentContext? RefreshedContext, CameraSnapshotOutcome? NewViewSnapshot)>(
+                        (request, effectiveFrame),
+                        (adapter, input, _, __) =>
+                        {
+                            CameraWriteOutcome write = adapter.SaveAsNewView3D(input.Request, input.Frame);
+                            if (!write.Succeeded || string.IsNullOrWhiteSpace(write.ViewUniqueId))
+                            {
+                                return (write, (TilesViewerDocumentContext?)null, (CameraSnapshotOutcome?)null);
+                            }
+
+                            TilesViewerDocumentContext refreshedCtx = adapter.HarvestViewerContext();
+                            CameraSnapshotOutcome refreshedSnap = adapter.ReadViewCameraSnapshot(write.ViewUniqueId, input.Frame);
+                            return (write, refreshedCtx, refreshedSnap);
+                        },
+                        RevitDispatchMode.RejectIfBusy);
+
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value.WriteOutcome == null)
+                {
+                    string reason = dispatchOutcome.Status == DispatchStatus.BusyRejected
+                        ? "Revit is busy; try Save As New View3D again."
+                        : (dispatchOutcome.ErrorMessage ?? FormatDispatchRejectionStatus(dispatchOutcome.Status));
+                    ViewsDrawer.SetErrorBanner(Scrub(reason));
+                    StatusMessage = "Failed to create new Revit view.";
+                    return false;
+                }
+
+                CameraWriteOutcome writeOutcome = dispatchOutcome.Value.WriteOutcome;
+                if (!writeOutcome.Succeeded || string.IsNullOrWhiteSpace(writeOutcome.ViewUniqueId))
+                {
+                    ViewsDrawer.SetErrorBanner(Scrub(writeOutcome.ErrorMessage ?? $"Failed to create Revit view '{newViewName}'."));
+                    StatusMessage = "Failed to create new Revit view.";
+                    return false;
+                }
+
+                TilesViewerDocumentContext? refreshedContext = dispatchOutcome.Value.RefreshedContext;
+                List<TilesViewerViewOption> nextEligibleViews = refreshedContext?.EligibleViews != null
+                    ? refreshedContext.EligibleViews.ToList()
+                    : EligibleViews.ToList();
+
+                createdViewOption = nextEligibleViews.FirstOrDefault(
+                    v => string.Equals(v.UniqueId, writeOutcome.ViewUniqueId, StringComparison.Ordinal));
+                if (createdViewOption == null)
+                {
+                    createdViewOption = new TilesViewerViewOption(
+                        uniqueId: writeOutcome.ViewUniqueId,
+                        name: string.IsNullOrWhiteSpace(writeOutcome.ViewName) ? newViewName : writeOutcome.ViewName,
+                        isDefault3D: false,
+                        isPerspective: writeOutcome.IsPerspective,
+                        isActive: true);
+                    nextEligibleViews.Add(createdViewOption);
+                    nextEligibleViews.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+                }
+
+                if (refreshedContext != null)
+                {
+                    ViewsDrawer.ApplyContext(refreshedContext);
+                }
+
+                ViewsDrawer.ClearCameraPoseDrift();
+
+                if (writeOutcome.SidecarSkippedReadOnlySchema)
+                {
+                    sidecarSkippedReadOnlySchema = true;
+                    readOnlySchemaVersion = Math.Max(writeOutcome.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1);
+                    readOnlySchemaWarning = Scrub(writeOutcome.WarningMessage);
+                    ViewsDrawer.SetReadOnlySchemaState(true, readOnlySchemaVersion, readOnlySchemaWarning);
+                }
+                else
+                {
+                    ViewsDrawer.MarkViewSidecarSaved(writeOutcome.ViewUniqueId, clonedSidecar);
+                }
+
+                CameraSnapshotOutcome? newViewSnapshot = dispatchOutcome.Value.NewViewSnapshot;
+                if (newViewSnapshot != null &&
+                    newViewSnapshot.Succeeded &&
+                    newViewSnapshot.Snapshot != null)
+                {
+                    ViewsDrawer.UpdateSnapshotBaseline(newViewSnapshot.Snapshot);
+                }
+
+                ReplaceEligibleViews(
+                    nextEligibleViews,
+                    view => string.Equals(view.UniqueId, createdViewOption.UniqueId, StringComparison.Ordinal));
+                ViewsDrawer.SyncSelectedView(createdViewOption);
+                UpdateStaleGeometryIndicator();
+
+                StatusMessage = sidecarSkippedReadOnlySchema
+                    ? $"Created Revit view '{createdViewOption.Name}' (sidecar skipped: schema v{readOnlySchemaVersion})."
+                    : $"Created Revit view '{createdViewOption.Name}'.";
+            }
+            catch (Exception ex)
+            {
+                if (!_disposed)
+                {
+                    ViewsDrawer.SetErrorBanner(Scrub(ex.Message));
+                    StatusMessage = "Failed to create new Revit view.";
+                }
+
+                return false;
+            }
+            finally
+            {
+                ViewsDrawer.SetLocalOperationBusy(false);
+            }
+
+            if (createdViewOption != null && !_disposed && AutoSyncViewGeometry)
+            {
+                await ExportAndLoadViewAsync(createdViewOption);
+                if (sidecarSkippedReadOnlySchema && !_disposed)
+                {
+                    ViewsDrawer.SetReadOnlySchemaState(true, readOnlySchemaVersion, readOnlySchemaWarning);
+                }
+            }
+
+            return true;
         }
 
         private static CameraProjectionMode ParseProjectionFromIpc(string? ipcProjection, CameraProjectionMode fallback)
@@ -1447,6 +1751,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         };
 
         private async void ExportAndLoadView(TilesViewerViewOption view)
+        {
+            await ExportAndLoadViewAsync(view);
+        }
+
+        private async Task ExportAndLoadViewAsync(TilesViewerViewOption view)
         {
             try
             {

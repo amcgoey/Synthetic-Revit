@@ -110,6 +110,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly Action<SetSunPayload> _sendSetSunCallback;
         private readonly Func<Task<bool>>? _saveViewSettingsCallback;
         private readonly Func<Task<bool>>? _updateRevitViewCallback;
+        private readonly Func<Task<bool>>? _saveAsNewViewCallback;
         private readonly Action? _resetToRevitViewCallback;
         private readonly Dictionary<string, ViewCameraSidecar> _baselineSidecarsByViewId =
             new Dictionary<string, ViewCameraSidecar>(StringComparer.Ordinal);
@@ -161,7 +162,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             Action<SetSunPayload>? sendSetSunCallback = null,
             Func<Task<bool>>? saveViewSettingsCallback = null,
             Action? resetToRevitViewCallback = null,
-            Func<Task<bool>>? updateRevitViewCallback = null)
+            Func<Task<bool>>? updateRevitViewCallback = null,
+            Func<Task<bool>>? saveAsNewViewCallback = null)
         {
             _selectViewCallback = selectViewCallback ?? throw new ArgumentNullException(nameof(selectViewCallback));
             _sendSetCameraCallback = sendSetCameraCallback ?? throw new ArgumentNullException(nameof(sendSetCameraCallback));
@@ -170,6 +172,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _saveViewSettingsCallback = saveViewSettingsCallback;
             _resetToRevitViewCallback = resetToRevitViewCallback;
             _updateRevitViewCallback = updateRevitViewCallback;
+            _saveAsNewViewCallback = saveAsNewViewCallback;
             ViewItems = new ObservableCollection<ViewsDrawerViewItem>();
             UseRevitSunCommand = new RelayCommand(
                 _ => ResetToRevitSun(),
@@ -193,6 +196,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             UpdateRevitViewCommand = new RelayCommand(
                 _ => _ = UpdateRevitViewAsync(),
                 _ => CanUpdateRevitView);
+            SaveAsNewViewCommand = new RelayCommand(
+                _ => _ = SaveAsNewViewAsync(),
+                _ => CanSaveAsNewView);
             ResetToRevitViewCommand = new RelayCommand(
                 _ => _resetToRevitViewCallback?.Invoke(),
                 _ => CanResetToRevitView);
@@ -207,6 +213,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand MatchRevitProjectionCommand { get; }
         public ICommand SaveViewSettingsCommand { get; }
         public ICommand UpdateRevitViewCommand { get; }
+        public ICommand SaveAsNewViewCommand { get; }
         public ICommand ResetToRevitViewCommand { get; }
 
         public event EventHandler? LocalOperationBusyChanged;
@@ -271,6 +278,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(SaveViewSettingsToolTip));
                     OnPropertyChanged(nameof(CanUpdateRevitView));
                     OnPropertyChanged(nameof(UpdateRevitViewToolTip));
+                    OnPropertyChanged(nameof(CanSaveAsNewView));
+                    OnPropertyChanged(nameof(SaveAsNewViewToolTip));
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
@@ -287,6 +296,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (SetProperty(ref _storedSchemaVersion, value))
                 {
                     OnPropertyChanged(nameof(SaveViewSettingsToolTip));
+                    OnPropertyChanged(nameof(UpdateRevitViewToolTip));
+                    OnPropertyChanged(nameof(SaveAsNewViewToolTip));
                 }
             }
         }
@@ -325,7 +336,32 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public bool CanSaveViewSettings => HasUnsavedSidecarChanges && !IsReadOnlySchema && !IsBusy;
 
+        public bool CanSaveAsNewView => HasSelectedView && !IsBusy;
+
         public bool CanResetToRevitView => HasSelectedView && !IsBusy;
+
+        public string SaveAsNewViewToolTip
+        {
+            get
+            {
+                if (!HasSelectedView)
+                {
+                    return "Select a 3D view to save as a new Revit View3D.";
+                }
+
+                if (IsBusy)
+                {
+                    return "Wait for the current operation to finish before saving as a new Revit view.";
+                }
+
+                if (IsReadOnlySchema)
+                {
+                    return $"Create a new Perspective or Orthographic Revit 3D view from the current viewer framing (view sidecar write will be skipped because storage uses newer schema v{StoredSchemaVersion}).";
+                }
+
+                return "Create a new Perspective or Orthographic Revit 3D view from the current viewer framing, copying any active section box and view settings.";
+            }
+        }
 
         public bool CanUpdateRevitView
         {
@@ -438,6 +474,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     OnPropertyChanged(nameof(CanResetToRevitView));
                     OnPropertyChanged(nameof(CanUpdateRevitView));
                     OnPropertyChanged(nameof(UpdateRevitViewToolTip));
+                    OnPropertyChanged(nameof(CanSaveAsNewView));
+                    OnPropertyChanged(nameof(SaveAsNewViewToolTip));
                     OnPropertyChanged(nameof(HfovDisplayLabel));
 
                     LoadActiveViewControlsFromState(value);
@@ -981,6 +1019,19 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         /// <summary>
+        /// Prompts for a new view name, captures the live viewer camera, and creates a brand-new Revit <c>View3D</c>.
+        /// </summary>
+        public Task<bool> SaveAsNewViewAsync()
+        {
+            if (_disposed || !CanSaveAsNewView || _saveAsNewViewCallback == null)
+            {
+                return Task.FromResult(false);
+            }
+
+            return _saveAsNewViewCallback();
+        }
+
+        /// <summary>
         /// Resolves immutable perspective, lock, and <c>CanSaveOrientation</c> flags for <paramref name="viewUniqueId"/>
         /// from the latest snapshot or harvested camera context.
         /// </summary>
@@ -1038,6 +1089,33 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
             else
             {
+                sidecar.VerticalShiftRad = null;
+            }
+
+            sidecar.Normalize();
+            return sidecar;
+        }
+
+        /// <summary>
+        /// Clones the source view's effective <see cref="ViewCameraSidecar"/> (including unsaved drafts
+        /// and feature-owned extensions) for a brand-new Revit <c>View3D</c>, normalizing <c>ProjectionOverride</c>
+        /// relative to the new view's native perspective/orthographic type.
+        /// </summary>
+        public ViewCameraSidecar BuildClonedSidecarForNewView(
+            string sourceViewUniqueId,
+            CameraProjectionMode effectiveProjection,
+            double verticalShiftRad)
+        {
+            ViewCameraSidecar sidecar = GetEffectiveSidecar(sourceViewUniqueId).Clone();
+            if (effectiveProjection == CameraProjectionMode.TwoPoint)
+            {
+                sidecar.ProjectionOverride = CameraProjectionMode.TwoPoint;
+                sidecar.VerticalShiftRad = CameraFovMath.ClampVerticalShiftRad(verticalShiftRad);
+            }
+            else
+            {
+                // ThreePoint is native on newly created Perspective View3D; Orthographic is native on Isometric View3D.
+                sidecar.ProjectionOverride = null;
                 sidecar.VerticalShiftRad = null;
             }
 
@@ -1748,6 +1826,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             OnPropertyChanged(nameof(CanSaveViewSettings));
             OnPropertyChanged(nameof(CanUpdateRevitView));
             OnPropertyChanged(nameof(UpdateRevitViewToolTip));
+            OnPropertyChanged(nameof(CanSaveAsNewView));
+            OnPropertyChanged(nameof(SaveAsNewViewToolTip));
             OnPropertyChanged(nameof(CanResetToRevitView));
             CommandManager.InvalidateRequerySuggested();
         }

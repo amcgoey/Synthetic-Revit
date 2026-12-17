@@ -1767,5 +1767,402 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsTrue(drawer.HasReadOnlySchemaWarning);
             Assert.That(drawer.ReadOnlySchemaWarningMessage, Does.Contain("SchemaVersion 2"));
         }
+
+        [Test]
+        public async Task SaveAsNewView_PreFillsSuggestedCopyName_AutoIncrementsOnCollision_AndRejectsEmptyOrCancelled()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var copy1 = new TilesViewerViewOption("view-copy-1", "Perspective 1 - Copy", isDefault3D: false, isPerspective: true, isActive: false);
+            var copy2 = new TilesViewerViewOption("view-copy-2", "PERSPECTIVE 1 - COPY 2", isDefault3D: false, isPerspective: true, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-1", null, view1, copy1, copy2)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+            var textPrompt = new FakeTextInputPromptService();
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                textInputPromptService: textPrompt);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // 1. Dismiss/cancel prompt -> returns false cleanly with no error banner, no camera capture, no Revit call
+            textPrompt.ResponseToReturn = null;
+            bool cancelled = await coordinator.SaveAsNewViewAsync();
+            Assert.IsFalse(cancelled);
+            Assert.AreEqual(1, textPrompt.CallCount);
+            Assert.AreEqual("Perspective 1 - Copy 3", textPrompt.LastInitialValue);
+            Assert.IsNotNull(textPrompt.LastValidator);
+            Assert.IsNotNull(textPrompt.LastValidator!(""));
+            Assert.IsNotNull(textPrompt.LastValidator!("   "));
+            Assert.IsNotNull(textPrompt.LastValidator!("Bad:Name"));
+            Assert.IsNotNull(textPrompt.LastValidator!("perspective 1"));
+            Assert.IsNotNull(textPrompt.LastValidator!("Perspective 1 - Copy"));
+            Assert.IsNull(textPrompt.LastValidator!("Perspective 1 - Copy 3"));
+            Assert.AreEqual(0, host.RequestCameraStateCallCount);
+            Assert.AreEqual(0, adapter.SaveAsNewViewCalls.Count);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasErrorBanner);
+
+            // 2. Whitespace response returned by permissive prompt -> rejected cleanly with error banner
+            textPrompt.ResponseToReturn = "   ";
+            bool blank = await coordinator.SaveAsNewViewAsync();
+            Assert.IsFalse(blank);
+            Assert.AreEqual(0, host.RequestCameraStateCallCount);
+            Assert.AreEqual(0, adapter.SaveAsNewViewCalls.Count);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
+
+            // 3. Colliding response returned by permissive prompt -> rejected cleanly without dispatching
+            textPrompt.ResponseToReturn = "perspective 1 - copy";
+            bool colliding = await coordinator.SaveAsNewViewAsync();
+            Assert.IsFalse(colliding);
+            Assert.AreEqual(0, host.RequestCameraStateCallCount);
+            Assert.AreEqual(0, adapter.SaveAsNewViewCalls.Count);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
+        }
+
+        [Test]
+        public async Task SaveAsNewView_EnabledOnDefault3DLockedAndIncompatibleProjection_ClonesSidecarRefreshesEligibleViewsAndSwitchesSelection()
+        {
+            var default3D = new TilesViewerViewOption("view-default", "{3D}", isDefault3D: true, isPerspective: false, isActive: false);
+            var locked = new TilesViewerViewOption("view-locked", "Locked Persp", isDefault3D: false, isPerspective: true, isActive: true);
+
+            TilesViewerDocumentContext context = BuildContext("view-locked", null, default3D, locked);
+            context.CameraContext = new CameraViewsAndSidecarsOutcome
+            {
+                Succeeded = true,
+                DocumentTitle = context.DocumentTitle,
+                ActiveViewUniqueId = "view-locked",
+                StorageState = ViewCameraSidecarStorageState.None,
+                SidecarStore = new ViewCameraSidecarStore(),
+                Views = new[]
+                {
+                    new RevitCameraViewInfo("view-default", "{3D}", isDefault3D: true, isPerspective: false, isLocked: false, canSaveOrientation: false, hasSectionBox: true, isActive: false),
+                    new RevitCameraViewInfo("view-locked", "Locked Persp", isDefault3D: false, isPerspective: true, isLocked: true, canSaveOrientation: true, hasSectionBox: true, isActive: true)
+                }
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new DeferredCameraReadDispatcher(adapter);
+            var textPrompt = new FakeTextInputPromptService { ReturnInitialValue = true };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                textInputPromptService: textPrompt);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+
+            // Locked perspective overridden to Orthographic -> Update disabled, Save As New enabled
+            drawer.SelectOrthographicCommand.Execute(null);
+            Assert.IsFalse(drawer.CanUpdateRevitView);
+            Assert.IsTrue(drawer.CanSaveAsNewView);
+            Assert.IsTrue(drawer.SaveAsNewViewCommand.CanExecute(null));
+
+            // Switch to {3D} -> Update disabled, Save As New enabled
+            coordinator.SelectedView = default3D;
+            Assert.IsFalse(drawer.CanUpdateRevitView);
+            Assert.IsTrue(drawer.CanSaveAsNewView);
+            Assert.IsTrue(drawer.SaveAsNewViewCommand.CanExecute(null));
+
+            // Apply 2-Point override, HFOV, time override, and feature extension on {3D}, plus camera pose drift
+            drawer.SelectTwoPointCommand.Execute(null);
+            drawer.HfovDegrees = 84.0;
+            drawer.TimeOfDayMinutes = 15 * 60 + 30;
+            drawer.SetViewExtension("view-default", "{\"exportPreset\":\"veras\"}");
+            host.RaiseCameraChanged(new CameraChangedPayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 20.0, North = -30.0, Up = 12.0 },
+                    ForwardEnu = new EnuVec3Payload { East = 0.0, North = 1.0, Up = 0.0 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                },
+                VerticalShiftRad = 0.18,
+                OrthoWidthMeters = 50.0
+            });
+            Assert.IsTrue(drawer.HasCameraPoseDrift);
+
+            host.NextCameraStateToReturn = new CameraStatePayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 21.0, North = -31.0, Up = 12.5 },
+                    ForwardEnu = new EnuVec3Payload { East = 0.6, North = 0.8, Up = 0.0 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                },
+                HfovDeg = 84.0,
+                VfovDeg = 53.0,
+                Projection = ViewerCameraProjections.TwoPoint,
+                VerticalShiftRad = 0.18,
+                OrthoWidthMeters = 50.0
+            };
+
+            bool saved = await coordinator.SaveAsNewViewAsync();
+
+            Assert.IsTrue(saved);
+            Assert.AreEqual("3D - Copy", textPrompt.LastInitialValue);
+            Assert.AreEqual(1, adapter.SaveAsNewViewCalls.Count);
+            SaveAsNewViewRequest req = adapter.SaveAsNewViewCalls[0].Request;
+            Assert.AreEqual("view-default", req.SourceViewUniqueId);
+            Assert.AreEqual("3D - Copy", req.NewViewName);
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, req.EffectiveProjection);
+            Assert.AreEqual(84.0, req.HfovDegrees, 1e-9);
+            Assert.AreEqual(53.0, req.VfovDegrees, 1e-9);
+            Assert.AreEqual(0.18, req.VerticalShiftRad, 1e-9);
+            Assert.IsNotNull(req.ViewSidecarToSave);
+            Assert.AreEqual(CameraProjectionMode.TwoPoint, req.ViewSidecarToSave!.ProjectionOverride);
+            Assert.AreEqual(0.18, req.ViewSidecarToSave.VerticalShiftRad!.Value, 1e-9);
+            Assert.AreEqual("{\"exportPreset\":\"veras\"}", req.ViewSidecarToSave.Extensions[ViewsDrawerViewModel.TilesViewerExtensionKey]);
+
+            // Dispatched via RejectIfBusy
+            Assert.IsTrue(
+                dispatcher.RecordedDispatches.Any(
+                    d => d.Mode == RevitDispatchMode.RejectIfBusy &&
+                         d.OutcomeType.Name.Contains("ValueTuple")),
+                "SaveAsNewView3D must dispatch with RevitDispatchMode.RejectIfBusy.");
+
+            // EligibleViews refreshed and selection switched to the brand-new view
+            Assert.AreEqual(3, coordinator.EligibleViews.Count);
+            Assert.IsNotNull(coordinator.SelectedView);
+            Assert.AreEqual("3D - Copy", coordinator.SelectedView!.Name);
+            Assert.IsTrue(coordinator.SelectedView.IsPerspective);
+            Assert.AreEqual(coordinator.SelectedView.UniqueId, drawer.SelectedViewItem!.UniqueId);
+            Assert.IsFalse(drawer.HasCameraPoseDrift);
+            Assert.AreEqual("{\"exportPreset\":\"veras\"}", drawer.GetViewExtension(coordinator.SelectedView.UniqueId));
+        }
+
+        [Test]
+        public async Task SaveAsNewView_GuardsInitializedLocalBusyLockAndPostAwaitSelectedViewInvariance()
+        {
+            var viewA = new TilesViewerViewOption("view-a", "Perspective A", isDefault3D: false, isPerspective: true, isActive: true);
+            var viewB = new TilesViewerViewOption("view-b", "Perspective B", isDefault3D: false, isPerspective: true, isActive: false);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-a", null, viewA, viewB)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+            var textPrompt = new FakeTextInputPromptService { ReturnInitialValue = true };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                textInputPromptService: textPrompt);
+            coordinator.InitializeSession();
+
+            // 1. Host not initialized yet -> rejected before prompting or capturing camera
+            bool beforeInit = await coordinator.SaveAsNewViewAsync();
+            Assert.IsFalse(beforeInit);
+            Assert.AreEqual(0, textPrompt.CallCount);
+            Assert.AreEqual(0, host.RequestCameraStateCallCount);
+            Assert.AreEqual(0, adapter.SaveAsNewViewCalls.Count);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
+
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // 2. Hold RequestCameraStateAsync in flight -> verify local-busy lock and post-await SelectedView invariance
+            var tcs = new TaskCompletionSource<CameraStatePayload?>();
+            host.RequestCameraStateHandler = _ => tcs.Task;
+
+            Task<bool> inFlight = coordinator.SaveAsNewViewAsync();
+
+            Assert.IsTrue(coordinator.ViewsDrawer.IsLocalOperationBusy);
+            Assert.IsTrue(coordinator.IsRevitBusy);
+            Assert.IsTrue(coordinator.ViewsDrawer.IsBusy);
+            Assert.IsTrue(coordinator.LocateDrawer.IsRevitBusy);
+            Assert.IsFalse(coordinator.ViewsDrawer.CanSaveAsNewView);
+            Assert.IsFalse(coordinator.RefreshCommand.CanExecute(null));
+
+            // Switch SelectedView while capture is in flight -> post-await invariance aborts SaveAsNewView3D
+            coordinator.AutoSyncViewGeometry = false;
+            coordinator.SelectedView = viewB;
+
+            tcs.SetResult(new CameraStatePayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 1, North = 2, Up = 3 },
+                    ForwardEnu = new EnuVec3Payload { East = 0, North = 1, Up = 0 },
+                    UpEnu = new EnuVec3Payload { East = 0, North = 0, Up = 1 }
+                },
+                HfovDeg = 70,
+                VfovDeg = 45,
+                Projection = ViewerCameraProjections.ThreePoint,
+                VerticalShiftRad = 0,
+                OrthoWidthMeters = 50
+            });
+
+            bool staleResult = await inFlight;
+            Assert.IsFalse(staleResult);
+            Assert.AreEqual(0, adapter.SaveAsNewViewCalls.Count);
+            Assert.IsFalse(coordinator.ViewsDrawer.IsLocalOperationBusy);
+            Assert.IsFalse(coordinator.IsRevitBusy);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasErrorBanner);
+
+            // 3. Cancelled capture releases local-busy lock cleanly
+            var canceledTcs = new TaskCompletionSource<CameraStatePayload?>();
+            host.RequestCameraStateHandler = _ => canceledTcs.Task;
+            Task<bool> canceledSaveAs = coordinator.SaveAsNewViewAsync();
+            Assert.IsTrue(coordinator.ViewsDrawer.IsLocalOperationBusy);
+            canceledTcs.SetCanceled();
+
+            bool canceledResult = await canceledSaveAs;
+            Assert.IsFalse(canceledResult);
+            Assert.AreEqual(0, adapter.SaveAsNewViewCalls.Count);
+            Assert.IsFalse(coordinator.ViewsDrawer.IsLocalOperationBusy);
+            Assert.IsFalse(coordinator.IsRevitBusy);
+        }
+
+        [Test]
+        public async Task SaveAsNewView_OnReadOnlyNewerSchema_RemainsEnabled_CreatesNativeView_AndSurfacesSkippedSidecarWarning()
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            TilesViewerDocumentContext context = BuildContext("view-1", null, view);
+            context.CameraContext = new CameraViewsAndSidecarsOutcome
+            {
+                Succeeded = true,
+                DocumentTitle = context.DocumentTitle,
+                ActiveViewUniqueId = "view-1",
+                Views = new[]
+                {
+                    new RevitCameraViewInfo("view-1", "Perspective 1", false, true, isLocked: false, canSaveOrientation: true, false, true)
+                },
+                StorageState = ViewCameraSidecarStorageState.NewerSchemaVersion,
+                SidecarStore = new ViewCameraSidecarStore
+                {
+                    SchemaVersion = 2,
+                    StoredSchemaVersion = 2,
+                    IsReadOnlySchema = true
+                },
+                ErrorMessage = "Stored camera view sidecars use SchemaVersion 2, which is newer than supported SchemaVersion 1."
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = context };
+            var host = new Fake3DTilesViewerHost
+            {
+                NextCameraStateToReturn = new CameraStatePayload
+                {
+                    Pose = new CameraPoseEnuPayload
+                    {
+                        PositionEnu = new EnuVec3Payload { East = 5, North = -10, Up = 8 },
+                        ForwardEnu = new EnuVec3Payload { East = 0, North = 1, Up = 0 },
+                        UpEnu = new EnuVec3Payload { East = 0, North = 0, Up = 1 }
+                    },
+                    HfovDeg = 75,
+                    VfovDeg = 46,
+                    Projection = ViewerCameraProjections.ThreePoint,
+                    VerticalShiftRad = 0,
+                    OrthoWidthMeters = 50
+                }
+            };
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+            var textPrompt = new FakeTextInputPromptService { ReturnInitialValue = true };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                textInputPromptService: textPrompt);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            Assert.IsTrue(drawer.IsReadOnlySchema);
+            Assert.IsFalse(drawer.SaveViewSettingsCommand.CanExecute(null));
+            Assert.IsTrue(drawer.CanSaveAsNewView);
+
+            bool created = await coordinator.SaveAsNewViewAsync();
+            Assert.IsTrue(created);
+            Assert.AreEqual(1, adapter.SaveAsNewViewCalls.Count);
+            Assert.IsEmpty(adapter.SavedSidecarStores, "Read-only schema (> 1) must not overwrite DataStorage sidecars.");
+            Assert.AreEqual("Perspective 1 - Copy", coordinator.SelectedView!.Name);
+            Assert.IsTrue(drawer.HasReadOnlySchemaWarning);
+            Assert.That(drawer.ReadOnlySchemaWarningMessage, Does.Contain("SchemaVersion 2"));
+        }
+
+        [Test]
+        public async Task SaveAsNewView_AutoSyncViewGeometry_OnTriggersExportAndUpdatesLoadedGeometry_OffRetainsLoadedGlbAndShowsStaleBanner()
+        {
+            var view1 = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-1", null, view1)
+            };
+            var host = new Fake3DTilesViewerHost
+            {
+                NextCameraStateToReturn = new CameraStatePayload
+                {
+                    Pose = new CameraPoseEnuPayload
+                    {
+                        PositionEnu = new EnuVec3Payload { East = 8, North = -14, Up = 9 },
+                        ForwardEnu = new EnuVec3Payload { East = 0, North = 1, Up = 0 },
+                        UpEnu = new EnuVec3Payload { East = 0, North = 0, Up = 1 }
+                    },
+                    HfovDeg = 70,
+                    VfovDeg = 45,
+                    Projection = ViewerCameraProjections.ThreePoint,
+                    VerticalShiftRad = 0,
+                    OrthoWidthMeters = 50
+                }
+            };
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+            var textPrompt = new FakeTextInputPromptService { ReturnInitialValue = true };
+
+            using var coordinator = new TilesViewerCoordinator(
+                dispatcher,
+                host,
+                new FakeGoogleMapsConfigProvider(),
+                textInputPromptService: textPrompt);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual("view-1", coordinator.LoadedGeometryViewUniqueId);
+            Assert.AreEqual("Perspective 1", coordinator.LoadedGeometryViewName);
+            Assert.AreEqual(1, adapter.ExportedViewIds.Count);
+
+            // 1. AutoSyncViewGeometry == false -> retains loaded .glb from view-1 and shows stale banner
+            coordinator.AutoSyncViewGeometry = false;
+            bool savedOff = await coordinator.SaveAsNewViewAsync();
+            Assert.IsTrue(savedOff);
+            string offViewId = coordinator.SelectedView!.UniqueId;
+            Assert.AreEqual("Perspective 1 - Copy", coordinator.SelectedView.Name);
+            Assert.AreEqual(1, adapter.ExportedViewIds.Count, "AutoSyncViewGeometry == false must retain loaded .glb without exporting.");
+            Assert.AreEqual("view-1", coordinator.LoadedGeometryViewUniqueId);
+            Assert.AreEqual("Perspective 1", coordinator.LoadedGeometryViewName);
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective 1", coordinator.StaleGeometryBannerMessage);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective 1", coordinator.ViewsDrawer.StaleGeometryBannerMessage);
+
+            // 2. AutoSyncViewGeometry == true -> triggers clean export for new view and clears stale banner
+            coordinator.AutoSyncViewGeometry = true;
+            // Toggling back on exported offViewId; now save another copy while AutoSyncViewGeometry == true
+            int exportsBeforeOnSave = adapter.ExportedViewIds.Count;
+            bool savedOn = await coordinator.SaveAsNewViewAsync();
+            Assert.IsTrue(savedOn);
+            string onViewId = coordinator.SelectedView!.UniqueId;
+            Assert.AreNotEqual(offViewId, onViewId);
+            Assert.AreEqual(exportsBeforeOnSave + 1, adapter.ExportedViewIds.Count, "AutoSyncViewGeometry == true must export the newly created view.");
+            Assert.AreEqual(onViewId, adapter.ExportedViewIds.Last());
+            Assert.AreEqual(onViewId, coordinator.LoadedGeometryViewUniqueId);
+            Assert.AreEqual(coordinator.SelectedView.Name, coordinator.LoadedGeometryViewName);
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+        }
     }
 }

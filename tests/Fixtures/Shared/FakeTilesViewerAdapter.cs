@@ -30,9 +30,14 @@ namespace SyntheticTests.Fixtures
         public List<ViewCameraSidecarStore> SavedSidecarStores { get; } = new List<ViewCameraSidecarStore>();
         public List<(UpdateRevitViewRequest Request, GeolocationFrame Frame)> UpdateRevitViewCalls { get; } =
             new List<(UpdateRevitViewRequest, GeolocationFrame)>();
+        public List<(SaveAsNewViewRequest Request, GeolocationFrame Frame)> SaveAsNewViewCalls { get; } =
+            new List<(SaveAsNewViewRequest, GeolocationFrame)>();
         public CameraSidecarSaveOutcome? SidecarSaveOutcomeOverride { get; set; }
         public CameraWriteOutcome? UpdateRevitViewOutcomeOverride { get; set; }
         public Func<UpdateRevitViewRequest, GeolocationFrame, CameraWriteOutcome>? UpdateRevitViewHandler { get; set; }
+        public CameraWriteOutcome? SaveAsNewViewOutcomeOverride { get; set; }
+        public Func<SaveAsNewViewRequest, GeolocationFrame, CameraWriteOutcome>? SaveAsNewViewHandler { get; set; }
+        private int _createdViewCounter;
         public int HarvestCallCount { get; private set; }
         public int ReadCameraContextCallCount { get; private set; }
         public int DeleteAnchorCallCount { get; private set; }
@@ -285,10 +290,135 @@ namespace SyntheticTests.Fixtures
                 Succeeded = true,
                 ViewUniqueId = match.UniqueId,
                 ViewName = match.Name,
+                IsPerspective = match.IsPerspective,
                 SidecarSkippedReadOnlySchema = request.ViewSidecarToSave != null && isReadOnlySchema,
                 StoredSchemaVersion = storedVersion,
                 WarningMessage = request.ViewSidecarToSave != null && isReadOnlySchema
                     ? $"Updated Revit view '{match.Name}', but skipped saving view camera settings because storage uses newer SchemaVersion {storedVersion}."
+                    : null
+            };
+        }
+
+        public CameraWriteOutcome SaveAsNewView3D(SaveAsNewViewRequest request, GeolocationFrame frame)
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            if (frame == null) throw new ArgumentNullException(nameof(frame));
+
+            SaveAsNewViewCalls.Add((request, frame));
+
+            if (SaveAsNewViewHandler != null)
+            {
+                return SaveAsNewViewHandler(request, frame);
+            }
+
+            if (SaveAsNewViewOutcomeOverride != null)
+            {
+                return SaveAsNewViewOutcomeOverride;
+            }
+
+            string trimmedName = (request.NewViewName ?? string.Empty).Trim();
+            string? validationError = RevitViewNameHelper.ValidateNewViewName(
+                trimmedName,
+                ContextToReturn.EligibleViews.Select(v => v.Name));
+            if (validationError != null)
+            {
+                bool isConflict = ContextToReturn.EligibleViews.Any(
+                    v => string.Equals(v.Name, trimmedName, StringComparison.OrdinalIgnoreCase));
+                return new CameraWriteOutcome
+                {
+                    Succeeded = false,
+                    ViewName = trimmedName,
+                    IsInvalidViewName = !isConflict,
+                    IsNameConflict = isConflict,
+                    ErrorMessage = validationError
+                };
+            }
+
+            _createdViewCounter++;
+            string newUniqueId = $"view-created-{_createdViewCounter}";
+            bool isPerspective = request.EffectiveProjection == CameraProjectionMode.ThreePoint ||
+                                 request.EffectiveProjection == CameraProjectionMode.TwoPoint;
+
+            var newOption = new TilesViewerViewOption(
+                uniqueId: newUniqueId,
+                name: trimmedName,
+                isDefault3D: false,
+                isPerspective: isPerspective,
+                isActive: true);
+
+            var updatedEligible = ContextToReturn.EligibleViews
+                .Select(v => new TilesViewerViewOption(v.UniqueId, v.Name, v.IsDefault3D, v.IsPerspective, isActive: false))
+                .ToList();
+            updatedEligible.Add(newOption);
+            updatedEligible.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+            ContextToReturn.EligibleViews = updatedEligible;
+            ContextToReturn.ActiveViewUniqueId = newUniqueId;
+
+            CameraViewsAndSidecarsOutcome? existingCtx = CameraContextOverride ?? ContextToReturn.CameraContext;
+            bool sourceHasSectionBox = existingCtx?.Views.FirstOrDefault(
+                v => string.Equals(v.ViewUniqueId, request.SourceViewUniqueId, StringComparison.Ordinal))?.HasSectionBox ?? false;
+
+            bool isReadOnlySchema = existingCtx != null &&
+                (existingCtx.StorageState == ViewCameraSidecarStorageState.NewerSchemaVersion ||
+                 existingCtx.SidecarStore.IsReadOnlySchema ||
+                 existingCtx.SidecarStore.StoredSchemaVersion > ViewCameraSidecarStore.CurrentSchemaVersion);
+
+            int storedVersion = isReadOnlySchema
+                ? Math.Max(existingCtx!.SidecarStore.StoredSchemaVersion, ViewCameraSidecarStore.CurrentSchemaVersion + 1)
+                : ViewCameraSidecarStore.CurrentSchemaVersion;
+
+            if (ContextToReturn.CameraContext == null)
+            {
+                ContextToReturn.CameraContext = BuildDefaultCameraContext();
+            }
+
+            var updatedViewInfos = ContextToReturn.CameraContext.Views
+                .Select(v => new RevitCameraViewInfo(
+                    v.ViewUniqueId,
+                    v.ViewName,
+                    v.IsDefault3D,
+                    v.IsPerspective,
+                    v.IsLocked,
+                    v.CanSaveOrientation,
+                    v.HasSectionBox,
+                    isActive: false))
+                .ToList();
+            updatedViewInfos.Add(new RevitCameraViewInfo(
+                viewUniqueId: newUniqueId,
+                viewName: trimmedName,
+                isDefault3D: false,
+                isPerspective: isPerspective,
+                isLocked: false,
+                canSaveOrientation: true,
+                hasSectionBox: sourceHasSectionBox,
+                isActive: true));
+            updatedViewInfos.Sort((a, b) => string.Compare(a.ViewName, b.ViewName, StringComparison.OrdinalIgnoreCase));
+            ContextToReturn.CameraContext.Views = updatedViewInfos;
+            ContextToReturn.CameraContext.ActiveViewUniqueId = newUniqueId;
+
+            if (request.ViewSidecarToSave != null && !isReadOnlySchema)
+            {
+                ViewCameraSidecarStore store = ContextToReturn.CameraContext.SidecarStore.CloneNormalized();
+                ViewCameraSidecar sidecar = request.ViewSidecarToSave.Clone();
+                sidecar.Normalize();
+                store.Sidecars[newUniqueId] = sidecar;
+                store.PruneOrphans(ContextToReturn.EligibleViews.Select(v => v.UniqueId));
+                ContextToReturn.CameraContext.StorageState = ViewCameraSidecarStorageState.Valid;
+                ContextToReturn.CameraContext.SidecarStore = store;
+                SavedSidecarStores.Add(store.CloneNormalized());
+            }
+
+            return new CameraWriteOutcome
+            {
+                Succeeded = true,
+                ViewUniqueId = newUniqueId,
+                ViewName = trimmedName,
+                IsPerspective = isPerspective,
+                CopiedSectionBox = sourceHasSectionBox,
+                SidecarSkippedReadOnlySchema = request.ViewSidecarToSave != null && isReadOnlySchema,
+                StoredSchemaVersion = storedVersion,
+                WarningMessage = request.ViewSidecarToSave != null && isReadOnlySchema
+                    ? $"Created Revit view '{trimmedName}', but skipped saving view camera settings because storage uses newer SchemaVersion {storedVersion}."
                     : null
             };
         }
