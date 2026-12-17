@@ -28,6 +28,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     {
         private const double BostonFallbackLatitudeDegrees = 42.36;
         private const double BostonFallbackLongitudeDegrees = -71.06;
+        public const string NavigateInteractionMode = "navigate";
 
         private readonly ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> _dispatcher;
         private readonly I3DTilesViewerHost _host;
@@ -52,6 +53,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private LocateStatusBadge _statusBadgeKind = LocateStatusBadge.NotYetLocated;
         private string _statusBadgeText = "Not Yet Located";
         private string _errorBannerMessage = string.Empty;
+        private string _activeInteractionMode = NavigateInteractionMode;
 
         public LocateDrawerViewModel(
             ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
@@ -166,6 +168,29 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         public bool HasErrorBanner => !string.IsNullOrEmpty(ErrorBannerMessage);
+
+        public string ActiveInteractionMode
+        {
+            get => _activeInteractionMode;
+            set
+            {
+                string normalized = string.IsNullOrWhiteSpace(value) ? NavigateInteractionMode : value;
+                SetProperty(ref _activeInteractionMode, normalized);
+            }
+        }
+
+        public void ResetInteractionModeToNavigate()
+        {
+            ActiveInteractionMode = NavigateInteractionMode;
+        }
+
+        internal void ReplayPlacementIfDirty()
+        {
+            if (IsDirty && CanEditLocation)
+            {
+                PushPlacementUpdate(flyTo: false);
+            }
+        }
 
         public double TrueNorthAngleDegrees
         {
@@ -296,8 +321,20 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public async Task<bool> SaveLocationAsync()
         {
-            if (!CanEditLocation || _draftAnchor == null || IsRevitBusy || _isDisposed())
+            if (_isDisposed())
             {
+                return false;
+            }
+
+            if (!CanEditLocation || _draftAnchor == null)
+            {
+                ErrorBannerMessage = "Geolocation Anchor cannot be saved in the current state.";
+                return false;
+            }
+
+            if (IsRevitBusy)
+            {
+                ErrorBannerMessage = "Revit is busy; unable to save Geolocation Anchor right now.";
                 return false;
             }
 

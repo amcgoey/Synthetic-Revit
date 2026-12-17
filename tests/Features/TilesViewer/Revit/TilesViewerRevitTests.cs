@@ -19,6 +19,7 @@ using Synthetic.Platform.Revit;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
 using SyntheticTests.Helpers;
+using SyntheticTests.Modules.StandardsManagement;
 
 namespace SyntheticTests.Features.TilesViewer
 {
@@ -357,6 +358,173 @@ namespace SyntheticTests.Features.TilesViewer
                     window.Close();
                 }
             }
+        }
+
+        [Test]
+        public void TilesViewerWindow_ManualDirtyClose_PromptsSaveDiscardCancel_AndCloseWithoutPromptBypassesPrompt(UIApplication uiapp)
+        {
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = new TilesViewerDocumentContext
+                {
+                    DocumentTitle = "DirtyClose.rvt",
+                    ActiveViewUniqueId = "view-1",
+                    EligibleViews = new[] { view },
+                    GeolocationContext = new Synthetic.Platform.Geolocation.GeolocationReadContextOutcome
+                    {
+                        Succeeded = true,
+                        StorageState = Synthetic.Platform.Geolocation.GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new Synthetic.Platform.Geolocation.GeolocationAnchor
+                        {
+                            SchemaVersion = 1,
+                            LatitudeDegrees = 42.3601,
+                            LongitudeDegrees = -71.0589
+                        }
+                    }
+                }
+            };
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+            var config = new FakeConfigProvider
+            {
+                Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+            };
+            var promptService = new FakeUserPromptService
+            {
+                SaveDiscardCancelResult = UnsavedChangesChoice.Cancel
+            };
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, new NoOpHost(), config, promptService: promptService);
+            var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+            {
+                DataContext = coordinator
+            };
+
+            try
+            {
+                window.Show();
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() => { }));
+                coordinator.LocateDrawer.TrueNorthAngleDegrees = 35.0;
+                Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+
+                // Cancel -> stays open
+                window.Close();
+                PumpDispatcher(window.Dispatcher);
+                Assert.IsTrue(window.IsLoaded);
+                Assert.AreEqual(1, promptService.SaveDiscardCancelPrompts.Count);
+                Assert.IsEmpty(adapter.SavedAnchors);
+
+                // Save fails -> stays open with error banner
+                adapter.MutationOutcomeOverride = new Synthetic.Platform.Geolocation.GeolocationMutationOutcome
+                {
+                    Succeeded = false,
+                    ErrorMessage = "Simulated close save failure."
+                };
+                promptService.SaveDiscardCancelResult = UnsavedChangesChoice.Save;
+                window.Close();
+                PumpDispatcher(window.Dispatcher);
+                Assert.IsTrue(window.IsLoaded);
+                Assert.IsTrue(coordinator.LocateDrawer.HasErrorBanner);
+
+                // Save succeeds -> saves and closes via scheduled CloseWithoutPrompt()
+                adapter.MutationOutcomeOverride = null;
+                window.Close();
+                PumpDispatcher(window.Dispatcher);
+                Assert.AreEqual(1, adapter.SavedAnchors.Count, "Expected SaveLocationAsync to persist anchor on close.");
+                Assert.IsFalse(coordinator.LocateDrawer.IsDirty, "Expected IsDirty to clear after save.");
+                Assert.IsFalse(
+                    window.IsLoaded,
+                    $"Expected window to close after save; ErrorBanner='{coordinator.LocateDrawer.ErrorBannerMessage}', Prompts={promptService.SaveDiscardCancelPrompts.Count}.");
+                Assert.AreEqual(35.0, adapter.SavedAnchors[0].TrueNorthAngleDegrees, 1e-6);
+            }
+            finally
+            {
+                if (window.IsLoaded)
+                {
+                    window.CloseWithoutPrompt();
+                }
+            }
+        }
+
+        [Test]
+        public void DocumentClosing_WhenDirty_ClosesViaCloseWithoutPromptWithoutPrompting(UIApplication uiapp)
+        {
+            Document docA = NewTrackedProjectDocument(UnitSystem.Imperial);
+            var view = new TilesViewerViewOption("view-1", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = new TilesViewerDocumentContext
+                {
+                    DocumentTitle = docA.Title,
+                    ActiveViewUniqueId = "view-1",
+                    EligibleViews = new[] { view },
+                    GeolocationContext = new Synthetic.Platform.Geolocation.GeolocationReadContextOutcome
+                    {
+                        Succeeded = true,
+                        StorageState = Synthetic.Platform.Geolocation.GeolocationStorageState.Valid,
+                        StoredSchemaVersion = 1,
+                        StoredAnchor = new Synthetic.Platform.Geolocation.GeolocationAnchor
+                        {
+                            SchemaVersion = 1,
+                            LatitudeDegrees = 42.3601,
+                            LongitudeDegrees = -71.0589
+                        }
+                    }
+                }
+            };
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+            var config = new FakeConfigProvider
+            {
+                Config = new GoogleMapsRuntimeConfig("AIzaTestKey123", GoogleMapsConfigSource.EnvironmentVariable)
+            };
+            var promptService = new FakeUserPromptService
+            {
+                SaveDiscardCancelResult = UnsavedChangesChoice.Cancel
+            };
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, new NoOpHost(), config, promptService: promptService);
+            var window = new TilesViewerWindow(uiapp.MainWindowHandle)
+            {
+                DataContext = coordinator
+            };
+
+            var bridge = new TilesViewerDocumentEventBridge(window, coordinator, docA);
+            window.Closed += (_, __) => bridge.MarkWindowClosed();
+            bridge.Subscribe(uiapp.Application);
+
+            try
+            {
+                window.Show();
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() => { }));
+                coordinator.LocateDrawer.TrueNorthAngleDegrees = 50.0;
+                Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+
+                docA.Close(false);
+                window.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
+
+                Assert.IsFalse(window.IsLoaded, "DocumentClosing must close dirty viewer without prompting.");
+                Assert.IsEmpty(promptService.SaveDiscardCancelPrompts);
+                Assert.IsFalse(bridge.IsSubscribed);
+                Assert.IsTrue(bridge.IsClosed);
+            }
+            finally
+            {
+                bridge.UnsubscribeInRevitContext(uiapp.Application);
+                if (window.IsLoaded)
+                {
+                    window.CloseWithoutPrompt();
+                }
+            }
+        }
+
+        private static void PumpDispatcher(System.Windows.Threading.Dispatcher dispatcher)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background,
+                new Action(() => frame.Continue = false));
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
         }
 
         private sealed class NoOpDisposable : IDisposable
