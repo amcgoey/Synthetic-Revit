@@ -146,5 +146,20 @@ namespace SyntheticTests.Platform.UI
             Assert.IsTrue(closeActionCalled);
             Assert.AreEqual(false, closeResult);
         }
+
+        [Test]
+        public void UserPickerOption_InitializesPropertiesAndValidatesRequiredFields()
+        {
+            var option = new UserPickerOption("opt-1", "Site.rvt", "42.360100°, -71.058900°");
+            Assert.AreEqual("opt-1", option.Id);
+            Assert.AreEqual("Site.rvt", option.Label);
+            Assert.AreEqual("42.360100°, -71.058900°", option.Description);
+
+            var withNullDescription = new UserPickerOption("opt-2", "Master.rvt", null!);
+            Assert.AreEqual(string.Empty, withNullDescription.Description);
+
+            Assert.Throws<ArgumentNullException>(() => new UserPickerOption(null!, "Label"));
+            Assert.Throws<ArgumentNullException>(() => new UserPickerOption("id", null!));
+        }
     }
 }

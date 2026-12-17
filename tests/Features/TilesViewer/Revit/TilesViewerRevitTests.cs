@@ -359,6 +359,73 @@ namespace SyntheticTests.Features.TilesViewer
             }
         }
 
+        [Test]
+        public void SingleItemSelectionService_OwnerFallbackSuppressionAndSmokeBind_WorksCleanly(UIApplication uiapp)
+        {
+            IntPtr originalMainHandle = RevitWindowHelper.MainWindowHandle;
+            bool priorSuppress = ProgressCoordinator.SuppressUI;
+            try
+            {
+                RevitWindowHelper.MainWindowHandle = uiapp.MainWindowHandle;
+
+                // 1. Custom owner handle takes precedence; zero falls back to RevitWindowHelper.MainWindowHandle.
+                IntPtr activeOwner = IntPtr.Zero;
+                var service = new WindowsSingleItemSelectionService(() => activeOwner);
+                Assert.AreEqual(RevitWindowHelper.MainWindowHandle, service.ResolveOwnerHandle());
+
+                var syntheticViewerWindow = new TilesViewerWindow(uiapp.MainWindowHandle);
+                syntheticViewerWindow.Show();
+                try
+                {
+                    IntPtr viewerHwnd = new WindowInteropHelper(syntheticViewerWindow).Handle;
+                    Assert.AreNotEqual(IntPtr.Zero, viewerHwnd);
+                    activeOwner = viewerHwnd;
+                    Assert.AreEqual(viewerHwnd, service.ResolveOwnerHandle());
+
+                    using var harness = new WpfBindingSmokeHarness();
+                    var options = new[]
+                    {
+                        new UserPickerOption("0", "Linked (Shared): Site.rvt", "42.360100°, -71.058900° — Shared site 'Survey'"),
+                        new UserPickerOption("1", "Linked (Unshared): Annex.rvt", "42.361000°, -71.059500° — Unshared link")
+                    };
+                    SingleItemSelectionWindow pickerWindow = service.CreateWindow(
+                        "Acquire Geolocation Anchor",
+                        "Select a model:",
+                        options);
+                    Assert.AreEqual(viewerHwnd, new WindowInteropHelper(pickerWindow).Owner);
+                    WpfBindingSmokeHarness.ExerciseWindow(pickerWindow, clearDataContextOnClose: true);
+                    harness.AssertNoBindingErrors("SingleItemSelectionWindow(UserPickerOption)");
+                }
+                finally
+                {
+                    if (syntheticViewerWindow.IsLoaded)
+                    {
+                        syntheticViewerWindow.Close();
+                    }
+                }
+
+                // 2. Suppressible wrapper blocks inner call when SuppressUI is true and delegates when false.
+                var innerFake = new FakeSingleItemSelectionService { OptionIndexToReturn = 0 };
+                var suppressible = new SuppressibleSingleItemSelectionService(() => ProgressCoordinator.SuppressUI, innerFake);
+                var testOptions = new[] { new UserPickerOption("0", "Site.rvt") };
+
+                ProgressCoordinator.SuppressUI = true;
+                Assert.IsNull(suppressible.PickOption("Title", "Prompt", testOptions));
+                Assert.AreEqual(0, innerFake.CallCount);
+
+                ProgressCoordinator.SuppressUI = false;
+                UserPickerOption? picked = suppressible.PickOption("Title", "Prompt", testOptions);
+                Assert.IsNotNull(picked);
+                Assert.AreEqual("0", picked!.Id);
+                Assert.AreEqual(1, innerFake.CallCount);
+            }
+            finally
+            {
+                ProgressCoordinator.SuppressUI = priorSuppress;
+                RevitWindowHelper.MainWindowHandle = originalMainHandle;
+            }
+        }
+
         private sealed class NoOpDisposable : IDisposable
         {
             public void Dispose() { }

@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using System.Windows.Interop;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -98,12 +99,30 @@ namespace Synthetic.Features.TilesViewer.Commands
                         WorkstationGoogleMapsConfigProvider.Shared.GetConfig().ApiKey));
 
                 TilesViewerWindow? window = null;
+                var selectionService = new SuppressibleSingleItemSelectionService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsSingleItemSelectionService(() =>
+                    {
+                        if (window != null && window.IsLoaded)
+                        {
+                            IntPtr viewerHandle = new WindowInteropHelper(window).Handle;
+                            if (viewerHandle != IntPtr.Zero)
+                            {
+                                return viewerHandle;
+                            }
+                        }
+
+                        return uiapp.MainWindowHandle != IntPtr.Zero
+                            ? uiapp.MainWindowHandle
+                            : RevitWindowHelper.MainWindowHandle;
+                    }));
                 var host = new WebView2TilesViewerHost(element => window?.SetHostContent(element));
                 var coordinator = new TilesViewerCoordinator(
                     dispatcher,
                     host,
                     WorkstationGoogleMapsConfigProvider.Shared,
-                    promptService: promptService);
+                    promptService: promptService,
+                    selectionService: selectionService);
 
                 window = new TilesViewerWindow(uiapp.MainWindowHandle, dispatcher)
                 {

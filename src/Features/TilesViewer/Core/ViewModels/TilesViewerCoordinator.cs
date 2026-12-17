@@ -68,7 +68,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             IGoogleMapsConfigProvider configProvider,
             Func<DateTimeOffset>? utcNow = null,
             Func<TimeSpan, Action, IDisposable>? scheduleDebounce = null,
-            IUserPromptService? promptService = null)
+            IUserPromptService? promptService = null,
+            ISingleItemSelectionService? selectionService = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -83,7 +84,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 promptService,
                 Scrub,
                 status => StatusMessage = status,
-                () => _disposed);
+                () => _disposed,
+                selectionService);
 
             FlyToModelCommand = new RelayCommand(_ => FlyToModel(), _ => HasLoadedModel && _isInitialized);
             RefreshCommand = new RelayCommand(_ => RefreshSelectedView(), _ => SelectedView != null && !IsExporting);
