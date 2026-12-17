@@ -18,8 +18,10 @@ namespace SyntheticTests.Fixtures
         public int HarvestCallCount { get; private set; }
         public int DeleteAnchorCallCount { get; private set; }
         public int SyncCallCount { get; private set; }
+        public int ImportPropertyLinesCallCount { get; private set; }
         public GeolocationMutationOutcome? MutationOutcomeOverride { get; set; }
         public GeolocationSyncOutcome? SyncOutcomeOverride { get; set; }
+        public PropertyLineImportOutcome PropertyLineImportOutcomeToReturn { get; set; } = new PropertyLineImportOutcome();
 
         public TilesViewerDocumentContext HarvestViewerContext()
         {
@@ -136,6 +138,12 @@ namespace SyntheticTests.Fixtures
                 Sync = outcome,
                 RefreshedContext = ContextToReturn
             };
+        }
+
+        public PropertyLineImportOutcome ImportSelectedPropertyLines()
+        {
+            ImportPropertyLinesCallCount++;
+            return PropertyLineImportOutcomeToReturn;
         }
     }
 }

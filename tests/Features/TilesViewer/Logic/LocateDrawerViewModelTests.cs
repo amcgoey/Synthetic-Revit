@@ -2140,5 +2140,161 @@ namespace SyntheticTests.Features.TilesViewer
             host.RaiseStreetGradePicked(99.0);
             Assert.AreEqual(expectedGroundAsl, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
         }
+
+        [Test]
+        public void ImportPropertyLines_AppendsToDraftMarksDirtyPushesSetLotBoundariesAndSurfacesNonBlockingWarnings()
+        {
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                AnchorSharedEastFeet = 0.0,
+                AnchorSharedNorthFeet = 0.0,
+                TrueNorthAngleDegrees = 0.0
+            };
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(GeolocationStorageState.Valid, savedAnchor),
+                PropertyLineImportOutcomeToReturn = new PropertyLineImportOutcome
+                {
+                    Succeeded = true,
+                    SelectedCount = 4,
+                    IgnoredNonPropertyLineCount = 1,
+                    Warnings = new[] { "Skipped Property Line 'Open Lot' (ID 22): loop is open or unclosed." },
+                    ImportedPolygons = new[]
+                    {
+                        new LotBoundaryPolygon
+                        {
+                            Id = "pl-1",
+                            Name = "Lot A",
+                            IsEnabled = true,
+                            Vertices = new[]
+                            {
+                                new LotBoundaryVertex(0.0, 0.0),
+                                new LotBoundaryVertex(100.0, 0.0),
+                                new LotBoundaryVertex(100.0, 50.0),
+                                new LotBoundaryVertex(0.0, 50.0)
+                            }
+                        },
+                        new LotBoundaryPolygon
+                        {
+                            Id = "pl-2",
+                            Name = "Lot B",
+                            IsEnabled = true,
+                            Vertices = new[]
+                            {
+                                new LotBoundaryVertex(200.0, 0.0),
+                                new LotBoundaryVertex(300.0, 0.0),
+                                new LotBoundaryVertex(300.0, 50.0)
+                            }
+                        }
+                    }
+                }
+            };
+
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // Pre-existing drawn boundary in the active draft
+            host.RaiseLotBoundaryDrawn(new[]
+            {
+                new EnuPoint2DPayload { East = -20.0, North = 0.0 },
+                new EnuPoint2DPayload { East = -5.0, North = 0.0 },
+                new EnuPoint2DPayload { East = -5.0, North = 10.0 }
+            });
+            Assert.AreEqual(1, coordinator.LocateDrawer.LotBoundaries.Count);
+            int pushedCountBefore = host.SentLotBoundaries.Count;
+
+            Assert.IsTrue(coordinator.LocateDrawer.ImportPropertyLinesCommand.CanExecute(null));
+            coordinator.LocateDrawer.ImportPropertyLinesCommand.Execute(null);
+
+            Assert.AreEqual(1, adapter.ImportPropertyLinesCallCount);
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.IsFalse(coordinator.LocateDrawer.HasErrorBanner);
+            Assert.IsTrue(coordinator.LocateDrawer.HasWarningBanner);
+            StringAssert.Contains("Open Lot", coordinator.LocateDrawer.WarningBannerMessage);
+            StringAssert.Contains("1 selected non-PropertyLine", coordinator.LocateDrawer.WarningBannerMessage);
+
+            Assert.AreEqual(3, coordinator.LocateDrawer.LotBoundaries.Count);
+            Assert.AreEqual("Drawn Lot 1", coordinator.LocateDrawer.LotBoundaries[0].Name);
+            Assert.AreEqual("Lot A", coordinator.LocateDrawer.LotBoundaries[1].Name);
+            Assert.AreEqual("Lot B", coordinator.LocateDrawer.LotBoundaries[2].Name);
+
+            Assert.AreEqual(pushedCountBefore + 1, host.SentLotBoundaries.Count);
+            SetLotBoundariesPayload pushed = host.SentLotBoundaries.Last();
+            Assert.IsTrue(pushed.Enabled);
+            Assert.AreEqual(3, pushed.Polygons.Count);
+            Assert.AreEqual("Lot A", pushed.Polygons[1].Name);
+            Assert.AreEqual(100.0 * 0.3048, pushed.Polygons[1].VerticesEnu[1].East, 1e-4);
+
+            // Saving persists all 3 boundaries and clears non-blocking warning
+            coordinator.LocateDrawer.SaveLocationCommand.Execute(null);
+            Assert.AreEqual(1, adapter.SavedAnchors.Count);
+            Assert.AreEqual(3, adapter.SavedAnchors[0].LotBoundaries.Count);
+            Assert.IsFalse(coordinator.LocateDrawer.HasWarningBanner);
+        }
+
+        [Test]
+        public void ImportPropertyLines_EmptySelectionOnlyNonPropertyLinesOrBusyRejected_DoesNotDirtyDraftOrPush()
+        {
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589
+            };
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(GeolocationStorageState.Valid, savedAnchor),
+                PropertyLineImportOutcomeToReturn = new PropertyLineImportOutcome
+                {
+                    Succeeded = true,
+                    SelectedCount = 0
+                }
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+            int pushedBefore = host.SentLotBoundaries.Count;
+
+            // 1. Empty selection
+            coordinator.LocateDrawer.ImportPropertyLinesCommand.Execute(null);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.LocateDrawer.HasWarningBanner);
+            Assert.IsFalse(coordinator.LocateDrawer.HasErrorBanner);
+            Assert.AreEqual(pushedBefore, host.SentLotBoundaries.Count);
+
+            // 2. Only non-PropertyLine items selected
+            adapter.PropertyLineImportOutcomeToReturn = new PropertyLineImportOutcome
+            {
+                Succeeded = true,
+                SelectedCount = 2,
+                IgnoredNonPropertyLineCount = 2
+            };
+            coordinator.LocateDrawer.ImportPropertyLinesCommand.Execute(null);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.LocateDrawer.HasWarningBanner);
+            StringAssert.Contains("2 selected non-PropertyLine", coordinator.LocateDrawer.WarningBannerMessage);
+            Assert.AreEqual(pushedBefore, host.SentLotBoundaries.Count);
+
+            // 3. BusyRejected
+            dispatcher.SimulatedStatus = DispatchStatus.BusyRejected;
+            coordinator.LocateDrawer.ImportPropertyLinesCommand.Execute(null);
+            Assert.IsFalse(coordinator.LocateDrawer.IsDirty);
+            Assert.IsTrue(coordinator.LocateDrawer.HasErrorBanner);
+            StringAssert.Contains("busy", coordinator.LocateDrawer.ErrorBannerMessage.ToLowerInvariant());
+            Assert.AreEqual(pushedBefore, host.SentLotBoundaries.Count);
+        }
     }
 }

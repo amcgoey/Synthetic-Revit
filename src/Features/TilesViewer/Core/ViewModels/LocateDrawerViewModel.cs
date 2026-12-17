@@ -92,6 +92,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private LocateStatusBadge _statusBadgeKind = LocateStatusBadge.NotYetLocated;
         private string _statusBadgeText = "Not Yet Located";
         private string _errorBannerMessage = string.Empty;
+        private string _warningBannerMessage = string.Empty;
         private string _schemaWarningBannerMessage = string.Empty;
         private bool _nativeDrifted;
         private string _driftBannerMessage = string.Empty;
@@ -170,6 +171,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             ToggleDrawLotBoundaryCommand = new RelayCommand(
                 _ => ToggleDrawLotBoundary(),
                 _ => (CanEditLocation && !IsRevitBusy) || IsDrawLotBoundaryActive);
+            ImportPropertyLinesCommand = new RelayCommand(
+                _ => _ = ImportPropertyLinesAsync(),
+                _ => CanEditLocation && !IsRevitBusy);
             DeleteLotBoundaryCommand = new RelayCommand(
                 param => DeleteLotBoundary(param as LotBoundaryItemViewModel),
                 param => param is LotBoundaryItemViewModel && CanEditLocation && !IsRevitBusy);
@@ -198,6 +202,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand AdoptRevitChangesCommand { get; }
         public ICommand ToggleMoveModelCommand { get; }
         public ICommand ToggleDrawLotBoundaryCommand { get; }
+        public ICommand ImportPropertyLinesCommand { get; }
         public ICommand DeleteLotBoundaryCommand { get; }
         public ICommand TogglePickStreetGradeCommand { get; }
         public ICommand AcquireFromModelCommand { get; }
@@ -465,6 +470,20 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         }
 
         public bool HasErrorBanner => !string.IsNullOrEmpty(ErrorBannerMessage);
+
+        public string WarningBannerMessage
+        {
+            get => _warningBannerMessage;
+            private set
+            {
+                if (SetProperty(ref _warningBannerMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasWarningBanner));
+                }
+            }
+        }
+
+        public bool HasWarningBanner => !string.IsNullOrEmpty(WarningBannerMessage);
 
         public string ActiveInteractionMode
         {
@@ -822,6 +841,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 _initialSeedAnchor = null;
                 SchemaWarningBannerMessage =
                     "Saved Geolocation Anchor is corrupt. Previewing at Boston fallback — clear saved location to reset and re-locate.";
+                WarningBannerMessage = string.Empty;
                 SetDraftAnchor(TilesViewerPlacementBuilder.CreateBostonFallbackAnchor(_latestGeoContext));
                 UpdateStatusBadge();
                 return;
@@ -842,6 +862,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 _initialSeedAnchor = null;
                 SchemaWarningBannerMessage =
                     $"Read-only: Saved Geolocation Anchor uses Schema v{version} (> v{GeolocationAnchor.CurrentSchemaVersion}). Update Synthetic to edit, or clear saved location (permanent data loss).";
+                WarningBannerMessage = string.Empty;
                 SetDraftAnchor(TilesViewerPlacementBuilder.CreateBostonFallbackAnchor(_latestGeoContext));
                 UpdateStatusBadge();
                 return;
@@ -1113,6 +1134,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
             SetLocalOperationBusy(true);
             try
             {
@@ -1206,6 +1228,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _draftGeneration++;
             CancelPendingLookup();
             ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
             _dragStartAnchorSnapshot = null;
             _dragStartWasDirty = false;
             SetDraftAnchor(baseline.Clone());
@@ -1250,6 +1273,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
             SetLocalOperationBusy(true);
             try
             {
@@ -1342,6 +1366,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
             SetLocalOperationBusy(true);
             try
             {
@@ -1439,6 +1464,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
             SetLocalOperationBusy(true);
             try
             {
@@ -1654,6 +1680,137 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _onDraftPlacementChanged?.Invoke();
             PushLotBoundaries();
             _setStatus?.Invoke($"Added '{name}' ({sharedVertices.Length} vertices).");
+        }
+
+        public async Task<bool> ImportPropertyLinesAsync()
+        {
+            if (_isDisposed() || !CanEditLocation || IsRevitBusy || _draftAnchor == null)
+            {
+                return false;
+            }
+
+            ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
+            SetLocalOperationBusy(true);
+            try
+            {
+                RevitDispatchOutcome<PropertyLineImportOutcome> dispatchOutcome =
+                    await _dispatcher.DispatchAsync<object?, PropertyLineImportOutcome>(
+                        null,
+                        (adapter, _, __, ___) => adapter.ImportSelectedPropertyLines(),
+                        RevitDispatchMode.CoalesceLatest);
+
+                if (_isDisposed())
+                {
+                    return false;
+                }
+
+                if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
+                {
+                    ErrorBannerMessage = dispatchOutcome.Status == DispatchStatus.BusyRejected
+                        ? "Revit is currently busy. Try Import Revit Property Lines again when Revit is idle."
+                        : _scrub(dispatchOutcome.ErrorMessage ?? "Unable to import Revit Property Lines.");
+                    return false;
+                }
+
+                PropertyLineImportOutcome result = dispatchOutcome.Value;
+                if (!result.Succeeded)
+                {
+                    ErrorBannerMessage = _scrub(result.ErrorMessage ?? "Unable to import Revit Property Lines.");
+                    return false;
+                }
+
+                var warnings = new List<string>();
+                if (result.Warnings != null)
+                {
+                    foreach (string warning in result.Warnings)
+                    {
+                        if (!string.IsNullOrWhiteSpace(warning))
+                        {
+                            warnings.Add(_scrub(warning));
+                        }
+                    }
+                }
+
+                if (result.IgnoredNonPropertyLineCount > 0)
+                {
+                    warnings.Add(result.IgnoredNonPropertyLineCount == 1
+                        ? "Ignored 1 selected non-PropertyLine element."
+                        : $"Ignored {result.IgnoredNonPropertyLineCount} selected non-PropertyLine elements.");
+                }
+
+                IReadOnlyList<LotBoundaryPolygon> imported = result.ImportedPolygons ?? Array.Empty<LotBoundaryPolygon>();
+                if (imported.Count == 0 && warnings.Count == 0)
+                {
+                    warnings.Add(result.SelectedCount == 0
+                        ? "No elements selected in Revit. Select one or more Property Lines and try again."
+                        : "No valid Property Lines found in selection.");
+                }
+
+                WarningBannerMessage = warnings.Count > 0 ? string.Join("\n", warnings) : string.Empty;
+
+                if (imported.Count == 0)
+                {
+                    _setStatus?.Invoke(warnings.Count > 0 ? warnings[0] : "No valid Property Lines imported.");
+                    return false;
+                }
+
+                IReadOnlyList<LotBoundaryPolygon> existing = _draftAnchor.LotBoundaries ?? Array.Empty<LotBoundaryPolygon>();
+                var updatedList = new List<LotBoundaryPolygon>(existing.Count + imported.Count);
+                updatedList.AddRange(existing);
+
+                foreach (LotBoundaryPolygon poly in imported)
+                {
+                    if (poly == null || poly.Vertices == null || poly.Vertices.Count < 3)
+                    {
+                        continue;
+                    }
+
+                    var vertices = new LotBoundaryVertex[poly.Vertices.Count];
+                    for (int i = 0; i < poly.Vertices.Count; i++)
+                    {
+                        vertices[i] = new LotBoundaryVertex(poly.Vertices[i].EastFeet, poly.Vertices[i].NorthFeet);
+                    }
+
+                    updatedList.Add(new LotBoundaryPolygon
+                    {
+                        Id = string.IsNullOrWhiteSpace(poly.Id) ? Guid.NewGuid().ToString("N") : poly.Id,
+                        Name = poly.Name ?? string.Empty,
+                        IsEnabled = true,
+                        Vertices = vertices
+                    });
+                }
+
+                int addedCount = updatedList.Count - existing.Count;
+                if (addedCount == 0)
+                {
+                    return false;
+                }
+
+                _draftGeneration++;
+                _draftAnchor.LotBoundaries = updatedList.ToArray();
+                IsDirty = true;
+                SyncLotBoundariesFromDraft();
+                _onDraftPlacementChanged?.Invoke();
+                PushLotBoundaries();
+
+                string boundaryWord = addedCount == 1 ? "boundary" : "boundaries";
+                _setStatus?.Invoke($"Imported {addedCount} lot {boundaryWord} from Revit Property Lines.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed())
+                {
+                    ErrorBannerMessage = _scrub(ex.Message);
+                }
+
+                return false;
+            }
+            finally
+            {
+                SetLocalOperationBusy(false);
+            }
         }
 
         public void PushLotBoundaries()
@@ -1915,6 +2072,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ErrorBannerMessage = string.Empty;
+            WarningBannerMessage = string.Empty;
             SetLocalOperationBusy(true);
             try
             {
