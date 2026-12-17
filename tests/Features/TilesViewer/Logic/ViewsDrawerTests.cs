@@ -73,6 +73,51 @@ namespace SyntheticTests.Features.TilesViewer
             }
         }
 
+        private sealed class DeferredCameraReadDispatcher : ICoalescedRevitDispatcher<IRevitTilesViewerAdapter>
+        {
+            private readonly IRevitTilesViewerAdapter _inner;
+
+            public DeferredCameraReadDispatcher(IRevitTilesViewerAdapter inner)
+            {
+                _inner = inner;
+            }
+
+            public bool DeferCameraSnapshotReads { get; set; }
+            public List<(Type OutcomeType, RevitDispatchMode Mode)> RecordedDispatches { get; } =
+                new List<(Type, RevitDispatchMode)>();
+            public List<(Func<CameraSnapshotOutcome> Execute, TaskCompletionSource<RevitDispatchOutcome<CameraSnapshotOutcome>> Tcs)> PendingCameraReads { get; } =
+                new List<(Func<CameraSnapshotOutcome>, TaskCompletionSource<RevitDispatchOutcome<CameraSnapshotOutcome>>)>();
+
+            public bool IsBusy => PendingCameraReads.Any(p => !p.Tcs.Task.IsCompleted);
+            public event EventHandler? IsBusyChanged;
+
+            public void CancelCurrent()
+            {
+                IsBusyChanged?.Invoke(this, EventArgs.Empty);
+            }
+
+            public Task<RevitDispatchOutcome<TOutcome>> DispatchAsync<TRequest, TOutcome>(
+                TRequest request,
+                Func<IRevitTilesViewerAdapter, TRequest, CancellationToken, IProgress<ProgressState>?, TOutcome> operation,
+                RevitDispatchMode mode = RevitDispatchMode.RejectIfBusy,
+                IProgress<ProgressState>? progress = null)
+            {
+                RecordedDispatches.Add((typeof(TOutcome), mode));
+
+                if (DeferCameraSnapshotReads && typeof(TOutcome) == typeof(CameraSnapshotOutcome))
+                {
+                    var tcs = new TaskCompletionSource<RevitDispatchOutcome<CameraSnapshotOutcome>>();
+                    Func<CameraSnapshotOutcome> exec = () =>
+                        (CameraSnapshotOutcome)(object)operation(_inner, request, CancellationToken.None, progress)!;
+                    PendingCameraReads.Add((exec, tcs));
+                    return (Task<RevitDispatchOutcome<TOutcome>>)(object)tcs.Task;
+                }
+
+                TOutcome result = operation(_inner, request, CancellationToken.None, progress);
+                return Task.FromResult(RevitDispatchOutcome<TOutcome>.Succeeded(result));
+            }
+        }
+
         private static TilesViewerDocumentContext BuildContext(
             string? activeViewId,
             GeolocationAnchor? savedAnchor = null,
@@ -392,6 +437,277 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(3, host.SentCameras.Count);
             Assert.AreEqual(95.0, host.SentCameras[2].HfovDeg, 1e-9);
             Assert.AreEqual(false, host.SentCameras[2].PreservePosition);
+        }
+
+        [Test]
+        public void AutoSyncViewGeometry_DefaultsToTrue_WhenTurnedOff_HopsCameraWithoutReExporting_AndShowsStaleGeometryIndicator()
+        {
+            var viewA = new TilesViewerViewOption("view-a", "Perspective A", isDefault3D: false, isPerspective: true, isActive: true);
+            var viewB = new TilesViewerViewOption("view-b", "Axonometric B", isDefault3D: false, isPerspective: false, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-a", null, viewA, viewB)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            Assert.IsTrue(coordinator.AutoSyncViewGeometry);
+            Assert.IsTrue(coordinator.ViewsDrawer.AutoSyncViewGeometry);
+
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual("view-a", coordinator.LoadedGeometryViewUniqueId);
+            Assert.AreEqual("Perspective A", coordinator.LoadedGeometryViewName);
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual(string.Empty, coordinator.StaleGeometryBannerMessage);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+            Assert.AreEqual(1, adapter.BundledSnapshotAndExportCalls.Count);
+            Assert.AreEqual(1, adapter.ExportedViewIds.Count);
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.AreEqual(1, host.SentCameras.Count);
+
+            // Toggle Auto-Sync View Geometry Off via ViewsDrawer -> syncs to coordinator without exporting
+            coordinator.ViewsDrawer.AutoSyncViewGeometry = false;
+            Assert.IsFalse(coordinator.AutoSyncViewGeometry);
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+
+            // Switch to viewB with Auto-Sync Off -> camera-only read, no .glb re-export, stale geometry indicator shown
+            int readSnapshotCountBefore = adapter.ReadCameraSnapshotCalls.Count;
+            coordinator.SelectedView = viewB;
+
+            Assert.AreEqual("view-b", coordinator.SelectedView!.UniqueId);
+            Assert.AreEqual("view-b", coordinator.ViewsDrawer.SelectedViewItem!.UniqueId);
+            Assert.AreEqual(1, adapter.BundledSnapshotAndExportCalls.Count, "Auto-Sync Off must not invoke bundled export.");
+            Assert.AreEqual(1, adapter.ExportedViewIds.Count, "Auto-Sync Off must not export .glb geometry.");
+            Assert.AreEqual(1, host.SentLoadModels.Count, "Auto-Sync Off must not send loadModel.");
+            Assert.AreEqual(readSnapshotCountBefore + 1, adapter.ReadCameraSnapshotCalls.Count);
+            Assert.AreEqual("view-b", adapter.ReadCameraSnapshotCalls.Last().ViewUniqueId);
+
+            Assert.AreEqual(2, host.SentCameras.Count);
+            Assert.AreEqual(ViewerCameraProjections.Orthographic, host.SentCameras[1].Projection);
+            Assert.AreEqual(false, host.SentCameras[1].PreservePosition);
+
+            Assert.AreEqual("view-a", coordinator.LoadedGeometryViewUniqueId);
+            Assert.AreEqual("Perspective A", coordinator.LoadedGeometryViewName);
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.StaleGeometryBannerMessage);
+            Assert.IsTrue(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.ViewsDrawer.StaleGeometryBannerMessage);
+
+            // Switch back to viewA while Auto-Sync Off -> camera hops back without re-export and clears stale indicator
+            coordinator.SelectedView = viewA;
+
+            Assert.AreEqual(1, adapter.ExportedViewIds.Count);
+            Assert.AreEqual(3, host.SentCameras.Count);
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, host.SentCameras[2].Projection);
+            Assert.AreEqual(false, host.SentCameras[2].PreservePosition);
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual(string.Empty, coordinator.StaleGeometryBannerMessage);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+        }
+
+        [Test]
+        public void AutoSyncOff_DispatchesCoalesceLatest_AndDropsStaleCameraSnapshotWhenSelectionMovedOn()
+        {
+            var viewA = new TilesViewerViewOption("view-a", "Perspective A", isDefault3D: false, isPerspective: true, isActive: true);
+            var viewB = new TilesViewerViewOption("view-b", "Axonometric B", isDefault3D: false, isPerspective: false, isActive: false);
+            var viewC = new TilesViewerViewOption("view-c", "Perspective C", isDefault3D: false, isPerspective: true, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-a", null, viewA, viewB, viewC)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new DeferredCameraReadDispatcher(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(1, host.SentCameras.Count);
+
+            coordinator.AutoSyncViewGeometry = false;
+            dispatcher.DeferCameraSnapshotReads = true;
+
+            // Rapidly hop viewA -> viewB -> viewC before viewB's camera snapshot returns
+            coordinator.SelectedView = viewB;
+            coordinator.SelectedView = viewC;
+
+            Assert.AreEqual(2, dispatcher.PendingCameraReads.Count);
+            Assert.IsTrue(
+                dispatcher.RecordedDispatches
+                    .Where(d => d.OutcomeType == typeof(CameraSnapshotOutcome))
+                    .All(d => d.Mode == RevitDispatchMode.CoalesceLatest),
+                "Camera-only hops must dispatch with RevitDispatchMode.CoalesceLatest.");
+
+            // Resolve stale viewB snapshot first -> must be dropped because SelectedView is now viewC
+            CameraSnapshotOutcome staleOutcome = dispatcher.PendingCameraReads[0].Execute();
+            dispatcher.PendingCameraReads[0].Tcs.SetResult(RevitDispatchOutcome<CameraSnapshotOutcome>.Succeeded(staleOutcome));
+
+            Assert.AreEqual(1, host.SentCameras.Count, "Stale snapshot for view-b must be ignored when SelectedView is view-c.");
+            Assert.AreEqual("view-c", coordinator.SelectedView!.UniqueId);
+            Assert.AreEqual("view-c", coordinator.ViewsDrawer.SelectedViewItem!.UniqueId);
+            Assert.AreEqual("3-Point", coordinator.ViewsDrawer.ActiveProjectionLabel);
+
+            // Resolve current viewC snapshot -> applied immediately
+            CameraSnapshotOutcome currentOutcome = dispatcher.PendingCameraReads[1].Execute();
+            dispatcher.PendingCameraReads[1].Tcs.SetResult(RevitDispatchOutcome<CameraSnapshotOutcome>.Succeeded(currentOutcome));
+
+            Assert.AreEqual(2, host.SentCameras.Count);
+            Assert.AreEqual(ViewerCameraProjections.ThreePoint, host.SentCameras[1].Projection);
+            Assert.AreEqual(false, host.SentCameras[1].PreservePosition);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.StaleGeometryBannerMessage);
+
+            // Superseded dispatch outcome must be silently ignored without setting a diagnostic error
+            coordinator.SelectedView = viewB;
+            Assert.AreEqual(3, dispatcher.PendingCameraReads.Count);
+            dispatcher.PendingCameraReads[2].Tcs.SetResult(
+                RevitDispatchOutcome<CameraSnapshotOutcome>.Failed(DispatchStatus.Superseded));
+
+            Assert.AreEqual(2, host.SentCameras.Count);
+            Assert.AreEqual(string.Empty, coordinator.DiagnosticMessage);
+            Assert.AreEqual("view-a", coordinator.LoadedGeometryViewUniqueId);
+        }
+
+        [Test]
+        public void AutoSyncOff_ManualRefresh_AndToggleAutoSyncOn_ExportActiveViewAndClearStaleIndicator()
+        {
+            var viewA = new TilesViewerViewOption("view-a", "Perspective A", isDefault3D: false, isPerspective: true, isActive: true);
+            var viewB = new TilesViewerViewOption("view-b", "Perspective B", isDefault3D: false, isPerspective: true, isActive: false);
+            var viewC = new TilesViewerViewOption("view-c", "Axonometric C", isDefault3D: false, isPerspective: false, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-a", null, viewA, viewB, viewC)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // Hop to viewB with Auto-Sync Off -> stale geometry banner appears
+            coordinator.AutoSyncViewGeometry = false;
+            coordinator.SelectedView = viewB;
+
+            Assert.AreEqual(1, adapter.ExportedViewIds.Count);
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.StaleGeometryBannerMessage);
+
+            // Manual Refresh exports viewB and clears stale indicator while keeping AutoSyncViewGeometry == false
+            Assert.IsTrue(coordinator.RefreshCommand.CanExecute(null));
+            coordinator.RefreshCommand.Execute(null);
+
+            Assert.AreEqual(2, adapter.ExportedViewIds.Count);
+            Assert.AreEqual("view-b", adapter.ExportedViewIds.Last());
+            Assert.AreEqual(2, host.SentLoadModels.Count);
+            Assert.AreEqual("view-b", coordinator.LoadedGeometryViewUniqueId);
+            Assert.AreEqual("Perspective B", coordinator.LoadedGeometryViewName);
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+            Assert.IsFalse(coordinator.AutoSyncViewGeometry);
+
+            // Hop to viewC with Auto-Sync still Off -> stale indicator shows Perspective B
+            coordinator.SelectedView = viewC;
+            Assert.AreEqual(2, adapter.ExportedViewIds.Count);
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective B", coordinator.StaleGeometryBannerMessage);
+
+            // Toggling Auto-Sync back On triggers .glb export for viewC and clears stale indicator
+            coordinator.ViewsDrawer.AutoSyncViewGeometry = true;
+
+            Assert.IsTrue(coordinator.AutoSyncViewGeometry);
+            Assert.AreEqual(3, adapter.ExportedViewIds.Count);
+            Assert.AreEqual("view-c", adapter.ExportedViewIds.Last());
+            Assert.AreEqual(3, host.SentLoadModels.Count);
+            Assert.AreEqual("view-c", coordinator.LoadedGeometryViewUniqueId);
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+
+            // Toggling Auto-Sync Off then back On when SelectedView already matches LoadedGeometryView does not re-export
+            coordinator.AutoSyncViewGeometry = false;
+            coordinator.AutoSyncViewGeometry = true;
+            Assert.AreEqual(3, adapter.ExportedViewIds.Count, "No redundant export when SelectedView matches LoadedGeometryViewUniqueId.");
+        }
+
+        [Test]
+        public void BusyRejectedAndEmptyGeometry_RevertSelectionIndependentlyOfLoadedGeometryView()
+        {
+            var viewA = new TilesViewerViewOption("view-a", "Perspective A", isDefault3D: false, isPerspective: true, isActive: true);
+            var viewB = new TilesViewerViewOption("view-b", "Perspective B", isDefault3D: false, isPerspective: true, isActive: false);
+            var viewEmpty = new TilesViewerViewOption("view-empty", "Empty View", isDefault3D: false, isPerspective: true, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-a", null, viewA, viewB, viewEmpty)
+            };
+            adapter.ExportResultsByViewId["view-empty"] = GlbExportResult.EmptyGeometry();
+
+            var dispatcher = new RejectingDispatcher(adapter);
+            var host = new Fake3DTilesViewerHost();
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual("view-a", coordinator.LoadedGeometryViewUniqueId);
+
+            // Hop to viewB with Auto-Sync Off -> viewA geometry remains loaded
+            coordinator.AutoSyncViewGeometry = false;
+            coordinator.SelectedView = viewB;
+            Assert.AreEqual("view-b", coordinator.SelectedView!.UniqueId);
+            Assert.AreEqual("view-a", coordinator.LoadedGeometryViewUniqueId);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.StaleGeometryBannerMessage);
+
+            // Toggle Auto-Sync On while Revit is busy -> BusyRejected preserves SelectedView == viewB and loaded geometry == viewA
+            dispatcher.RejectNextRejectIfBusy = true;
+            coordinator.AutoSyncViewGeometry = true;
+
+            Assert.AreEqual("view-b", coordinator.SelectedView!.UniqueId);
+            Assert.AreEqual("view-b", coordinator.ViewsDrawer.SelectedViewItem!.UniqueId);
+            Assert.AreEqual("view-a", coordinator.LoadedGeometryViewUniqueId);
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.StaleGeometryBannerMessage);
+
+            // With Auto-Sync On, switch viewB -> viewEmpty -> EmptyGeometry reverts to _previousSelectedView (viewB), NOT _lastLoadedView (viewA)
+            int camerasBeforeEmpty = host.SentCameras.Count;
+            coordinator.SelectedView = viewEmpty;
+
+            Assert.AreEqual("view-b", coordinator.SelectedView!.UniqueId);
+            Assert.AreEqual("view-b", coordinator.ViewsDrawer.SelectedViewItem!.UniqueId);
+            Assert.AreEqual(camerasBeforeEmpty, host.SentCameras.Count, "EmptyGeometry must not emit setCamera.");
+            Assert.AreEqual("view-a", coordinator.LoadedGeometryViewUniqueId);
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.StaleGeometryBannerMessage);
+
+            // Switching from viewB back to viewA while Auto-Sync On sees viewA is already loaded -> camera-only read, no redundant export
+            int exportsBeforeReturningToA = adapter.ExportedViewIds.Count;
+            coordinator.SelectedView = viewA;
+
+            Assert.AreEqual("view-a", coordinator.SelectedView!.UniqueId);
+            Assert.AreEqual(exportsBeforeReturningToA, adapter.ExportedViewIds.Count, "Returning to already-loaded view must not re-export.");
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual(camerasBeforeEmpty + 1, host.SentCameras.Count);
+
+            // With Auto-Sync Off, hop to viewEmpty and manually click Refresh -> EmptyGeometry keeps viewEmpty selected and viewA geometry indicator intact
+            coordinator.AutoSyncViewGeometry = false;
+            coordinator.SelectedView = viewEmpty;
+            Assert.AreEqual("view-empty", coordinator.SelectedView!.UniqueId);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.StaleGeometryBannerMessage);
+
+            coordinator.RefreshSelectedView();
+            Assert.AreEqual("view-empty", coordinator.SelectedView!.UniqueId);
+            Assert.AreEqual("view-a", coordinator.LoadedGeometryViewUniqueId);
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.AreEqual("Showing geometry from Perspective A", coordinator.StaleGeometryBannerMessage);
         }
 
         [Test]
