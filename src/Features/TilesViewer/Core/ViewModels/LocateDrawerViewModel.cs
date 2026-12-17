@@ -64,8 +64,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private bool _hasContext;
         private bool _hasSavedAnchor;
         private bool _isDirty;
-        private bool _isReadOnlySchema;
+        private bool _isCorruptAnchor;
+        private bool _isNewerSchemaVersion;
+        private int _storedSchemaVersion;
         private bool _isRevitBusy;
+        private bool _isLocalOperationBusy;
+        private bool _isSharedRevitBusy;
         private bool _isSearching;
         private bool _hasOnlineSeededPlacement;
         private bool _suppressDraftUpdates;
@@ -75,6 +79,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private LocateStatusBadge _statusBadgeKind = LocateStatusBadge.NotYetLocated;
         private string _statusBadgeText = "Not Yet Located";
         private string _errorBannerMessage = string.Empty;
+        private string _schemaWarningBannerMessage = string.Empty;
+        private bool _nativeDrifted;
+        private string _driftBannerMessage = string.Empty;
         private string _activeInteractionMode = ViewerInteractionModes.Navigate;
 
         public LocateDrawerViewModel(
@@ -105,14 +112,20 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 _ => _ = SaveLocationAsync(),
                 _ => CanEditLocation && IsDirty && !IsRevitBusy);
             SyncToRevitCommand = new RelayCommand(
-                _ => { },
-                _ => false);
+                _ => _ = SyncToRevitAsync(),
+                _ => CanEditLocation && HasSavedAnchor && !IsDirty && !IsRevitBusy);
             ResetLocationCommand = new RelayCommand(
                 _ => ResetLocation(),
                 _ => CanEditLocation && IsDirty && !IsRevitBusy);
             ClearSavedLocationCommand = new RelayCommand(
                 _ => _ = ClearSavedLocationAsync(),
                 _ => (HasSavedAnchor || IsReadOnlySchema) && !IsRevitBusy);
+            KeepSyntheticCommand = new RelayCommand(
+                _ => _ = KeepSyntheticAsync(),
+                _ => CanEditLocation && HasSavedAnchor && NativeDrifted && !IsDirty && !IsRevitBusy);
+            AdoptRevitChangesCommand = new RelayCommand(
+                _ => AdoptRevitChanges(),
+                _ => CanEditLocation && HasSavedAnchor && NativeDrifted && !IsRevitBusy);
             ToggleMoveModelCommand = new RelayCommand(
                 _ => ToggleMoveModel(),
                 _ => (CanEditLocation && !IsRevitBusy) || IsMoveModelActive);
@@ -134,6 +147,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public ICommand SyncToRevitCommand { get; }
         public ICommand ResetLocationCommand { get; }
         public ICommand ClearSavedLocationCommand { get; }
+        public ICommand KeepSyntheticCommand { get; }
+        public ICommand AdoptRevitChangesCommand { get; }
         public ICommand ToggleMoveModelCommand { get; }
         public ICommand AcquireFromModelCommand { get; }
         public ICommand RedetectLocationCommand { get; }
@@ -147,6 +162,29 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         public string SharedCoordinatesCalloutText =>
             "Geolocation Anchor binds to Revit's active Shared Site without moving Revit model geometry.";
 
+        public string SyncToRevitToolTip
+        {
+            get
+            {
+                if (IsNewerSchemaVersion)
+                {
+                    return $"Cannot sync a newer-schema Geolocation Anchor (Schema v{StoredSchemaVersion} > v{GeolocationAnchor.CurrentSchemaVersion}).";
+                }
+
+                if (IsCorruptAnchor)
+                {
+                    return "Cannot sync a corrupt Geolocation Anchor. Clear the saved location first.";
+                }
+
+                if (IsDirty || !HasSavedAnchor)
+                {
+                    return "Save location first before syncing to Revit Site";
+                }
+
+                return "Push saved Geolocation Anchor to native Revit SiteLocation and ActiveProjectLocation";
+            }
+        }
+
         public bool HasSavedAnchor
         {
             get => _hasSavedAnchor;
@@ -154,6 +192,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 if (SetProperty(ref _hasSavedAnchor, value))
                 {
+                    OnPropertyChanged(nameof(SyncToRevitToolTip));
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
@@ -166,23 +205,48 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 if (SetProperty(ref _isDirty, value))
                 {
+                    OnPropertyChanged(nameof(SyncToRevitToolTip));
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
         }
 
-        public bool IsReadOnlySchema
+        public bool IsCorruptAnchor
         {
-            get => _isReadOnlySchema;
+            get => _isCorruptAnchor;
             private set
             {
-                if (SetProperty(ref _isReadOnlySchema, value))
+                if (SetProperty(ref _isCorruptAnchor, value))
                 {
-                    OnPropertyChanged(nameof(CanEditLocation));
-                    CommandManager.InvalidateRequerySuggested();
+                    NotifySchemaStateChanged();
                 }
             }
         }
+
+        public bool IsNewerSchemaVersion
+        {
+            get => _isNewerSchemaVersion;
+            private set
+            {
+                if (SetProperty(ref _isNewerSchemaVersion, value))
+                {
+                    NotifySchemaStateChanged();
+                }
+            }
+        }
+
+        public int StoredSchemaVersion
+        {
+            get => _storedSchemaVersion;
+            private set => SetProperty(ref _storedSchemaVersion, value);
+        }
+
+        public bool IsReadOnlySchema => IsCorruptAnchor || IsNewerSchemaVersion;
+
+        internal event EventHandler? LocalOperationBusyChanged;
+        internal event Action<TilesViewerPlacementOutcome>? PlacementUpdated;
+
+        internal bool IsLocalOperationBusy => _isLocalOperationBusy;
 
         public bool IsRevitBusy
         {
@@ -191,6 +255,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 if (SetProperty(ref _isRevitBusy, value))
                 {
+                    OnPropertyChanged(nameof(CanAcquireLocation));
                     OnPropertyChanged(nameof(CanSearchAddress));
                     CommandManager.InvalidateRequerySuggested();
                 }
@@ -223,7 +288,68 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
+        internal void SetSharedRevitBusy(bool busy)
+        {
+            if (_isSharedRevitBusy != busy)
+            {
+                _isSharedRevitBusy = busy;
+                IsRevitBusy = _isLocalOperationBusy || _isSharedRevitBusy;
+            }
+        }
+
+        private void SetLocalOperationBusy(bool busy)
+        {
+            if (_isLocalOperationBusy != busy)
+            {
+                _isLocalOperationBusy = busy;
+                IsRevitBusy = _isLocalOperationBusy || _isSharedRevitBusy;
+                LocalOperationBusyChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
         public bool CanEditLocation => _hasContext && !IsReadOnlySchema;
+        public bool CanAcquireLocation => CanEditLocation && !IsRevitBusy;
+
+        public string SchemaWarningBannerMessage
+        {
+            get => _schemaWarningBannerMessage;
+            private set
+            {
+                if (SetProperty(ref _schemaWarningBannerMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasSchemaWarningBanner));
+                }
+            }
+        }
+
+        public bool HasSchemaWarningBanner => !string.IsNullOrEmpty(SchemaWarningBannerMessage);
+
+        public bool NativeDrifted
+        {
+            get => _nativeDrifted;
+            private set
+            {
+                if (SetProperty(ref _nativeDrifted, value))
+                {
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+
+        public string DriftBannerMessage
+        {
+            get => _driftBannerMessage;
+            private set => SetProperty(ref _driftBannerMessage, value);
+        }
+
+        private void NotifySchemaStateChanged()
+        {
+            OnPropertyChanged(nameof(IsReadOnlySchema));
+            OnPropertyChanged(nameof(CanEditLocation));
+            OnPropertyChanged(nameof(CanAcquireLocation));
+            OnPropertyChanged(nameof(SyncToRevitToolTip));
+            CommandManager.InvalidateRequerySuggested();
+        }
 
         public bool NeedsRefinement => _draftAnchor?.NeedsRefinement ?? false;
 
@@ -371,23 +497,55 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             if (!_hasContext || _latestGeoContext == null)
             {
-                IsReadOnlySchema = false;
+                IsCorruptAnchor = false;
+                IsNewerSchemaVersion = false;
+                StoredSchemaVersion = 0;
+                SchemaWarningBannerMessage = string.Empty;
                 HasSavedAnchor = false;
                 UpdateStatusBadge();
                 return;
             }
 
-            if (_latestGeoContext.StorageState == GeolocationStorageState.CorruptAnchor ||
-                _latestGeoContext.StorageState == GeolocationStorageState.NewerSchemaVersion ||
+            if (_latestGeoContext.StorageState == GeolocationStorageState.CorruptAnchor)
+            {
+                IsCorruptAnchor = true;
+                IsNewerSchemaVersion = false;
+                StoredSchemaVersion = 0;
+                HasSavedAnchor = false;
+                IsDirty = false;
+                _savedAnchor = null;
+                _initialSeedAnchor = null;
+                SchemaWarningBannerMessage =
+                    "Saved Geolocation Anchor is corrupt. Previewing at Boston fallback — clear saved location to reset and re-locate.";
+                SetDraftAnchor(TilesViewerPlacementBuilder.CreateBostonFallbackAnchor(_latestGeoContext));
+                UpdateStatusBadge();
+                return;
+            }
+
+            if (_latestGeoContext.StorageState == GeolocationStorageState.NewerSchemaVersion ||
                 _latestGeoContext.StoredSchemaVersion > GeolocationAnchor.CurrentSchemaVersion)
             {
-                IsReadOnlySchema = true;
+                int version = _latestGeoContext.StoredSchemaVersion > 0
+                    ? _latestGeoContext.StoredSchemaVersion
+                    : _latestGeoContext.StoredAnchor?.SchemaVersion ?? (GeolocationAnchor.CurrentSchemaVersion + 1);
+                IsCorruptAnchor = false;
+                IsNewerSchemaVersion = true;
+                StoredSchemaVersion = version;
                 HasSavedAnchor = false;
+                IsDirty = false;
+                _savedAnchor = null;
+                _initialSeedAnchor = null;
+                SchemaWarningBannerMessage =
+                    $"Read-only: Saved Geolocation Anchor uses Schema v{version} (> v{GeolocationAnchor.CurrentSchemaVersion}). Update Synthetic to edit, or clear saved location (permanent data loss).";
+                SetDraftAnchor(TilesViewerPlacementBuilder.CreateBostonFallbackAnchor(_latestGeoContext));
                 UpdateStatusBadge();
                 return;
             }
 
-            IsReadOnlySchema = false;
+            IsCorruptAnchor = false;
+            IsNewerSchemaVersion = false;
+            StoredSchemaVersion = _latestGeoContext.StoredSchemaVersion;
+            SchemaWarningBannerMessage = string.Empty;
 
             if (_latestGeoContext.StorageState == GeolocationStorageState.Valid &&
                 _latestGeoContext.StoredAnchor != null)
@@ -646,10 +804,15 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ErrorBannerMessage = string.Empty;
-            IsRevitBusy = true;
+            SetLocalOperationBusy(true);
             try
             {
                 GeolocationAnchor toSave = _draftAnchor.Clone();
+                if (_latestGeoContext != null && _latestGeoContext.Succeeded && !_latestGeoContext.IsUnsupportedDocument)
+                {
+                    toSave.NativeBaseline = GeolocationDriftDetector.CreateBaseline(_latestGeoContext);
+                }
+
                 RevitDispatchOutcome<TilesViewerGeolocationMutationOutcome> dispatchOutcome =
                     await _dispatcher.DispatchAsync<GeolocationAnchor, TilesViewerGeolocationMutationOutcome>(
                         toSave,
@@ -663,7 +826,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
                 {
-                    ErrorBannerMessage = _scrub(dispatchOutcome.ErrorMessage ?? "Unable to save Geolocation Anchor.");
+                    if (dispatchOutcome.Status == DispatchStatus.BusyRejected)
+                    {
+                        ErrorBannerMessage = "Revit is currently busy. Your uncommitted Locate edits are preserved — try Save Location again when Revit is idle.";
+                        _setStatus?.Invoke("Revit is busy; uncommitted Locate edits preserved.");
+                    }
+                    else
+                    {
+                        ErrorBannerMessage = _scrub(dispatchOutcome.ErrorMessage ?? "Unable to save Geolocation Anchor.");
+                    }
+
                     return false;
                 }
 
@@ -689,6 +861,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     UpdateStatusBadge();
                 }
 
+                PlacementUpdated?.Invoke(BuildCurrentPlacement());
                 _onDraftPlacementChanged?.Invoke();
                 _setStatus?.Invoke("Geolocation Anchor saved.");
                 return true;
@@ -704,7 +877,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
             finally
             {
-                IsRevitBusy = false;
+                SetLocalOperationBusy(false);
             }
         }
 
@@ -743,17 +916,32 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             if (_promptService != null)
             {
-                string message = IsReadOnlySchema
-                    ? "Clear the saved Geolocation Anchor? This will permanently remove the stored anchor data."
-                    : "Clear the saved Geolocation Anchor from this Revit project?";
-                if (!_promptService.ConfirmAction(message, "Clear Saved Location"))
+                string message;
+                string title;
+                if (IsNewerSchemaVersion)
+                {
+                    message = $"This project stores a newer Geolocation Anchor (Schema v{StoredSchemaVersion} > v{GeolocationAnchor.CurrentSchemaVersion}). Clearing it will permanently delete data created by a newer version of Synthetic.\n\nAre you sure you want to clear it?";
+                    title = "Clear Newer-Schema Geolocation Anchor";
+                }
+                else if (IsCorruptAnchor)
+                {
+                    message = "Clear the corrupt Geolocation Anchor from this Revit project? After clearing, you can locate and save a new anchor.";
+                    title = "Clear Saved Location";
+                }
+                else
+                {
+                    message = "Clear the saved Geolocation Anchor from this Revit project?";
+                    title = "Clear Saved Location";
+                }
+
+                if (!_promptService.ConfirmAction(message, title))
                 {
                     return false;
                 }
             }
 
             ErrorBannerMessage = string.Empty;
-            IsRevitBusy = true;
+            SetLocalOperationBusy(true);
             try
             {
                 RevitDispatchOutcome<TilesViewerGeolocationMutationOutcome> dispatchOutcome =
@@ -769,7 +957,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
                 {
-                    ErrorBannerMessage = _scrub(dispatchOutcome.ErrorMessage ?? "Unable to clear Geolocation Anchor.");
+                    if (dispatchOutcome.Status == DispatchStatus.BusyRejected)
+                    {
+                        ErrorBannerMessage = "Revit is currently busy. Saved location was not cleared — try again when Revit is idle.";
+                        _setStatus?.Invoke("Revit is busy; try again.");
+                    }
+                    else
+                    {
+                        ErrorBannerMessage = _scrub(dispatchOutcome.ErrorMessage ?? "Unable to clear Geolocation Anchor.");
+                    }
+
                     return false;
                 }
 
@@ -789,7 +986,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 _dragStartAnchorSnapshot = null;
                 _dragStartWasDirty = false;
                 _draftAnchor = null;
-                IsReadOnlySchema = false;
+                IsCorruptAnchor = false;
+                IsNewerSchemaVersion = false;
+                StoredSchemaVersion = 0;
+                SchemaWarningBannerMessage = string.Empty;
 
                 if (result.RefreshedContext != null)
                 {
@@ -818,8 +1018,218 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
             finally
             {
-                IsRevitBusy = false;
+                SetLocalOperationBusy(false);
             }
+        }
+
+        public async Task<bool> KeepSyntheticAsync()
+        {
+            if (!CanEditLocation || !HasSavedAnchor || !NativeDrifted || IsDirty ||
+                _savedAnchor == null || _latestGeoContext == null || IsRevitBusy || _isDisposed())
+            {
+                return false;
+            }
+
+            ErrorBannerMessage = string.Empty;
+            SetLocalOperationBusy(true);
+            try
+            {
+                GeolocationAnchor updated = _savedAnchor.Clone();
+                updated.NativeBaseline = GeolocationDriftDetector.CreateBaseline(_latestGeoContext);
+                updated.SavedUtc = DateTime.UtcNow;
+
+                RevitDispatchOutcome<TilesViewerGeolocationMutationOutcome> dispatchOutcome =
+                    await _dispatcher.DispatchAsync<GeolocationAnchor, TilesViewerGeolocationMutationOutcome>(
+                        updated,
+                        (adapter, anchor, _, __) => adapter.SaveGeolocationAnchor(anchor),
+                        RevitDispatchMode.RejectIfBusy);
+
+                if (_isDisposed())
+                {
+                    return false;
+                }
+
+                if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
+                {
+                    if (dispatchOutcome.Status == DispatchStatus.BusyRejected)
+                    {
+                        ErrorBannerMessage = "Revit is currently busy. Uncommitted state is preserved — try Keep Synthetic again when Revit is idle.";
+                        _setStatus?.Invoke("Revit is busy; try again.");
+                    }
+                    else
+                    {
+                        ErrorBannerMessage = _scrub(dispatchOutcome.ErrorMessage ?? "Failed to update native Revit baseline.");
+                    }
+
+                    return false;
+                }
+
+                TilesViewerGeolocationMutationOutcome result = dispatchOutcome.Value;
+                if (!result.Mutation.Succeeded)
+                {
+                    ErrorBannerMessage = _scrub(result.Mutation.ErrorMessage ?? "Failed to update native Revit baseline.");
+                    return false;
+                }
+
+                if (result.RefreshedContext != null)
+                {
+                    ApplyContext(result.RefreshedContext);
+                }
+                else
+                {
+                    _savedAnchor = updated;
+                    UpdateStatusBadge();
+                }
+
+                _setStatus?.Invoke("Kept Synthetic anchor and updated native Revit baseline.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed())
+                {
+                    ErrorBannerMessage = _scrub(ex.Message);
+                }
+
+                return false;
+            }
+            finally
+            {
+                SetLocalOperationBusy(false);
+            }
+        }
+
+        public async Task<bool> SyncToRevitAsync()
+        {
+            if (!CanEditLocation || !HasSavedAnchor || IsDirty ||
+                _savedAnchor == null || _latestGeoContext == null || IsRevitBusy || _isDisposed())
+            {
+                return false;
+            }
+
+            GeolocationAnchor anchor = _savedAnchor.Clone();
+            GeolocationSyncPreflight preflight = GeolocationSyncGuard.EvaluatePreflight(
+                anchor,
+                _latestGeoContext,
+                HasSavedAnchor,
+                IsDirty,
+                _latestGeoContext.StoredSchemaVersion);
+
+            if (!preflight.CanSync)
+            {
+                ErrorBannerMessage = _scrub(preflight.BlockReason ?? "Cannot sync Geolocation Anchor to Revit.");
+                return false;
+            }
+
+            if (_promptService != null &&
+                !_promptService.ConfirmAction(preflight.ConfirmationMessage, "Sync Geolocation to Revit"))
+            {
+                return false;
+            }
+
+            ErrorBannerMessage = string.Empty;
+            SetLocalOperationBusy(true);
+            try
+            {
+                RevitDispatchOutcome<TilesViewerGeolocationSyncOutcome> dispatchOutcome =
+                    await _dispatcher.DispatchAsync<GeolocationAnchor, TilesViewerGeolocationSyncOutcome>(
+                        anchor,
+                        (adapter, payload, _, __) => adapter.SyncGeolocationToRevit(payload),
+                        RevitDispatchMode.RejectIfBusy);
+
+                if (_isDisposed())
+                {
+                    return false;
+                }
+
+                if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
+                {
+                    if (dispatchOutcome.Status == DispatchStatus.BusyRejected)
+                    {
+                        ErrorBannerMessage = "Revit is currently busy. Saved location is preserved — try Sync to Revit again when Revit is idle.";
+                        _setStatus?.Invoke("Revit is busy; try again.");
+                    }
+                    else
+                    {
+                        ErrorBannerMessage = _scrub(dispatchOutcome.ErrorMessage ?? "Unable to sync Geolocation Anchor to Revit.");
+                    }
+
+                    return false;
+                }
+
+                TilesViewerGeolocationSyncOutcome result = dispatchOutcome.Value;
+                if (!result.Sync.Succeeded)
+                {
+                    ErrorBannerMessage = _scrub(result.Sync.ErrorMessage ?? "Failed to sync Geolocation Anchor to Revit.");
+                    return false;
+                }
+
+                IsDirty = false;
+                if (result.RefreshedContext != null)
+                {
+                    ApplyContext(result.RefreshedContext);
+                }
+                else if (result.Sync.UpdatedAnchor != null)
+                {
+                    _savedAnchor = result.Sync.UpdatedAnchor.Clone();
+                    SetDraftAnchor(_savedAnchor.Clone());
+                    UpdateStatusBadge();
+                }
+
+                PlacementUpdated?.Invoke(BuildCurrentPlacement());
+                _onDraftPlacementChanged?.Invoke();
+                _setStatus?.Invoke("Synced Geolocation Anchor to native Revit SiteLocation and ActiveProjectLocation.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed())
+                {
+                    ErrorBannerMessage = _scrub(ex.Message);
+                }
+
+                return false;
+            }
+            finally
+            {
+                SetLocalOperationBusy(false);
+            }
+        }
+
+        public bool AdoptRevitChanges()
+        {
+            if (!CanEditLocation || !HasSavedAnchor || !NativeDrifted ||
+                _latestGeoContext == null || _draftAnchor == null || IsRevitBusy)
+            {
+                return false;
+            }
+
+            if (IsDirty && _promptService != null)
+            {
+                bool confirmed = _promptService.ConfirmAction(
+                    "You have unsaved Locate edits. Adopting Revit changes will overwrite your uncommitted location and True North edits while preserving Lot Boundaries.\n\nContinue?",
+                    "Adopt Revit Changes");
+                if (!confirmed)
+                {
+                    return false;
+                }
+            }
+
+            ErrorBannerMessage = string.Empty;
+            GeolocationAnchor adopted = _draftAnchor.Clone();
+            adopted.LatitudeDegrees = _latestGeoContext.NativeLatitudeDegrees;
+            adopted.LongitudeDegrees = _latestGeoContext.NativeLongitudeDegrees;
+            adopted.TrueNorthAngleDegrees = _latestGeoContext.NativeTrueNorthDegrees;
+            adopted.AnchorSharedEastFeet = _latestGeoContext.SurveyPointSharedEastFeet;
+            adopted.AnchorSharedNorthFeet = _latestGeoContext.SurveyPointSharedNorthFeet;
+
+            SetDraftAnchor(adopted);
+            IsDirty = true;
+            UpdateStatusBadge();
+            _onDraftPlacementChanged?.Invoke();
+            PushPlacementUpdate(flyTo: false);
+            _setStatus?.Invoke("Adopted live Revit values into unsaved draft. Click Save Location to persist.");
+            return true;
         }
 
         public void ToggleMoveModel()
@@ -951,7 +1361,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             ErrorBannerMessage = string.Empty;
-            IsRevitBusy = true;
+            SetLocalOperationBusy(true);
             try
             {
                 RevitDispatchOutcome<TilesViewerDocumentContext> dispatchOutcome =
@@ -967,7 +1377,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 if (!dispatchOutcome.IsSuccess || dispatchOutcome.Value == null)
                 {
-                    ErrorBannerMessage = _scrub(dispatchOutcome.ErrorMessage ?? "Unable to refresh linked and open model candidates.");
+                    ErrorBannerMessage = dispatchOutcome.Status == DispatchStatus.BusyRejected
+                        ? "Revit is currently busy. Uncommitted Locate edits are preserved — try Acquire again when Revit is idle."
+                        : _scrub(dispatchOutcome.ErrorMessage ?? "Unable to refresh linked and open model candidates.");
                     return false;
                 }
 
@@ -1057,7 +1469,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
             finally
             {
-                IsRevitBusy = false;
+                SetLocalOperationBusy(false);
             }
         }
 
@@ -1111,6 +1523,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private void PushPlacementUpdate(bool flyTo)
         {
             TilesViewerPlacementOutcome placement = BuildCurrentPlacement();
+            PlacementUpdated?.Invoke(placement);
             if (!placement.CanLoadModel || placement.Placement == null)
             {
                 return;
@@ -1125,15 +1538,31 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void UpdateStatusBadge()
         {
+            if (IsCorruptAnchor || IsNewerSchemaVersion)
+            {
+                NativeDrifted = false;
+                DriftBannerMessage = string.Empty;
+                StatusBadgeKind = LocateStatusBadge.NeedsReview;
+                StatusBadgeText = "Needs Review";
+                return;
+            }
+
             if (HasSavedAnchor && _savedAnchor?.NativeBaseline != null && _latestGeoContext != null)
             {
                 GeolocationDriftReport drift = GeolocationDriftDetector.DetectRevitDrift(_savedAnchor.NativeBaseline, _latestGeoContext);
+                NativeDrifted = drift.NativeDrifted;
+                DriftBannerMessage = drift.NativeDrifted ? drift.Summary : string.Empty;
                 if (drift.NativeDrifted)
                 {
                     StatusBadgeKind = LocateStatusBadge.RevitLocationChanged;
                     StatusBadgeText = "Revit Location Changed";
                     return;
                 }
+            }
+            else
+            {
+                NativeDrifted = false;
+                DriftBannerMessage = string.Empty;
             }
 
             if (_draftAnchor != null && _draftAnchor.NeedsRefinement)

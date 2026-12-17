@@ -107,5 +107,21 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 };
             }
         }
+
+        public TilesViewerGeolocationSyncOutcome SyncGeolocationToRevit(GeolocationAnchor anchor)
+        {
+            if (anchor == null) throw new ArgumentNullException(nameof(anchor));
+
+            using (_suppressDocumentChanged?.Invoke())
+            {
+                var geoAdapter = new RevitGeolocationAdapter(_document);
+                GeolocationSyncOutcome sync = geoAdapter.SyncToRevit(anchor);
+                return new TilesViewerGeolocationSyncOutcome
+                {
+                    Sync = sync,
+                    RefreshedContext = HarvestViewerContext()
+                };
+            }
+        }
     }
 }

@@ -67,26 +67,36 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(expectedYaw, p.InternalToEnuYawRad, 1e-9);
         }
 
-        [TestCase(GeolocationStorageState.CorruptAnchor, 1)]
-        [TestCase(GeolocationStorageState.NewerSchemaVersion, 2)]
-        [TestCase(GeolocationStorageState.Valid, 2)]
-        public void BuildPlacement_CorruptOrNewerSchemaAnchor_BlocksLoadWithGuidance(
+        [TestCase(GeolocationStorageState.CorruptAnchor, 1, TilesViewerPlacementSource.CorruptAnchorFallback, "corrupt")]
+        [TestCase(GeolocationStorageState.NewerSchemaVersion, 2, TilesViewerPlacementSource.NewerSchemaFallback, "newer schema")]
+        [TestCase(GeolocationStorageState.Valid, 2, TilesViewerPlacementSource.NewerSchemaFallback, "newer schema")]
+        public void BuildPlacement_CorruptOrNewerSchemaAnchor_LoadsBostonFallbackPreviewWithGuidance(
             GeolocationStorageState state,
-            int schemaVersion)
+            int schemaVersion,
+            TilesViewerPlacementSource expectedSource,
+            string expectedDiagnosticSubstring)
         {
             var context = new GeolocationReadContextOutcome
             {
                 Succeeded = true,
                 StorageState = state,
                 StoredSchemaVersion = schemaVersion,
-                StoredAnchor = state == GeolocationStorageState.Valid ? new GeolocationAnchor { SchemaVersion = schemaVersion } : null
+                StoredAnchor = state == GeolocationStorageState.Valid ? new GeolocationAnchor { SchemaVersion = schemaVersion } : null,
+                NativeLatitudeDegrees = 37.7749,
+                NativeLongitudeDegrees = -122.4194
             };
 
             TilesViewerPlacementOutcome outcome = TilesViewerPlacementBuilder.Build(context);
 
-            Assert.IsFalse(outcome.CanLoadModel);
-            Assert.IsNull(outcome.Placement);
-            StringAssert.Contains("Project Geolocation", outcome.DiagnosticMessage);
+            Assert.IsTrue(outcome.CanLoadModel);
+            Assert.IsFalse(outcome.IsUnsavedTransientPlacement);
+            Assert.AreEqual(expectedSource, outcome.PlacementSource);
+            Assert.IsNotNull(outcome.Placement);
+            Assert.AreEqual(42.36, outcome.Placement!.Origin.LatDeg, 1e-3);
+            Assert.AreEqual(-71.06, outcome.Placement.Origin.LonDeg, 1e-3);
+            Assert.IsNull(outcome.UnsavedBannerMessage);
+            Assert.IsNull(outcome.DefaultPreviewBannerMessage);
+            StringAssert.Contains(expectedDiagnosticSubstring, outcome.DiagnosticMessage!.ToLowerInvariant());
         }
 
         [Test]
