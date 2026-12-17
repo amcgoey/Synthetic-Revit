@@ -103,6 +103,26 @@ Assert-True ($properties["INSTALLLEVEL"] -eq "1") "Property INSTALLLEVEL must be
 $secureProps = @($properties["SecureCustomProperties"] -split ';')
 Assert-True ($secureProps -contains "FIRMWIDE_SETTINGS_FILE") "SecureCustomProperties must include 'FIRMWIDE_SETTINGS_FILE', got '$($properties['SecureCustomProperties'])'."
 Assert-True ($secureProps -contains "KEEP_FIRMWIDE_SETTINGS") "SecureCustomProperties must include 'KEEP_FIRMWIDE_SETTINGS', got '$($properties['SecureCustomProperties'])'."
+foreach ($gmapsSecureProp in @("GOOGLE_MAPS_API_KEY", "EXISTING_GOOGLE_MAPS_API_KEY", "EFFECTIVE_GOOGLE_MAPS_API_KEY")) {
+    Assert-True ($secureProps -contains $gmapsSecureProp) "SecureCustomProperties must include '$gmapsSecureProp', got '$($properties['SecureCustomProperties'])'."
+}
+$hiddenProps = @($properties["MsiHiddenProperties"] -split ';')
+foreach ($gmapsHiddenProp in @("GOOGLE_MAPS_API_KEY", "EXISTING_GOOGLE_MAPS_API_KEY", "EFFECTIVE_GOOGLE_MAPS_API_KEY", "WriteGoogleMapsApiKey")) {
+    Assert-True ($hiddenProps -contains $gmapsHiddenProp) "MsiHiddenProperties must include '$gmapsHiddenProp', got '$($properties['MsiHiddenProperties'])'."
+}
+$regLocators = Get-MsiTableRows -Db $database -TableName "RegLocator"
+$gmapsRegLocator = $regLocators | Where-Object { $_.Signature_ -eq "SearchExistingGoogleMapsApiKey" } | Select-Object -First 1
+Assert-True ($null -ne $gmapsRegLocator) "RegLocator table must define 'SearchExistingGoogleMapsApiKey'."
+if ($null -ne $gmapsRegLocator) {
+    Assert-True ($gmapsRegLocator.Root -eq "2") "SearchExistingGoogleMapsApiKey must search HKLM (Root=2), got '$($gmapsRegLocator.Root)'."
+    Assert-True ($gmapsRegLocator.Key -eq "SOFTWARE\Synthetic\GoogleMaps") "SearchExistingGoogleMapsApiKey must search 'SOFTWARE\Synthetic\GoogleMaps', got '$($gmapsRegLocator.Key)'."
+    Assert-True ($gmapsRegLocator.Name -eq "ApiKey") "SearchExistingGoogleMapsApiKey must search value 'ApiKey', got '$($gmapsRegLocator.Name)'."
+    $regType = [int]$gmapsRegLocator.Type
+    Assert-True (($regType -band 16) -ne 0) "SearchExistingGoogleMapsApiKey must use 64-bit registry view (bit 16), Type=$regType."
+}
+$appSearches = Get-MsiTableRows -Db $database -TableName "AppSearch"
+$gmapsAppSearch = $appSearches | Where-Object { $_.Property -eq "EXISTING_GOOGLE_MAPS_API_KEY" -and $_.Signature_ -eq "SearchExistingGoogleMapsApiKey" } | Select-Object -First 1
+Assert-True ($null -ne $gmapsAppSearch) "AppSearch table must map EXISTING_GOOGLE_MAPS_API_KEY to SearchExistingGoogleMapsApiKey."
 if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
     Assert-True ($properties["ProductVersion"] -eq $ExpectedVersion) "Property ProductVersion must match '$ExpectedVersion', got '$($properties['ProductVersion'])'."
 }
@@ -315,12 +335,13 @@ $inScriptFlag = 0x0400
 $rollbackFlag = 0x0100
 $commitFlag = 0x0200
 $noImpersonateFlag = 0x0800
+$hideTargetFlag = 0x2000
 
-foreach ($caName in @("StageFirmwideSettings", "WriteFirmwideSettings", "RollbackFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings", "ZeroFeatureGuard", "BrowseFirmwideSettings", "ValidateFirmwideSettings", "CheckRevitFeaturesSelected")) {
+foreach ($caName in @("StageFirmwideSettings", "WriteFirmwideSettings", "RollbackFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings", "ZeroFeatureGuard", "BrowseFirmwideSettings", "ValidateFirmwideSettings", "CheckRevitFeaturesSelected", "NormalizeGoogleMapsApiKey", "SetEffectiveGoogleMapsApiKeyFromInput", "SetEffectiveGoogleMapsApiKeyFromExisting", "WriteGoogleMapsApiKey", "RemoveGoogleMapsRegistry")) {
     Assert-True ($customActions.ContainsKey($caName)) "CustomAction '$caName' missing from CustomAction table."
 }
 
-foreach ($uiCa in @("BrowseFirmwideSettings", "ValidateFirmwideSettings", "CheckRevitFeaturesSelected")) {
+foreach ($uiCa in @("BrowseFirmwideSettings", "ValidateFirmwideSettings", "CheckRevitFeaturesSelected", "NormalizeGoogleMapsApiKey")) {
     if ($customActions.ContainsKey($uiCa)) {
         $t = [int]$customActions[$uiCa].Type
         Assert-True (($t -band $inScriptFlag) -eq 0) "$uiCa must be immediate (not InScript), Type=$t."
@@ -357,13 +378,24 @@ if ($customActions.ContainsKey("ZeroFeatureGuard")) {
     $t = [int]$customActions["ZeroFeatureGuard"].Type
     Assert-True (($t -band 0x3F) -eq 19) "ZeroFeatureGuard must be Type 19 Error custom action, Type=$t."
 }
+if ($customActions.ContainsKey("WriteGoogleMapsApiKey")) {
+    $t = [int]$customActions["WriteGoogleMapsApiKey"].Type
+    Assert-True (($t -band $inScriptFlag) -ne 0) "WriteGoogleMapsApiKey must be deferred (InScript), Type=$t."
+    Assert-True (($t -band $noImpersonateFlag) -ne 0) "WriteGoogleMapsApiKey must have Impersonate=no, Type=$t."
+    Assert-True (($t -band $hideTargetFlag) -ne 0) "WriteGoogleMapsApiKey must have HideTarget=yes (0x2000), Type=$t."
+}
+if ($customActions.ContainsKey("RemoveGoogleMapsRegistry")) {
+    $t = [int]$customActions["RemoveGoogleMapsRegistry"].Type
+    Assert-True (($t -band $inScriptFlag) -ne 0) "RemoveGoogleMapsRegistry must be deferred (InScript), Type=$t."
+    Assert-True (($t -band $noImpersonateFlag) -ne 0) "RemoveGoogleMapsRegistry must have Impersonate=no, Type=$t."
+}
 
 $execSeq = @{}
 foreach ($r in (Get-MsiTableRows -Db $database -TableName "InstallExecuteSequence")) {
     $execSeq[$r.Action] = $r
 }
 
-foreach ($seqAction in @("CostFinalize", "InstallInitialize", "RemoveFolders", "ZeroFeatureGuard", "StageFirmwideSettings", "RollbackFirmwideSettings", "WriteFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings")) {
+foreach ($seqAction in @("CostFinalize", "InstallInitialize", "RemoveFolders", "ZeroFeatureGuard", "StageFirmwideSettings", "RollbackFirmwideSettings", "WriteFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings", "NormalizeGoogleMapsApiKey", "SetEffectiveGoogleMapsApiKeyFromInput", "SetEffectiveGoogleMapsApiKeyFromExisting", "WriteGoogleMapsApiKey", "RemoveGoogleMapsRegistry")) {
     Assert-True ($execSeq.ContainsKey($seqAction)) "InstallExecuteSequence missing '$seqAction'."
 }
 
@@ -401,13 +433,31 @@ if ($execSeq.ContainsKey("RemoveFirmwideSettings") -and $execSeq.ContainsKey("Re
     Assert-True ($rmCond -match 'KEEP_FIRMWIDE_SETTINGS<>"1"') "RemoveFirmwideSettings condition must guard 'KEEP_FIRMWIDE_SETTINGS<>`"1`"', got '$rmCond'."
 }
 
+if ($execSeq.ContainsKey("NormalizeGoogleMapsApiKey") -and $execSeq.ContainsKey("SetEffectiveGoogleMapsApiKeyFromInput") -and $execSeq.ContainsKey("SetEffectiveGoogleMapsApiKeyFromExisting") -and $execSeq.ContainsKey("WriteGoogleMapsApiKey")) {
+    $nSeq = [int]$execSeq["NormalizeGoogleMapsApiKey"].Sequence
+    $iSeq = [int]$execSeq["SetEffectiveGoogleMapsApiKeyFromInput"].Sequence
+    $eSeq = [int]$execSeq["SetEffectiveGoogleMapsApiKeyFromExisting"].Sequence
+    $wSeq = [int]$execSeq["WriteGoogleMapsApiKey"].Sequence
+    Assert-True ($nSeq -lt $iSeq -and $iSeq -lt $eSeq -and $eSeq -lt $wSeq) "GoogleMaps sequence order must be Normalize ($nSeq) < FromInput ($iSeq) < FromExisting ($eSeq) < Write ($wSeq)."
+}
+
+if ($execSeq.ContainsKey("RemoveGoogleMapsRegistry") -and $execSeq.ContainsKey("RemoveFolders")) {
+    $rgSeq = [int]$execSeq["RemoveGoogleMapsRegistry"].Sequence
+    $rfSeq = [int]$execSeq["RemoveFolders"].Sequence
+    Assert-True ($rgSeq -lt $rfSeq) "RemoveGoogleMapsRegistry ($rgSeq) must run before RemoveFolders ($rfSeq)."
+    $rgCond = $execSeq["RemoveGoogleMapsRegistry"].Condition
+    Assert-True ($rgCond -match 'REMOVE="ALL"') "RemoveGoogleMapsRegistry condition must require REMOVE=`"ALL`", got '$rgCond'."
+    Assert-True ($rgCond -match 'NOT UPGRADINGPRODUCTCODE') "RemoveGoogleMapsRegistry condition must guard 'NOT UPGRADINGPRODUCTCODE', got '$rgCond'."
+    Assert-True ($rgCond -notmatch 'KEEP_FIRMWIDE_SETTINGS') "RemoveGoogleMapsRegistry must NOT be gated by KEEP_FIRMWIDE_SETTINGS, got '$rgCond'."
+}
+
 # 9. Inspect Interactive Wizard UI tables (#352): Dialog, Control, ControlCondition, ControlEvent
 $dialogs = @{}
 foreach ($r in (Get-MsiTableRows -Db $database -TableName "Dialog")) {
     $dialogs[$r.Dialog] = $r
 }
 
-foreach ($dlgName in @("WelcomeDlg", "CustomizeDlg", "FirmwideSettingsDlg", "FirmwideSettingsErrorDlg", "NoRevitFeatureDlg", "VerifyReadyDlg", "MaintenanceWelcomeDlg", "MaintenanceTypeDlg", "ExitDialog", "ProgressDlg", "FatalError", "UserExit", "CancelDlg")) {
+foreach ($dlgName in @("WelcomeDlg", "CustomizeDlg", "FirmwideSettingsDlg", "FirmwideSettingsErrorDlg", "GoogleMapsApiKeyDlg", "NoRevitFeatureDlg", "VerifyReadyDlg", "MaintenanceWelcomeDlg", "MaintenanceTypeDlg", "ExitDialog", "ProgressDlg", "FatalError", "UserExit", "CancelDlg")) {
     Assert-True ($dialogs.ContainsKey($dlgName)) "Dialog table missing '$dlgName'."
 }
 
@@ -429,6 +479,13 @@ Assert-True ($null -ne $browseBtn -and $browseBtn.Type -eq "PushButton") "Firmwi
 $errText = & $findControl "FirmwideSettingsDlg" "ValidationErrorText"
 Assert-True ($null -ne $errText -and $errText.Type -eq "Text") "FirmwideSettingsDlg must contain Text control 'ValidationErrorText'."
 
+$gmapsEdit = & $findControl "GoogleMapsApiKeyDlg" "GoogleMapsApiKeyEdit"
+Assert-True ($null -ne $gmapsEdit -and $gmapsEdit.Type -eq "Edit" -and $gmapsEdit.Property -eq "GOOGLE_MAPS_API_KEY") "GoogleMapsApiKeyDlg must contain Edit control 'GoogleMapsApiKeyEdit' bound to GOOGLE_MAPS_API_KEY."
+if ($null -ne $gmapsEdit) {
+    $gmapsAttr = [int]$gmapsEdit.Attributes
+    Assert-True (($gmapsAttr -band 0x200000) -ne 0) "GoogleMapsApiKeyEdit must have Password attribute (0x200000), Attributes=$gmapsAttr."
+}
+
 $controlConditions = Get-MsiTableRows -Db $database -TableName "ControlCondition"
 $showErrCond = $controlConditions | Where-Object { $_.Dialog_ -eq "FirmwideSettingsDlg" -and $_.Control_ -eq "ValidationErrorText" -and $_.Action -eq "show" }
 Assert-True ($null -ne $showErrCond -and $showErrCond.Condition -match 'FIRMWIDE_SETTINGS_VALID\s*=\s*"0"') "ValidationErrorText must have show ControlCondition on FIRMWIDE_SETTINGS_VALID = `"0`"."
@@ -447,9 +504,12 @@ Assert-True (& $hasEvent "CustomizeDlg" "Next" "NewDialog" "FirmwideSettingsDlg"
 Assert-True (& $hasEvent "FirmwideSettingsDlg" "BrowseButton" "DoAction" "BrowseFirmwideSettings") "FirmwideSettingsDlg.BrowseButton must invoke BrowseFirmwideSettings."
 Assert-True (& $hasEvent "FirmwideSettingsDlg" "Next" "DoAction" "ValidateFirmwideSettings") "FirmwideSettingsDlg.Next must invoke ValidateFirmwideSettings."
 Assert-True (& $hasEvent "FirmwideSettingsDlg" "Next" "SpawnDialog" "FirmwideSettingsErrorDlg") "FirmwideSettingsDlg.Next must spawn FirmwideSettingsErrorDlg on invalid input."
-Assert-True (& $hasEvent "FirmwideSettingsDlg" "Next" "NewDialog" "VerifyReadyDlg") "FirmwideSettingsDlg.Next must navigate to VerifyReadyDlg on valid input."
+Assert-True (& $hasEvent "FirmwideSettingsDlg" "Next" "NewDialog" "GoogleMapsApiKeyDlg") "FirmwideSettingsDlg.Next must navigate to GoogleMapsApiKeyDlg on valid input."
 Assert-True (& $hasEvent "FirmwideSettingsDlg" "Back" "NewDialog" "CustomizeDlg") "FirmwideSettingsDlg.Back must navigate to CustomizeDlg."
-Assert-True (& $hasEvent "VerifyReadyDlg" "Back" "NewDialog" "FirmwideSettingsDlg") "VerifyReadyDlg.Back must navigate to FirmwideSettingsDlg."
+Assert-True (& $hasEvent "GoogleMapsApiKeyDlg" "Back" "NewDialog" "FirmwideSettingsDlg") "GoogleMapsApiKeyDlg.Back must navigate to FirmwideSettingsDlg."
+Assert-True (& $hasEvent "GoogleMapsApiKeyDlg" "Next" "DoAction" "NormalizeGoogleMapsApiKey") "GoogleMapsApiKeyDlg.Next must invoke NormalizeGoogleMapsApiKey."
+Assert-True (& $hasEvent "GoogleMapsApiKeyDlg" "Next" "NewDialog" "VerifyReadyDlg") "GoogleMapsApiKeyDlg.Next must navigate to VerifyReadyDlg."
+Assert-True (& $hasEvent "VerifyReadyDlg" "Back" "NewDialog" "GoogleMapsApiKeyDlg") "VerifyReadyDlg.Back must navigate to GoogleMapsApiKeyDlg."
 
 # 10. Optional Generic SyntheticSettings.json content verification via extracted CAB or staging path
 if (-not [string]::IsNullOrWhiteSpace($ExpectedGenericSettingsPath)) {
