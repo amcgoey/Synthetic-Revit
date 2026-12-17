@@ -39,38 +39,28 @@ namespace Synthetic.Features.TilesViewer.Adapters
 
         public TilesViewerDocumentContext HarvestViewerContext()
         {
-            string? activeViewUniqueId = _document.ActiveView != null && _document.ActiveView.IsValidObject
-                ? _document.ActiveView.UniqueId
-                : null;
+            CameraViewsAndSidecarsOutcome cameraContext = _cameraAdapter.ReadViewsAndSidecars();
+            string? activeViewUniqueId = cameraContext.ActiveViewUniqueId
+                ?? (_document.ActiveView != null && _document.ActiveView.IsValidObject
+                    ? _document.ActiveView.UniqueId
+                    : null);
 
             var eligibleViews = new List<TilesViewerViewOption>();
-            using (var collector = new FilteredElementCollector(_document))
+            if (cameraContext.Succeeded && cameraContext.Views != null)
             {
-                foreach (View3D view in collector.OfClass(typeof(View3D)).Cast<View3D>())
+                foreach (RevitCameraViewInfo view in cameraContext.Views)
                 {
-                    if (!view.IsValidObject || view.IsTemplate)
-                    {
-                        continue;
-                    }
-
-                    bool isDefault3D = RevitCameraViewInfo.IsDefault3DViewName(view.Name);
-                    bool isActive = activeViewUniqueId != null &&
-                                    string.Equals(view.UniqueId, activeViewUniqueId, StringComparison.Ordinal);
-
                     eligibleViews.Add(new TilesViewerViewOption(
-                        uniqueId: view.UniqueId,
-                        name: view.Name,
-                        isDefault3D: isDefault3D,
+                        uniqueId: view.ViewUniqueId,
+                        name: view.ViewName,
+                        isDefault3D: view.IsDefault3D,
                         isPerspective: view.IsPerspective,
-                        isActive: isActive));
+                        isActive: view.IsActive));
                 }
             }
 
-            eligibleViews.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-
             var geoAdapter = new RevitGeolocationAdapter(_document);
             GeolocationReadContextOutcome geoContext = geoAdapter.ReadContext();
-            CameraViewsAndSidecarsOutcome cameraContext = _cameraAdapter.ReadViewsAndSidecars();
 
             return new TilesViewerDocumentContext
             {

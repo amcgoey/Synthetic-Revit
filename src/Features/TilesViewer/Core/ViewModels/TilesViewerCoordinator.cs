@@ -223,7 +223,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         !string.Equals(SelectedView.UniqueId, LoadedGeometryViewUniqueId, StringComparison.Ordinal))
                     {
                         _previousSelectedView = SelectedView;
-                        ExportAndLoadView(SelectedView);
+                        ExportAndLoadView(SelectedView, syncCamera: false);
                     }
                 }
             }
@@ -421,7 +421,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (SelectedView != null)
             {
                 _previousSelectedView = SelectedView;
-                ExportAndLoadView(SelectedView);
+                ExportAndLoadView(SelectedView, syncCamera: false);
             }
         }
 
@@ -1750,12 +1750,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _ => "Export failed."
         };
 
-        private async void ExportAndLoadView(TilesViewerViewOption view)
+        private async void ExportAndLoadView(TilesViewerViewOption view, bool syncCamera = true)
         {
-            await ExportAndLoadViewAsync(view);
+            await ExportAndLoadViewAsync(view, syncCamera);
         }
 
-        private async Task ExportAndLoadViewAsync(TilesViewerViewOption view)
+        private async Task ExportAndLoadViewAsync(TilesViewerViewOption view, bool syncCamera = true)
         {
             try
             {
@@ -1763,12 +1763,21 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 StatusMessage = $"Exporting '{view.Name}'...";
                 DiagnosticMessage = string.Empty;
 
-                GeolocationFrame? liveFrame = LocateDrawer.BuildCurrentPlacement().ResolvedFrame;
+                GeolocationFrame? liveFrame = syncCamera
+                    ? LocateDrawer.BuildCurrentPlacement().ResolvedFrame
+                    : null;
 
                 RevitDispatchOutcome<TilesViewerCameraAndExportOutcome> outcome =
-                    await _dispatcher.DispatchAsync<(string ViewId, GeolocationFrame? Frame), TilesViewerCameraAndExportOutcome>(
-                        (view.UniqueId, liveFrame),
-                        (adapter, input, ct, _) => adapter.ReadViewCameraSnapshotAndExportGlb(input.ViewId, input.Frame, ct),
+                    await _dispatcher.DispatchAsync<(string ViewId, GeolocationFrame? Frame, bool SyncCamera), TilesViewerCameraAndExportOutcome>(
+                        (view.UniqueId, liveFrame, syncCamera),
+                        (adapter, input, ct, _) => input.SyncCamera
+                            ? adapter.ReadViewCameraSnapshotAndExportGlb(input.ViewId, input.Frame, ct)
+                            : new TilesViewerCameraAndExportOutcome
+                            {
+                                Context = adapter.HarvestViewerContext(),
+                                CameraSnapshot = null,
+                                GlbExport = adapter.ExportViewToGlb(input.ViewId, ct)
+                            },
                         RevitDispatchMode.RejectIfBusy);
 
                 if (_disposed)
@@ -1862,7 +1871,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 _previousSelectedView = view;
                 IsModelDirty = false;
 
-                if (outcome.Value.CameraSnapshot != null &&
+                if (syncCamera &&
+                    outcome.Value.CameraSnapshot != null &&
                     outcome.Value.CameraSnapshot.Succeeded &&
                     outcome.Value.CameraSnapshot.Snapshot != null &&
                     SelectedView != null &&

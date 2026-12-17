@@ -78,6 +78,75 @@ namespace Synthetic.Platform.Camera
             copy.Normalize();
             return copy;
         }
+
+        /// <summary>
+        /// Performs value-based structural comparison between two <see cref="ViewCameraSidecar"/> instances,
+        /// including numeric tolerance (<c>1e-9</c>) and ordinal dictionary equality for <see cref="Extensions"/>.
+        /// </summary>
+        public static bool AreEquivalent(ViewCameraSidecar? left, ViewCameraSidecar? right)
+        {
+            if (ReferenceEquals(left, right))
+            {
+                return true;
+            }
+
+            if (left == null || right == null)
+            {
+                return false;
+            }
+
+            if (Math.Abs(left.HfovDegrees - right.HfovDegrees) > 1e-9)
+            {
+                return false;
+            }
+
+            if (left.SyncRevitVfov != right.SyncRevitVfov)
+            {
+                return false;
+            }
+
+            if (left.ProjectionOverride != right.ProjectionOverride)
+            {
+                return false;
+            }
+
+            if (left.VerticalShiftRad.HasValue != right.VerticalShiftRad.HasValue)
+            {
+                return false;
+            }
+
+            if (left.VerticalShiftRad.HasValue &&
+                Math.Abs(left.VerticalShiftRad.Value - right.VerticalShiftRad!.Value) > 1e-9)
+            {
+                return false;
+            }
+
+            if (!string.Equals(left.TimeOfDayOverrideIso, right.TimeOfDayOverrideIso, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            int leftCount = left.Extensions?.Count ?? 0;
+            int rightCount = right.Extensions?.Count ?? 0;
+            if (leftCount != rightCount)
+            {
+                return false;
+            }
+
+            if (leftCount > 0 && left.Extensions != null && right.Extensions != null)
+            {
+                foreach (KeyValuePair<string, string> kvp in left.Extensions)
+                {
+                    if (!right.Extensions.TryGetValue(kvp.Key, out string? otherValue) ||
+                        !string.Equals(kvp.Value, otherValue, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
     }
 
     /// <summary>

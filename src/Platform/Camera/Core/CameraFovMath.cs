@@ -309,24 +309,22 @@ namespace Synthetic.Platform.Camera
                     usedFovFallback: true);
             }
 
-            double orthoWidthMeters;
-            bool usedOrthoFallback;
-            if (hasActiveCropBox && cropBoxWidthFeet > 1e-6)
+            double orthoWidthMeters = DefaultOrthoWidthMeters;
+            bool usedOrthoFallback = true;
+            if (hasActiveCropBox)
             {
-                orthoWidthMeters = ClampOrthoWidthMeters(
-                    GeolocationFrame.InternationalFeetToMeters(cropBoxWidthFeet));
-                usedOrthoFallback = false;
-            }
-            else if (hasCameraInfo && !cameraInfoIsPerspective && horizontalExtentFeet > 1e-6 && hasActiveCropBox)
-            {
-                orthoWidthMeters = ClampOrthoWidthMeters(
-                    GeolocationFrame.InternationalFeetToMeters(horizontalExtentFeet));
-                usedOrthoFallback = false;
-            }
-            else
-            {
-                orthoWidthMeters = DefaultOrthoWidthMeters;
-                usedOrthoFallback = true;
+                if (cropBoxWidthFeet > 1e-6)
+                {
+                    orthoWidthMeters = ClampOrthoWidthMeters(
+                        GeolocationFrame.InternationalFeetToMeters(cropBoxWidthFeet));
+                    usedOrthoFallback = false;
+                }
+                else if (hasCameraInfo && !cameraInfoIsPerspective && horizontalExtentFeet > 1e-6)
+                {
+                    orthoWidthMeters = ClampOrthoWidthMeters(
+                        GeolocationFrame.InternationalFeetToMeters(horizontalExtentFeet));
+                    usedOrthoFallback = false;
+                }
             }
 
             return new ProbedCameraMetrics(

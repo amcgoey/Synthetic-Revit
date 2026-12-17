@@ -112,5 +112,91 @@ namespace SyntheticTests.Platform.Camera
             Assert.IsFalse(store.Sidecars.ContainsKey("orphan-1"));
             Assert.IsFalse(store.Sidecars.ContainsKey("orphan-2"));
         }
+
+        [Test]
+        public void AreEquivalent_ComparesAllPropertiesToleranceAndExtensions()
+        {
+            var baseline = new ViewCameraSidecar
+            {
+                HfovDegrees = 75.0,
+                SyncRevitVfov = true,
+                ProjectionOverride = CameraProjectionMode.TwoPoint,
+                VerticalShiftRad = 0.25,
+                TimeOfDayOverrideIso = "2026-06-21T18:00:00Z",
+                Extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["tilesViewer"] = "{\"preset\":\"veras\"}",
+                    ["other"] = "v1"
+                }
+            };
+
+            Assert.IsTrue(ViewCameraSidecar.AreEquivalent(null, null));
+            Assert.IsTrue(ViewCameraSidecar.AreEquivalent(baseline, baseline));
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, null));
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(null, baseline));
+
+            // Identical clone with different Extensions insertion order and sub-tolerance numeric jitter
+            ViewCameraSidecar equivalent = baseline.Clone();
+            equivalent.HfovDegrees += 1e-10;
+            equivalent.VerticalShiftRad = baseline.VerticalShiftRad!.Value - 1e-10;
+            equivalent.Extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["other"] = "v1",
+                ["tilesViewer"] = "{\"preset\":\"veras\"}"
+            };
+            Assert.IsTrue(ViewCameraSidecar.AreEquivalent(baseline, equivalent));
+
+            // Null vs empty Extensions dictionaries are equivalent
+            var emptyExtA = new ViewCameraSidecar { Extensions = new Dictionary<string, string>(StringComparer.Ordinal) };
+            var emptyExtB = new ViewCameraSidecar { Extensions = null! };
+            Assert.IsTrue(ViewCameraSidecar.AreEquivalent(emptyExtA, emptyExtB));
+
+            // Differing HfovDegrees (> 1e-9)
+            ViewCameraSidecar diffHfov = baseline.Clone();
+            diffHfov.HfovDegrees = 75.001;
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffHfov));
+
+            // Differing SyncRevitVfov
+            ViewCameraSidecar diffSync = baseline.Clone();
+            diffSync.SyncRevitVfov = false;
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffSync));
+
+            // Differing ProjectionOverride
+            ViewCameraSidecar diffProj = baseline.Clone();
+            diffProj.ProjectionOverride = CameraProjectionMode.Orthographic;
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffProj));
+
+            // Differing VerticalShiftRad (null vs value, and > 1e-9 delta)
+            ViewCameraSidecar diffShiftNull = baseline.Clone();
+            diffShiftNull.VerticalShiftRad = null;
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffShiftNull));
+
+            ViewCameraSidecar diffShiftVal = baseline.Clone();
+            diffShiftVal.VerticalShiftRad = 0.26;
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffShiftVal));
+
+            // Differing TimeOfDayOverrideIso (ordinal)
+            ViewCameraSidecar diffTime = baseline.Clone();
+            diffTime.TimeOfDayOverrideIso = "2026-06-21T19:00:00Z";
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffTime));
+
+            ViewCameraSidecar diffTimeNull = baseline.Clone();
+            diffTimeNull.TimeOfDayOverrideIso = null;
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffTimeNull));
+
+            // Differing Extensions (count, key, value)
+            ViewCameraSidecar diffExtCount = baseline.Clone();
+            diffExtCount.Extensions.Remove("other");
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffExtCount));
+
+            ViewCameraSidecar diffExtKey = baseline.Clone();
+            diffExtKey.Extensions.Remove("other");
+            diffExtKey.Extensions["differentKey"] = "v1";
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffExtKey));
+
+            ViewCameraSidecar diffExtVal = baseline.Clone();
+            diffExtVal.Extensions["other"] = "v2";
+            Assert.IsFalse(ViewCameraSidecar.AreEquivalent(baseline, diffExtVal));
+        }
     }
 }

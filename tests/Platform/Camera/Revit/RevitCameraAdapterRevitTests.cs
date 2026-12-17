@@ -617,6 +617,49 @@ namespace SyntheticTests.Platform.Camera
         }
 
         [Test]
+        public void UpdateRevitView_UncroppedOrthographic_ActivatesCropBoxAndPreservesOrthoWidthOnReadBack()
+        {
+            Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
+            View3D uncroppedOrtho = null!;
+
+            doc.ExecuteTransaction("Create Uncropped Orthographic View", FailurePipelines.ObserveOnly(), () =>
+            {
+                ViewFamilyType vft = Get3DViewFamilyType(doc);
+                uncroppedOrtho = View3D.CreateIsometric(doc, vft.Id);
+                uncroppedOrtho.Name = "Writable Uncropped Ortho Target";
+                uncroppedOrtho.CropBoxActive = false;
+            });
+
+            var frame = new GeolocationFrame(new GeolocationAnchor { LatitudeDegrees = 42.3601, LongitudeDegrees = -71.0589 });
+            var adapter = new RevitCameraAdapter(doc, uiDocument: null);
+
+            var orthoPose = CameraFovMath.BuildPoseFromRevitOrientation(
+                new EnuPointMeters(35.0, -35.0, 30.0),
+                new EnuDirection(-0.5, 0.5, -0.5).Normalized(),
+                new EnuDirection(0.0, 0.0, 1.0),
+                orthographicWidthMeters: 60.96); // 200 ft
+
+            CameraWriteOutcome outcome = adapter.UpdateRevitView(
+                new UpdateRevitViewRequest
+                {
+                    ViewUniqueId = uncroppedOrtho.UniqueId,
+                    PoseEnu = orthoPose,
+                    HfovDegrees = 70.0,
+                    VfovDegrees = 45.0,
+                    EffectiveProjection = CameraProjectionMode.Orthographic,
+                    OrthoWidthMeters = 60.96
+                },
+                frame);
+
+            Assert.IsTrue(outcome.Succeeded, outcome.ErrorMessage);
+            Assert.IsTrue(uncroppedOrtho.CropBoxActive, "Orthographic UpdateRevitView must activate CropBox so scaled width survives read-back.");
+
+            CameraSnapshotOutcome reread = adapter.ReadCameraSnapshot(uncroppedOrtho.UniqueId, frame);
+            Assert.IsTrue(reread.Succeeded, reread.ErrorMessage);
+            Assert.AreEqual(60.96, reread.Snapshot!.OrthoWidthMeters, 0.05);
+        }
+
+        [Test]
         public void UpdateRevitView_Guards_BlockLockedViewDefault3DAndProjectionMismatch()
         {
             Document doc = NewTrackedProjectDocument(UnitSystem.Imperial);
@@ -942,6 +985,7 @@ namespace SyntheticTests.Platform.Camera
             Assert.IsNotNull(createdOrtho);
             Assert.IsFalse(createdOrtho!.IsPerspective);
             Assert.IsTrue(createdOrtho.IsSectionBoxActive);
+            Assert.IsTrue(createdOrtho.CropBoxActive, "Orthographic SaveAsNewView3D must activate CropBox so scaled width survives read-back.");
             BoundingBoxXYZ copiedBox = createdOrtho.GetSectionBox();
             Assert.AreEqual(-10.0, copiedBox.Min.X, 1e-4);
             Assert.AreEqual(40.0, copiedBox.Max.X, 1e-4);
@@ -951,6 +995,10 @@ namespace SyntheticTests.Platform.Camera
                 createdOrtho.CropBox.Max.Z,
                 Is.Not.EqualTo(-0.1).Within(1e-3),
                 "Isometric SaveAs must never apply perspective nearFt = -0.1 bounds.");
+
+            CameraSnapshotOutcome reread = adapter.ReadCameraSnapshot(createdOrtho.UniqueId, frame);
+            Assert.IsTrue(reread.Succeeded, reread.ErrorMessage);
+            Assert.AreEqual(60.96, reread.Snapshot!.OrthoWidthMeters, 0.05);
         }
 
         [Test]

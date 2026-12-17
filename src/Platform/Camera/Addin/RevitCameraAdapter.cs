@@ -405,54 +405,13 @@ namespace Synthetic.Platform.Camera
                 };
             }
 
-            // Convert ENU eye position via affine point helper and ENU directions via pure rotation-only helpers.
-            GeoPoint3D eyeInternal = frame.EnuToRevitInternal(request.PoseEnu.PositionEnu);
-
-            EnuDirection targetForwardEnu;
-            EnuDirection targetUpEnu;
-            if (request.EffectiveProjection == CameraProjectionMode.TwoPoint)
-            {
-                double? originalPitchRad = request.OriginalRevitPitchRad;
-                if (!originalPitchRad.HasValue)
-                {
-                    ViewOrientation3D currentOrientation = view.GetOrientation();
-                    EnuDirection currentFwdEnu = frame.RevitInternalDirectionToEnu(
-                        currentOrientation.ForwardDirection.X,
-                        currentOrientation.ForwardDirection.Y,
-                        currentOrientation.ForwardDirection.Z).Normalized();
-                    EnuDirection currentUpEnu = frame.RevitInternalDirectionToEnu(
-                        currentOrientation.UpDirection.X,
-                        currentOrientation.UpDirection.Y,
-                        currentOrientation.UpDirection.Z).Normalized();
-                    CameraFovMath.ComputeHeadingAndPitch(currentFwdEnu, currentUpEnu, out _, out double probedPitchRad);
-                    originalPitchRad = probedPitchRad;
-                }
-
-                CameraFovMath.ReconstructForwardUpFromTwoPoint(
-                    request.PoseEnu.ForwardEnu,
-                    request.VerticalShiftRad,
-                    originalPitchRad,
-                    out targetForwardEnu,
-                    out targetUpEnu);
-            }
-            else
-            {
-                targetForwardEnu = request.PoseEnu.ForwardEnu.Normalized();
-                targetUpEnu = request.PoseEnu.UpEnu.Normalized();
-            }
-
-            GeolocationVector3D rawFwdInternal = frame.EnuDirectionToRevitInternal(targetForwardEnu);
-            GeolocationVector3D rawUpInternal = frame.EnuDirectionToRevitInternal(targetUpEnu);
-            CameraFovMath.OrthonormalizeForwardUp(
-                rawFwdInternal,
-                rawUpInternal,
-                out GeolocationVector3D unitFwdInternal,
-                out GeolocationVector3D unitUpInternal);
-
-            var newOrientation = new ViewOrientation3D(
-                new XYZ(eyeInternal.X, eyeInternal.Y, eyeInternal.Z),
-                new XYZ(unitUpInternal.X, unitUpInternal.Y, unitUpInternal.Z),
-                new XYZ(unitFwdInternal.X, unitFwdInternal.Y, unitFwdInternal.Z));
+            ViewOrientation3D newOrientation = BuildTargetViewOrientation(
+                poseEnu: request.PoseEnu,
+                effectiveProjection: request.EffectiveProjection,
+                verticalShiftRad: request.VerticalShiftRad,
+                explicitOriginalPitchRad: request.OriginalRevitPitchRad,
+                pitchSourceView: view,
+                frame: frame);
 
             BoundingBoxXYZ? existingCrop = view.CropBox;
             bool hasExistingCrop = view.CropBoxActive && existingCrop != null;
@@ -529,10 +488,7 @@ namespace Synthetic.Platform.Camera
                         view.SetOrientation(newOrientation);
                         _document.Regenerate();
 
-                        if (view.IsPerspective)
-                        {
-                            view.CropBoxActive = true;
-                        }
+                        view.CropBoxActive = true;
 
                         BoundingBoxXYZ crop = view.CropBox;
                         crop.Min = new XYZ(targetBounds.MinXFeet, targetBounds.MinYFeet, targetBounds.MinZFeet);
@@ -560,14 +516,7 @@ namespace Synthetic.Platform.Camera
                 };
             }
 
-            // Post-commit viewport refresh outside the transaction (safe when UiDocument is null on isolated documents).
-            if (UiDocument != null &&
-                UiDocument.Document != null &&
-                UiDocument.Document.IsValidObject &&
-                UiDocument.Document.Equals(_document))
-            {
-                UiDocument.RequestViewChange(view);
-            }
+            TryRequestViewChange(view);
 
             return new CameraWriteOutcome
             {
@@ -686,53 +635,13 @@ namespace Synthetic.Platform.Camera
             bool copySectionBox = sourceView != null && sourceView.IsSectionBoxActive;
             BoundingBoxXYZ? sourceSectionBox = copySectionBox ? sourceView!.GetSectionBox() : null;
 
-            GeoPoint3D eyeInternal = frame.EnuToRevitInternal(request.PoseEnu.PositionEnu);
-
-            EnuDirection targetForwardEnu;
-            EnuDirection targetUpEnu;
-            if (request.EffectiveProjection == CameraProjectionMode.TwoPoint)
-            {
-                double? originalPitchRad = request.UneditedOriginalPitchRad;
-                if (!originalPitchRad.HasValue && sourceView != null)
-                {
-                    ViewOrientation3D currentOrientation = sourceView.GetOrientation();
-                    EnuDirection currentFwdEnu = frame.RevitInternalDirectionToEnu(
-                        currentOrientation.ForwardDirection.X,
-                        currentOrientation.ForwardDirection.Y,
-                        currentOrientation.ForwardDirection.Z).Normalized();
-                    EnuDirection currentUpEnu = frame.RevitInternalDirectionToEnu(
-                        currentOrientation.UpDirection.X,
-                        currentOrientation.UpDirection.Y,
-                        currentOrientation.UpDirection.Z).Normalized();
-                    CameraFovMath.ComputeHeadingAndPitch(currentFwdEnu, currentUpEnu, out _, out double probedPitchRad);
-                    originalPitchRad = probedPitchRad;
-                }
-
-                CameraFovMath.ReconstructForwardUpFromTwoPoint(
-                    request.PoseEnu.ForwardEnu,
-                    request.VerticalShiftRad,
-                    originalPitchRad,
-                    out targetForwardEnu,
-                    out targetUpEnu);
-            }
-            else
-            {
-                targetForwardEnu = request.PoseEnu.ForwardEnu.Normalized();
-                targetUpEnu = request.PoseEnu.UpEnu.Normalized();
-            }
-
-            GeolocationVector3D rawFwdInternal = frame.EnuDirectionToRevitInternal(targetForwardEnu);
-            GeolocationVector3D rawUpInternal = frame.EnuDirectionToRevitInternal(targetUpEnu);
-            CameraFovMath.OrthonormalizeForwardUp(
-                rawFwdInternal,
-                rawUpInternal,
-                out GeolocationVector3D unitFwdInternal,
-                out GeolocationVector3D unitUpInternal);
-
-            var newOrientation = new ViewOrientation3D(
-                new XYZ(eyeInternal.X, eyeInternal.Y, eyeInternal.Z),
-                new XYZ(unitUpInternal.X, unitUpInternal.Y, unitUpInternal.Z),
-                new XYZ(unitFwdInternal.X, unitFwdInternal.Y, unitFwdInternal.Z));
+            ViewOrientation3D newOrientation = BuildTargetViewOrientation(
+                poseEnu: request.PoseEnu,
+                effectiveProjection: request.EffectiveProjection,
+                verticalShiftRad: request.VerticalShiftRad,
+                explicitOriginalPitchRad: request.UneditedOriginalPitchRad,
+                pitchSourceView: sourceView,
+                frame: frame);
 
             bool sidecarSkippedReadOnlySchema = false;
             int storedSchemaVersion = ViewCameraSidecarStore.CurrentSchemaVersion;
@@ -815,6 +724,7 @@ namespace Synthetic.Platform.Camera
                         }
                         else
                         {
+                            createdView.CropBoxActive = true;
                             BoundingBoxXYZ crop = createdView.CropBox;
                             SymmetricCropBoundsFeet targetBounds = CameraFovMath.ComputeScaledOrthographicCropBounds(
                                 orthoWidthMeters: request.OrthoWidthMeters,
@@ -886,14 +796,7 @@ namespace Synthetic.Platform.Camera
                 };
             }
 
-            // Post-commit viewport switch outside the transaction (safe when UiDocument is null on isolated documents).
-            if (UiDocument != null &&
-                UiDocument.Document != null &&
-                UiDocument.Document.IsValidObject &&
-                UiDocument.Document.Equals(_document))
-            {
-                UiDocument.RequestViewChange(createdView);
-            }
+            TryRequestViewChange(createdView);
 
             return new CameraWriteOutcome
             {
@@ -907,6 +810,76 @@ namespace Synthetic.Platform.Camera
                 WarningMessage = warningMessage,
                 FailureReport = failureReport
             };
+        }
+
+        private static ViewOrientation3D BuildTargetViewOrientation(
+            CameraPoseEnu poseEnu,
+            CameraProjectionMode effectiveProjection,
+            double verticalShiftRad,
+            double? explicitOriginalPitchRad,
+            View3D? pitchSourceView,
+            GeolocationFrame frame)
+        {
+            // Convert ENU eye position via affine point helper and ENU directions via pure rotation-only helpers.
+            GeoPoint3D eyeInternal = frame.EnuToRevitInternal(poseEnu.PositionEnu);
+
+            EnuDirection targetForwardEnu;
+            EnuDirection targetUpEnu;
+            if (effectiveProjection == CameraProjectionMode.TwoPoint)
+            {
+                double? originalPitchRad = explicitOriginalPitchRad;
+                if (!originalPitchRad.HasValue && pitchSourceView != null)
+                {
+                    ViewOrientation3D currentOrientation = pitchSourceView.GetOrientation();
+                    EnuDirection currentFwdEnu = frame.RevitInternalDirectionToEnu(
+                        currentOrientation.ForwardDirection.X,
+                        currentOrientation.ForwardDirection.Y,
+                        currentOrientation.ForwardDirection.Z).Normalized();
+                    EnuDirection currentUpEnu = frame.RevitInternalDirectionToEnu(
+                        currentOrientation.UpDirection.X,
+                        currentOrientation.UpDirection.Y,
+                        currentOrientation.UpDirection.Z).Normalized();
+                    CameraFovMath.ComputeHeadingAndPitch(currentFwdEnu, currentUpEnu, out _, out double probedPitchRad);
+                    originalPitchRad = probedPitchRad;
+                }
+
+                CameraFovMath.ReconstructForwardUpFromTwoPoint(
+                    poseEnu.ForwardEnu,
+                    verticalShiftRad,
+                    originalPitchRad,
+                    out targetForwardEnu,
+                    out targetUpEnu);
+            }
+            else
+            {
+                targetForwardEnu = poseEnu.ForwardEnu.Normalized();
+                targetUpEnu = poseEnu.UpEnu.Normalized();
+            }
+
+            GeolocationVector3D rawFwdInternal = frame.EnuDirectionToRevitInternal(targetForwardEnu);
+            GeolocationVector3D rawUpInternal = frame.EnuDirectionToRevitInternal(targetUpEnu);
+            CameraFovMath.OrthonormalizeForwardUp(
+                rawFwdInternal,
+                rawUpInternal,
+                out GeolocationVector3D unitFwdInternal,
+                out GeolocationVector3D unitUpInternal);
+
+            return new ViewOrientation3D(
+                new XYZ(eyeInternal.X, eyeInternal.Y, eyeInternal.Z),
+                new XYZ(unitUpInternal.X, unitUpInternal.Y, unitUpInternal.Z),
+                new XYZ(unitFwdInternal.X, unitFwdInternal.Y, unitFwdInternal.Z));
+        }
+
+        private void TryRequestViewChange(View3D view)
+        {
+            // Post-commit viewport refresh/switch outside the transaction (safe when UiDocument is null on isolated documents).
+            if (UiDocument != null &&
+                UiDocument.Document != null &&
+                UiDocument.Document.IsValidObject &&
+                UiDocument.Document.Equals(_document))
+            {
+                UiDocument.RequestViewChange(view);
+            }
         }
 
         private static ElementId ResolveDefault3DViewFamilyTypeId(Document doc)

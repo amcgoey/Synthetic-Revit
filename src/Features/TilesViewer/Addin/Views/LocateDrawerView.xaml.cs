@@ -1,12 +1,11 @@
 using System.Windows;
-using System.Windows.Controls;
 
 namespace Synthetic.Features.TilesViewer.Views
 {
     /// <summary>
     /// Interaction logic for <c>LocateDrawerView.xaml</c>.
     /// </summary>
-    public partial class LocateDrawerView : UserControl
+    public partial class LocateDrawerView : System.Windows.Controls.UserControl
     {
         public LocateDrawerView()
         {

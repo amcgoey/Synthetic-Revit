@@ -27,6 +27,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     public sealed class ViewsDrawerViewItem : ViewModelBase
     {
         private string _projectionLabel;
+        private bool _isOrthographic;
         private bool _isProjectionOverridden;
         private double _hfovDegrees;
         private bool _syncRevitVfov;
@@ -36,10 +37,12 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             string projectionLabel,
             double hfovDegrees,
             bool syncRevitVfov,
-            bool isProjectionOverridden = false)
+            bool isProjectionOverridden = false,
+            bool? isOrthographic = null)
         {
             Option = option ?? throw new ArgumentNullException(nameof(option));
             _projectionLabel = projectionLabel ?? "3-Point";
+            _isOrthographic = isOrthographic ?? string.Equals(_projectionLabel, "Orthographic", StringComparison.Ordinal);
             _isProjectionOverridden = isProjectionOverridden;
             _hfovDegrees = CameraFovMath.ClampHfovDegrees(hfovDegrees);
             _syncRevitVfov = syncRevitVfov;
@@ -55,6 +58,18 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         {
             get => _projectionLabel;
             internal set => SetProperty(ref _projectionLabel, value);
+        }
+
+        public bool IsOrthographic
+        {
+            get => _isOrthographic;
+            internal set
+            {
+                if (SetProperty(ref _isOrthographic, value))
+                {
+                    OnPropertyChanged(nameof(HfovDisplayText));
+                }
+            }
         }
 
         public bool IsProjectionOverridden
@@ -88,9 +103,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
         }
 
-        public string HfovDisplayText => SyncRevitVfov
-            ? "Revit FOV"
-            : $"{Math.Round(HfovDegrees):0}°";
+        public string HfovDisplayText => IsOrthographic
+            ? "Parallel"
+            : (SyncRevitVfov ? "Revit FOV" : $"{Math.Round(HfovDegrees):0}°");
     }
 
     /// <summary>
@@ -459,10 +474,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             get => _selectedViewItem;
             set
             {
+                string? previousUniqueId = _selectedViewItem?.UniqueId;
                 if (SetProperty(ref _selectedViewItem, value))
                 {
-                    _latestCameraChangedPayload = null;
-                    _latestCameraChangedProjection = null;
+                    if (!string.Equals(previousUniqueId, value?.UniqueId, StringComparison.Ordinal))
+                    {
+                        _latestCameraChangedPayload = null;
+                        _latestCameraChangedProjection = null;
+                    }
                     OnPropertyChanged(nameof(HasSelectedView));
                     OnPropertyChanged(nameof(ActiveViewName));
                     OnPropertyChanged(nameof(CanSelectProjection));
@@ -834,7 +853,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         FormatProjectionLabel(projection),
                         sidecar.HfovDegrees,
                         sidecar.SyncRevitVfov,
-                        isProjectionOverridden: projection != nativeProjection);
+                        isProjectionOverridden: projection != nativeProjection,
+                        isOrthographic: projection == CameraProjectionMode.Orthographic);
 
                     ViewItems.Add(item);
                     if (currentSelectedId != null &&
@@ -1360,6 +1380,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             });
 
             SelectedViewItem.ProjectionLabel = FormatProjectionLabel(mode);
+            SelectedViewItem.IsOrthographic = mode == CameraProjectionMode.Orthographic;
             SelectedViewItem.IsProjectionOverridden = isOverridden;
 
             SetEffectiveProjection(mode);
@@ -1410,6 +1431,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             if (item != null)
             {
                 item.ProjectionLabel = FormatProjectionLabel(effectiveProjection);
+                item.IsOrthographic = effectiveProjection == CameraProjectionMode.Orthographic;
                 item.IsProjectionOverridden = effectiveProjection != nativeProjection;
                 item.HfovDegrees = sidecar.HfovDegrees;
                 item.SyncRevitVfov = sidecar.SyncRevitVfov;
@@ -1728,7 +1750,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                 if (_snapshotsByViewId.TryGetValue(item.UniqueId, out RevitCameraSnapshot? snapshot))
                 {
-                    ActiveOrthoWidthMeters = snapshot.OrthoWidthMeters;
+                    ActiveOrthoWidthMeters = _latestCameraChangedPayload != null && _latestCameraChangedPayload.OrthoWidthMeters > 0.0
+                        ? _latestCameraChangedPayload.OrthoWidthMeters
+                        : snapshot.OrthoWidthMeters;
                     RevitAngleSummary = FormatRevitAngleSummary(snapshot);
                     LoadSunControlsFromState(snapshot.SunState, sidecar);
                 }
@@ -1780,7 +1804,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             draft.Normalize();
 
             ViewCameraSidecar baseline = GetBaselineSidecar(viewUniqueId);
-            if (AreSidecarsEquivalent(draft, baseline))
+            if (ViewCameraSidecar.AreEquivalent(draft, baseline))
             {
                 _draftSidecarsByViewId.Remove(viewUniqueId);
                 UpdateUnsavedSidecarChangesState();
@@ -1799,7 +1823,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 var matchedKeys = new List<string>();
                 foreach (KeyValuePair<string, ViewCameraSidecar> kvp in _draftSidecarsByViewId)
                 {
-                    if (AreSidecarsEquivalent(kvp.Value, GetBaselineSidecar(kvp.Key)))
+                    if (ViewCameraSidecar.AreEquivalent(kvp.Value, GetBaselineSidecar(kvp.Key)))
                     {
                         matchedKeys.Add(kvp.Key);
                     }
@@ -1840,65 +1864,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 CameraProjectionMode nativeProjection = ResolveNativeProjection(item.IsPerspective);
                 CameraProjectionMode effectiveProjection = ResolveEffectiveProjection(item.Option, sidecar);
                 item.ProjectionLabel = FormatProjectionLabel(effectiveProjection);
+                item.IsOrthographic = effectiveProjection == CameraProjectionMode.Orthographic;
                 item.IsProjectionOverridden = effectiveProjection != nativeProjection;
                 item.HfovDegrees = sidecar.HfovDegrees;
                 item.SyncRevitVfov = sidecar.SyncRevitVfov;
             }
-        }
-
-        private static bool AreSidecarsEquivalent(ViewCameraSidecar a, ViewCameraSidecar b)
-        {
-            if (Math.Abs(a.HfovDegrees - b.HfovDegrees) > 1e-9)
-            {
-                return false;
-            }
-
-            if (a.SyncRevitVfov != b.SyncRevitVfov)
-            {
-                return false;
-            }
-
-            if (a.ProjectionOverride != b.ProjectionOverride)
-            {
-                return false;
-            }
-
-            if (a.VerticalShiftRad.HasValue != b.VerticalShiftRad.HasValue)
-            {
-                return false;
-            }
-
-            if (a.VerticalShiftRad.HasValue &&
-                Math.Abs(a.VerticalShiftRad.Value - b.VerticalShiftRad!.Value) > 1e-9)
-            {
-                return false;
-            }
-
-            if (!string.Equals(a.TimeOfDayOverrideIso, b.TimeOfDayOverrideIso, StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            int aCount = a.Extensions?.Count ?? 0;
-            int bCount = b.Extensions?.Count ?? 0;
-            if (aCount != bCount)
-            {
-                return false;
-            }
-
-            if (aCount > 0 && a.Extensions != null && b.Extensions != null)
-            {
-                foreach (KeyValuePair<string, string> kvp in a.Extensions)
-                {
-                    if (!b.Extensions.TryGetValue(kvp.Key, out string? otherValue) ||
-                        !string.Equals(kvp.Value, otherValue, StringComparison.Ordinal))
-                    {
-                        return false;
-                    }
-                }
-            }
-
-            return true;
         }
 
         private static CameraProjectionMode ResolveNativeProjection(bool isPerspective) =>

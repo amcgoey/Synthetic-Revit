@@ -9,7 +9,7 @@ namespace Synthetic.Features.TilesViewer.Models
     public sealed class TilesViewerCameraAndExportOutcome
     {
         public TilesViewerDocumentContext Context { get; set; } = new TilesViewerDocumentContext();
-        public CameraSnapshotOutcome CameraSnapshot { get; set; } = new CameraSnapshotOutcome();
+        public CameraSnapshotOutcome? CameraSnapshot { get; set; }
         public GlbExportResult GlbExport { get; set; } = GlbExportResult.ViewNotFound();
     }
 }

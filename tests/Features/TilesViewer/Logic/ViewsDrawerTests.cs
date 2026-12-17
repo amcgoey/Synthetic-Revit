@@ -197,7 +197,7 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(1, coordinator.ViewsDrawer.ViewItems.Count);
             Assert.AreEqual(defaultViewName, coordinator.ViewsDrawer.ViewItems[0].Name);
             Assert.AreEqual("Orthographic", coordinator.ViewsDrawer.ViewItems[0].ProjectionLabel);
-            Assert.AreEqual("70°", coordinator.ViewsDrawer.ViewItems[0].HfovDisplayText);
+            Assert.AreEqual("Parallel", coordinator.ViewsDrawer.ViewItems[0].HfovDisplayText);
             Assert.IsEmpty(host.SentLoadModels);
             Assert.IsEmpty(host.SentCameras);
 
@@ -2163,6 +2163,187 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(coordinator.SelectedView.Name, coordinator.LoadedGeometryViewName);
             Assert.IsFalse(coordinator.HasStaleGeometryBanner);
             Assert.IsFalse(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+        }
+
+        [Test]
+        public void ManualRefresh_AndToggleAutoSyncOn_PreserveUserCameraOrbitDriftWithoutSendingSetCamera()
+        {
+            var viewA = new TilesViewerViewOption("view-a", "Perspective A", isDefault3D: false, isPerspective: true, isActive: true);
+            var viewB = new TilesViewerViewOption("view-b", "Perspective B", isDefault3D: false, isPerspective: true, isActive: false);
+            var viewC = new TilesViewerViewOption("view-c", "Axonometric C", isDefault3D: false, isPerspective: false, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-a", null, viewA, viewB, viewC)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            // 1. User orbits on viewA while model becomes dirty -> manual Refresh exports .glb and clears dirty flag WITHOUT emitting setCamera/setSun or clearing drift
+            coordinator.MarkDocumentDirty();
+            Assert.IsTrue(coordinator.IsModelDirty);
+
+            host.RaiseCameraChanged(new CameraChangedPayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 12.0, North = -18.0, Up = 9.0 },
+                    ForwardEnu = new EnuVec3Payload { East = 0.2, North = 0.9, Up = -0.1 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.1, Up = 0.99 }
+                },
+                OrthoWidthMeters = 50.0
+            });
+            Assert.IsTrue(coordinator.ViewsDrawer.HasCameraPoseDrift);
+
+            int camerasBeforeDirtyRefresh = host.SentCameras.Count;
+            int sunsBeforeDirtyRefresh = host.SentSuns.Count;
+            int exportsBeforeDirtyRefresh = adapter.ExportedViewIds.Count;
+
+            coordinator.RefreshCommand.Execute(null);
+
+            Assert.AreEqual(exportsBeforeDirtyRefresh + 1, adapter.ExportedViewIds.Count);
+            Assert.AreEqual("view-a", adapter.ExportedViewIds.Last());
+            Assert.IsFalse(coordinator.IsModelDirty);
+            Assert.AreEqual(camerasBeforeDirtyRefresh, host.SentCameras.Count, "Manual Refresh must not emit setCamera and overwrite user orbit.");
+            Assert.AreEqual(sunsBeforeDirtyRefresh, host.SentSuns.Count, "Manual Refresh must not emit setSun.");
+            Assert.IsTrue(coordinator.ViewsDrawer.HasCameraPoseDrift, "Manual Refresh must preserve HasCameraPoseDrift.");
+
+            // 2. With AutoSyncViewGeometry == false, switch to viewB, orbit, then click Refresh -> exports viewB & clears stale banner WITHOUT setCamera or clearing drift
+            coordinator.AutoSyncViewGeometry = false;
+            coordinator.SelectedView = viewB;
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasCameraPoseDrift);
+
+            host.RaiseCameraChanged(new CameraChangedPayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 25.0, North = -30.0, Up = 14.0 },
+                    ForwardEnu = new EnuVec3Payload { East = -0.4, North = 0.9, Up = -0.1 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.1, Up = 0.99 }
+                },
+                OrthoWidthMeters = 50.0
+            });
+            Assert.IsTrue(coordinator.ViewsDrawer.HasCameraPoseDrift);
+
+            int camerasBeforeStaleRefresh = host.SentCameras.Count;
+            int sunsBeforeStaleRefresh = host.SentSuns.Count;
+            int exportsBeforeStaleRefresh = adapter.ExportedViewIds.Count;
+
+            coordinator.RefreshCommand.Execute(null);
+
+            Assert.AreEqual(exportsBeforeStaleRefresh + 1, adapter.ExportedViewIds.Count);
+            Assert.AreEqual("view-b", adapter.ExportedViewIds.Last());
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+            Assert.AreEqual(camerasBeforeStaleRefresh, host.SentCameras.Count, "Manual Refresh with AutoSync Off must not emit setCamera.");
+            Assert.AreEqual(sunsBeforeStaleRefresh, host.SentSuns.Count, "Manual Refresh with AutoSync Off must not emit setSun.");
+            Assert.IsTrue(coordinator.ViewsDrawer.HasCameraPoseDrift, "Manual Refresh with AutoSync Off must preserve HasCameraPoseDrift.");
+
+            // 3. Switch to viewC with AutoSyncViewGeometry == false, orbit, then toggle AutoSyncViewGeometry = true -> exports viewC & clears stale banner WITHOUT setCamera or clearing drift
+            coordinator.SelectedView = viewC;
+            Assert.IsTrue(coordinator.HasStaleGeometryBanner);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasCameraPoseDrift);
+
+            host.RaiseCameraChanged(new CameraChangedPayload
+            {
+                Pose = new CameraPoseEnuPayload
+                {
+                    PositionEnu = new EnuVec3Payload { East = 45.0, North = -45.0, Up = 32.0 },
+                    ForwardEnu = new EnuVec3Payload { East = -0.5, North = 0.5, Up = -0.5 },
+                    UpEnu = new EnuVec3Payload { East = 0.0, North = 0.0, Up = 1.0 }
+                },
+                OrthoWidthMeters = 88.0
+            });
+            Assert.IsTrue(coordinator.ViewsDrawer.HasCameraPoseDrift);
+
+            int camerasBeforeToggleOn = host.SentCameras.Count;
+            int sunsBeforeToggleOn = host.SentSuns.Count;
+            int exportsBeforeToggleOn = adapter.ExportedViewIds.Count;
+
+            coordinator.AutoSyncViewGeometry = true;
+
+            Assert.AreEqual(exportsBeforeToggleOn + 1, adapter.ExportedViewIds.Count);
+            Assert.AreEqual("view-c", adapter.ExportedViewIds.Last());
+            Assert.IsFalse(coordinator.HasStaleGeometryBanner);
+            Assert.IsFalse(coordinator.ViewsDrawer.HasStaleGeometryBanner);
+            Assert.AreEqual(camerasBeforeToggleOn, host.SentCameras.Count, "Toggling AutoSyncViewGeometry = true must not emit setCamera.");
+            Assert.AreEqual(sunsBeforeToggleOn, host.SentSuns.Count, "Toggling AutoSyncViewGeometry = true must not emit setSun.");
+            Assert.IsTrue(coordinator.ViewsDrawer.HasCameraPoseDrift, "Toggling AutoSyncViewGeometry = true must preserve HasCameraPoseDrift.");
+            Assert.AreEqual(88.0, coordinator.ViewsDrawer.ActiveOrthoWidthMeters, 1e-9, "Toggling AutoSyncViewGeometry = true must preserve orbited ortho width.");
+        }
+
+        [Test]
+        public void ViewsDrawerViewItem_HfovDisplayText_ShowsParallelForOrthographicAndTransitionsAcrossProjectionToggles()
+        {
+            var persp = new TilesViewerViewOption("view-persp", "Main Entry", isDefault3D: false, isPerspective: true, isActive: true);
+            var ortho = new TilesViewerViewOption("view-ortho", "Axonometric", isDefault3D: false, isPerspective: false, isActive: false);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext("view-persp", null, persp, ortho)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, new FakeGoogleMapsConfigProvider());
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            ViewsDrawerViewModel drawer = coordinator.ViewsDrawer;
+            ViewsDrawerViewItem perspItem = drawer.ViewItems.Single(v => v.UniqueId == "view-persp");
+            ViewsDrawerViewItem orthoItem = drawer.ViewItems.Single(v => v.UniqueId == "view-ortho");
+
+            Assert.IsFalse(perspItem.IsOrthographic);
+            Assert.AreEqual("70°", perspItem.HfovDisplayText);
+            Assert.IsTrue(orthoItem.IsOrthographic);
+            Assert.AreEqual("Parallel", orthoItem.HfovDisplayText);
+
+            var changedProps = new List<string?>();
+            perspItem.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName);
+
+            // Toggle perspective row -> Orthographic => "Parallel"
+            drawer.SelectOrthographicCommand.Execute(null);
+            Assert.IsTrue(perspItem.IsOrthographic);
+            Assert.AreEqual("Parallel", perspItem.HfovDisplayText);
+            Assert.Contains(nameof(ViewsDrawerViewItem.HfovDisplayText), changedProps);
+
+            // Toggle back -> 2-Point => "70°"
+            changedProps.Clear();
+            drawer.SelectTwoPointCommand.Execute(null);
+            Assert.IsFalse(perspItem.IsOrthographic);
+            Assert.AreEqual("70°", perspItem.HfovDisplayText);
+            Assert.Contains(nameof(ViewsDrawerViewItem.HfovDisplayText), changedProps);
+
+            // Enable SyncRevitVfov => "Revit FOV", then Orthographic => "Parallel", then 3-Point => "Revit FOV"
+            drawer.SyncRevitVfov = true;
+            Assert.AreEqual("Revit FOV", perspItem.HfovDisplayText);
+
+            drawer.SelectOrthographicCommand.Execute(null);
+            Assert.AreEqual("Parallel", perspItem.HfovDisplayText);
+
+            drawer.SelectThreePointCommand.Execute(null);
+            Assert.AreEqual("Revit FOV", perspItem.HfovDisplayText);
+
+            // Native Orthographic row overridden to 3-Point => "70°", then back to Match Revit => "Parallel"
+            drawer.SelectedViewItem = orthoItem;
+            ViewsDrawerViewItem activeOrthoItem = drawer.SelectedViewItem!;
+            Assert.AreEqual("view-ortho", activeOrthoItem.UniqueId);
+            Assert.AreEqual("Parallel", activeOrthoItem.HfovDisplayText);
+
+            drawer.SelectThreePointCommand.Execute(null);
+            Assert.IsFalse(activeOrthoItem.IsOrthographic);
+            Assert.AreEqual("70°", activeOrthoItem.HfovDisplayText);
+
+            drawer.MatchRevitProjectionCommand.Execute(null);
+            Assert.IsTrue(activeOrthoItem.IsOrthographic);
+            Assert.AreEqual("Parallel", activeOrthoItem.HfovDisplayText);
         }
     }
 }
