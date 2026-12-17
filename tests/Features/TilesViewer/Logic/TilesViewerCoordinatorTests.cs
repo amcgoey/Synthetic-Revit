@@ -2155,6 +2155,7 @@ namespace SyntheticTests.Features.TilesViewer
 
                 coordinator.ExportDrawer.OutputFolder = outDir;
                 coordinator.ExportDrawer.SelectedPreset = ExportResolutionPreset.FullHd;
+                Assert.AreEqual(string.Empty, prefsStore.Load().LastOutputFolder);
                 Assert.IsTrue(coordinator.ExportDrawer.CanExport, $"CanExport=false (IsInit={coordinator.HasLoadedModel}, IsRevitBusy={coordinator.IsRevitBusy}, IsExporting={coordinator.IsExporting})");
 
                 await coordinator.ExportPngAsync();
@@ -2278,14 +2279,11 @@ namespace SyntheticTests.Features.TilesViewer
 
                 // Set a path > 250 chars so ResolveUniqueFilePath throws PathTooLongException
                 string impossibleFolder = @"C:\" + new string('x', 240);
-                // Set without persisting via ExportDrawer's normal setter? Note OutputFolder setter persists,
-                // so verify LastOutputFolder after failure is not updated by ExportPngAsync if prefs weren't saved on failure,
-                // or use an invalid char / PathTooLongException where CaptureImageAsync fails with secret in message.
                 host.CaptureImageHandler = (_, __) =>
                     throw new InvalidOperationException("CAPTURE_FAILED: key AIzaFakeKey1234567890 failed");
 
                 coordinator.ExportDrawer.OutputFolder = impossibleFolder;
-                prefsStore.Save(new TilesViewerUserPrefs { LastOutputFolder = @"C:\SavedBeforeExport" });
+                Assert.AreEqual(@"C:\GoodFolder", prefsStore.Load().LastOutputFolder);
                 Assert.IsTrue(coordinator.ExportDrawer.CanExport, $"CanExport=false (HasLoadedModel={coordinator.HasLoadedModel}, IsRevitBusy={coordinator.IsRevitBusy}, IsExporting={coordinator.IsExporting})");
 
                 await coordinator.ExportPngAsync();
@@ -2294,7 +2292,7 @@ namespace SyntheticTests.Features.TilesViewer
                 Assert.IsTrue(coordinator.ExportDrawer.HasExportError, $"Expected error, got Status='{coordinator.ExportDrawer.ExportStatusMessage}', CoordStatus='{coordinator.StatusMessage}'");
                 StringAssert.DoesNotContain("AIzaFakeKey1234567890", coordinator.ExportDrawer.ExportErrorMessage);
                 Assert.AreEqual(0, completionDialog.ShownDialogs.Count);
-                Assert.AreEqual(@"C:\SavedBeforeExport", prefsStore.Load().LastOutputFolder);
+                Assert.AreEqual(@"C:\GoodFolder", prefsStore.Load().LastOutputFolder);
             }
             finally
             {

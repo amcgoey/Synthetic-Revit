@@ -1853,4 +1853,65 @@ describe('CesiumViewerApp', () => {
 
     app.dispose();
   });
+
+  it('observes container resize via injected ResizeObserver to relayout Safe Frame and disconnects on dispose', async () => {
+    const ui = createFakeUi();
+    const container = ui.container as unknown as { clientWidth: number; clientHeight: number };
+    container.clientWidth = 900;
+    container.clientHeight = 450;
+
+    const makeSafeFrameEl = () => ({ style: { display: '', height: '', width: '', left: '', top: '' }, textContent: '' }) as unknown as HTMLElement;
+    ui.safeFrame = {
+      overlay: makeSafeFrameEl(),
+      topBar: makeSafeFrameEl(),
+      bottomBar: makeSafeFrameEl(),
+      leftBar: makeSafeFrameEl(),
+      rightBar: makeSafeFrameEl(),
+      frameBox: makeSafeFrameEl(),
+      badge: makeSafeFrameEl()
+    };
+
+    let resizeCallback: (() => void) | null = null;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, ui, {
+      createResizeObserver: (cb) => {
+        resizeCallback = cb;
+        return { observe, disconnect };
+      }
+    });
+
+    expect(observe).toHaveBeenCalledWith(ui.container);
+    expect(resizeCallback).not.toBeNull();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setSafeFrame',
+      payload: {
+        enabled: true,
+        targetWidthPx: 1920,
+        targetHeightPx: 1080,
+        preset: 'fullHd'
+      }
+    });
+    await flushMicrotasks();
+
+    expect(ui.safeFrame.overlay.style.display).toBe('block');
+    expect(ui.safeFrame.frameBox.style.width).toBe('800px');
+    expect(ui.safeFrame.frameBox.style.height).toBe('450px');
+
+    // Simulate container resize without window resize event
+    container.clientWidth = 1600;
+    container.clientHeight = 900;
+    resizeCallback!();
+
+    expect(ui.safeFrame.frameBox.style.width).toBe('1600px');
+    expect(ui.safeFrame.frameBox.style.height).toBe('900px');
+
+    app.dispose();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
 });

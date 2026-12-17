@@ -30,7 +30,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     public sealed class ExportDrawerViewModel : ViewModelBase
     {
         private readonly Action<SetSafeFramePayload> _sendSetSafeFrame;
-        private readonly TilesViewerUserPrefsStore? _userPrefsStore;
+        private readonly ITilesViewerUserPrefsStore? _userPrefsStore;
         private readonly Func<string?>? _browseOutputFolder;
         private readonly Func<Task>? _exportPngAsync;
         private readonly Func<Task<bool>>? _saveFramingToViewAsync;
@@ -58,7 +58,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         public ExportDrawerViewModel(
             Action<SetSafeFramePayload> sendSetSafeFrame,
-            TilesViewerUserPrefsStore? userPrefsStore = null,
+            ITilesViewerUserPrefsStore? userPrefsStore = null,
             Func<string?>? browseOutputFolder = null,
             Func<Task>? exportPngAsync = null,
             Func<Task<bool>>? saveFramingToViewAsync = null,
@@ -343,7 +343,6 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     OnPropertyChanged(nameof(CanExport));
                     CommandManager.InvalidateRequerySuggested();
-                    PersistPrefs();
                 }
             }
         }
@@ -560,6 +559,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             {
                 ClearMessages();
                 OutputFolder = selected!;
+                PersistPrefs();
             }
         }
 

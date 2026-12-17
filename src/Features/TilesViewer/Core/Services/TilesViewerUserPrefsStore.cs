@@ -9,7 +9,7 @@ namespace Synthetic.Features.TilesViewer.Services
     /// Reads and writes machine-local <see cref="TilesViewerUserPrefs"/> JSON without
     /// mutating any Revit document or Undo stack.
     /// </summary>
-    public sealed class TilesViewerUserPrefsStore
+    public sealed class TilesViewerUserPrefsStore : ITilesViewerUserPrefsStore
     {
         /// <summary>
         /// Gets the default preferences file path under <c>%APPDATA%\Synthetic\TilesViewerUserPrefs.json</c>.

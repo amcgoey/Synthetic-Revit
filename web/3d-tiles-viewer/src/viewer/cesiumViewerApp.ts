@@ -56,6 +56,17 @@ export interface ViewerUiElements {
   captureOverlay?: HTMLElement;
 }
 
+export interface ResizeObserverLike {
+  observe(target: Element): void;
+  disconnect(): void;
+}
+
+export type ResizeObserverFactory = (callback: () => void) => ResizeObserverLike;
+
+export interface CesiumViewerAppOptions {
+  createResizeObserver?: ResizeObserverFactory;
+}
+
 export class CesiumViewerApp {
   private readonly bridge: HostBridge;
   private readonly ui: ViewerUiElements;
@@ -78,18 +89,29 @@ export class CesiumViewerApp {
   private pendingSetCamera: SetCameraPayload | null = null;
   private pendingSetSun: SetSunPayload | null = null;
   private currentSafeFrame: SetSafeFramePayload | null = null;
+  private resizeObserver: ResizeObserverLike | null = null;
   private readonly handleResize = (): void => {
     this.renderSafeFrame();
   };
   private hasReceivedSetCamera = false;
   private pendingFinalMovePlacement = false;
 
-  public constructor(bridge: HostBridge, ui: ViewerUiElements) {
+  public constructor(bridge: HostBridge, ui: ViewerUiElements, options?: CesiumViewerAppOptions) {
     this.bridge = bridge;
     this.ui = ui;
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('resize', this.handleResize);
+    }
+
+    const createResizeObserver =
+      options?.createResizeObserver ??
+      (typeof ResizeObserver !== 'undefined'
+        ? (callback: () => void) => new ResizeObserver(callback)
+        : undefined);
+    if (createResizeObserver) {
+      this.resizeObserver = createResizeObserver(this.handleResize);
+      this.resizeObserver.observe(this.ui.container);
     }
 
     this.ui.planViewButton.addEventListener('click', () => this.cameraController?.setPlanView());
@@ -671,6 +693,8 @@ export class CesiumViewerApp {
   }
 
   public dispose(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('resize', this.handleResize);
     }

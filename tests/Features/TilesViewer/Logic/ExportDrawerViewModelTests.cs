@@ -363,5 +363,56 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.IsTrue(vm.CanSaveFramingToView);
             Assert.IsTrue(vm.CanResetFramingToView);
         }
+
+        [Test]
+        public void OutputFolderSetter_DoesNotPersist_WhileBrowseCommandPersists()
+        {
+            var sent = new List<SetSafeFramePayload>();
+            var store = new FakeUserPrefsStore(new TilesViewerUserPrefs
+            {
+                LastOutputFolder = @"C:\Initial"
+            });
+            var vm = new ExportDrawerViewModel(
+                p => sent.Add(p),
+                userPrefsStore: store,
+                browseOutputFolder: () => @"C:\Browsed");
+
+            vm.OutputFolder = @"C:\Typed";
+            Assert.AreEqual(0, store.SaveCount);
+            Assert.AreEqual(@"C:\Initial", store.Load().LastOutputFolder);
+
+            vm.BrowseOutputFolderCommand.Execute(null);
+            Assert.AreEqual(1, store.SaveCount);
+            Assert.AreEqual(@"C:\Browsed", store.Load().LastOutputFolder);
+        }
+
+        private sealed class FakeUserPrefsStore : ITilesViewerUserPrefsStore
+        {
+            private TilesViewerUserPrefs _prefs;
+
+            public FakeUserPrefsStore(TilesViewerUserPrefs initialPrefs)
+            {
+                _prefs = initialPrefs;
+            }
+
+            public int SaveCount { get; private set; }
+
+            public TilesViewerUserPrefs Load() => new TilesViewerUserPrefs
+            {
+                LastOutputFolder = _prefs.LastOutputFolder,
+                DefaultPreset = _prefs.DefaultPreset,
+                CustomWidthPx = _prefs.CustomWidthPx,
+                CustomHeightPx = _prefs.CustomHeightPx,
+                LockAspectRatio = _prefs.LockAspectRatio,
+                ShowSafeFrame = _prefs.ShowSafeFrame
+            };
+
+            public bool TrySave(TilesViewerUserPrefs prefs)
+            {
+                SaveCount++;
+                _prefs = prefs;
+                return true;
+            }
+        }
     }
 }

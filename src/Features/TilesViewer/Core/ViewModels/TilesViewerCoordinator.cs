@@ -96,7 +96,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             GoogleMapsQuotaGuard? quotaGuard = null,
             ISingleItemSelectionService? selectionService = null,
             ITextInputPromptService? textInputPromptService = null,
-            TilesViewerUserPrefsStore? userPrefsStore = null,
+            ITilesViewerUserPrefsStore? userPrefsStore = null,
             IFolderDialogService? folderDialogService = null,
             IExportCompletionDialogService? exportCompletionDialogService = null,
             Func<DateTime>? localNow = null)
