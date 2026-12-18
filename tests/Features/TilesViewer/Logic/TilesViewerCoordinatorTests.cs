@@ -2568,6 +2568,37 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(1280, clonedFraming.WidthPx);
         }
 
+        [Test]
+        public void TilesViewerModelUrl_Build_FormatsCanonicalUrlAndValidatesRevision()
+        {
+            Assert.AreEqual("https://synthetic-models.local/models/model-1.glb", TilesViewerModelUrl.Build(1));
+            Assert.AreEqual("https://synthetic-models.local/models/model-42.glb", TilesViewerModelUrl.Build(42));
+            Assert.Throws<ArgumentOutOfRangeException>(() => TilesViewerModelUrl.Build(0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => TilesViewerModelUrl.Build(-5));
+        }
+
+        [TestCase("https://synthetic-models.local/models/model-1.glb", true, 1)]
+        [TestCase("https://synthetic-models.local/models/model-42.glb", true, 42)]
+        [TestCase("HTTPS://SYNTHETIC-MODELS.LOCAL/MODELS/MODEL-7.GLB", true, 7)]
+        [TestCase("https://other-host.local/models/model-1.glb", false, 0)]
+        [TestCase("https://synthetic-models.local/models/model-0.glb", false, 0)]
+        [TestCase("https://synthetic-models.local/models/model--1.glb", false, 0)]
+        [TestCase("https://synthetic-models.local/models/model-abc.glb", false, 0)]
+        [TestCase("https://synthetic-models.local/models/model-.glb", false, 0)]
+        [TestCase("https://synthetic-models.local/models/model-1.gltf", false, 0)]
+        [TestCase("", false, 0)]
+        [TestCase(null, false, 0)]
+        public void TilesViewerModelUrl_TryParseRevision_ParsesValidAndRejectsInvalidUrls(
+            string? uri,
+            bool expectedSuccess,
+            int expectedRevision)
+        {
+            bool parsed = TilesViewerModelUrl.TryParseRevision(uri, out int revision);
+
+            Assert.AreEqual(expectedSuccess, parsed);
+            Assert.AreEqual(expectedRevision, revision);
+        }
+
         private sealed class RecordingPromptService : IUserPromptService
         {
             private readonly Func<bool> _onConfirm;

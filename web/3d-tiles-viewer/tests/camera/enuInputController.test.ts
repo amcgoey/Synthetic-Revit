@@ -663,4 +663,139 @@ describe('EnuInputController', () => {
 
     controller.dispose();
   });
+
+  it('suppresses window contextmenu right after RMB pointerup and clears suppression after timer', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, emitCanvas, emitWindow } = createInteractiveHarness(1600, 900);
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
+
+    // 1. Window contextmenu fired synchronously/immediately after RMB orbit pointerup is suppressed once
+    emitCanvas('pointerdown', { button: 2, pointerId: 30, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 30, pointerType: 'mouse', clientX: 550, clientY: 450 });
+    emitWindow('pointerup', { pointerId: 30, pointerType: 'mouse' });
+
+    const preventImmediate = vi.fn();
+    emitWindow('contextmenu', { preventDefault: preventImmediate });
+    expect(preventImmediate).toHaveBeenCalledTimes(1);
+
+    const preventSecond = vi.fn();
+    emitWindow('contextmenu', { preventDefault: preventSecond });
+    expect(preventSecond).not.toHaveBeenCalled();
+
+    // 2. Suppression flag expires automatically after the 0ms timer if no contextmenu fires
+    emitCanvas('pointerdown', { button: 2, pointerId: 31, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    emitWindow('pointerup', { pointerId: 31, pointerType: 'mouse' });
+    vi.advanceTimersByTime(1);
+
+    const preventAfterTimer = vi.fn();
+    emitWindow('contextmenu', { preventDefault: preventAfterTimer });
+    expect(preventAfterTimer).not.toHaveBeenCalled();
+
+    // 3. Pending RMB drag (threshold > 0) released without orbiting also suppresses immediate window contextmenu
+    controller.setRightDragThresholdPx(4);
+    emitCanvas('pointerdown', { button: 2, pointerId: 32, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    emitWindow('pointerup', { pointerId: 32, pointerType: 'mouse' });
+
+    const preventAfterPending = vi.fn();
+    emitWindow('contextmenu', { preventDefault: preventAfterPending });
+    expect(preventAfterPending).toHaveBeenCalledTimes(1);
+
+    controller.dispose();
+  });
+
+  it('preserves prior off-axis targetEnu on fallback orbit when surface pick misses and no active model is loaded', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, rawViewer, emitCanvas, emitWindow } = createInteractiveHarness(1600, 900);
+
+    const originEcef = RealCesium.Cartesian3.fromDegrees(-71.0588801, 42.3600825, 10);
+    const enuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+    const offAxisPivot = { east: 30, north: 20, up: 5 };
+    const offAxisPivotEcef = RealCesium.Matrix4.multiplyByPoint(
+      enuToFixed,
+      new RealCesium.Cartesian3(offAxisPivot.east, offAxisPivot.north, offAxisPivot.up),
+      new RealCesium.Cartesian3()
+    );
+
+    const pickPosition = vi.fn<() => RealCesium.Cartesian3 | undefined>(() => offAxisPivotEcef);
+    (rawViewer.scene as unknown as Record<string, unknown>).pickPositionSupported = true;
+    (rawViewer.scene as unknown as Record<string, unknown>).pickPosition = pickPosition;
+
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10, {
+      hasActiveModel: () => false
+    });
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 0, north: -20, up: 5 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'threePoint',
+      verticalShiftRad: 0,
+      orthoWidthMeters: 50,
+      preservePosition: false
+    });
+
+    // Establish off-axis targetEnu via surface pick
+    emitCanvas('pointerdown', { button: 2, pointerId: 40, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 40, pointerType: 'mouse', clientX: 540, clientY: 450 });
+    emitWindow('pointerup', { pointerId: 40, pointerType: 'mouse' });
+
+    const poseBeforeFallback = controller.getPose();
+    const distBefore = Math.hypot(
+      poseBeforeFallback.position.east - offAxisPivot.east,
+      poseBeforeFallback.position.north - offAxisPivot.north,
+      poseBeforeFallback.position.up - offAxisPivot.up
+    );
+
+    // Next RMB orbit misses surface (returns undefined) with no active model: must preserve offAxisPivot
+    pickPosition.mockReturnValue(undefined);
+    emitCanvas('pointerdown', { button: 2, pointerId: 41, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 41, pointerType: 'mouse', clientX: 600, clientY: 450 });
+    emitWindow('pointerup', { pointerId: 41, pointerType: 'mouse' });
+
+    const poseAfterFallback = controller.getPose();
+    const distAfter = Math.hypot(
+      poseAfterFallback.position.east - offAxisPivot.east,
+      poseAfterFallback.position.north - offAxisPivot.north,
+      poseAfterFallback.position.up - offAxisPivot.up
+    );
+    expect(distAfter).toBeCloseTo(distBefore, 5);
+    expect(poseAfterFallback.headingRad).not.toBeCloseTo(poseBeforeFallback.headingRad, 3);
+
+    controller.dispose();
+  });
+
+  it('ignores LMB pointerdown when leftDragEnabled is false without clobbering active or pending RMB pointerId', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, emitCanvas, emitWindow } = createInteractiveHarness(1600, 900);
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
+
+    controller.setPrimaryDragEnabled(false);
+    controller.setRightDragThresholdPx(4);
+
+    // Start pending RMB drag
+    const headingStart = controller.getPose().headingRad;
+    emitCanvas('pointerdown', { button: 2, pointerId: 50, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+
+    // Intervening LMB pointerdown while leftDragEnabled === false must not clobber pointerId or pendingRightDragStart
+    emitCanvas('pointerdown', { button: 0, pointerId: 51, pointerType: 'mouse', clientX: 100, clientY: 100, preventDefault: vi.fn() });
+
+    // Exceed RMB threshold and orbit
+    emitWindow('pointermove', { pointerId: 50, pointerType: 'mouse', clientX: 520, clientY: 450 });
+    emitWindow('pointermove', { pointerId: 50, pointerType: 'mouse', clientX: 580, clientY: 450 });
+    const headingMid = controller.getPose().headingRad;
+    expect(headingMid).not.toBeCloseTo(headingStart, 3);
+
+    // Another LMB pointerdown while actively orbiting must not clobber active RMB orbit
+    emitCanvas('pointerdown', { button: 0, pointerId: 52, pointerType: 'mouse', clientX: 120, clientY: 120, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 50, pointerType: 'mouse', clientX: 640, clientY: 450 });
+    expect(controller.getPose().headingRad).not.toBeCloseTo(headingMid, 3);
+
+    emitWindow('pointerup', { pointerId: 50, pointerType: 'mouse' });
+    controller.dispose();
+  });
 });

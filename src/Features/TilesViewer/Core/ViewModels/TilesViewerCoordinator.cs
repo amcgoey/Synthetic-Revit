@@ -2085,7 +2085,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 var loadPayload = new LoadModelPayload
                 {
                     Revision = _modelRevision,
-                    ModelUrl = $"https://synthetic-models.local/models/model-{_modelRevision}.glb",
+                    ModelUrl = TilesViewerModelUrl.Build(_modelRevision),
                     Placement = placement.Placement
                 };
 

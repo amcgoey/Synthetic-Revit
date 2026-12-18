@@ -74,6 +74,8 @@ export class EnuInputController {
   private leftDragEnabled = true;
   private rightDragThresholdPx = 0;
   private pendingRightDragStart: { x: number; y: number } | null = null;
+  private suppressNextWindowContextMenu = false;
+  private contextMenuSuppressTimer: ReturnType<typeof setTimeout> | null = null;
   private activePointerId: number | null = null;
   private panDistanceMeters = 120;
   private captureLocked = false;
@@ -134,8 +136,13 @@ export class EnuInputController {
     this.onWheelBound = (e) => this.handleWheel(e);
     this.onContextMenuBound = (e) => e.preventDefault();
     this.onWindowContextMenuBound = (e) => {
-      if (this.dragMode !== 'none' || this.pendingRightDragStart !== null) {
+      if (
+        this.dragMode === 'orbit' ||
+        this.pendingRightDragStart !== null ||
+        this.suppressNextWindowContextMenu
+      ) {
         e.preventDefault();
+        this.clearContextMenuSuppression();
       }
     };
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
@@ -471,6 +478,7 @@ export class EnuInputController {
 
   public dispose(): void {
     this.cancelPendingCameraChanged();
+    this.clearContextMenuSuppression();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -621,11 +629,28 @@ export class EnuInputController {
     });
   }
 
+  private clearContextMenuSuppression(): void {
+    this.suppressNextWindowContextMenu = false;
+    if (this.contextMenuSuppressTimer !== null) {
+      clearTimeout(this.contextMenuSuppressTimer);
+      this.contextMenuSuppressTimer = null;
+    }
+  }
+
+  private isMismatchedPointer(e: PointerEvent): boolean {
+    return (
+      this.activePointerId !== null &&
+      typeof e.pointerId === 'number' &&
+      e.pointerId !== this.activePointerId
+    );
+  }
+
   private resetInteractionState(): void {
     this.keysPressed.clear();
     this.dragMode = 'none';
     this.pendingRightDragStart = null;
     this.activePointerId = null;
+    this.clearContextMenuSuppression();
   }
 
   private focusViewerForKeyboard(): void {
@@ -691,8 +716,11 @@ export class EnuInputController {
       }
     }
 
-    this.rangeMeters = Math.max(MIN_RANGE_METERS, this.rangeMeters);
-    this.syncTargetFromPose();
+    const distToTarget = distanceEnu(this.pose.position, this.targetEnu);
+    this.rangeMeters = Math.max(
+      MIN_RANGE_METERS,
+      Number.isFinite(distToTarget) ? distToTarget : this.rangeMeters
+    );
   }
 
   private beginPanAt(clientX: number, clientY: number): void {
@@ -713,6 +741,15 @@ export class EnuInputController {
     if (this.captureLocked || e.pointerType === 'touch') {
       return;
     }
+    if (
+      (e.button === 0 && !this.leftDragEnabled) ||
+      (e.button !== 0 && e.button !== 1 && e.button !== 2)
+    ) {
+      return;
+    }
+    if (this.dragMode !== 'none' || this.pendingRightDragStart !== null) {
+      return;
+    }
 
     this.focusViewerForKeyboard();
     this.activePointerId = typeof e.pointerId === 'number' ? e.pointerId : null;
@@ -721,9 +758,6 @@ export class EnuInputController {
     this.pendingRightDragStart = null;
 
     if (e.button === 0) {
-      if (!this.leftDragEnabled) {
-        return;
-      }
       this.dragMode = 'look';
     } else if (e.button === 2) {
       if (this.rightDragThresholdPx > 0) {
@@ -743,11 +777,7 @@ export class EnuInputController {
     if (this.captureLocked || e.pointerType === 'touch') {
       return;
     }
-    if (
-      this.activePointerId !== null &&
-      typeof e.pointerId === 'number' &&
-      e.pointerId !== this.activePointerId
-    ) {
+    if (this.isMismatchedPointer(e)) {
       return;
     }
 
@@ -814,12 +844,18 @@ export class EnuInputController {
   }
 
   private handlePointerUp(e: PointerEvent): void {
-    if (
-      this.activePointerId !== null &&
-      typeof e.pointerId === 'number' &&
-      e.pointerId !== this.activePointerId
-    ) {
+    if (this.isMismatchedPointer(e)) {
       return;
+    }
+    if (this.dragMode === 'orbit' || this.pendingRightDragStart !== null) {
+      this.suppressNextWindowContextMenu = true;
+      if (this.contextMenuSuppressTimer !== null) {
+        clearTimeout(this.contextMenuSuppressTimer);
+      }
+      this.contextMenuSuppressTimer = setTimeout(() => {
+        this.contextMenuSuppressTimer = null;
+        this.suppressNextWindowContextMenu = false;
+      }, 0);
     }
     this.dragMode = 'none';
     this.pendingRightDragStart = null;

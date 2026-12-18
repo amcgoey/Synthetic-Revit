@@ -301,11 +301,7 @@ export class InteractionToolController {
     if (!this.activeDrag || this._mode !== 'moveModel') {
       return;
     }
-    if (
-      this.activePointerId !== null &&
-      typeof e.pointerId === 'number' &&
-      e.pointerId !== this.activePointerId
-    ) {
+    if (this.isMismatchedPointer(e)) {
       return;
     }
 
@@ -351,11 +347,7 @@ export class InteractionToolController {
     if (!this.activeDrag) {
       return;
     }
-    if (
-      this.activePointerId !== null &&
-      typeof e.pointerId === 'number' &&
-      e.pointerId !== this.activePointerId
-    ) {
+    if (this.isMismatchedPointer(e)) {
       return;
     }
     if (typeof e.button === 'number' && e.button !== 0) {
@@ -421,6 +413,14 @@ export class InteractionToolController {
       this.callbacks.onModelMoved(0, 0, true);
     }
     this.callbacks.onModeChanged('navigate');
+  }
+
+  private isMismatchedPointer(e: PointerEvent): boolean {
+    return (
+      this.activePointerId !== null &&
+      typeof e.pointerId === 'number' &&
+      e.pointerId !== this.activePointerId
+    );
   }
 
   private toCanvasPosition(e: MouseEvent): CesiumNS.Cartesian2 {

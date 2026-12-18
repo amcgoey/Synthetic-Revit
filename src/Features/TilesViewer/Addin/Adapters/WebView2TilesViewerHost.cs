@@ -26,8 +26,10 @@ namespace Synthetic.Features.TilesViewer.Adapters
     {
         public const string VirtualHostName = "synthetic-viewer.local";
         public const string VirtualOrigin = "https://synthetic-viewer.local/";
-        public const string ModelVirtualHostName = "synthetic-models.local";
-        public const string ModelVirtualOrigin = "https://synthetic-models.local/";
+        public const string ModelVirtualHostName = TilesViewerModelUrl.HostName;
+        public const string ModelVirtualOrigin = TilesViewerModelUrl.Origin;
+        private const string CorsAllowViewerOriginHeader = "Access-Control-Allow-Origin: https://" + VirtualHostName + "\r\n";
+        private const string NoStoreHeader = "Cache-Control: no-store\r\n";
 
         private readonly Action<UIElement> _attachControl;
         private readonly ConcurrentDictionary<int, byte[]> _modelsByRevision = new ConcurrentDictionary<int, byte[]>();
@@ -380,7 +382,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     CoreWebView2HostResourceAccessKind.Allow);
 
                 core.AddWebResourceRequestedFilter(
-                    ModelVirtualOrigin + "models/*",
+                    TilesViewerModelUrl.ResourceFilter,
                     CoreWebView2WebResourceContext.All);
 
                 core.WebResourceRequested += OnWebResourceRequested;
@@ -435,7 +437,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
             }
 
             string uri = e.Request.Uri ?? string.Empty;
-            if (!TryParseModelRevision(uri, out int revision))
+            if (!TilesViewerModelUrl.TryParseRevision(uri, out int revision))
             {
                 return;
             }
@@ -446,10 +448,10 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     Stream.Null,
                     204,
                     "No Content",
-                    "Access-Control-Allow-Origin: https://synthetic-viewer.local\r\n" +
+                    CorsAllowViewerOriginHeader +
                     "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
                     "Access-Control-Allow-Headers: *\r\n" +
-                    "Cache-Control: no-store\r\n");
+                    NoStoreHeader);
                 return;
             }
 
@@ -459,7 +461,9 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     Stream.Null,
                     404,
                     "Not Found",
-                    "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: https://synthetic-viewer.local\r\n");
+                    "Content-Type: text/plain\r\n" +
+                    CorsAllowViewerOriginHeader +
+                    NoStoreHeader);
                 return;
             }
 
@@ -468,22 +472,9 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 stream,
                 200,
                 "OK",
-                "Content-Type: model/gltf-binary\r\nAccess-Control-Allow-Origin: https://synthetic-viewer.local\r\nCache-Control: no-store\r\n");
-        }
-
-        private static bool TryParseModelRevision(string uri, out int revision)
-        {
-            revision = 0;
-            const string prefix = ModelVirtualOrigin + "models/model-";
-            const string suffix = ".glb";
-            if (!uri.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                !uri.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            string span = uri.Substring(prefix.Length, uri.Length - prefix.Length - suffix.Length);
-            return int.TryParse(span, out revision) && revision >= 1;
+                "Content-Type: model/gltf-binary\r\n" +
+                CorsAllowViewerOriginHeader +
+                NoStoreHeader);
         }
 
         private static void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
