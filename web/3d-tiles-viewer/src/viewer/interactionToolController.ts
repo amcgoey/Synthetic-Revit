@@ -53,6 +53,7 @@ export class InteractionToolController {
   private readonly onPointerMoveBound: (e: PointerEvent) => void;
   private readonly onPointerUpBound: (e: PointerEvent) => void;
   private readonly onPointerCancelBound: (e: PointerEvent) => void;
+  private readonly onBlurBound: () => void;
   private readonly onDoubleClickBound: (e: MouseEvent) => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private activePointerId: number | null = null;
@@ -70,6 +71,7 @@ export class InteractionToolController {
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
     this.onPointerCancelBound = (e) => this.handlePointerCancel(e);
+    this.onBlurBound = () => this.handleBlur();
     this.onDoubleClickBound = (e) => this.handleDoubleClick(e);
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
 
@@ -82,6 +84,7 @@ export class InteractionToolController {
       window.addEventListener('pointermove', this.onPointerMoveBound);
       window.addEventListener('pointerup', this.onPointerUpBound);
       window.addEventListener('pointercancel', this.onPointerCancelBound);
+      window.addEventListener('blur', this.onBlurBound);
       window.addEventListener('keydown', this.onKeyDownBound);
     }
   }
@@ -173,6 +176,7 @@ export class InteractionToolController {
       window.removeEventListener('pointermove', this.onPointerMoveBound);
       window.removeEventListener('pointerup', this.onPointerUpBound);
       window.removeEventListener('pointercancel', this.onPointerCancelBound);
+      window.removeEventListener('blur', this.onBlurBound);
       window.removeEventListener('keydown', this.onKeyDownBound);
     }
   }
@@ -368,6 +372,17 @@ export class InteractionToolController {
     if (this.disposed || e.pointerType === 'touch' || this.isMismatchedPointer(e)) {
       return;
     }
+    this.clearActivePointerState();
+  }
+
+  private handleBlur(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.clearActivePointerState();
+  }
+
+  private clearActivePointerState(): void {
     this.rightDownPos = null;
     this.activePointerId = null;
     if (!this.activeDrag) {

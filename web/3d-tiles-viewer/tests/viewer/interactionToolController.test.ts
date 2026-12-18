@@ -604,4 +604,91 @@ describe('InteractionToolController', () => {
 
     toolController.dispose();
   });
+
+  it('clears active moveModel drag and pending drawLotBoundary right-click on window blur and removes blur listener on dispose', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { canvas, windowStub } = createDomStubEnvironment();
+    vi.stubGlobal('window', windowStub);
+
+    const placement = makePlacement(42.3600825, -71.0588801, 10);
+    const originEcef = RealCesium.Cartesian3.fromDegrees(
+      placement.origin.lonDeg,
+      placement.origin.latDeg,
+      placement.origin.ellipsoidHeightMeters
+    );
+    const enuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+
+    const rayForClient = (x: number, y: number) => {
+      const targetEast = (x - 100) * 0.5;
+      const targetNorth = (100 - y) * 0.5;
+      const origin = RealCesium.Matrix4.multiplyByPoint(
+        enuToFixed,
+        new RealCesium.Cartesian3(targetEast, targetNorth, 50),
+        new RealCesium.Cartesian3()
+      );
+      const dir = RealCesium.Matrix4.multiplyByPointAsVector(
+        enuToFixed,
+        new RealCesium.Cartesian3(0, 0, -1),
+        new RealCesium.Cartesian3()
+      );
+      return new RealCesium.Ray(origin, dir);
+    };
+
+    const viewer = {
+      scene: {
+        canvas,
+        pickPositionSupported: true,
+        pickPosition: vi.fn(() => undefined)
+      },
+      camera: {
+        getPickRay: vi.fn((pos: RealCesium.Cartesian2) => rayForClient(pos.x, pos.y))
+      }
+    } as unknown as RealCesium.Viewer;
+
+    const cameraController = {
+      setPrimaryDragEnabled: vi.fn(),
+      setRightDragThresholdPx: vi.fn()
+    } as unknown as EnuInputController;
+
+    const moved: Array<{ e: number; n: number; f: boolean }> = [];
+    const drawnPolygons: Array<Array<{ east: number; north: number }>> = [];
+    const toolController = new InteractionToolController(viewer, cameraController, {
+      getPlacement: () => placement,
+      onModelMoved: (e, n, f) => moved.push({ e, n, f }),
+      onModeChanged: vi.fn(),
+      onLotBoundaryDrawn: (verts) => drawnPolygons.push(verts)
+    });
+
+    // 1. Active moveModel drag commits final: true and restores cursor to 'grab' on window blur
+    toolController.setMode('moveModel');
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 100, preventDefault: vi.fn() });
+    expect(canvas.style.cursor).toBe('grabbing');
+    windowStub.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 120, clientY: 100 });
+    expect(toolController.isDraggingModel).toBe(true);
+    expect(moved).toHaveLength(1);
+    expect(moved[0]).toEqual({ e: expect.closeTo(10, 5), n: expect.closeTo(0, 5), f: false });
+
+    windowStub.dispatch('blur', {});
+    expect(toolController.isDraggingModel).toBe(false);
+    expect(canvas.style.cursor).toBe('grab');
+    expect(moved).toHaveLength(2);
+    expect(moved[1]).toEqual({ e: expect.closeTo(10, 5), n: expect.closeTo(0, 5), f: true });
+
+    // 2. Pending drawLotBoundary rightDownPos is cleared on blur so pointerup within 4px does not finish drawing
+    toolController.setMode('drawLotBoundary');
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 2, pointerType: 'mouse', clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 2, pointerType: 'mouse', clientX: 140, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 2, pointerType: 'mouse', clientX: 140, clientY: 60, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 2, pointerId: 3, pointerType: 'mouse', clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    windowStub.dispatch('blur', {});
+    windowStub.dispatch('pointerup', { button: 2, pointerId: 3, pointerType: 'mouse', clientX: 201, clientY: 201 });
+    expect(toolController.mode).toBe('drawLotBoundary');
+    expect(drawnPolygons).toHaveLength(0);
+
+    // 3. dispose() removes the blur listener
+    toolController.dispose();
+    const addedBlurCall = windowStub.addEventListener.mock.calls.find(([type]) => type === 'blur');
+    expect(addedBlurCall).toBeDefined();
+    expect(windowStub.removeEventListener).toHaveBeenCalledWith('blur', addedBlurCall![1]);
+  });
 });
