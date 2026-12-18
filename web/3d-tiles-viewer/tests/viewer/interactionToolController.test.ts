@@ -526,4 +526,82 @@ describe('InteractionToolController', () => {
     toolController.dispose();
     cameraController.dispose();
   });
+
+  it('ignores touch and mismatched-pointerId pointercancel during active moveModel drag', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { canvas, windowStub } = createDomStubEnvironment();
+    vi.stubGlobal('window', windowStub);
+
+    const placement = makePlacement(42.3600825, -71.0588801, 10);
+    const originEcef = RealCesium.Cartesian3.fromDegrees(
+      placement.origin.lonDeg,
+      placement.origin.latDeg,
+      placement.origin.ellipsoidHeightMeters
+    );
+    const enuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+
+    const rayForClient = (x: number, y: number) => {
+      const targetEast = (x - 100) * 0.5;
+      const targetNorth = (100 - y) * 0.5;
+      const origin = RealCesium.Matrix4.multiplyByPoint(
+        enuToFixed,
+        new RealCesium.Cartesian3(targetEast, targetNorth, 50),
+        new RealCesium.Cartesian3()
+      );
+      const dir = RealCesium.Matrix4.multiplyByPointAsVector(
+        enuToFixed,
+        new RealCesium.Cartesian3(0, 0, -1),
+        new RealCesium.Cartesian3()
+      );
+      return new RealCesium.Ray(origin, dir);
+    };
+
+    const viewer = {
+      scene: {
+        canvas,
+        pickPositionSupported: true,
+        pickPosition: vi.fn(() => undefined)
+      },
+      camera: {
+        getPickRay: vi.fn((pos: RealCesium.Cartesian2) => rayForClient(pos.x, pos.y))
+      }
+    } as unknown as RealCesium.Viewer;
+
+    const cameraController = {
+      setPrimaryDragEnabled: vi.fn(),
+      setRightDragThresholdPx: vi.fn()
+    } as unknown as EnuInputController;
+
+    const moved: Array<{ e: number; n: number; f: boolean }> = [];
+    const toolController = new InteractionToolController(viewer, cameraController, {
+      getPlacement: () => placement,
+      onModelMoved: (e, n, f) => moved.push({ e, n, f }),
+      onModeChanged: vi.fn()
+    });
+
+    toolController.setMode('moveModel');
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 100, preventDefault: vi.fn() });
+    windowStub.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 120, clientY: 100 });
+    expect(toolController.isDraggingModel).toBe(true);
+    expect(moved).toHaveLength(1);
+    expect(moved[0]).toEqual({ e: expect.closeTo(10, 5), n: expect.closeTo(0, 5), f: false });
+
+    // Touch and mismatched pointerId pointercancel must NOT cancel or commit activeDrag
+    windowStub.dispatch('pointercancel', { pointerId: 1, pointerType: 'touch' });
+    windowStub.dispatch('pointercancel', { pointerId: 2, pointerType: 'mouse' });
+    expect(toolController.isDraggingModel).toBe(true);
+    expect(moved).toHaveLength(1);
+
+    // Matching pointer continues dragging, and matching pointercancel commits cleanly
+    windowStub.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 140, clientY: 100 });
+    expect(moved).toHaveLength(2);
+    expect(moved[1]).toEqual({ e: expect.closeTo(20, 5), n: expect.closeTo(0, 5), f: false });
+
+    windowStub.dispatch('pointercancel', { pointerId: 1, pointerType: 'mouse' });
+    expect(toolController.isDraggingModel).toBe(false);
+    expect(moved).toHaveLength(3);
+    expect(moved[2]).toEqual({ e: expect.closeTo(20, 5), n: expect.closeTo(0, 5), f: true });
+
+    toolController.dispose();
+  });
 });

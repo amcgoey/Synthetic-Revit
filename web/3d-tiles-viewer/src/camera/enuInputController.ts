@@ -131,7 +131,7 @@ export class EnuInputController {
     this.onPointerDownBound = (e) => this.handlePointerDown(e);
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
-    this.onPointerCancelBound = () => this.resetInteractionState();
+    this.onPointerCancelBound = (e) => this.handlePointerCancel(e);
     this.onDoubleClickBound = (e) => this.handleDoubleClick(e);
     this.onWheelBound = (e) => this.handleWheel(e);
     this.onContextMenuBound = (e) => e.preventDefault();
@@ -741,6 +741,7 @@ export class EnuInputController {
     if (this.captureLocked || e.pointerType === 'touch') {
       return;
     }
+    this.focusViewerForKeyboard();
     if (
       (e.button === 0 && !this.leftDragEnabled) ||
       (e.button !== 0 && e.button !== 1 && e.button !== 2)
@@ -751,7 +752,6 @@ export class EnuInputController {
       return;
     }
 
-    this.focusViewerForKeyboard();
     this.activePointerId = typeof e.pointerId === 'number' ? e.pointerId : null;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
@@ -844,7 +844,7 @@ export class EnuInputController {
   }
 
   private handlePointerUp(e: PointerEvent): void {
-    if (this.isMismatchedPointer(e)) {
+    if (e.pointerType === 'touch' || this.isMismatchedPointer(e)) {
       return;
     }
     if (this.dragMode === 'orbit' || this.pendingRightDragStart !== null) {
@@ -860,6 +860,13 @@ export class EnuInputController {
     this.dragMode = 'none';
     this.pendingRightDragStart = null;
     this.activePointerId = null;
+  }
+
+  private handlePointerCancel(e: PointerEvent): void {
+    if (e.pointerType === 'touch' || this.isMismatchedPointer(e)) {
+      return;
+    }
+    this.resetInteractionState();
   }
 
   private handleDoubleClick(e: MouseEvent): void {

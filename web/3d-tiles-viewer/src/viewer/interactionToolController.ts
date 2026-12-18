@@ -52,7 +52,7 @@ export class InteractionToolController {
   private readonly onPointerDownBound: (e: PointerEvent) => void;
   private readonly onPointerMoveBound: (e: PointerEvent) => void;
   private readonly onPointerUpBound: (e: PointerEvent) => void;
-  private readonly onPointerCancelBound: () => void;
+  private readonly onPointerCancelBound: (e: PointerEvent) => void;
   private readonly onDoubleClickBound: (e: MouseEvent) => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private activePointerId: number | null = null;
@@ -69,7 +69,7 @@ export class InteractionToolController {
     this.onPointerDownBound = (e) => this.handlePointerDown(e);
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
-    this.onPointerCancelBound = () => this.handlePointerCancel();
+    this.onPointerCancelBound = (e) => this.handlePointerCancel(e);
     this.onDoubleClickBound = (e) => this.handleDoubleClick(e);
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
 
@@ -364,7 +364,10 @@ export class InteractionToolController {
     }
   }
 
-  private handlePointerCancel(): void {
+  private handlePointerCancel(e: PointerEvent): void {
+    if (this.disposed || e.pointerType === 'touch' || this.isMismatchedPointer(e)) {
+      return;
+    }
     this.rightDownPos = null;
     this.activePointerId = null;
     if (!this.activeDrag) {

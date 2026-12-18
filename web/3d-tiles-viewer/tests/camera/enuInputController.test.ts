@@ -19,6 +19,7 @@ function createInteractiveHarness(width = 1600, height = 900) {
     clientHeight: height,
     width,
     height,
+    focus: vi.fn(),
     addEventListener: vi.fn((type: string, cb: (e: unknown) => void) => {
       const list = canvasListeners.get(type) ?? [];
       list.push(cb);
@@ -796,6 +797,62 @@ describe('EnuInputController', () => {
     expect(controller.getPose().headingRad).not.toBeCloseTo(headingMid, 3);
 
     emitWindow('pointerup', { pointerId: 50, pointerType: 'mouse' });
+    controller.dispose();
+  });
+
+  it('focuses canvas on LMB pointerdown when leftDragEnabled is false without starting look or clobbering activePointerId', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, canvas, emitCanvas, emitWindow } = createInteractiveHarness(1600, 900);
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
+
+    controller.setPrimaryDragEnabled(false);
+
+    // LMB pointerdown still restores keyboard focus without starting a look drag
+    const poseBefore = controller.getPose();
+    emitCanvas('pointerdown', { button: 0, pointerId: 60, pointerType: 'mouse', clientX: 300, clientY: 300, preventDefault: vi.fn() });
+    expect(canvas.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+    emitWindow('pointermove', { pointerId: 60, pointerType: 'mouse', clientX: 400, clientY: 250 });
+    expect(controller.getPose()).toEqual(poseBefore);
+
+    // Active RMB orbit is not clobbered by a disabled LMB pointerdown, which still calls focus
+    canvas.focus.mockClear();
+    emitCanvas('pointerdown', { button: 2, pointerId: 61, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    emitCanvas('pointerdown', { button: 0, pointerId: 62, pointerType: 'mouse', clientX: 120, clientY: 120, preventDefault: vi.fn() });
+    expect(canvas.focus).toHaveBeenCalledTimes(2);
+
+    const headingBeforeMove = controller.getPose().headingRad;
+    emitWindow('pointermove', { pointerId: 61, pointerType: 'mouse', clientX: 580, clientY: 450 });
+    expect(controller.getPose().headingRad).not.toBeCloseTo(headingBeforeMove, 3);
+
+    emitWindow('pointerup', { pointerId: 61, pointerType: 'mouse' });
+    controller.dispose();
+  });
+
+  it('ignores touch and mismatched-pointerId pointercancel/pointerup during active mouse drag, and resets on matching pointercancel', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, emitCanvas, emitWindow } = createInteractiveHarness(1600, 900);
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
+
+    emitCanvas('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 400, clientY: 300, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 450, clientY: 300 });
+    const headingAfterFirstMove = controller.getPose().headingRad;
+
+    // Touch and mismatched pointerId pointercancel / pointerup must NOT abort the active drag
+    emitWindow('pointercancel', { pointerId: 1, pointerType: 'touch' });
+    emitWindow('pointercancel', { pointerId: 2, pointerType: 'mouse' });
+    emitWindow('pointerup', { pointerId: 1, pointerType: 'touch' });
+    emitWindow('pointerup', { pointerId: 2, pointerType: 'mouse' });
+
+    emitWindow('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 520, clientY: 300 });
+    const headingAfterSecondMove = controller.getPose().headingRad;
+    expect(headingAfterSecondMove).not.toBeCloseTo(headingAfterFirstMove, 3);
+
+    // Matching mouse pointercancel resets the drag
+    emitWindow('pointercancel', { pointerId: 1, pointerType: 'mouse' });
+    emitWindow('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 600, clientY: 300 });
+    expect(controller.getPose().headingRad).toBeCloseTo(headingAfterSecondMove, 9);
+
     controller.dispose();
   });
 });
