@@ -18,13 +18,16 @@ namespace Synthetic.Features.TilesViewer.Adapters
     /// <summary>
     /// Split <c>net48</c> / <c>net8.0+</c> <see cref="I3DTilesViewerHost"/> backed by
     /// <see cref="WebView2"/> (<c>HwndHost</c>) over <c>https://synthetic-viewer.local</c>
-    /// and in-memory <c>WebResourceRequested</c> <c>.glb</c> streaming.
+    /// (folder-mapped static assets) and in-memory <c>WebResourceRequested</c> <c>.glb</c>
+    /// streaming on <c>https://synthetic-models.local</c>.
     /// All <c>CoreWebView2</c> calls are restricted to the <c>1.0.1264.42</c> API surface.
     /// </summary>
     public sealed class WebView2TilesViewerHost : I3DTilesViewerHost
     {
         public const string VirtualHostName = "synthetic-viewer.local";
         public const string VirtualOrigin = "https://synthetic-viewer.local/";
+        public const string ModelVirtualHostName = "synthetic-models.local";
+        public const string ModelVirtualOrigin = "https://synthetic-models.local/";
 
         private readonly Action<UIElement> _attachControl;
         private readonly ConcurrentDictionary<int, byte[]> _modelsByRevision = new ConcurrentDictionary<int, byte[]>();
@@ -83,7 +86,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
             _modelsByRevision[payload.Revision] = glbBytes;
             foreach (int existingRevision in _modelsByRevision.Keys)
             {
-                if (existingRevision != payload.Revision)
+                if (existingRevision != payload.Revision && existingRevision != payload.Revision - 1)
                 {
                     _modelsByRevision.TryRemove(existingRevision, out _);
                 }
@@ -377,7 +380,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     CoreWebView2HostResourceAccessKind.Allow);
 
                 core.AddWebResourceRequestedFilter(
-                    VirtualOrigin + "models/*",
+                    ModelVirtualOrigin + "models/*",
                     CoreWebView2WebResourceContext.All);
 
                 core.WebResourceRequested += OnWebResourceRequested;
@@ -437,13 +440,26 @@ namespace Synthetic.Features.TilesViewer.Adapters
                 return;
             }
 
+            if (string.Equals(e.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
+            {
+                e.Response = _environment.CreateWebResourceResponse(
+                    Stream.Null,
+                    204,
+                    "No Content",
+                    "Access-Control-Allow-Origin: https://synthetic-viewer.local\r\n" +
+                    "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+                    "Access-Control-Allow-Headers: *\r\n" +
+                    "Cache-Control: no-store\r\n");
+                return;
+            }
+
             if (!_modelsByRevision.TryGetValue(revision, out byte[]? bytes))
             {
                 e.Response = _environment.CreateWebResourceResponse(
                     Stream.Null,
                     404,
                     "Not Found",
-                    "Content-Type: text/plain\r\n");
+                    "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: https://synthetic-viewer.local\r\n");
                 return;
             }
 
@@ -458,7 +474,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
         private static bool TryParseModelRevision(string uri, out int revision)
         {
             revision = 0;
-            const string prefix = VirtualOrigin + "models/model-";
+            const string prefix = ModelVirtualOrigin + "models/model-";
             const string suffix = ".glb";
             if (!uri.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
                 !uri.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))

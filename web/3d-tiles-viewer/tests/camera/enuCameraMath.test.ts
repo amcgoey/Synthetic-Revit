@@ -4,11 +4,14 @@ import {
   computeFlyToBoundingSphere,
   computePlanViewPose,
   computeResetNorthPose,
+  computeSpeedMultiplier,
+  computeTeleportPose,
   dollyAlongView,
   flyStepEnu,
   forwardFromHeadingPitch,
   freeLook,
   orbitAroundTarget,
+  orbitPoseAroundPivot,
   panInCameraPlane
 } from '../../src/camera/enuCameraMath';
 
@@ -106,5 +109,46 @@ describe('enuCameraMath', () => {
     );
     expect(dist).toBeGreaterThan(25);
     expect(pose.pitchRad).toBeLessThan(0);
+  });
+
+  it('orbits smoothly around an off-axis pivot without jumping on zero delta and preserves pivot distance', () => {
+    const start = { position: { east: 0, north: -20, up: 10 }, headingRad: 0, pitchRad: -0.2 };
+    const pivot = { east: 12, north: 8, up: 4 };
+    const distBefore = Math.hypot(
+      start.position.east - pivot.east,
+      start.position.north - pivot.north,
+      start.position.up - pivot.up
+    );
+
+    const zeroMove = orbitPoseAroundPivot(start, pivot, 0, 0, 0.005, false);
+    expect(zeroMove.position.east).toBeCloseTo(start.position.east, 9);
+    expect(zeroMove.position.north).toBeCloseTo(start.position.north, 9);
+    expect(zeroMove.position.up).toBeCloseTo(start.position.up, 9);
+
+    const orbited = orbitPoseAroundPivot(start, pivot, 80, -40, 0.005, false);
+    const distAfter = Math.hypot(
+      orbited.position.east - pivot.east,
+      orbited.position.north - pivot.north,
+      orbited.position.up - pivot.up
+    );
+    expect(distAfter).toBeCloseTo(distBefore, 6);
+    expect(orbited.headingRad).toBeGreaterThan(start.headingRad);
+    expect(orbited.pitchRad).toBeGreaterThan(start.pitchRad);
+
+    const twoPoint = orbitPoseAroundPivot(start, pivot, 80, -40, 0.005, true);
+    expect(twoPoint.pitchRad).toBe(0);
+  });
+
+  it('computes tiered Enscape speed multipliers and teleport pose along ray', () => {
+    expect(computeSpeedMultiplier(false, false)).toBe(1.0);
+    expect(computeSpeedMultiplier(true, false)).toBe(2.5);
+    expect(computeSpeedMultiplier(false, true)).toBe(6.0);
+    expect(computeSpeedMultiplier(true, true)).toBe(15.0);
+
+    const start = { position: { east: 0, north: 0, up: 0 }, headingRad: 0, pitchRad: 0 };
+    const picked = { east: 0, north: 100, up: 0 };
+    const teleport = computeTeleportPose(start, picked, 4.0, 0.25);
+    expect(teleport.pose.position.north).toBeCloseTo(75, 6);
+    expect(teleport.rangeMeters).toBeCloseTo(25, 6);
   });
 });

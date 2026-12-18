@@ -17,6 +17,7 @@
       overflow: hidden;
       background: #141923;
       font-family: "Segoe UI", system-ui, sans-serif;
+      outline: none;
     }
 
     .cesium-viewer-bottom {
@@ -212,7 +213,7 @@
   </style>
 </head>
 <body>
-  <div id="cesiumContainer"></div>
+  <div id="cesiumContainer" tabindex="0"></div>
   <div id="safeFrameOverlay" aria-hidden="true">
     <div id="safeFrameTopBar" class="safe-frame-bar"></div>
     <div id="safeFrameBottomBar" class="safe-frame-bar"></div>

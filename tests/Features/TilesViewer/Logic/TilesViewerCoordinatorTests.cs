@@ -88,7 +88,7 @@ namespace SyntheticTests.Features.TilesViewer
             host.RaiseInitialized("1.148.1");
             Assert.AreEqual(1, host.SentLoadModels.Count);
             Assert.AreEqual(1, host.SentLoadModels[0].Payload.Revision);
-            Assert.AreEqual("https://synthetic-viewer.local/models/model-1.glb", host.SentLoadModels[0].Payload.ModelUrl);
+            Assert.AreEqual("https://synthetic-models.local/models/model-1.glb", host.SentLoadModels[0].Payload.ModelUrl);
             Assert.IsTrue(coordinator.HasLoadedModel);
         }
 
@@ -525,7 +525,7 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(1, host.SentInits.Count, "Manual Refresh must send 0 extra init messages.");
             Assert.AreEqual(2, host.SentLoadModels.Count);
             Assert.AreEqual(2, host.SentLoadModels[1].Payload.Revision);
-            Assert.AreEqual("https://synthetic-viewer.local/models/model-2.glb", host.SentLoadModels[1].Payload.ModelUrl);
+            Assert.AreEqual("https://synthetic-models.local/models/model-2.glb", host.SentLoadModels[1].Payload.ModelUrl);
             Assert.AreSame(updatedGlb, host.SentLoadModels[1].Bytes);
             Assert.IsFalse(coordinator.IsModelDirty);
         }

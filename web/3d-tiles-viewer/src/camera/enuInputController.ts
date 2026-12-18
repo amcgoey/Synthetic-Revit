@@ -8,7 +8,6 @@ import type {
 } from '../contracts/ipc';
 import {
   DEFAULT_ORTHO_WIDTH_METERS,
-  SHIFT_SPEED_MULTIPLIER,
   cameraUpFromHeadingPitch,
   clampOrthoWidthMeters,
   computeCesiumPerspectiveFovRad,
@@ -17,12 +16,14 @@ import {
   computeOrthoFlyToWidthMeters,
   computePlanViewPose,
   computeResetNorthPose,
+  computeSpeedMultiplier,
+  computeTeleportPose,
   dollyAlongView,
   flyStepEnu,
   forwardFromHeadingPitch,
   freeLook,
   normalizeHeading,
-  orbitAroundTarget,
+  orbitPoseAroundPivot,
   panInCameraPlane,
   positionFromTarget,
   type CameraPoseEnu,
@@ -42,11 +43,19 @@ const ORTHO_FAR_METERS = 500000000;
 const ORTHO_WHEEL_ZOOM_FACTOR = 0.9;
 const ORTHO_KEY_ZOOM_RATE_PER_SEC = 1.0;
 const LOOK_SENSITIVITY_RAD_PER_PX = 0.004;
+const ORBIT_SENSITIVITY_RAD_PER_PX = 0.005;
+const MIN_RANGE_METERS = 2.0;
+const MAX_MODEL_ORIGIN_FALLBACK_DISTANCE_METERS = 50000;
 const DEFAULT_CAMERA_CHANGED_DEBOUNCE_MS = 150;
 
 export interface EnuInputControllerOptions {
   onUserCameraChanged?: (payload: CameraChangedPayload) => void;
   cameraChangedDebounceMs?: number;
+  hasActiveModel?: () => boolean;
+}
+
+function distanceEnu(a: EnuVec3, b: EnuVec3): number {
+  return Math.hypot(a.east - b.east, a.north - b.north, a.up - b.up);
 }
 
 export class EnuInputController {
@@ -63,6 +72,10 @@ export class EnuInputController {
 
   private dragMode: 'none' | 'orbit' | 'look' | 'pan' = 'none';
   private leftDragEnabled = true;
+  private rightDragThresholdPx = 0;
+  private pendingRightDragStart: { x: number; y: number } | null = null;
+  private activePointerId: number | null = null;
+  private panDistanceMeters = 120;
   private captureLocked = false;
   private lastX = 0;
   private lastY = 0;
@@ -78,15 +91,20 @@ export class EnuInputController {
   private orthoWidthMeters = DEFAULT_ORTHO_WIDTH_METERS;
   private hasExplicitFov = false;
 
-  private readonly onMouseDownBound: (e: MouseEvent) => void;
-  private readonly onMouseMoveBound: (e: MouseEvent) => void;
-  private readonly onMouseUpBound: () => void;
+  private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
+  private readonly onPointerCancelBound: (e: PointerEvent) => void;
+  private readonly onDoubleClickBound: (e: MouseEvent) => void;
   private readonly onWheelBound: (e: WheelEvent) => void;
   private readonly onContextMenuBound: (e: MouseEvent) => void;
+  private readonly onWindowContextMenuBound: (e: MouseEvent) => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
+  private readonly onBlurBound: () => void;
   private readonly onResizeBound: () => void;
   private readonly onUserCameraChanged?: (payload: CameraChangedPayload) => void;
+  private readonly hasActiveModel?: () => boolean;
   private readonly cameraChangedDebounceMs: number;
   private cameraChangedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -99,6 +117,7 @@ export class EnuInputController {
   ) {
     this.viewer = viewer;
     this.onUserCameraChanged = options?.onUserCameraChanged;
+    this.hasActiveModel = options?.hasActiveModel;
     this.cameraChangedDebounceMs = options?.cameraChangedDebounceMs ?? DEFAULT_CAMERA_CHANGED_DEBOUNCE_MS;
     this.viewer.scene.screenSpaceCameraController.enableInputs = false;
 
@@ -107,22 +126,34 @@ export class EnuInputController {
     this.fixedToEnu = Cesium.Matrix4.inverseTransformation(this.enuToFixed, new Cesium.Matrix4());
 
     const canvas = this.viewer.scene.canvas;
-    this.onMouseDownBound = (e) => this.handleMouseDown(e);
-    this.onMouseMoveBound = (e) => this.handleMouseMove(e);
-    this.onMouseUpBound = () => this.handleMouseUp();
+    this.onPointerDownBound = (e) => this.handlePointerDown(e);
+    this.onPointerMoveBound = (e) => this.handlePointerMove(e);
+    this.onPointerUpBound = (e) => this.handlePointerUp(e);
+    this.onPointerCancelBound = () => this.resetInteractionState();
+    this.onDoubleClickBound = (e) => this.handleDoubleClick(e);
     this.onWheelBound = (e) => this.handleWheel(e);
     this.onContextMenuBound = (e) => e.preventDefault();
+    this.onWindowContextMenuBound = (e) => {
+      if (this.dragMode !== 'none' || this.pendingRightDragStart !== null) {
+        e.preventDefault();
+      }
+    };
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
+    this.onBlurBound = () => this.resetInteractionState();
     this.onResizeBound = () => this.updateViewportAspect();
 
-    canvas.addEventListener('mousedown', this.onMouseDownBound);
-    window.addEventListener('mousemove', this.onMouseMoveBound);
-    window.addEventListener('mouseup', this.onMouseUpBound);
+    canvas.addEventListener('pointerdown', this.onPointerDownBound);
+    canvas.addEventListener('dblclick', this.onDoubleClickBound);
+    window.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerCancelBound);
     canvas.addEventListener('wheel', this.onWheelBound, { passive: false });
     canvas.addEventListener('contextmenu', this.onContextMenuBound);
+    window.addEventListener('contextmenu', this.onWindowContextMenuBound);
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('blur', this.onBlurBound);
     window.addEventListener('resize', this.onResizeBound);
 
     this.syncFrustumForProjection();
@@ -277,8 +308,16 @@ export class EnuInputController {
 
   public setPrimaryDragEnabled(enabled: boolean): void {
     this.leftDragEnabled = enabled;
-    if (!enabled && this.dragMode === 'orbit') {
+    if (!enabled && this.dragMode === 'look') {
       this.dragMode = 'none';
+      this.activePointerId = null;
+    }
+  }
+
+  public setRightDragThresholdPx(thresholdPx: number): void {
+    this.rightDragThresholdPx = Math.max(0, thresholdPx);
+    if (this.rightDragThresholdPx === 0) {
+      this.pendingRightDragStart = null;
     }
   }
 
@@ -312,6 +351,14 @@ export class EnuInputController {
       this.verticalShiftRad =
         payload.projection === 'twoPoint' ? clampVerticalShiftRad(payload.verticalShiftRad) : 0;
       this.orthoWidthMeters = clampOrthoWidthMeters(payload.orthoWidthMeters);
+      const originDist = Math.hypot(
+        this.pose.position.east,
+        this.pose.position.north,
+        this.pose.position.up
+      );
+      if (Number.isFinite(originDist) && originDist > 0) {
+        this.rangeMeters = Math.max(15, Math.min(250, originDist));
+      }
       this.syncTargetFromPose();
       poseChanged = true;
     } else {
@@ -358,8 +405,7 @@ export class EnuInputController {
   public setCaptureLocked(locked: boolean): void {
     this.captureLocked = locked;
     if (locked) {
-      this.keysPressed.clear();
-      this.dragMode = 'none';
+      this.resetInteractionState();
       this.cancelPendingCameraChanged();
     } else {
       this.lastFrameMs = 0;
@@ -430,13 +476,17 @@ export class EnuInputController {
       this.rafId = null;
     }
     const canvas = this.viewer.scene.canvas;
-    canvas.removeEventListener('mousedown', this.onMouseDownBound);
-    window.removeEventListener('mousemove', this.onMouseMoveBound);
-    window.removeEventListener('mouseup', this.onMouseUpBound);
+    canvas.removeEventListener('pointerdown', this.onPointerDownBound);
+    canvas.removeEventListener('dblclick', this.onDoubleClickBound);
+    window.removeEventListener('pointermove', this.onPointerMoveBound);
+    window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerCancelBound);
     canvas.removeEventListener('wheel', this.onWheelBound);
     canvas.removeEventListener('contextmenu', this.onContextMenuBound);
+    window.removeEventListener('contextmenu', this.onWindowContextMenuBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('blur', this.onBlurBound);
     window.removeEventListener('resize', this.onResizeBound);
   }
 
@@ -571,53 +621,168 @@ export class EnuInputController {
     });
   }
 
-  private handleMouseDown(e: MouseEvent): void {
-    if (this.captureLocked) {
+  private resetInteractionState(): void {
+    this.keysPressed.clear();
+    this.dragMode = 'none';
+    this.pendingRightDragStart = null;
+    this.activePointerId = null;
+  }
+
+  private focusViewerForKeyboard(): void {
+    const canvas = this.viewer.scene.canvas as HTMLElement & { parentElement?: HTMLElement | null };
+    if (typeof canvas.focus === 'function') {
+      canvas.focus({ preventScroll: true });
+    }
+    const container = canvas.parentElement?.closest?.('#cesiumContainer') as HTMLElement | null;
+    if (container && typeof container.focus === 'function') {
+      container.focus({ preventScroll: true });
+    }
+  }
+
+  private pickSurfaceEnu(clientX: number, clientY: number): EnuVec3 | null {
+    const scene = this.viewer.scene;
+    if (!scene || scene.pickPositionSupported === false || typeof scene.pickPosition !== 'function') {
+      return null;
+    }
+    const canvas = scene.canvas;
+    const rect =
+      canvas && typeof canvas.getBoundingClientRect === 'function'
+        ? canvas.getBoundingClientRect()
+        : { left: 0, top: 0 };
+    const windowPos = new Cesium.Cartesian2(clientX - rect.left, clientY - rect.top);
+    try {
+      const pickedEcef = scene.pickPosition(windowPos);
+      if (!pickedEcef) {
+        return null;
+      }
+      const pickedEnu = Cesium.Matrix4.multiplyByPoint(
+        this.fixedToEnu,
+        pickedEcef,
+        new Cesium.Cartesian3()
+      );
+      if (
+        !Number.isFinite(pickedEnu.x) ||
+        !Number.isFinite(pickedEnu.y) ||
+        !Number.isFinite(pickedEnu.z)
+      ) {
+        return null;
+      }
+      return { east: pickedEnu.x, north: pickedEnu.y, up: pickedEnu.z };
+    } catch {
+      return null;
+    }
+  }
+
+  private beginOrbitAt(clientX: number, clientY: number): void {
+    const picked = this.pickSurfaceEnu(clientX, clientY);
+    if (picked) {
+      this.targetEnu = picked;
+      this.rangeMeters = Math.max(MIN_RANGE_METERS, distanceEnu(this.pose.position, picked));
       return;
     }
+
+    if (this.hasActiveModel?.()) {
+      const origin: EnuVec3 = { east: 0, north: 0, up: 0 };
+      const dist = distanceEnu(this.pose.position, origin);
+      if (Number.isFinite(dist) && dist <= MAX_MODEL_ORIGIN_FALLBACK_DISTANCE_METERS) {
+        this.targetEnu = origin;
+        this.rangeMeters = Math.max(MIN_RANGE_METERS, dist);
+        return;
+      }
+    }
+
+    this.rangeMeters = Math.max(MIN_RANGE_METERS, this.rangeMeters);
+    this.syncTargetFromPose();
+  }
+
+  private beginPanAt(clientX: number, clientY: number): void {
+    const picked = this.pickSurfaceEnu(clientX, clientY);
+    if (picked) {
+      this.panDistanceMeters = Math.max(MIN_RANGE_METERS, distanceEnu(this.pose.position, picked));
+    } else {
+      this.panDistanceMeters = Math.max(MIN_RANGE_METERS, this.rangeMeters);
+    }
+  }
+
+  private isTextInputTarget(target: EventTarget | null): boolean {
+    const tag = (target as { tagName?: string } | null)?.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  private handlePointerDown(e: PointerEvent): void {
+    if (this.captureLocked || e.pointerType === 'touch') {
+      return;
+    }
+
+    this.focusViewerForKeyboard();
+    this.activePointerId = typeof e.pointerId === 'number' ? e.pointerId : null;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
+    this.pendingRightDragStart = null;
+
     if (e.button === 0) {
       if (!this.leftDragEnabled) {
         return;
       }
-      this.syncTargetFromPose();
-      this.dragMode = 'orbit';
-    } else if (e.button === 2) {
       this.dragMode = 'look';
+    } else if (e.button === 2) {
+      if (this.rightDragThresholdPx > 0) {
+        this.pendingRightDragStart = { x: e.clientX, y: e.clientY };
+      } else {
+        this.beginOrbitAt(e.clientX, e.clientY);
+        this.dragMode = 'orbit';
+      }
     } else if (e.button === 1) {
+      this.beginPanAt(e.clientX, e.clientY);
       this.dragMode = 'pan';
       e.preventDefault();
     }
   }
 
-  private handleMouseMove(e: MouseEvent): void {
-    if (this.captureLocked || this.dragMode === 'none') return;
+  private handlePointerMove(e: PointerEvent): void {
+    if (this.captureLocked || e.pointerType === 'touch') {
+      return;
+    }
+    if (
+      this.activePointerId !== null &&
+      typeof e.pointerId === 'number' &&
+      e.pointerId !== this.activePointerId
+    ) {
+      return;
+    }
+
+    if (this.dragMode === 'none' && this.pendingRightDragStart !== null) {
+      const movePx = Math.hypot(
+        e.clientX - this.pendingRightDragStart.x,
+        e.clientY - this.pendingRightDragStart.y
+      );
+      if (movePx <= this.rightDragThresholdPx) {
+        return;
+      }
+      this.beginOrbitAt(this.pendingRightDragStart.x, this.pendingRightDragStart.y);
+      this.pendingRightDragStart = null;
+      this.dragMode = 'orbit';
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
+      return;
+    }
+
+    if (this.dragMode === 'none') return;
     const dx = e.clientX - this.lastX;
     const dy = e.clientY - this.lastY;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
 
     if (this.dragMode === 'orbit') {
-      if (this.activeProjection === 'twoPoint') {
-        this.pose = orbitAroundTarget(
-          this.targetEnu,
-          this.pose.headingRad,
-          0,
-          this.rangeMeters,
-          dx,
-          0
-        );
-      } else {
-        this.pose = orbitAroundTarget(
-          this.targetEnu,
-          this.pose.headingRad,
-          this.pose.pitchRad,
-          this.rangeMeters,
-          dx,
-          dy
-        );
-      }
+      this.pose = orbitPoseAroundPivot(
+        this.pose,
+        this.targetEnu,
+        dx,
+        dy,
+        ORBIT_SENSITIVITY_RAD_PER_PX,
+        this.activeProjection === 'twoPoint'
+      );
+      this.rangeMeters = Math.max(MIN_RANGE_METERS, distanceEnu(this.pose.position, this.targetEnu));
     } else if (this.dragMode === 'look') {
       if (this.activeProjection === 'twoPoint') {
         this.pose = {
@@ -632,11 +797,12 @@ export class EnuInputController {
       } else {
         this.pose = freeLook(this.pose, dx, dy, LOOK_SENSITIVITY_RAD_PER_PX);
       }
+      this.syncTargetFromPose();
     } else if (this.dragMode === 'pan') {
       const panScale =
         this.activeProjection === 'orthographic'
           ? this.orthoWidthMeters / Math.max(this.viewer.scene.canvas.clientWidth || this.viewer.scene.canvas.width || 1000, 1)
-          : Math.max(0.05, this.rangeMeters * 0.0015);
+          : Math.max(0.05, this.panDistanceMeters * 0.0015);
       this.pose = panInCameraPlane(this.pose, dx, dy, panScale);
       this.syncTargetFromPose();
     }
@@ -647,8 +813,40 @@ export class EnuInputController {
     }
   }
 
-  private handleMouseUp(): void {
+  private handlePointerUp(e: PointerEvent): void {
+    if (
+      this.activePointerId !== null &&
+      typeof e.pointerId === 'number' &&
+      e.pointerId !== this.activePointerId
+    ) {
+      return;
+    }
     this.dragMode = 'none';
+    this.pendingRightDragStart = null;
+    this.activePointerId = null;
+  }
+
+  private handleDoubleClick(e: MouseEvent): void {
+    if (this.captureLocked || !this.leftDragEnabled) {
+      return;
+    }
+    if (typeof e.button === 'number' && e.button !== 0) {
+      return;
+    }
+    const picked = this.pickSurfaceEnu(e.clientX, e.clientY);
+    if (!picked) {
+      return;
+    }
+
+    const teleport = computeTeleportPose(this.pose, picked, 4.0, 0.25);
+    this.pose =
+      this.activeProjection === 'twoPoint'
+        ? { ...teleport.pose, pitchRad: 0 }
+        : teleport.pose;
+    this.targetEnu = picked;
+    this.rangeMeters = Math.max(MIN_RANGE_METERS, teleport.rangeMeters);
+    this.applyPoseToCesium();
+    this.scheduleUserCameraChanged();
   }
 
   private handleWheel(e: WheelEvent): void {
@@ -656,24 +854,35 @@ export class EnuInputController {
     if (this.captureLocked || e.deltaY === 0) {
       return;
     }
+    const speedMult = computeSpeedMultiplier(e.shiftKey, e.ctrlKey);
     if (this.activeProjection === 'orthographic') {
-      const scale = e.deltaY < 0 ? ORTHO_WHEEL_ZOOM_FACTOR : 1 / ORTHO_WHEEL_ZOOM_FACTOR;
+      const factor = Math.pow(ORTHO_WHEEL_ZOOM_FACTOR, speedMult);
+      const scale = e.deltaY < 0 ? factor : 1 / factor;
       this.orthoWidthMeters = clampOrthoWidthMeters(this.orthoWidthMeters * scale);
       this.syncFrustumForProjection();
       this.scheduleUserCameraChanged();
       return;
     }
 
-    const step = Math.max(1.0, this.rangeMeters * 0.08);
+    const picked = this.pickSurfaceEnu(e.clientX, e.clientY);
+    const refDist = picked
+      ? Math.max(MIN_RANGE_METERS, distanceEnu(this.pose.position, picked))
+      : Math.max(MIN_RANGE_METERS, this.rangeMeters);
+    const step = Math.max(1.5, refDist * 0.1) * speedMult;
     const delta = e.deltaY < 0 ? 1 : -1;
     this.pose = dollyAlongView(this.pose, delta, step);
-    this.rangeMeters = Math.max(1.0, this.rangeMeters - delta * step);
+    if (picked) {
+      this.targetEnu = picked;
+      this.rangeMeters = Math.max(MIN_RANGE_METERS, distanceEnu(this.pose.position, picked));
+    } else {
+      this.syncTargetFromPose();
+    }
     this.applyPoseToCesium();
     this.scheduleUserCameraChanged();
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    if (this.captureLocked) {
+    if (this.captureLocked || this.isTextInputTarget(e.target)) {
       return;
     }
     this.keysPressed.add(e.code);
@@ -694,17 +903,22 @@ export class EnuInputController {
       const dt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
       this.lastFrameMs = nowMs;
 
-      const forward = (this.keysPressed.has('KeyW') ? 1 : 0) - (this.keysPressed.has('KeyS') ? 1 : 0);
-      const right = (this.keysPressed.has('KeyD') ? 1 : 0) - (this.keysPressed.has('KeyA') ? 1 : 0);
+      const forward =
+        (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp') ? 1 : 0) -
+        (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown') ? 1 : 0);
+      const right =
+        (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight') ? 1 : 0) -
+        (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft') ? 1 : 0);
       const up = (this.keysPressed.has('KeyE') ? 1 : 0) - (this.keysPressed.has('KeyQ') ? 1 : 0);
 
       if (forward !== 0 || right !== 0 || up !== 0) {
         const shift = this.keysPressed.has('ShiftLeft') || this.keysPressed.has('ShiftRight');
+        const ctrl = this.keysPressed.has('ControlLeft') || this.keysPressed.has('ControlRight');
         let changed = false;
 
         if (this.activeProjection === 'orthographic') {
           if (forward !== 0 && dt > 0) {
-            const zoomRate = ORTHO_KEY_ZOOM_RATE_PER_SEC * (shift ? SHIFT_SPEED_MULTIPLIER : 1);
+            const zoomRate = ORTHO_KEY_ZOOM_RATE_PER_SEC * computeSpeedMultiplier(shift, ctrl);
             const scale = Math.exp(-forward * zoomRate * dt);
             this.orthoWidthMeters = clampOrthoWidthMeters(this.orthoWidthMeters * scale);
             this.syncFrustumForProjection();
@@ -714,7 +928,7 @@ export class EnuInputController {
           if ((right !== 0 || up !== 0) && dt > 0) {
             this.pose = flyStepEnu(
               this.pose,
-              { forward: 0, right, up, shift },
+              { forward: 0, right, up, shift, ctrl },
               dt,
               Math.max(15, this.orthoWidthMeters * 0.4)
             );
@@ -725,7 +939,7 @@ export class EnuInputController {
         } else if (dt > 0) {
           this.pose = flyStepEnu(
             this.pose,
-            { forward, right, up, shift },
+            { forward, right, up, shift, ctrl },
             dt,
             Math.max(15, this.rangeMeters * 0.25)
           );

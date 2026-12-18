@@ -8,7 +8,8 @@
     "dev:mock": "vite --open /mock.html",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser": "node scripts/browser-smoke.mjs"
   },
   "dependencies": {
     "cesium": "^1.148.1"

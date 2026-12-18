@@ -231,27 +231,27 @@ describe('EnuInputController', () => {
     expect(shiftFrustum.near).toBeCloseTo(0.1, 9);
     expect(shiftFrustum.yOffset).toBeCloseTo(0.1 * Math.tan(-0.3), 9);
 
-    // 2. Right-drag look: vertical drag maps to verticalShiftRad clamped [-pi/4, +pi/4] while pitch stays 0
-    emitCanvas('mousedown', { button: 2, clientX: 400, clientY: 300, preventDefault: vi.fn() });
-    emitWindow('mousemove', { clientX: 450, clientY: 200 }); // dy = -100 -> shift += 0.4 -> +0.1
-    emitWindow('mouseup', {});
+    // 2. Left-drag look (Enscape): vertical drag maps to verticalShiftRad clamped [-pi/4, +pi/4] while pitch stays 0
+    emitCanvas('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 400, clientY: 300, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 450, clientY: 200 }); // dy = -100 -> shift += 0.4 -> +0.1
+    emitWindow('pointerup', { pointerId: 1, pointerType: 'mouse' });
 
     expect(controller.getPose().pitchRad).toBe(0);
     expect(controller.getVerticalShiftRad()).toBeCloseTo(0.1, 6);
     expect(shiftFrustum.verticalShiftRad).toBeCloseTo(0.1, 6);
 
     // Extreme upward drag clamps at +pi/4
-    emitCanvas('mousedown', { button: 2, clientX: 400, clientY: 500, preventDefault: vi.fn() });
-    emitWindow('mousemove', { clientX: 400, clientY: 0 });
-    emitWindow('mouseup', {});
+    emitCanvas('pointerdown', { button: 0, pointerId: 2, pointerType: 'mouse', clientX: 400, clientY: 500, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 2, pointerType: 'mouse', clientX: 400, clientY: 0 });
+    emitWindow('pointerup', { pointerId: 2, pointerType: 'mouse' });
     expect(controller.getPose().pitchRad).toBe(0);
     expect(controller.getVerticalShiftRad()).toBeCloseTo(Math.PI / 4, 9);
 
-    // 3. Left-drag orbit: pitch stays strictly 0 despite large vertical dy
+    // 3. Right-drag orbit (Enscape): pitch stays strictly 0 despite large vertical dy
     const headingBeforeOrbit = controller.getPose().headingRad;
-    emitCanvas('mousedown', { button: 0, clientX: 400, clientY: 300, preventDefault: vi.fn() });
-    emitWindow('mousemove', { clientX: 500, clientY: 120 });
-    emitWindow('mouseup', {});
+    emitCanvas('pointerdown', { button: 2, pointerId: 3, pointerType: 'mouse', clientX: 400, clientY: 300, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 3, pointerType: 'mouse', clientX: 500, clientY: 120 });
+    emitWindow('pointerup', { pointerId: 3, pointerType: 'mouse' });
     expect(controller.getPose().pitchRad).toBe(0);
     expect(controller.getPose().headingRad).not.toBeCloseTo(headingBeforeOrbit, 3);
 
@@ -374,13 +374,13 @@ describe('EnuInputController', () => {
     vi.advanceTimersByTime(500);
     expect(emitted).toHaveLength(0);
 
-    // Rapid mouse orbit events coalesce into a single debounced cameraChanged after 150ms
-    emitCanvas('mousedown', { button: 0, clientX: 400, clientY: 300, preventDefault: vi.fn() });
-    emitWindow('mousemove', { clientX: 420, clientY: 290 });
+    // Rapid mouse drag events coalesce into a single debounced cameraChanged after 150ms
+    emitCanvas('pointerdown', { button: 2, pointerId: 1, pointerType: 'mouse', clientX: 400, clientY: 300, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 420, clientY: 290 });
     vi.advanceTimersByTime(80);
     expect(emitted).toHaveLength(0);
-    emitWindow('mousemove', { clientX: 460, clientY: 270 });
-    emitWindow('mouseup', {});
+    emitWindow('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 460, clientY: 270 });
+    emitWindow('pointerup', { pointerId: 1, pointerType: 'mouse' });
     vi.advanceTimersByTime(100);
     expect(emitted).toHaveLength(0);
     vi.advanceTimersByTime(60);
@@ -457,9 +457,9 @@ describe('EnuInputController', () => {
     expect(emitted).toHaveLength(0);
 
     // Pending user-input debounce is cancelled when programmatic Reset (setCamera) arrives before debounce elapses
-    emitCanvas('mousedown', { button: 0, clientX: 200, clientY: 200, preventDefault: vi.fn() });
-    emitWindow('mousemove', { clientX: 260, clientY: 180 });
-    emitWindow('mouseup', {});
+    emitCanvas('pointerdown', { button: 2, pointerId: 1, pointerType: 'mouse', clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 260, clientY: 180 });
+    emitWindow('pointerup', { pointerId: 1, pointerType: 'mouse' });
     vi.advanceTimersByTime(50);
 
     controller.applySetCamera({
@@ -557,6 +557,109 @@ describe('EnuInputController', () => {
     expect(orthoState.projection).toBe('orthographic');
     expect(orthoState.verticalShiftRad).toBe(0);
     expect(orthoState.orthoWidthMeters).toBeCloseTo(142.5, 6);
+
+    controller.dispose();
+  });
+
+  it('implements Enscape navigation: RMB surface-picked orbit, Double-click LMB teleport, Arrow+Ctrl/Shift speed, RMB threshold, and blur cleanup', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, rawViewer, emitCanvas, emitWindow, stepRaf } = createInteractiveHarness(1600, 900);
+
+    const originEcef = RealCesium.Cartesian3.fromDegrees(-71.0588801, 42.3600825, 10);
+    const enuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+    const pickedSurfaceEnu = { east: 15, north: 20, up: 5 };
+    const pickedSurfaceEcef = RealCesium.Matrix4.multiplyByPoint(
+      enuToFixed,
+      new RealCesium.Cartesian3(pickedSurfaceEnu.east, pickedSurfaceEnu.north, pickedSurfaceEnu.up),
+      new RealCesium.Cartesian3()
+    );
+    (rawViewer.scene as unknown as Record<string, unknown>).pickPositionSupported = true;
+    (rawViewer.scene as unknown as Record<string, unknown>).pickPosition = vi.fn(() => pickedSurfaceEcef);
+
+    const controller = new EnuInputController(viewer, 42.3600825, -71.0588801, 10);
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 0, north: -20, up: 5 },
+        forwardEnu: { east: 0, north: 1, up: 0 },
+        upEnu: { east: 0, north: 0, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'threePoint',
+      verticalShiftRad: 0,
+      orthoWidthMeters: 50,
+      preservePosition: false
+    });
+
+    // 1. RMB orbit around off-axis picked surface preserves distance to pivot with zero snap/jump
+    const beforeOrbit = controller.getPose();
+    const distBefore = Math.hypot(
+      beforeOrbit.position.east - pickedSurfaceEnu.east,
+      beforeOrbit.position.north - pickedSurfaceEnu.north,
+      beforeOrbit.position.up - pickedSurfaceEnu.up
+    );
+    emitCanvas('pointerdown', { button: 2, pointerId: 10, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 10, pointerType: 'mouse', clientX: 560, clientY: 450 });
+    emitWindow('pointerup', { pointerId: 10, pointerType: 'mouse' });
+    const afterOrbit = controller.getPose();
+    const distAfter = Math.hypot(
+      afterOrbit.position.east - pickedSurfaceEnu.east,
+      afterOrbit.position.north - pickedSurfaceEnu.north,
+      afterOrbit.position.up - pickedSurfaceEnu.up
+    );
+    expect(distAfter).toBeCloseTo(distBefore, 5);
+    expect(afterOrbit.headingRad).toBeGreaterThan(beforeOrbit.headingRad);
+
+    // 2. RMB threshold (drawLotBoundary): <= 4px movement does NOT rotate camera; > 4px starts orbiting
+    controller.setRightDragThresholdPx(4);
+    const headingBeforeSmallRmb = controller.getPose().headingRad;
+    emitCanvas('pointerdown', { button: 2, pointerId: 11, pointerType: 'mouse', clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    emitWindow('pointermove', { pointerId: 11, pointerType: 'mouse', clientX: 503, clientY: 450 });
+    emitWindow('pointerup', { pointerId: 11, pointerType: 'mouse' });
+    expect(controller.getPose().headingRad).toBeCloseTo(headingBeforeSmallRmb, 9);
+    controller.setRightDragThresholdPx(0);
+
+    // 3. Double-click LMB teleports closer to picked surface
+    const distBeforeTeleport = Math.hypot(
+      controller.getPose().position.east - pickedSurfaceEnu.east,
+      controller.getPose().position.north - pickedSurfaceEnu.north,
+      controller.getPose().position.up - pickedSurfaceEnu.up
+    );
+    emitCanvas('dblclick', { button: 0, clientX: 500, clientY: 450, preventDefault: vi.fn() });
+    const distAfterTeleport = Math.hypot(
+      controller.getPose().position.east - pickedSurfaceEnu.east,
+      controller.getPose().position.north - pickedSurfaceEnu.north,
+      controller.getPose().position.up - pickedSurfaceEnu.up
+    );
+    expect(distAfterTeleport).toBeLessThan(distBeforeTeleport * 0.5);
+
+    // 4. ArrowUp + Shift+Ctrl moves faster than ArrowUp alone, and window blur clears held keys
+    stepRaf(1000);
+    const posBeforeArrow = { ...controller.getPose().position };
+    emitWindow('keydown', { code: 'ArrowUp' });
+    stepRaf(1100);
+    const distBase = Math.hypot(
+      controller.getPose().position.east - posBeforeArrow.east,
+      controller.getPose().position.north - posBeforeArrow.north,
+      controller.getPose().position.up - posBeforeArrow.up
+    );
+    emitWindow('keydown', { code: 'ShiftLeft' });
+    emitWindow('keydown', { code: 'ControlLeft' });
+    const posBeforeFast = { ...controller.getPose().position };
+    stepRaf(1200);
+    const distFast = Math.hypot(
+      controller.getPose().position.east - posBeforeFast.east,
+      controller.getPose().position.north - posBeforeFast.north,
+      controller.getPose().position.up - posBeforeFast.up
+    );
+    expect(distFast).toBeGreaterThan(distBase * 10);
+
+    // window blur clears stuck keys
+    emitWindow('blur', {});
+    const posAfterBlur = { ...controller.getPose().position };
+    stepRaf(1300);
+    expect(controller.getPose().position).toEqual(posAfterBlur);
 
     controller.dispose();
   });

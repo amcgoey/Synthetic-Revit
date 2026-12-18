@@ -10,6 +10,7 @@ const cameraControllerSpies = {
   setPlanView: vi.fn(),
   resetNorth: vi.fn(),
   setPrimaryDragEnabled: vi.fn(),
+  setRightDragThresholdPx: vi.fn(),
   applySetCamera: vi.fn(),
   getCameraState: vi.fn(),
   dispose: vi.fn()
@@ -506,10 +507,10 @@ describe('CesiumViewerApp', () => {
     expect(cameraControllerSpies.setPrimaryDragEnabled).toHaveBeenLastCalledWith(false);
 
     // Start drag and move
-    for (const fn of canvasListeners.get('mousedown') ?? []) {
+    for (const fn of canvasListeners.get('pointerdown') ?? []) {
       fn({ button: 0, clientX: 100, clientY: 100, preventDefault: vi.fn() } as unknown as Event);
     }
-    for (const fn of windowListeners.get('mousemove') ?? []) {
+    for (const fn of windowListeners.get('pointermove') ?? []) {
       fn({ clientX: 120, clientY: 100 } as unknown as Event);
     }
 
@@ -533,7 +534,7 @@ describe('CesiumViewerApp', () => {
     expect(cameraControllerSpies.setEnuOrigin).not.toHaveBeenCalled();
 
     // Release mouse -> final: true -> host sends final updatePlacement -> EnuInputController rebased once
-    for (const fn of windowListeners.get('mouseup') ?? []) {
+    for (const fn of windowListeners.get('pointerup') ?? []) {
       fn({ button: 0 } as unknown as Event);
     }
     const finalMsg = fake.sent.find((m) => m.type === 'modelMoved' && m.payload.final === true);
@@ -736,13 +737,13 @@ describe('CesiumViewerApp', () => {
     });
     await flushMicrotasks();
 
-    for (const fn of canvasListeners.get('mousedown') ?? []) {
+    for (const fn of canvasListeners.get('pointerdown') ?? []) {
       fn({ button: 0, clientX: 100, clientY: 100, detail: 1 } as unknown as Event);
       fn({ button: 0, clientX: 120, clientY: 100, detail: 1 } as unknown as Event);
       fn({ button: 0, clientX: 120, clientY: 80, detail: 1 } as unknown as Event);
       fn({ button: 2, clientX: 150, clientY: 150 } as unknown as Event);
     }
-    for (const fn of windowListeners.get('mouseup') ?? []) {
+    for (const fn of windowListeners.get('pointerup') ?? []) {
       fn({ button: 2, clientX: 152, clientY: 151 } as unknown as Event);
     }
 
@@ -861,7 +862,7 @@ describe('CesiumViewerApp', () => {
       fake.sent.some((m) => m.type === 'interactionModeChanged' && m.payload.mode === 'pickStreetGrade')
     ).toBe(true);
 
-    for (const fn of canvasListeners.get('mousedown') ?? []) {
+    for (const fn of canvasListeners.get('pointerdown') ?? []) {
       fn({ button: 0, clientX: 250, clientY: 300, preventDefault: vi.fn() } as unknown as Event);
     }
 
@@ -1031,10 +1032,10 @@ describe('CesiumViewerApp', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     // Start drag and move
-    for (const fn of canvasListeners.get('mousedown') ?? []) {
+    for (const fn of canvasListeners.get('pointerdown') ?? []) {
       fn({ button: 0, clientX: 100, clientY: 100, preventDefault: vi.fn() } as unknown as Event);
     }
-    for (const fn of windowListeners.get('mousemove') ?? []) {
+    for (const fn of windowListeners.get('pointermove') ?? []) {
       fn({ clientX: 120, clientY: 100 } as unknown as Event);
     }
 
@@ -1058,7 +1059,7 @@ describe('CesiumViewerApp', () => {
     expect(clippingAssignments).toHaveLength(1);
 
     // Mouseup emits final: true; returning updatePlacement arrives 10 ms later (< 75 ms) and must apply immediately
-    for (const fn of windowListeners.get('mouseup') ?? []) {
+    for (const fn of windowListeners.get('pointerup') ?? []) {
       fn({ button: 0 } as unknown as Event);
     }
     expect(fake.sent.some((m) => m.type === 'modelMoved' && m.payload.final === true)).toBe(true);

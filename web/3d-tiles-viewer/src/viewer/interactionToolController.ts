@@ -49,11 +49,13 @@ export class InteractionToolController {
   private disposed = false;
   private captureLocked = false;
 
-  private readonly onMouseDownBound: (e: MouseEvent) => void;
-  private readonly onMouseMoveBound: (e: MouseEvent) => void;
-  private readonly onMouseUpBound: (e: MouseEvent) => void;
+  private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
+  private readonly onPointerCancelBound: () => void;
   private readonly onDoubleClickBound: (e: MouseEvent) => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
+  private activePointerId: number | null = null;
 
   public constructor(
     viewer: CesiumNS.Viewer,
@@ -64,20 +66,22 @@ export class InteractionToolController {
     this.cameraController = cameraController;
     this.callbacks = callbacks;
 
-    this.onMouseDownBound = (e) => this.handleMouseDown(e);
-    this.onMouseMoveBound = (e) => this.handleMouseMove(e);
-    this.onMouseUpBound = (e) => this.handleMouseUp(e);
+    this.onPointerDownBound = (e) => this.handlePointerDown(e);
+    this.onPointerMoveBound = (e) => this.handlePointerMove(e);
+    this.onPointerUpBound = (e) => this.handlePointerUp(e);
+    this.onPointerCancelBound = () => this.handlePointerCancel();
     this.onDoubleClickBound = (e) => this.handleDoubleClick(e);
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
 
     const canvas = this.viewer.scene?.canvas;
     if (canvas && typeof canvas.addEventListener === 'function') {
-      canvas.addEventListener('mousedown', this.onMouseDownBound);
+      canvas.addEventListener('pointerdown', this.onPointerDownBound);
       canvas.addEventListener('dblclick', this.onDoubleClickBound);
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('mousemove', this.onMouseMoveBound);
-      window.addEventListener('mouseup', this.onMouseUpBound);
+      window.addEventListener('pointermove', this.onPointerMoveBound);
+      window.addEventListener('pointerup', this.onPointerUpBound);
+      window.addEventListener('pointercancel', this.onPointerCancelBound);
       window.addEventListener('keydown', this.onKeyDownBound);
     }
   }
@@ -117,6 +121,9 @@ export class InteractionToolController {
 
     this._mode = nextMode;
     this.cameraController.setPrimaryDragEnabled(nextMode === 'navigate');
+    this.cameraController.setRightDragThresholdPx(
+      nextMode === 'drawLotBoundary' ? RIGHT_CLICK_FINISH_MAX_MOVE_PX : 0
+    );
     this.updateCursor();
     this.callbacks.onModeChanged(nextMode);
   }
@@ -129,7 +136,9 @@ export class InteractionToolController {
     const completed = this.drawVertices.map((v) => ({ east: v.east, north: v.north }));
     this.clearDrawState();
     this._mode = 'navigate';
+    this.activePointerId = null;
     this.cameraController.setPrimaryDragEnabled(true);
+    this.cameraController.setRightDragThresholdPx(0);
     this.updateCursor();
     this.callbacks.onLotBoundaryDrawn?.(completed);
     this.callbacks.onModeChanged('navigate');
@@ -149,24 +158,27 @@ export class InteractionToolController {
     }
     this.disposed = true;
     this.activeDrag = null;
+    this.activePointerId = null;
     this.clearDrawState();
     this.cameraController.setPrimaryDragEnabled(true);
+    this.cameraController.setRightDragThresholdPx(0);
     this.setCanvasCursor('');
 
     const canvas = this.viewer.scene?.canvas;
     if (canvas && typeof canvas.removeEventListener === 'function') {
-      canvas.removeEventListener('mousedown', this.onMouseDownBound);
+      canvas.removeEventListener('pointerdown', this.onPointerDownBound);
       canvas.removeEventListener('dblclick', this.onDoubleClickBound);
     }
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('mousemove', this.onMouseMoveBound);
-      window.removeEventListener('mouseup', this.onMouseUpBound);
+      window.removeEventListener('pointermove', this.onPointerMoveBound);
+      window.removeEventListener('pointerup', this.onPointerUpBound);
+      window.removeEventListener('pointercancel', this.onPointerCancelBound);
       window.removeEventListener('keydown', this.onKeyDownBound);
     }
   }
 
-  private handleMouseDown(e: MouseEvent): void {
-    if (this.disposed || this.captureLocked) {
+  private handlePointerDown(e: PointerEvent): void {
+    if (this.disposed || this.captureLocked || e.pointerType === 'touch') {
       return;
     }
 
@@ -219,6 +231,7 @@ export class InteractionToolController {
       return;
     }
 
+    this.activePointerId = typeof e.pointerId === 'number' ? e.pointerId : null;
     this.activeDrag = {
       fixedToEnu,
       startPoint,
@@ -272,8 +285,8 @@ export class InteractionToolController {
     }
   }
 
-  private handleMouseMove(e: MouseEvent): void {
-    if (this.disposed || this.captureLocked) {
+  private handlePointerMove(e: PointerEvent): void {
+    if (this.disposed || this.captureLocked || e.pointerType === 'touch') {
       return;
     }
 
@@ -286,6 +299,13 @@ export class InteractionToolController {
     }
 
     if (!this.activeDrag || this._mode !== 'moveModel') {
+      return;
+    }
+    if (
+      this.activePointerId !== null &&
+      typeof e.pointerId === 'number' &&
+      e.pointerId !== this.activePointerId
+    ) {
       return;
     }
 
@@ -311,8 +331,8 @@ export class InteractionToolController {
     }
   }
 
-  private handleMouseUp(e: MouseEvent): void {
-    if (this.disposed || this.captureLocked) {
+  private handlePointerUp(e: PointerEvent): void {
+    if (this.disposed || this.captureLocked || e.pointerType === 'touch') {
       return;
     }
 
@@ -331,14 +351,36 @@ export class InteractionToolController {
     if (!this.activeDrag) {
       return;
     }
+    if (
+      this.activePointerId !== null &&
+      typeof e.pointerId === 'number' &&
+      e.pointerId !== this.activePointerId
+    ) {
+      return;
+    }
     if (typeof e.button === 'number' && e.button !== 0) {
       return;
     }
 
     const drag = this.activeDrag;
     this.activeDrag = null;
+    this.activePointerId = null;
     this.updateCursor();
 
+    if (drag.hasMoved) {
+      this.callbacks.onModelMoved(drag.lastDeltaEastMeters, drag.lastDeltaNorthMeters, true);
+    }
+  }
+
+  private handlePointerCancel(): void {
+    this.rightDownPos = null;
+    this.activePointerId = null;
+    if (!this.activeDrag) {
+      return;
+    }
+    const drag = this.activeDrag;
+    this.activeDrag = null;
+    this.updateCursor();
     if (drag.hasMoved) {
       this.callbacks.onModelMoved(drag.lastDeltaEastMeters, drag.lastDeltaNorthMeters, true);
     }
@@ -370,7 +412,9 @@ export class InteractionToolController {
       this.clearDrawState();
     }
     this._mode = 'navigate';
+    this.activePointerId = null;
     this.cameraController.setPrimaryDragEnabled(true);
+    this.cameraController.setRightDragThresholdPx(0);
     this.updateCursor();
 
     if (drag && drag.hasMoved) {

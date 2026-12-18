@@ -4,7 +4,7 @@
   "requestId": "req-load-001",
   "payload": {
     "revision": 1,
-    "modelUrl": "https://synthetic-viewer.local/models/model-1.glb",
+    "modelUrl": "https://synthetic-models.local/models/model-1.glb",
     "placement": {
       "origin": {
         "latDeg": 42.3600825,

@@ -15,6 +15,7 @@ export interface FlyStepInput {
   right: number;
   up: number;
   shift: boolean;
+  ctrl?: boolean;
 }
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -23,7 +24,16 @@ const DEG_TO_RAD = Math.PI / 180;
 export const PLAN_VIEW_PITCH_RAD = -89.5 * DEG_TO_RAD;
 export const MIN_PITCH_RAD = PLAN_VIEW_PITCH_RAD;
 export const MAX_PITCH_RAD = 89.5 * DEG_TO_RAD;
-export const SHIFT_SPEED_MULTIPLIER = 3.0;
+export const SHIFT_SPEED_MULTIPLIER = 2.5;
+export const CTRL_SPEED_MULTIPLIER = 6.0;
+export const SHIFT_CTRL_SPEED_MULTIPLIER = 15.0;
+
+export function computeSpeedMultiplier(shift: boolean, ctrl: boolean): number {
+  if (shift && ctrl) return SHIFT_CTRL_SPEED_MULTIPLIER;
+  if (ctrl) return CTRL_SPEED_MULTIPLIER;
+  if (shift) return SHIFT_SPEED_MULTIPLIER;
+  return 1.0;
+}
 
 export function clampPitch(pitchRad: number): number {
   return Math.max(MIN_PITCH_RAD, Math.min(MAX_PITCH_RAD, pitchRad));
@@ -97,6 +107,108 @@ export function orbitAroundTarget(
   };
 }
 
+/**
+ * Orbits the camera pose around an arbitrary 3D pivot (even off-axis from screen center)
+ * without snapping or jumping on drag start.
+ */
+export function orbitPoseAroundPivot(
+  pose: CameraPoseEnu,
+  pivot: EnuVec3,
+  deltaX: number,
+  deltaY: number,
+  sensitivity = 0.005,
+  lockPitchZero = false
+): CameraPoseEnu {
+  const dHeading = deltaX * sensitivity;
+  const headingRad = normalizeHeading(pose.headingRad + dHeading);
+  const targetPitchRad = lockPitchZero ? 0 : clampPitch(pose.pitchRad - deltaY * sensitivity);
+  const dPitch = lockPitchZero ? 0 : targetPitchRad - pose.pitchRad;
+
+  // Offset vector from pivot to camera position
+  const vx = pose.position.east - pivot.east;
+  const vy = pose.position.north - pivot.north;
+  const vz = pose.position.up - pivot.up;
+
+  // 1. Rotate offset clockwise around ENU +Z by dHeading (matching headingRad convention)
+  const cosH = Math.cos(dHeading);
+  const sinH = Math.sin(dHeading);
+  const hx = vx * cosH + vy * sinH;
+  const hy = -vx * sinH + vy * cosH;
+  const hz = vz;
+
+  if (Math.abs(dPitch) < 1e-12) {
+    return {
+      position: {
+        east: pivot.east + hx,
+        north: pivot.north + hy,
+        up: pivot.up + hz
+      },
+      headingRad,
+      pitchRad: targetPitchRad
+    };
+  }
+
+  // 2. Rotate offset around the post-heading camera right axis by +dPitch (Rodrigues' formula)
+  const k = rightFromHeading(headingRad);
+  const cosP = Math.cos(dPitch);
+  const sinP = Math.sin(dPitch);
+  const kDotV = k.east * hx + k.north * hy + k.up * hz;
+  const crossX = k.north * hz - k.up * hy;
+  const crossY = k.up * hx - k.east * hz;
+  const crossZ = k.east * hy - k.north * hx;
+
+  const rx = hx * cosP + crossX * sinP + k.east * kDotV * (1 - cosP);
+  const ry = hy * cosP + crossY * sinP + k.north * kDotV * (1 - cosP);
+  const rz = hz * cosP + crossZ * sinP + k.up * kDotV * (1 - cosP);
+
+  return {
+    position: {
+      east: pivot.east + rx,
+      north: pivot.north + ry,
+      up: pivot.up + rz
+    },
+    headingRad,
+    pitchRad: targetPitchRad
+  };
+}
+
+export function computeTeleportPose(
+  pose: CameraPoseEnu,
+  pickedEnu: EnuVec3,
+  minOffsetMeters = 4.0,
+  offsetFraction = 0.25
+): { pose: CameraPoseEnu; rangeMeters: number } {
+  const dx = pickedEnu.east - pose.position.east;
+  const dy = pickedEnu.north - pose.position.north;
+  const dz = pickedEnu.up - pose.position.up;
+  const dist = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(dist) || dist <= minOffsetMeters) {
+    return {
+      pose: {
+        position: { ...pose.position },
+        headingRad: pose.headingRad,
+        pitchRad: pose.pitchRad
+      },
+      rangeMeters: Math.max(2.0, Number.isFinite(dist) ? dist : minOffsetMeters)
+    };
+  }
+
+  const targetOffset = Math.max(minOffsetMeters, dist * offsetFraction);
+  const moveFraction = (dist - targetOffset) / dist;
+  return {
+    pose: {
+      position: {
+        east: pose.position.east + dx * moveFraction,
+        north: pose.position.north + dy * moveFraction,
+        up: pose.position.up + dz * moveFraction
+      },
+      headingRad: pose.headingRad,
+      pitchRad: pose.pitchRad
+    },
+    rangeMeters: targetOffset
+  };
+}
+
 export function freeLook(
   pose: CameraPoseEnu,
   deltaX: number,
@@ -153,7 +265,7 @@ export function flyStepEnu(
   dtSeconds: number,
   baseSpeedMps = 20
 ): CameraPoseEnu {
-  const speed = baseSpeedMps * (input.shift ? SHIFT_SPEED_MULTIPLIER : 1) * dtSeconds;
+  const speed = baseSpeedMps * computeSpeedMultiplier(input.shift, input.ctrl === true) * dtSeconds;
   const fwd = forwardFromHeadingPitch(pose.headingRad, pose.pitchRad);
   const right = rightFromHeading(pose.headingRad);
 

@@ -102,25 +102,27 @@ describe('InteractionToolController', () => {
     toolController.setMode('moveModel');
     expect(modeChanges).toEqual(['moveModel']);
 
-    // LMB drag in moveModel mode must NOT orbit the camera
+    // LMB drag in moveModel mode must NOT look around
     const beforeLmb = RealCesium.Cartesian3.clone(lastView!.destination);
-    canvas.dispatch('mousedown', { button: 0, clientX: 200, clientY: 200, preventDefault: vi.fn() });
-    windowStub.dispatch('mousemove', { clientX: 260, clientY: 220 });
-    windowStub.dispatch('mouseup', { button: 0 });
+    const dirBeforeLmb = RealCesium.Cartesian3.clone(lastView!.orientation.direction);
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    windowStub.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 260, clientY: 220 });
+    windowStub.dispatch('pointerup', { button: 0, pointerId: 1, pointerType: 'mouse' });
     expect(RealCesium.Cartesian3.distance(beforeLmb, lastView!.destination)).toBe(0);
+    expect(RealCesium.Cartesian3.dot(dirBeforeLmb, lastView!.orientation.direction)).toBeCloseTo(1, 9);
 
-    // RMB drag in moveModel mode MUST still perform free-look
+    // RMB drag in moveModel mode MUST still orbit the camera (Enscape)
     const dirBeforeRmb = RealCesium.Cartesian3.clone(lastView!.orientation.direction);
-    canvas.dispatch('mousedown', { button: 2, clientX: 200, clientY: 200, preventDefault: vi.fn() });
-    windowStub.dispatch('mousemove', { clientX: 250, clientY: 200 });
-    windowStub.dispatch('mouseup', { button: 2 });
+    canvas.dispatch('pointerdown', { button: 2, pointerId: 2, pointerType: 'mouse', clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    windowStub.dispatch('pointermove', { pointerId: 2, pointerType: 'mouse', clientX: 250, clientY: 200 });
+    windowStub.dispatch('pointerup', { button: 2, pointerId: 2, pointerType: 'mouse' });
     expect(RealCesium.Cartesian3.dot(dirBeforeRmb, lastView!.orientation.direction)).toBeLessThan(0.9999);
 
     // MMB drag in moveModel mode MUST still pan the camera
     const posBeforeMmb = RealCesium.Cartesian3.clone(lastView!.destination);
-    canvas.dispatch('mousedown', { button: 1, clientX: 200, clientY: 200, preventDefault: vi.fn() });
-    windowStub.dispatch('mousemove', { clientX: 240, clientY: 200 });
-    windowStub.dispatch('mouseup', { button: 1 });
+    canvas.dispatch('pointerdown', { button: 1, pointerId: 3, pointerType: 'mouse', clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    windowStub.dispatch('pointermove', { pointerId: 3, pointerType: 'mouse', clientX: 240, clientY: 200 });
+    windowStub.dispatch('pointerup', { button: 1, pointerId: 3, pointerType: 'mouse' });
     expect(RealCesium.Cartesian3.distance(posBeforeMmb, lastView!.destination)).toBeGreaterThan(0.05);
 
     // Wheel in moveModel mode MUST still zoom
@@ -177,7 +179,8 @@ describe('InteractionToolController', () => {
     } as unknown as RealCesium.Viewer;
 
     const cameraController = {
-      setPrimaryDragEnabled: vi.fn()
+      setPrimaryDragEnabled: vi.fn(),
+      setRightDragThresholdPx: vi.fn()
     } as unknown as EnuInputController;
 
     const movedEvents: Array<{ deltaEastMeters: number; deltaNorthMeters: number; final: boolean; wasDragging: boolean }> = [];
@@ -198,16 +201,16 @@ describe('InteractionToolController', () => {
 
     toolController.setMode('moveModel');
 
-    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 100, preventDefault: vi.fn() });
     expect(toolController.isDraggingModel).toBe(true);
     expect(pickPosition).toHaveBeenCalledTimes(1);
 
-    windowStub.dispatch('mousemove', { clientX: 150, clientY: 100 });
-    windowStub.dispatch('mousemove', { clientX: 150, clientY: 80 });
-    // pickPosition must NOT be re-invoked during mousemove (no roof/tree elevation jumps)
+    windowStub.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 150, clientY: 100 });
+    windowStub.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 150, clientY: 80 });
+    // pickPosition must NOT be re-invoked during pointermove (no roof/tree elevation jumps)
     expect(pickPosition).toHaveBeenCalledTimes(1);
 
-    windowStub.dispatch('mouseup', { button: 0 });
+    windowStub.dispatch('pointerup', { button: 0, pointerId: 1, pointerType: 'mouse' });
     expect(toolController.isDraggingModel).toBe(false);
 
     expect(movedEvents).toHaveLength(3);
@@ -269,7 +272,8 @@ describe('InteractionToolController', () => {
     } as unknown as RealCesium.Viewer;
 
     const cameraController = {
-      setPrimaryDragEnabled: vi.fn()
+      setPrimaryDragEnabled: vi.fn(),
+      setRightDragThresholdPx: vi.fn()
     } as unknown as EnuInputController;
 
     const moved: Array<{ e: number; n: number; f: boolean }> = [];
@@ -283,13 +287,13 @@ describe('InteractionToolController', () => {
     toolController.setMode('moveModel');
 
     // Click without moving -> no modelMoved emitted
-    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, preventDefault: vi.fn() });
-    windowStub.dispatch('mouseup', { button: 0 });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 100, preventDefault: vi.fn() });
+    windowStub.dispatch('pointerup', { button: 0, pointerId: 1, pointerType: 'mouse' });
     expect(moved).toHaveLength(0);
 
     // Drag with fallback plane (pickPosition === undefined) then press Escape mid-drag
-    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, preventDefault: vi.fn() });
-    windowStub.dispatch('mousemove', { clientX: 120, clientY: 100 });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 2, pointerType: 'mouse', clientX: 100, clientY: 100, preventDefault: vi.fn() });
+    windowStub.dispatch('pointermove', { pointerId: 2, pointerType: 'mouse', clientX: 120, clientY: 100 });
     expect(moved).toHaveLength(1);
     expect(moved[0].e).toBeCloseTo(10, 5);
     expect(moved[0].f).toBe(false);
@@ -359,7 +363,8 @@ describe('InteractionToolController', () => {
     } as unknown as RealCesium.Viewer;
 
     const cameraController = {
-      setPrimaryDragEnabled: vi.fn()
+      setPrimaryDragEnabled: vi.fn(),
+      setRightDragThresholdPx: vi.fn()
     } as unknown as EnuInputController;
 
     const drawnPolygons: Array<Array<{ east: number; north: number }>> = [];
@@ -380,27 +385,27 @@ describe('InteractionToolController', () => {
     expect(canvas.style.cursor).toBe('crosshair');
 
     // Click 2 vertices
-    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
-    canvas.dispatch('mousedown', { button: 0, clientX: 140, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 140, clientY: 100, detail: 1, preventDefault: vi.fn() });
 
     // Right-click <= 4px with < 3 vertices MUST stay in drawLotBoundary mode
-    canvas.dispatch('mousedown', { button: 2, clientX: 150, clientY: 150, preventDefault: vi.fn() });
-    windowStub.dispatch('mouseup', { button: 2, clientX: 152, clientY: 151 });
+    canvas.dispatch('pointerdown', { button: 2, pointerId: 2, pointerType: 'mouse', clientX: 150, clientY: 150, preventDefault: vi.fn() });
+    windowStub.dispatch('pointerup', { button: 2, pointerId: 2, pointerType: 'mouse', clientX: 152, clientY: 151 });
     expect(toolController.mode).toBe('drawLotBoundary');
     expect(drawnPolygons).toHaveLength(0);
 
     // Click 3rd vertex (over void -> ENU fallback: x=140, y=60 => east=20, north=20)
-    canvas.dispatch('mousedown', { button: 0, clientX: 140, clientY: 60, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 140, clientY: 60, detail: 1, preventDefault: vi.fn() });
 
-    // Right-drag > 4px (free look) MUST NOT finish drawing
-    canvas.dispatch('mousedown', { button: 2, clientX: 200, clientY: 200, preventDefault: vi.fn() });
-    windowStub.dispatch('mouseup', { button: 2, clientX: 210, clientY: 200 });
+    // Right-drag > 4px (orbit) MUST NOT finish drawing
+    canvas.dispatch('pointerdown', { button: 2, pointerId: 3, pointerType: 'mouse', clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    windowStub.dispatch('pointerup', { button: 2, pointerId: 3, pointerType: 'mouse', clientX: 210, clientY: 200 });
     expect(toolController.mode).toBe('drawLotBoundary');
     expect(drawnPolygons).toHaveLength(0);
 
     // Right-click <= 4px (exact 4px: dx=3, dy=4 -> 5px > 4; dx=4, dy=0 -> 4px <= 4) finishes cleanly
-    canvas.dispatch('mousedown', { button: 2, clientX: 200, clientY: 200, preventDefault: vi.fn() });
-    windowStub.dispatch('mouseup', { button: 2, clientX: 204, clientY: 200 });
+    canvas.dispatch('pointerdown', { button: 2, pointerId: 4, pointerType: 'mouse', clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    windowStub.dispatch('pointerup', { button: 2, pointerId: 4, pointerType: 'mouse', clientX: 204, clientY: 200 });
 
     expect(toolController.mode).toBe('navigate');
     expect(cameraController.setPrimaryDragEnabled).toHaveBeenLastCalledWith(true);
@@ -415,10 +420,10 @@ describe('InteractionToolController', () => {
 
     // Double-click finishes cleanly without adding duplicate vertex
     toolController.setMode('drawLotBoundary');
-    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
-    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 100, detail: 1, preventDefault: vi.fn() });
-    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 80, detail: 1, preventDefault: vi.fn() });
-    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 80, detail: 2, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 5, pointerType: 'mouse', clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 5, pointerType: 'mouse', clientX: 120, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 5, pointerType: 'mouse', clientX: 120, clientY: 80, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 5, pointerType: 'mouse', clientX: 120, clientY: 80, detail: 2, preventDefault: vi.fn() });
     canvas.dispatch('dblclick', { button: 0, clientX: 120, clientY: 80, preventDefault: vi.fn() });
     expect(drawnPolygons).toHaveLength(2);
     expect(drawnPolygons[1]).toHaveLength(3);
@@ -426,9 +431,9 @@ describe('InteractionToolController', () => {
 
     // Escape cancels cleanly without emitting lotBoundaryDrawn
     toolController.setMode('drawLotBoundary');
-    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
-    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 100, detail: 1, preventDefault: vi.fn() });
-    canvas.dispatch('mousedown', { button: 0, clientX: 120, clientY: 80, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 6, pointerType: 'mouse', clientX: 100, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 6, pointerType: 'mouse', clientX: 120, clientY: 100, detail: 1, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 6, pointerType: 'mouse', clientX: 120, clientY: 80, detail: 1, preventDefault: vi.fn() });
     windowStub.dispatch('keydown', { code: 'Escape', key: 'Escape' });
     expect(toolController.mode).toBe('navigate');
     expect(drawnPolygons).toHaveLength(2);
@@ -492,8 +497,8 @@ describe('InteractionToolController', () => {
     expect(canvas.style.cursor).toBe('crosshair');
 
     // Terrain click -> hides activeModel during depth pick, restores show=true, emits WGS84 ellipsoid height
-    canvas.dispatch('mousedown', { button: 0, clientX: 300, clientY: 250, preventDefault: vi.fn() });
-    windowStub.dispatch('mouseup', { button: 0 });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 300, clientY: 250, preventDefault: vi.fn() });
+    windowStub.dispatch('pointerup', { button: 0, pointerId: 1, pointerType: 'mouse' });
 
     expect(showStatesDuringPick).toEqual([false]);
     expect(activeModel.show).toBe(true);
@@ -502,14 +507,15 @@ describe('InteractionToolController', () => {
     expect(toolController.mode).toBe('pickStreetGrade');
 
     // Sky / undefined hit -> ignored cleanly, activeModel restored
-    canvas.dispatch('mousedown', { button: 0, clientX: 100, clientY: 20, preventDefault: vi.fn() });
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 2, pointerType: 'mouse', clientX: 100, clientY: 20, preventDefault: vi.fn() });
     expect(showStatesDuringPick).toEqual([false, false]);
     expect(activeModel.show).toBe(true);
     expect(pickedHeights).toHaveLength(1);
 
-    // Right-click must NOT trigger street grade pick
-    canvas.dispatch('mousedown', { button: 2, clientX: 200, clientY: 200, preventDefault: vi.fn() });
-    expect(pickPosition).toHaveBeenCalledTimes(2);
+    // Right-click must NOT trigger street grade pick (it picks for Enscape orbit without hiding activeModel or emitting grade)
+    canvas.dispatch('pointerdown', { button: 2, pointerId: 3, pointerType: 'mouse', clientX: 200, clientY: 200, preventDefault: vi.fn() });
+    expect(showStatesDuringPick).toEqual([false, false]);
+    expect(pickedHeights).toHaveLength(1);
 
     // Escape exits pickStreetGrade to navigate
     windowStub.dispatch('keydown', { code: 'Escape', key: 'Escape' });

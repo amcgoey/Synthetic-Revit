@@ -218,7 +218,8 @@ export class CesiumViewerApp {
         undefined,
         undefined,
         {
-          onUserCameraChanged: (cameraPayload) => this.bridge.sendCameraChanged(cameraPayload)
+          onUserCameraChanged: (cameraPayload) => this.bridge.sendCameraChanged(cameraPayload),
+          hasActiveModel: () => this.activeModel !== null
         }
       );
       this.lotBoundaryClipper = new LotBoundaryClipper(this.viewer);
