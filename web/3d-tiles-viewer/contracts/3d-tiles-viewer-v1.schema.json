@@ -1,0 +1,656 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://synthetic-viewer.local/contracts/3d-tiles-viewer-v1.schema.json",
+  "title": "Synthetic 3D Tiles Viewer IPC Contract v1",
+  "description": "Locked v1 JSON message envelope between the Revit/WebView2 host and the isolated web/3d-tiles-viewer app.",
+  "oneOf": [
+    { "$ref": "#/definitions/InitMessage" },
+    { "$ref": "#/definitions/LoadModelMessage" },
+    { "$ref": "#/definitions/UpdatePlacementMessage" },
+    { "$ref": "#/definitions/FlyToModelMessage" },
+    { "$ref": "#/definitions/SetPlanViewMessage" },
+    { "$ref": "#/definitions/ResetNorthMessage" },
+    { "$ref": "#/definitions/SetInteractionModeMessage" },
+    { "$ref": "#/definitions/SetLotBoundariesMessage" },
+    { "$ref": "#/definitions/SetCameraMessage" },
+    { "$ref": "#/definitions/RequestCameraStateMessage" },
+    { "$ref": "#/definitions/SetSunMessage" },
+    { "$ref": "#/definitions/SetSafeFrameMessage" },
+    { "$ref": "#/definitions/CaptureImageMessage" },
+    { "$ref": "#/definitions/ReadyMessage" },
+    { "$ref": "#/definitions/InitializedMessage" },
+    { "$ref": "#/definitions/TilesStatusMessage" },
+    { "$ref": "#/definitions/InteractionModeChangedMessage" },
+    { "$ref": "#/definitions/ModelMovedMessage" },
+    { "$ref": "#/definitions/StreetGradePickedMessage" },
+    { "$ref": "#/definitions/LotBoundaryDrawnMessage" },
+    { "$ref": "#/definitions/CameraStateMessage" },
+    { "$ref": "#/definitions/CameraChangedMessage" },
+    { "$ref": "#/definitions/CaptureResultMessage" },
+    { "$ref": "#/definitions/ErrorMessage" },
+    { "$ref": "#/definitions/LogMessage" }
+  ],
+  "definitions": {
+    "SchemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "RequestId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "InteractionMode": {
+      "type": "string",
+      "enum": ["navigate", "moveModel", "pickStreetGrade", "drawLotBoundary"]
+    },
+    "EnuPoint2D": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["east", "north"],
+      "properties": {
+        "east": { "type": "number" },
+        "north": { "type": "number" }
+      }
+    },
+    "LotBoundaryPolygon": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "enabled", "verticesEnu"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "verticesEnu": {
+          "type": "array",
+          "minItems": 3,
+          "items": { "$ref": "#/definitions/EnuPoint2D" }
+        }
+      }
+    },
+    "LotBoundariesPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "polygons"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "polygons": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/LotBoundaryPolygon" }
+        }
+      }
+    },
+    "EmptyPayload": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "GeoOrigin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["latDeg", "lonDeg", "ellipsoidHeightMeters"],
+      "properties": {
+        "latDeg": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lonDeg": { "type": "number", "minimum": -180, "maximum": 180 },
+        "ellipsoidHeightMeters": { "type": "number" }
+      }
+    },
+    "EnuOffsetMeters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["east", "north", "up"],
+      "properties": {
+        "east": { "type": "number" },
+        "north": { "type": "number" },
+        "up": { "type": "number" }
+      }
+    },
+    "EnuVec3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["east", "north", "up"],
+      "properties": {
+        "east": { "type": "number" },
+        "north": { "type": "number" },
+        "up": { "type": "number" }
+      }
+    },
+    "CameraPoseEnu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["positionEnu", "forwardEnu", "upEnu"],
+      "properties": {
+        "positionEnu": { "$ref": "#/definitions/EnuVec3" },
+        "forwardEnu": { "$ref": "#/definitions/EnuVec3" },
+        "upEnu": { "$ref": "#/definitions/EnuVec3" }
+      }
+    },
+    "CameraFovMode": {
+      "type": "string",
+      "enum": ["hfov", "vfov"]
+    },
+    "CameraProjectionMode": {
+      "type": "string",
+      "enum": ["threePoint", "twoPoint", "orthographic"]
+    },
+    "ModelPlacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "internalToEnuYawRad", "originOffsetEnuMeters"],
+      "properties": {
+        "origin": { "$ref": "#/definitions/GeoOrigin" },
+        "internalToEnuYawRad": { "type": "number" },
+        "originOffsetEnuMeters": { "$ref": "#/definitions/EnuOffsetMeters" }
+      }
+    },
+    "InitMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "init" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["apiKey", "cacheBytes", "cacheOverflowBytes"],
+          "properties": {
+            "apiKey": { "type": "string", "minLength": 1 },
+            "cacheBytes": { "type": "integer", "exclusiveMinimum": 0 },
+            "cacheOverflowBytes": { "type": "integer", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    },
+    "LoadModelMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "loadModel" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision", "modelUrl", "placement"],
+          "properties": {
+            "revision": { "type": "integer", "minimum": 1 },
+            "modelUrl": { "type": "string", "minLength": 1 },
+            "placement": { "$ref": "#/definitions/ModelPlacement" }
+          }
+        }
+      }
+    },
+    "UpdatePlacementMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "updatePlacement" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["placement"],
+          "properties": {
+            "placement": { "$ref": "#/definitions/ModelPlacement" },
+            "flyTo": { "type": "boolean" },
+            "lotBoundaries": { "$ref": "#/definitions/LotBoundariesPayload" }
+          }
+        }
+      }
+    },
+    "FlyToModelMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "flyToModel" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "SetPlanViewMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setPlanView" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "ResetNorthMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "resetNorth" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "SetInteractionModeMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setInteractionMode" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "$ref": "#/definitions/InteractionMode" }
+          }
+        }
+      }
+    },
+    "SetLotBoundariesMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setLotBoundaries" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/LotBoundariesPayload" }
+      }
+    },
+    "SetCameraMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setCamera" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pose",
+            "hfovDeg",
+            "vfovDeg",
+            "fovMode",
+            "projection",
+            "verticalShiftRad",
+            "orthoWidthMeters"
+          ],
+          "properties": {
+            "pose": { "$ref": "#/definitions/CameraPoseEnu" },
+            "hfovDeg": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+            "vfovDeg": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+            "fovMode": { "$ref": "#/definitions/CameraFovMode" },
+            "projection": { "$ref": "#/definitions/CameraProjectionMode" },
+            "verticalShiftRad": { "type": "number" },
+            "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 },
+            "preservePosition": { "type": "boolean" },
+            "isProjectionOverride": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "SetSunMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setSun" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["isoUtc", "sourceLabel", "isOverride"],
+          "properties": {
+            "isoUtc": { "type": "string", "minLength": 1 },
+            "sourceLabel": { "type": "string", "minLength": 1 },
+            "isOverride": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "SafeFramePreset": {
+      "type": "string",
+      "enum": ["viewport", "fullHd", "ultraHd", "custom"]
+    },
+    "SetSafeFrameMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "setSafeFrame" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "targetWidthPx", "targetHeightPx", "preset"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "targetWidthPx": {
+              "anyOf": [
+                { "const": 0 },
+                { "type": "integer", "minimum": 320, "maximum": 4096 }
+              ]
+            },
+            "targetHeightPx": {
+              "anyOf": [
+                { "const": 0 },
+                { "type": "integer", "minimum": 240, "maximum": 4096 }
+              ]
+            },
+            "preset": { "$ref": "#/definitions/SafeFramePreset" }
+          },
+          "if": {
+            "properties": {
+              "enabled": { "const": true },
+              "preset": { "enum": ["fullHd", "ultraHd", "custom"] }
+            }
+          },
+          "then": {
+            "properties": {
+              "targetWidthPx": { "type": "integer", "minimum": 320, "maximum": 4096 },
+              "targetHeightPx": { "type": "integer", "minimum": 240, "maximum": 4096 }
+            }
+          }
+        }
+      }
+    },
+    "RequestCameraStateMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "requestId", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "requestCameraState" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "CaptureImageMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "requestId", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "captureImage" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["widthPx", "heightPx", "useViewportSize", "timeoutMs"],
+          "properties": {
+            "widthPx": { "type": "integer", "minimum": 0, "maximum": 4096 },
+            "heightPx": { "type": "integer", "minimum": 0, "maximum": 4096 },
+            "useViewportSize": { "type": "boolean" },
+            "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000 }
+          },
+          "if": {
+            "properties": {
+              "useViewportSize": { "const": false }
+            }
+          },
+          "then": {
+            "properties": {
+              "widthPx": { "type": "integer", "minimum": 320, "maximum": 4096 },
+              "heightPx": { "type": "integer", "minimum": 240, "maximum": 4096 }
+            }
+          }
+        }
+      }
+    },
+    "ReadyMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "ready" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": { "$ref": "#/definitions/EmptyPayload" }
+      }
+    },
+    "InitializedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "initialized" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cesiumVersion"],
+          "properties": {
+            "cesiumVersion": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "TilesStatusMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "tilesStatus" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": { "enum": ["loading", "loaded", "error"] },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    },
+    "InteractionModeChangedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "interactionModeChanged" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "$ref": "#/definitions/InteractionMode" }
+          }
+        }
+      }
+    },
+    "ModelMovedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "modelMoved" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["deltaEastMeters", "deltaNorthMeters", "final"],
+          "properties": {
+            "deltaEastMeters": { "type": "number" },
+            "deltaNorthMeters": { "type": "number" },
+            "final": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "StreetGradePickedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "streetGradePicked" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["wgs84EllipsoidHeightMeters"],
+          "properties": {
+            "wgs84EllipsoidHeightMeters": { "type": "number" }
+          }
+        }
+      }
+    },
+    "LotBoundaryDrawnMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "lotBoundaryDrawn" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verticesEnu"],
+          "properties": {
+            "verticesEnu": {
+              "type": "array",
+              "minItems": 3,
+              "items": { "$ref": "#/definitions/EnuPoint2D" }
+            }
+          }
+        }
+      }
+    },
+    "CameraStateMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "requestId", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "cameraState" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pose",
+            "hfovDeg",
+            "vfovDeg",
+            "projection",
+            "verticalShiftRad",
+            "orthoWidthMeters"
+          ],
+          "properties": {
+            "pose": { "$ref": "#/definitions/CameraPoseEnu" },
+            "hfovDeg": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+            "vfovDeg": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+            "projection": { "$ref": "#/definitions/CameraProjectionMode" },
+            "verticalShiftRad": { "type": "number" },
+            "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    },
+    "CameraChangedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "cameraChanged" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pose", "verticalShiftRad", "orthoWidthMeters"],
+          "properties": {
+            "pose": { "$ref": "#/definitions/CameraPoseEnu" },
+            "verticalShiftRad": { "type": "number" },
+            "orthoWidthMeters": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    },
+    "CaptureResultMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "requestId", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "captureResult" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pngBase64",
+            "widthPx",
+            "heightPx",
+            "tilesTimedOut",
+            "tilesDegraded",
+            "attributionText"
+          ],
+          "properties": {
+            "pngBase64": { "type": "string", "minLength": 1 },
+            "widthPx": { "type": "integer", "minimum": 1, "maximum": 4096 },
+            "heightPx": { "type": "integer", "minimum": 1, "maximum": 4096 },
+            "tilesTimedOut": { "type": "boolean" },
+            "tilesDegraded": { "type": "boolean" },
+            "attributionText": { "type": "string" },
+            "warningMessage": { "type": "string" }
+          }
+        }
+      }
+    },
+    "ErrorMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "error" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string", "minLength": 1 },
+            "message": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "LogMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "payload"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/SchemaVersion" },
+        "type": { "const": "log" },
+        "requestId": { "$ref": "#/definitions/RequestId" },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["level", "message"],
+          "properties": {
+            "level": { "enum": ["info", "warn", "error"] },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

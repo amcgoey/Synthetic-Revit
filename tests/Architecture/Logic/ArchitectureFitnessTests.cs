@@ -14,8 +14,8 @@ using SyntheticTests.Helpers;
 namespace SyntheticTests.Architecture
 {
     /// <summary>
-    /// Single-parse Roslyn + XML/JSON Architecture Fitness Tests enforcing all 12
-    /// <see cref="FitnessRule"/> gates (7 global 0%-allowlist rules and 5 bi-directionally
+    /// Single-parse Roslyn + XML/JSON Architecture Fitness Tests enforcing all 13
+    /// <see cref="FitnessRule"/> gates (8 global 0%-allowlist rules and 5 bi-directionally
     /// ratcheted type-level rules) across <c>src/</c> and <c>tests/</c>.
     /// </summary>
     [TestFixture]
@@ -37,10 +37,10 @@ namespace SyntheticTests.Architecture
         }
 
         [Test]
-        public void FitnessRuleEnum_DefinesAllTwelveStronglyTypedGates()
+        public void FitnessRuleEnum_DefinesAllThirteenStronglyTypedGates()
         {
             FitnessRule[] values = (FitnessRule[])Enum.GetValues(typeof(FitnessRule));
-            Assert.AreEqual(12, values.Length);
+            Assert.AreEqual(13, values.Length);
 
             var expectedNames = new[]
             {
@@ -55,7 +55,8 @@ namespace SyntheticTests.Architecture
                 nameof(FitnessRule.TransactionPlacement),
                 nameof(FitnessRule.TransactionFailureGuard),
                 nameof(FitnessRule.ExternalEventAndDialogPurity),
-                nameof(FitnessRule.SingleSchemaExtensibleStorage)
+                nameof(FitnessRule.SingleSchemaExtensibleStorage),
+                nameof(FitnessRule.WorkstationSecretGovernance)
             };
 
             CollectionAssert.AreEquivalent(expectedNames, values.Select(v => v.ToString()).ToList());
@@ -198,6 +199,54 @@ namespace SyntheticTests.Architecture
         {
             IReadOnlyList<string> failures = ArchitectureFitnessRules.EvaluateSingleSchemaExtensibleStorage(Snapshot);
             Assert.IsEmpty(failures, string.Join(Environment.NewLine, failures));
+        }
+
+        [Test]
+        public void Rule13_WorkstationSecretGovernance_EnforcesZeroSecretsInSettingsModulesAndDefaults()
+        {
+            IReadOnlyList<string> failures = ArchitectureFitnessRules.EvaluateWorkstationSecretGovernance(Snapshot);
+            Assert.IsEmpty(failures, string.Join(Environment.NewLine, failures));
+
+            WorkspaceSourceFile settingsModuleFile = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/ShadowStudy/Core/Settings/BadSecretSettings.cs",
+                @"
+using Synthetic.Platform.Settings;
+namespace Synthetic.Features.ShadowStudy.Settings
+{
+    public sealed class NestedCredentialConfig
+    {
+        public string GoogleMapsApiKey { get; set; } = string.Empty;
+        public string ClientSecret { get; set; } = string.Empty;
+    }
+
+    public sealed class BadSecretSettings : ISettingModule
+    {
+        public string ModuleKey => ""ShadowStudy"";
+        public string? AuthToken { get; set; }
+        public NestedCredentialConfig Nested { get; set; } = new NestedCredentialConfig();
+        public bool IsValid() => true;
+    }
+}");
+            const string badJson = @"{ ""Settings"": { ""ShadowStudy"": { ""ApiKey"": ""abc"", ""Password"": ""123"" } } }";
+            var badTemplate = new SettingsTemplateSnapshot(
+                string.Empty,
+                badJson,
+                JObject.Parse(badJson),
+                new[] { "ShadowStudy" });
+
+            var badSnapshot = ArchitectureWorkspaceSnapshot.CreateSyntheticForTest(
+                2027,
+                new[] { settingsModuleFile },
+                settingsTemplate: badTemplate);
+
+            IReadOnlyList<string> badViolations = ArchitectureFitnessRules.EvaluateWorkstationSecretGovernance(badSnapshot);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("AuthToken")), string.Join(Environment.NewLine, badViolations));
+            Assert.IsTrue(badViolations.Any(v => v.Contains("GoogleMapsApiKey")), string.Join(Environment.NewLine, badViolations));
+            Assert.IsTrue(badViolations.Any(v => v.Contains("ClientSecret")), string.Join(Environment.NewLine, badViolations));
+            Assert.IsTrue(badViolations.Any(v => v.Contains("Settings.ShadowStudy.ApiKey")), string.Join(Environment.NewLine, badViolations));
+            Assert.IsTrue(badViolations.Any(v => v.Contains("Settings.ShadowStudy.Password")), string.Join(Environment.NewLine, badViolations));
+            Assert.IsFalse(badViolations.Any(v => v.Contains("ModuleKey")), "ISettingModule.ModuleKey must be excluded.");
         }
 
         [Test]

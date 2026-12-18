@@ -65,7 +65,8 @@ namespace Synthetic.Features.ShadowStudy.Adapters
                 settings => SettingsManager.Save(doc, settings),
                 () => SettingsManager.Delete(doc, ShadowStudySettings.Name),
                 () => HasDocumentOverride(doc),
-                ProgressCoordinator.SuppressUI ? null : new WindowsTextInputPromptService(mainWindowHandle));
+                ProgressCoordinator.SuppressUI ? null : new WindowsTextInputPromptService(mainWindowHandle),
+                () => SettingsManager.GetFirmwideDefault<ShadowStudySettings>());
         }
 
         private static bool HasDocumentOverride(Document doc)

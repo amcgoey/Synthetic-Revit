@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "type": "setSafeFrame",
+  "requestId": "req-set-safe-frame-001",
+  "payload": {
+    "enabled": true,
+    "targetWidthPx": 1920,
+    "targetHeightPx": 1080,
+    "preset": "fullHd"
+  }
+}

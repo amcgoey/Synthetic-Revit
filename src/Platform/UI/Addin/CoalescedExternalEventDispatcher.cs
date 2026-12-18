@@ -40,6 +40,7 @@ namespace Synthetic.Platform.UI
         private readonly Document? _pinnedDocument;
         private readonly Dispatcher _uiDispatcher;
         private readonly Func<UIApplication, Document?> _activeDocumentResolver;
+        private readonly Func<string, string>? _faultMessageRedactor;
         private readonly ExternalEvent _externalEvent;
         private int _externalEventDisposed;
 
@@ -52,13 +53,15 @@ namespace Synthetic.Platform.UI
         /// <param name="uiDispatcher">Optional WPF dispatcher; defaults to <c>Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher</c>.</param>
         /// <param name="cancelOnDispose">Whether <see cref="CoalescedRevitDispatcherBase{TAdapter}.Dispose()"/> cancels an in-flight turn's <see cref="CancellationToken"/>.</param>
         /// <param name="handlerName">Diagnostic name returned by <see cref="IExternalEventHandler.GetName"/>.</param>
+        /// <param name="faultMessageRedactor">Optional redactor applied to <c>[DISPATCH_FAULT]</c> journal messages before logging.</param>
         public CoalescedExternalEventDispatcher(
             Func<UIApplication, Document, TAdapter> adapterFactory,
             Document? pinnedDocument = null,
             DocumentBindingMode bindingMode = DocumentBindingMode.PinnedDocument,
             Dispatcher? uiDispatcher = null,
             bool cancelOnDispose = true,
-            string handlerName = "Synthetic Coalesced Dispatcher")
+            string handlerName = "Synthetic Coalesced Dispatcher",
+            Func<string, string>? faultMessageRedactor = null)
             : this(
                 adapterFactory,
                 pinnedDocument,
@@ -66,7 +69,8 @@ namespace Synthetic.Platform.UI
                 uiDispatcher,
                 cancelOnDispose,
                 handlerName,
-                activeDocumentResolver: null)
+                activeDocumentResolver: null,
+                faultMessageRedactor: faultMessageRedactor)
         {
         }
 
@@ -77,7 +81,8 @@ namespace Synthetic.Platform.UI
             Dispatcher? uiDispatcher,
             bool cancelOnDispose,
             string handlerName,
-            Func<UIApplication, Document?>? activeDocumentResolver)
+            Func<UIApplication, Document?>? activeDocumentResolver,
+            Func<string, string>? faultMessageRedactor = null)
             : base(cancelOnDispose)
         {
             _adapterFactory = adapterFactory ?? throw new ArgumentNullException(nameof(adapterFactory));
@@ -93,6 +98,7 @@ namespace Synthetic.Platform.UI
             _pinnedDocument = pinnedDocument;
             _uiDispatcher = uiDispatcher ?? System.Windows.Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
             _activeDocumentResolver = activeDocumentResolver ?? (app => app.ActiveUIDocument?.Document);
+            _faultMessageRedactor = faultMessageRedactor;
 
             var handler = new Handler(this, string.IsNullOrWhiteSpace(handlerName) ? "Synthetic Coalesced Dispatcher" : handlerName);
             _externalEvent = ExternalEvent.Create(handler);
@@ -297,6 +303,14 @@ namespace Synthetic.Platform.UI
                     .Replace('\r', ' ')
                     .Replace('\n', ' ')
                     .Trim();
+
+                if (_faultMessageRedactor != null)
+                {
+                    sanitizedMessage = (_faultMessageRedactor(sanitizedMessage) ?? string.Empty)
+                        .Replace('\r', ' ')
+                        .Replace('\n', ' ')
+                        .Trim();
+                }
 
                 string line = $"[DISPATCH_FAULT] {exception.GetType().FullName}: {sanitizedMessage}";
                 app.Application.WriteJournalComment(line, false);

@@ -52,5 +52,20 @@ namespace Synthetic.Platform.UI
                 Owner = revitMainWindowHandle
             };
         }
+
+        /// <summary>
+        /// Clears the Win32 owner window of a WPF window and restores its taskbar presence.
+        /// </summary>
+        /// <param name="wpfWindow">The WPF window to unpin.</param>
+        public static void ClearOwner(Window wpfWindow)
+        {
+            if (wpfWindow == null)
+                throw new ArgumentNullException(nameof(wpfWindow));
+            _ = new WindowInteropHelper(wpfWindow)
+            {
+                Owner = IntPtr.Zero
+            };
+            wpfWindow.ShowInTaskbar = true;
+        }
     }
 }

@@ -162,14 +162,19 @@ namespace Synthetic.Platform.UI
             string? windowTitle = null,
             string? headerTitle = null,
             Action<string>? openFileAction = null,
-            Action<string>? openFolderAction = null)
+            Action<string>? openFolderAction = null,
+            IEnumerable<string>? warningNotices = null)
         {
             string normalizedPath = filePath ?? string.Empty;
             bool hasPath = !string.IsNullOrWhiteSpace(normalizedPath);
+            IReadOnlyList<string> warnings = NormalizeWarnings(warningNotices);
+            string resolvedHeader = !string.IsNullOrWhiteSpace(headerTitle)
+                ? headerTitle!
+                : (warnings.Count > 0 ? "Export Completed with Warnings" : "Export Complete");
 
             return new ExportCompletionViewModel(
                 windowTitle: string.IsNullOrWhiteSpace(windowTitle) ? "Export Complete" : windowTitle!,
-                headerTitle: string.IsNullOrWhiteSpace(headerTitle) ? "Export Complete" : headerTitle!,
+                headerTitle: resolvedHeader,
                 summaryText: "File saved successfully to:",
                 destinationPath: normalizedPath,
                 primaryFilePath: normalizedPath,
@@ -179,7 +184,7 @@ namespace Synthetic.Platform.UI
                 canOpenPrimaryFile: hasPath,
                 canOpenFolder: hasPath,
                 hasGeneratedOutput: true,
-                warningNotices: Array.Empty<string>(),
+                warningNotices: warnings,
                 openFileAction: openFileAction ?? DefaultOpenFile,
                 openFolderAction: openFolderAction ?? DefaultOpenFolderForFile);
         }
@@ -204,11 +209,7 @@ namespace Synthetic.Platform.UI
             string normalizedPrimary = primaryFilePath ?? string.Empty;
             string nounPlural = string.IsNullOrWhiteSpace(outputNounPlural) ? "files" : outputNounPlural!.Trim();
 
-            IReadOnlyList<string> warnings = (warningNotices ?? Array.Empty<string>())
-                .Where(w => !string.IsNullOrWhiteSpace(w))
-                .Select(w => w.Trim())
-                .ToList()
-                .AsReadOnly();
+            IReadOnlyList<string> warnings = NormalizeWarnings(warningNotices);
 
             bool hasFolder = !string.IsNullOrWhiteSpace(normalizedFolder);
             bool hasGeneratedOutput = safeCount > 0;
@@ -282,6 +283,15 @@ namespace Synthetic.Platform.UI
             {
                 ErrorMessage = $"Could not open folder: {ex.Message}";
             }
+        }
+
+        private static IReadOnlyList<string> NormalizeWarnings(IEnumerable<string>? warningNotices)
+        {
+            return (warningNotices ?? Array.Empty<string>())
+                .Where(w => !string.IsNullOrWhiteSpace(w))
+                .Select(w => w.Trim())
+                .ToList()
+                .AsReadOnly();
         }
 
         private static string BuildBatchSummary(int count, string nounPlural, bool hasFolder)

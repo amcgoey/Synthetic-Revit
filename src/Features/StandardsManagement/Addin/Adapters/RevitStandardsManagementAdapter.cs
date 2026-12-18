@@ -694,27 +694,6 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                 System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read app config protected paths: {ex.Message}");
             }
 
-            try
-            {
-                string defaultPath = Path.Combine(Config.addinPath, "SyntheticSettings.json");
-                if (File.Exists(defaultPath))
-                {
-                    Config? defaultConfig = Config.ReadFromFile(defaultPath);
-                    if (defaultConfig != null && defaultConfig.Contains(StandardsSettings.Name))
-                    {
-                        var appSettings = defaultConfig.GetSettings<StandardsSettings>(StandardsSettings.Name);
-                        if (appSettings != null && !string.IsNullOrEmpty(appSettings.StandardsFilePath))
-                        {
-                            protectedPaths.Add(Path.GetFullPath(appSettings.StandardsFilePath));
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Unable to read default settings protected paths: {ex.Message}");
-            }
-
             return protectedPaths.ToList().AsReadOnly();
         }
 

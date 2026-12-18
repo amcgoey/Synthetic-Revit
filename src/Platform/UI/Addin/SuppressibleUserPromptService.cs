@@ -40,5 +40,16 @@ namespace Synthetic.Platform.UI
 
             return _inner.ConfirmAction(message, title);
         }
+
+        /// <inheritdoc />
+        public UnsavedChangesChoice PromptSaveDiscardCancel(string message, string title)
+        {
+            if (_isSuppressed())
+            {
+                return UnsavedChangesChoice.Discard;
+            }
+
+            return _inner.PromptSaveDiscardCancel(message, title);
+        }
     }
 }

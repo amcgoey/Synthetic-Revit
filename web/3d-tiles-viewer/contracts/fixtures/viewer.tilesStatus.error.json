@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "type": "tilesStatus",
+  "payload": {
+    "status": "error",
+    "message": "Failed to load Google Photorealistic 3D Tiles (HTTP 403)."
+  }
+}

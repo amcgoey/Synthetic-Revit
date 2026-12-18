@@ -1,0 +1,24 @@
+{
+  "name": "synthetic-3d-tiles-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Isolated TypeScript/CesiumJS 3D Tiles Viewer for Synthetic Revit",
+  "scripts": {
+    "dev:mock": "vite --open /mock.html",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:browser": "node scripts/browser-smoke.mjs"
+  },
+  "dependencies": {
+    "cesium": "^1.148.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "ajv": "^8.17.1",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}

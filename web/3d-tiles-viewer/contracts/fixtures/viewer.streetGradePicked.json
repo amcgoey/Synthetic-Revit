@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "type": "streetGradePicked",
+  "payload": {
+    "wgs84EllipsoidHeightMeters": -18.75
+  }
+}

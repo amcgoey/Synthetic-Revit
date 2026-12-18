@@ -10,7 +10,7 @@ using SyntheticTests.Helpers;
 namespace SyntheticTests.Platform.Host
 {
     /// <summary>
-    /// Live Revit smoke tests verifying that all 29 ribbon commands in <c>src/Assets/ribbon_config.json</c>
+    /// Live Revit smoke tests verifying that all 30 ribbon commands in <c>src/Assets/ribbon_config.json</c>
     /// plus <c>CmdSetTemplate</c> resolve cleanly as concrete <see cref="IExternalCommand"/> types
     /// in the host payload assembly.
     /// </summary>
@@ -43,7 +43,7 @@ namespace SyntheticTests.Platform.Host
         }
 
         [Test]
-        public void RibbonConfig_AllTwentyNineRibbonCommands_AndCmdSetTemplate_ResolveInPayloadAssembly()
+        public void RibbonConfig_AllThirtyRibbonCommands_AndCmdSetTemplate_ResolveInPayloadAssembly()
         {
             Assert.IsNotNull(_uiapp, "Revit UIApplication context should not be null.");
 
@@ -62,7 +62,7 @@ namespace SyntheticTests.Platform.Host
                 CollectCommandClasses(panel.SlideoutItems, ribbonClasses);
             }
 
-            Assert.AreEqual(29, ribbonClasses.Count, "Expected exactly 29 PushButton command entries in ribbon_config.json.");
+            Assert.AreEqual(31, ribbonClasses.Count, "Expected exactly 31 PushButton command entries in ribbon_config.json.");
 
             var allExpectedCommands = new List<string>(ribbonClasses)
             {

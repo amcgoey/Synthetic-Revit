@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <SyntheticVersion Condition="'$(SyntheticVersion)' == ''">1.0.0</SyntheticVersion>
+    <Version>$(SyntheticVersion)</Version>
+    <AssemblyVersion>$(SyntheticVersion).0</AssemblyVersion>
+    <FileVersion>$(SyntheticVersion).0</FileVersion>
+    <InformationalVersion>$(SyntheticVersion)</InformationalVersion>
+  </PropertyGroup>
+</Project>

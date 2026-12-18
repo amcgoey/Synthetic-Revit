@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "type": "setCamera",
+  "requestId": "req-set-camera-001",
+  "payload": {
+    "pose": {
+      "positionEnu": {
+        "east": 15.25,
+        "north": -32.5,
+        "up": 12.0
+      },
+      "forwardEnu": {
+        "east": 0.0,
+        "north": 0.9659258262890683,
+        "up": -0.25881904510252074
+      },
+      "upEnu": {
+        "east": 0.0,
+        "north": 0.25881904510252074,
+        "up": 0.9659258262890683
+      }
+    },
+    "hfovDeg": 70.0,
+    "vfovDeg": 43.6,
+    "fovMode": "hfov",
+    "projection": "threePoint",
+    "verticalShiftRad": 0.0,
+    "orthoWidthMeters": 50.0,
+    "preservePosition": false
+  }
+}

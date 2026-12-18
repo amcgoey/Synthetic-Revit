@@ -274,6 +274,30 @@
           "tooltip": "Export Dot Sheet Index matrix spreadsheet to Excel.",
           "large_image": "print_32.png",
           "image": "print_16.png"
+        }
+      ]
+    },
+    {
+      "name": "Site & Geolocation",
+      "items": [
+        {
+          "type": "PushButton",
+          "name": "Synthetic.Features.Geolocation.Commands.CmdProjectGeolocation",
+          "text": " Project\nGeolocation ",
+          "class": "Synthetic.Features.Geolocation.Commands.CmdProjectGeolocation",
+          "tooltip": "Inspect and edit the project's Geolocation Anchor (coordinates, True North, and vertical datum) in project-only DataStorage.",
+          "large_image": "geolocation_32.png",
+          "image": "geolocation_16.png"
+        },
+        {
+          "type": "PushButton",
+          "name": "Synthetic.Features.TilesViewer.Commands.CmdTilesViewer",
+          "text": " 3D Tiles\nViewer ",
+          "class": "Synthetic.Features.TilesViewer.Commands.CmdTilesViewer",
+          "availability_class": "Synthetic.Features.TilesViewer.Commands.TilesViewerCommandAvailability",
+          "tooltip": "Open the modeless Google Maps Photorealistic 3D Tiles Viewer for the active Revit project.",
+          "large_image": "tiles_viewer_32.png",
+          "image": "tiles_viewer_16.png"
         },
         {
           "type": "PushButton",

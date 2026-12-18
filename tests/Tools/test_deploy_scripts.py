@@ -116,6 +116,14 @@ class TestDeployScripts(unittest.TestCase):
             os.path.join(local_out, "Synthetic", "Payload", "2026", "stray.addin"),
             b"<RevitAddIns />",
         )
+        _write_bytes(
+            os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"),
+            b"<html>viewer</html>",
+        )
+        _write_bytes(
+            os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"),
+            b"/*cesium*/",
+        )
 
         # Release manifests
         for year in ("2023", "2026", "2027"):
@@ -332,6 +340,8 @@ class TestDeployScripts(unittest.TestCase):
         local_out = os.path.join(self.root, "partial_local")
         unc_target = os.path.join(self.root, "partial_unc")
         _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "2026", "Synthetic2026.dll"), b"PAY")
+        _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"), b"<html>viewer</html>")
+        _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"), b"/*cesium*/")
         _write_bytes(os.path.join(local_out, "Manifest for Deploy", "Synthetic2026.addin"), b"<Addin />")
         res_missing_inc = self._run_bat(
             DEPLOY_SERVER_BAT,
@@ -373,6 +383,174 @@ class TestDeployScripts(unittest.TestCase):
             },
         )
         self.assertGreaterEqual(res_missing_boot.returncode, 8, msg=res_missing_boot.stdout + res_missing_boot.stderr)
+
+    def test_install_workstation_refreshes_and_clears_programdata_firmwide_override(self):
+        unc_root = os.path.join(self.root, "unc_share")
+        prog_data = os.path.join(self.root, "ProgramData")
+        prog_files = os.path.join(self.root, "Program Files")
+        revit_root = os.path.join(self.root, "Autodesk")
+        os.makedirs(os.path.join(revit_root, "Revit 2026"), exist_ok=True)
+
+        _write_bytes(os.path.join(unc_root, "Synthetic", "Bootstrap", "v1", "Synthetic.Bootstrap2026.dll"), b"BOOT_2026")
+        _write_bytes(os.path.join(unc_root, "Synthetic", "Payload", "2026", "Synthetic2026.dll"), b"PAY_2026")
+        _write_bytes(os.path.join(unc_root, "Manifest for Deploy", "Synthetic2026.addin"), b"<Addin>2026</Addin>")
+
+        # 1. Pre-seed stale MSI override in %PROGRAMDATA_ROOT%\Synthetic\SyntheticSettings.json
+        programdata_override = os.path.join(prog_data, "Synthetic", "SyntheticSettings.json")
+        _write_bytes(programdata_override, b'{"Stale":"MSI"}')
+
+        # UNC overlay includes SyntheticSettings.json -> refreshes ProgramData override
+        unc_settings = os.path.join(unc_root, "Synthetic", "Payload", "2026", "SyntheticSettings.json")
+        _write_bytes(unc_settings, b'{"HotPatch":"Overlay"}')
+
+        res_refresh = self._run_bat(
+            INSTALL_WORKSTATION_BAT,
+            {
+                "UNC_SERVER_PATH": unc_root,
+                "PROGRAMDATA_ROOT": prog_data,
+                "PROGRAMFILES_ROOT": prog_files,
+                "REVIT_INSTALL_ROOT": revit_root,
+                "NO_PAUSE": "1",
+            },
+        )
+        self.assertEqual(res_refresh.returncode, 0, msg=res_refresh.stdout + res_refresh.stderr)
+        self.assertEqual(_read_bytes(programdata_override), b'{"HotPatch":"Overlay"}')
+
+        # 2. Remove SyntheticSettings.json from UNC payload -> clears ProgramData override
+        os.remove(unc_settings)
+        res_clear = self._run_bat(
+            INSTALL_WORKSTATION_BAT,
+            {
+                "UNC_SERVER_PATH": unc_root,
+                "PROGRAMDATA_ROOT": prog_data,
+                "PROGRAMFILES_ROOT": prog_files,
+                "REVIT_INSTALL_ROOT": revit_root,
+                "NO_PAUSE": "1",
+            },
+        )
+        self.assertEqual(res_clear.returncode, 0, msg=res_clear.stdout + res_clear.stderr)
+        self.assertFalse(os.path.exists(programdata_override))
+
+    def test_deploy_to_inc_server_mirrors_shared_3d_tiles_viewer_without_inc_overlay(self):
+        local_out = os.path.join(self.root, "local_output")
+        unc_root = os.path.join(self.root, "unc_share")
+
+        _write_bytes(os.path.join(local_out, "Synthetic", "Bootstrap", "v1", "Synthetic.Bootstrap2026.dll"), b"BOOT_2026")
+        _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "2026", "Synthetic2026.dll"), b"PAY_2026")
+        _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"), b"<html>viewer</html>")
+        _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"), b"/*cesium*/")
+        _write_bytes(os.path.join(local_out, "Manifest for Deploy", "Synthetic2026.addin"), b"<Addin>2026</Addin>")
+        _write_bytes(os.path.join(local_out, "INC Settings", "SyntheticSettings.json"), b'{"Studio":"INC"}')
+
+        res = self._run_bat(
+            DEPLOY_SERVER_BAT,
+            {
+                "LOCAL_OUTPUT_PATH": local_out,
+                "UNC_SERVER_PATH": unc_root,
+                "NO_PAUSE": "1",
+            },
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+        shared_unc = os.path.join(unc_root, "Synthetic", "Payload", "Shared", "3DTilesViewer")
+        self.assertEqual(_read_bytes(os.path.join(shared_unc, "index.html")), b"<html>viewer</html>")
+        self.assertEqual(_read_bytes(os.path.join(shared_unc, "Cesium", "Cesium.js")), b"/*cesium*/")
+        self.assertFalse(os.path.exists(os.path.join(unc_root, "Synthetic", "Payload", "Shared", "SyntheticSettings.json")))
+
+    def test_install_workstation_stages_shared_3d_tiles_viewer_under_both_roots(self):
+        unc_root = os.path.join(self.root, "unc_share")
+        prog_data = os.path.join(self.root, "ProgramData")
+        prog_files = os.path.join(self.root, "Program Files")
+        revit_root = os.path.join(self.root, "Autodesk")
+
+        for year in ("2026", "2027"):
+            _write_bytes(os.path.join(unc_root, "Synthetic", "Bootstrap", "v1", f"Synthetic.Bootstrap{year}.dll"), f"BOOT_{year}".encode("ascii"))
+            _write_bytes(os.path.join(unc_root, "Synthetic", "Payload", year, f"Synthetic{year}.dll"), f"PAY_{year}".encode("ascii"))
+            _write_bytes(os.path.join(unc_root, "Manifest for Deploy", f"Synthetic{year}.addin"), f"<Addin>{year}</Addin>".encode("ascii"))
+            os.makedirs(os.path.join(revit_root, f"Revit {year}"), exist_ok=True)
+
+        _write_bytes(os.path.join(unc_root, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"), b"<html>v1</html>")
+        _write_bytes(os.path.join(unc_root, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"), b"/*cesium*/")
+
+        # Pre-seed a stale file to confirm /MIR removes it
+        _write_bytes(os.path.join(prog_data, "Autodesk", "Revit", "Addins", "Synthetic", "Payload", "Shared", "3DTilesViewer", "stale.js"), b"STALE")
+        _write_bytes(os.path.join(prog_files, "Autodesk", "Revit", "Addins", "Synthetic", "Payload", "Shared", "3DTilesViewer", "stale.js"), b"STALE")
+
+        res = self._run_bat(
+            INSTALL_WORKSTATION_BAT,
+            {
+                "UNC_SERVER_PATH": unc_root,
+                "PROGRAMDATA_ROOT": prog_data,
+                "PROGRAMFILES_ROOT": prog_files,
+                "REVIT_INSTALL_ROOT": revit_root,
+                "NO_PAUSE": "1",
+            },
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+
+        for root_dir in (prog_data, prog_files):
+            viewer_dir = os.path.join(root_dir, "Autodesk", "Revit", "Addins", "Synthetic", "Payload", "Shared", "3DTilesViewer")
+            self.assertEqual(_read_bytes(os.path.join(viewer_dir, "index.html")), b"<html>v1</html>")
+            self.assertEqual(_read_bytes(os.path.join(viewer_dir, "Cesium", "Cesium.js")), b"/*cesium*/")
+            self.assertFalse(os.path.exists(os.path.join(viewer_dir, "stale.js")))
+
+    def test_install_workstation_stages_shared_3d_tiles_viewer_only_for_installed_root(self):
+        unc_root = os.path.join(self.root, "unc_share")
+        prog_data = os.path.join(self.root, "ProgramData")
+        prog_files = os.path.join(self.root, "Program Files")
+        revit_root = os.path.join(self.root, "Autodesk")
+
+        for year in ("2026", "2027"):
+            _write_bytes(os.path.join(unc_root, "Synthetic", "Bootstrap", "v1", f"Synthetic.Bootstrap{year}.dll"), f"BOOT_{year}".encode("ascii"))
+            _write_bytes(os.path.join(unc_root, "Synthetic", "Payload", year, f"Synthetic{year}.dll"), f"PAY_{year}".encode("ascii"))
+            _write_bytes(os.path.join(unc_root, "Manifest for Deploy", f"Synthetic{year}.addin"), f"<Addin>{year}</Addin>".encode("ascii"))
+
+        _write_bytes(os.path.join(unc_root, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"), b"<html>only2027</html>")
+        _write_bytes(os.path.join(unc_root, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"), b"/*cesium*/")
+
+        # Only Revit 2027 installed
+        os.makedirs(os.path.join(revit_root, "Revit 2027"), exist_ok=True)
+
+        res = self._run_bat(
+            INSTALL_WORKSTATION_BAT,
+            {
+                "UNC_SERVER_PATH": unc_root,
+                "PROGRAMDATA_ROOT": prog_data,
+                "PROGRAMFILES_ROOT": prog_files,
+                "REVIT_INSTALL_ROOT": revit_root,
+                "NO_PAUSE": "1",
+            },
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+
+        pf_viewer = os.path.join(prog_files, "Autodesk", "Revit", "Addins", "Synthetic", "Payload", "Shared", "3DTilesViewer")
+        pd_viewer = os.path.join(prog_data, "Autodesk", "Revit", "Addins", "Synthetic", "Payload", "Shared", "3DTilesViewer")
+        self.assertEqual(_read_bytes(os.path.join(pf_viewer, "index.html")), b"<html>only2027</html>")
+        self.assertFalse(os.path.exists(pd_viewer))
+
+    def test_deploy_to_inc_server_fails_fast_when_3d_tiles_viewer_assets_missing(self):
+        for missing_asset in ("index.html", os.path.join("Cesium", "Cesium.js")):
+            local_out = os.path.join(self.root, f"local_{missing_asset.replace(os.sep, '_')}")
+            unc_root = os.path.join(self.root, f"unc_{missing_asset.replace(os.sep, '_')}")
+
+            _write_bytes(os.path.join(local_out, "Synthetic", "Bootstrap", "v1", "Synthetic.Bootstrap2026.dll"), b"BOOT")
+            _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "2026", "Synthetic2026.dll"), b"PAY")
+            _write_bytes(os.path.join(local_out, "Manifest for Deploy", "Synthetic2026.addin"), b"<Addin />")
+            _write_bytes(os.path.join(local_out, "INC Settings", "SyntheticSettings.json"), b"{}")
+            if missing_asset != "index.html":
+                _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "index.html"), b"<html></html>")
+            if missing_asset != os.path.join("Cesium", "Cesium.js"):
+                _write_bytes(os.path.join(local_out, "Synthetic", "Payload", "Shared", "3DTilesViewer", "Cesium", "Cesium.js"), b"/*cesium*/")
+
+            res = self._run_bat(
+                DEPLOY_SERVER_BAT,
+                {
+                    "LOCAL_OUTPUT_PATH": local_out,
+                    "UNC_SERVER_PATH": unc_root,
+                    "NO_PAUSE": "1",
+                },
+            )
+            self.assertNotEqual(res.returncode, 0, msg=f"Expected failure when missing {missing_asset}")
+            self.assertFalse(os.path.exists(os.path.join(unc_root, "Synthetic", "Payload", "2026", "Synthetic2026.dll")))
 
 
 if __name__ == "__main__":

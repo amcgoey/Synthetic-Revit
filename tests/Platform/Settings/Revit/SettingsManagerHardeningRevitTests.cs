@@ -193,5 +193,50 @@ namespace SyntheticTests.Platform.Settings
                 }
             }
         }
+
+        [Test]
+        public void Get_WhenNoDocumentOverrideExists_UsesFirmwideSettingsPathOverride()
+        {
+            string? originalFirmwidePath = Environment.GetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH");
+            string? originalAddinRoot = Environment.GetEnvironmentVariable("SYNTHETIC_ADDIN_ROOT");
+            string tempRoot = Path.Combine(Path.GetTempPath(), "SettingsManagerFirmwidePathTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+
+            try
+            {
+                string payloadRoot = Path.Combine(tempRoot, "Payload");
+                Directory.CreateDirectory(payloadRoot);
+                Config.WriteToFile(
+                    Path.Combine(payloadRoot, Config.defaultSettingsFile),
+                    new Config(WorksetSettings.Name, new WorksetSettings("PayloadWorksets.xlsx", null, "PayloadGroup")));
+
+                string firmwideFile = Path.Combine(tempRoot, "ProgramDataOverride.json");
+                Config.WriteToFile(
+                    firmwideFile,
+                    new Config(WorksetSettings.Name, new WorksetSettings("FirmwideWorksets.xlsx", null, "FirmwideGroup")));
+
+                Environment.SetEnvironmentVariable("SYNTHETIC_ADDIN_ROOT", payloadRoot);
+                Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", firmwideFile);
+
+                WithRolledBackDocument(doc =>
+                {
+                    SettingsRuntimeOptions.SuppressFirmwideDiskFallback = false;
+                    SettingsManager.ClearCache(doc);
+                    WorksetSettings resolved = SettingsManager.Get<WorksetSettings>(doc);
+                    Assert.AreEqual("FirmwideWorksets.xlsx", resolved.WorksetFile);
+                    Assert.AreEqual("FirmwideGroup", resolved.WorksetGroup);
+                });
+            }
+            finally
+            {
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = true;
+                Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", originalFirmwidePath);
+                Environment.SetEnvironmentVariable("SYNTHETIC_ADDIN_ROOT", originalAddinRoot);
+                if (Directory.Exists(tempRoot))
+                {
+                    Directory.Delete(tempRoot, recursive: true);
+                }
+            }
+        }
     }
 }

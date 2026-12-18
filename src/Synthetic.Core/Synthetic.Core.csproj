@@ -31,4 +31,11 @@
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="..\Platform\Geolocation\Core\Resources\egm96_15_int16.bin.gz">
+      <LogicalName>Synthetic.Platform.Geolocation.egm96_15_int16.bin.gz</LogicalName>
+      <WithCulture>false</WithCulture>
+    </EmbeddedResource>
+  </ItemGroup>
+
 </Project>

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "type": "initialized",
+  "payload": {
+    "cesiumVersion": "1.148.1"
+  }
+}
