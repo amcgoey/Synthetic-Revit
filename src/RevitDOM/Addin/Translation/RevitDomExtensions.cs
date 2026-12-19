@@ -18,35 +18,36 @@ namespace Synthetic.RevitDOM.Translation
             return model;
         }
 
-        public static PlanViewRangeModel ToModel(this PlanViewRange viewRange, Document doc)
+        public static PlanViewRangeModel ToModel(this PlanViewRange viewRange, Document doc, bool isTemplate = false, IIdentityService? identityService = null)
         {
             if (viewRange == null) return null;
-            var identityService = new RevitIdentityService();
+            var resolvedIdentity = identityService ?? new RevitIdentityService();
             var model = new PlanViewRangeModel();
             model.TopOffset = viewRange.GetOffset(PlanViewPlane.TopClipPlane);
-            model.TopLevelId = identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.TopClipPlane), doc, false);
+            model.TopLevelId = resolvedIdentity.ToModel(viewRange.GetLevelId(PlanViewPlane.TopClipPlane), doc, isTemplate);
 
             model.CutPlaneOffset = viewRange.GetOffset(PlanViewPlane.CutPlane);
-            model.CutPlaneLevelId = identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.CutPlane), doc, false);
+            model.CutPlaneLevelId = resolvedIdentity.ToModel(viewRange.GetLevelId(PlanViewPlane.CutPlane), doc, isTemplate);
 
             model.BottomOffset = viewRange.GetOffset(PlanViewPlane.BottomClipPlane);
-            model.BottomLevelId = identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.BottomClipPlane), doc, false);
+            model.BottomLevelId = resolvedIdentity.ToModel(viewRange.GetLevelId(PlanViewPlane.BottomClipPlane), doc, isTemplate);
 
             model.ViewDepthOffset = viewRange.GetOffset(PlanViewPlane.ViewDepthPlane);
-            model.ViewDepthLevelId = identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.ViewDepthPlane), doc, false);
+            model.ViewDepthLevelId = resolvedIdentity.ToModel(viewRange.GetLevelId(PlanViewPlane.ViewDepthPlane), doc, isTemplate);
 
             return model;
         }
 
-        public static ParameterFilterElementModel ToModel(this ParameterFilterElement filter, Document doc, IIdentityService? identityService = null)
+        public static ParameterFilterElementModel ToModel(this ParameterFilterElement filter, Document doc, bool isTemplate = false, IIdentityService? identityService = null)
         {
             if (filter == null) return null;
+            var resolvedIdentity = identityService ?? new RevitIdentityService();
             var model = new ParameterFilterElementModel();
-            model.Populate(filter, false);
+            model.Populate(filter, isTemplate, resolvedIdentity);
             model.Name = filter.Name;
             model.Class = "Autodesk.Revit.DB.ParameterFilterElement";
 
-            var translator = new ParameterFilterElementTranslator(identityService ?? new RevitIdentityService());
+            var translator = new ParameterFilterElementTranslator(resolvedIdentity);
             translator.ExtractSpecifics(filter, model, doc);
 
             return model;

@@ -1213,5 +1213,95 @@ namespace SyntheticTests.RevitDOM
             Assert.IsFalse(sharedObj.ContainsKey("Id"), "Positive SharedParameterElement Id must still be omitted in template mode.");
             Assert.IsFalse(regularObj.ContainsKey("UniqueId"), "Non-shared ElementIdModel.UniqueId must be omitted in template mode.");
         }
+
+        [Test]
+        public void FilterRuleModel_RoundTripsParameterIdModel_RuleElementId_IsInverted_AndHasValueRules()
+        {
+            var filter = new ParameterFilterElementModel
+            {
+                Name = "CrossDoc_Filter",
+                Class = "Autodesk.Revit.DB.ParameterFilterElement",
+                IsTemplate = true,
+                RootRule = new FilterRuleModel
+                {
+                    RuleType = "LogicalAnd",
+                    InnerRules = new List<FilterRuleModel>
+                    {
+                        new FilterRuleModel
+                        {
+                            RuleType = "ParameterFilter",
+                            ParameterId = new ParameterIdModel
+                            {
+                                BuiltInParameterName = "SYMBOL_ID_PARAM",
+                                Id = -1002050L,
+                                IsTemplate = true
+                            },
+                            Evaluator = "FilterElementIdRule:FilterNumericEquals",
+                            RuleElementId = new ElementIdModel
+                            {
+                                Name = "Standard",
+                                Class = "Autodesk.Revit.DB.FamilySymbol",
+                                Category = "Doors",
+                                FamilyName = "Single-Flush",
+                                Id = 99999L,
+                                IsTemplate = true
+                            },
+                            IsInverted = true
+                        },
+                        new FilterRuleModel
+                        {
+                            RuleType = "HasValue",
+                            ParameterId = new ParameterIdModel
+                            {
+                                SharedGuid = "12345678-1234-1234-1234-1234567890ab",
+                                Name = "FireRating",
+                                StorageType = "String",
+                                Id = 55555L,
+                                IsTemplate = true
+                            }
+                        },
+                        new FilterRuleModel
+                        {
+                            RuleType = "HasNoValue",
+                            ParameterId = new ParameterIdModel
+                            {
+                                BuiltInParameterName = "ALL_MODEL_INSTANCE_COMMENTS",
+                                Id = -1001103L,
+                                IsTemplate = true
+                            }
+                        }
+                    }
+                }
+            };
+
+            string json = PocoJsonSerializer.ToJson(new ObjectModel[] { filter });
+            var jRoot = JObject.Parse(json);
+            var jInner = (JArray)jRoot["ParameterFilters"]!["CrossDoc_Filter"]!["RootRule"]!["InnerRules"]!;
+
+            // Rule 0: FilterElementIdRule with IsInverted = true
+            var jRule0 = (JObject)jInner[0];
+            Assert.IsTrue((bool)jRule0["IsInverted"]!);
+            Assert.AreEqual("Single-Flush", (string)jRule0["RuleElementId"]!["FamilyName"]!);
+            Assert.IsFalse(((JObject)jRule0["RuleElementId"]!).ContainsKey("Id"), "Template RuleElementId positive Id must be omitted.");
+
+            // Rule 1: HasValue omits IsInverted (false) and RuleElementId (null)
+            var jRule1 = (JObject)jInner[1];
+            Assert.AreEqual("HasValue", (string)jRule1["RuleType"]!);
+            Assert.IsFalse(jRule1.ContainsKey("IsInverted"), "IsInverted must be omitted when false.");
+            Assert.IsFalse(jRule1.ContainsKey("RuleElementId"), "RuleElementId must be omitted when null.");
+            Assert.IsTrue(jRule1["Evaluator"] == null || jRule1["Evaluator"]!.Type == JTokenType.Null);
+            Assert.IsTrue(jRule1["RuleValue"] == null || jRule1["RuleValue"]!.Type == JTokenType.Null);
+
+            // Round-trip hydration
+            var hydrated = PocoJsonSerializer.FromJson(json).OfType<ParameterFilterElementModel>().Single();
+            Assert.AreEqual(3, hydrated.RootRule!.InnerRules.Count);
+            Assert.AreEqual("SYMBOL_ID_PARAM", hydrated.RootRule.InnerRules[0].ParameterId?.BuiltInParameterName);
+            Assert.AreEqual("Single-Flush", hydrated.RootRule.InnerRules[0].RuleElementId?.FamilyName);
+            Assert.IsTrue(hydrated.RootRule.InnerRules[0].IsInverted);
+            Assert.AreEqual("HasValue", hydrated.RootRule.InnerRules[1].RuleType);
+            Assert.AreEqual("12345678-1234-1234-1234-1234567890ab", hydrated.RootRule.InnerRules[1].ParameterId?.SharedGuid);
+            Assert.AreEqual("HasNoValue", hydrated.RootRule.InnerRules[2].RuleType);
+            Assert.AreEqual("ALL_MODEL_INSTANCE_COMMENTS", hydrated.RootRule.InnerRules[2].ParameterId?.BuiltInParameterName);
+        }
     }
 }

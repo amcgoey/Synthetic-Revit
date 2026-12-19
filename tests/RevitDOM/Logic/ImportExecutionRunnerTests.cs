@@ -109,8 +109,8 @@ namespace SyntheticTests.RevitDOM
 
             // Tier 1: linePattern
             // Tier 3: filledRegion, gridType, spotDim, textNote
-            // Tier 4: filter
             // Tier 5: curtainSystem, toposolid
+            // Tier 6: filter (after Tier 5 ElementTypes/HostObjTypes, before Tier 6 ViewTemplates)
             // Tier 7: view
             Assert.AreSame(linePattern, sorted[0]);
             var tier3Items = sorted.Skip(1).Take(4).ToList();
@@ -119,13 +119,43 @@ namespace SyntheticTests.RevitDOM
             Assert.IsTrue(tier3Items.Contains(filledRegion), "FilledRegionType must be Tier 3.");
             Assert.IsTrue(tier3Items.Contains(gridType), "GridType must be Tier 3.");
 
-            Assert.AreSame(filter, sorted[5], "ParameterFilter must be Tier 4.");
-
-            var tier5Items = sorted.Skip(6).Take(2).ToList();
+            var tier5Items = sorted.Skip(5).Take(2).ToList();
             Assert.IsTrue(tier5Items.Contains(curtainSystem), "CurtainSystemType must be Tier 5.");
             Assert.IsTrue(tier5Items.Contains(toposolid), "ToposolidType must be Tier 5.");
 
+            Assert.AreSame(filter, sorted[7], "ParameterFilter must follow Tier 5 HostObjTypes/ElementTypes.");
             Assert.AreSame(view, sorted[8], "View must be Tier 7.");
+        }
+
+        [Test]
+        public void ImportExecutionRunner_Sort_PlacesParameterFiltersAfterTier5AndBeforeViewTemplatesEvenWithEmptyClassAndReverseNames()
+        {
+            var wallType = new HostObjTypeModel { Name = "ZWall", Class = "Autodesk.Revit.DB.WallType" };
+            var familySymbol = new ElementTypeModel { Name = "ZSymbol", Class = "Autodesk.Revit.DB.FamilySymbol" };
+            var filterWithEmptyClass = new ParameterFilterElementModel { Name = "ZFilter" };
+            var filterWithFullClass = new ParameterFilterElementModel { Name = "YFilter", Class = "Autodesk.Revit.DB.ParameterFilterElement" };
+            var viewTemplateWithEmptyClass = new ViewModel { Name = "ATemplate", IsViewTemplate = true };
+            var viewTemplateWithFullClass = new ViewModel { Name = "BTemplate", Class = "Autodesk.Revit.DB.ViewPlan", IsViewTemplate = true };
+            var view = new ViewModel { Name = "AView", IsViewTemplate = false };
+
+            var sorted = ImportExecutionRunner.Sort(new ObjectModel[]
+            {
+                view,
+                viewTemplateWithEmptyClass,
+                viewTemplateWithFullClass,
+                filterWithEmptyClass,
+                filterWithFullClass,
+                familySymbol,
+                wallType
+            }).ToList();
+
+            Assert.AreSame(familySymbol, sorted[0]);
+            Assert.AreSame(wallType, sorted[1]);
+            Assert.AreSame(filterWithEmptyClass, sorted[2]);
+            Assert.AreSame(filterWithFullClass, sorted[3]);
+            Assert.AreSame(viewTemplateWithEmptyClass, sorted[4]);
+            Assert.AreSame(viewTemplateWithFullClass, sorted[5]);
+            Assert.AreSame(view, sorted[6]);
         }
 
         [Test]
