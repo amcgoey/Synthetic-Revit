@@ -176,10 +176,16 @@ namespace SyntheticTests.RevitDOM
             Assert.IsNotNull(filter.RootRule);
             Assert.AreEqual("LogicalAnd", filter.RootRule!.RuleType);
             Assert.AreEqual(2, filter.RootRule.InnerRules.Count);
-            Assert.AreEqual("BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS", filter.RootRule.InnerRules[0].ParameterId?.Name);
+            Assert.AreEqual("ALL_MODEL_INSTANCE_COMMENTS", filter.RootRule.InnerRules[0].ParameterId?.BuiltInParameterName);
+            Assert.AreEqual(-1001103L, filter.RootRule.InnerRules[0].ParameterId?.Id);
             Assert.AreEqual("Golden", filter.RootRule.InnerRules[0].RuleValue);
-            Assert.AreEqual("BuiltInParameter.ALL_MODEL_MARK", filter.RootRule.InnerRules[1].ParameterId?.Name);
+            Assert.IsNull(filter.RootRule.InnerRules[0].RuleElementId);
+            Assert.IsFalse(filter.RootRule.InnerRules[0].IsInverted);
+            Assert.AreEqual("ALL_MODEL_MARK", filter.RootRule.InnerRules[1].ParameterId?.BuiltInParameterName);
+            Assert.AreEqual(-1001203L, filter.RootRule.InnerRules[1].ParameterId?.Id);
             Assert.AreEqual("G1", filter.RootRule.InnerRules[1].RuleValue);
+            Assert.IsNull(filter.RootRule.InnerRules[1].RuleElementId);
+            Assert.IsFalse(filter.RootRule.InnerRules[1].IsInverted);
         }
 
         [Test]

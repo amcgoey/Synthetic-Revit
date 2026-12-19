@@ -136,5 +136,98 @@ namespace SyntheticTests.RevitDOM
         {
             public ExternalNamespace.ExternalModel? ExternalObj { get; set; }
         }
+
+        [Test]
+        public void Scan_ParameterFilterElementModel_HarvestsRuleElementIdAndFiltersSentinelsAndParameterOrCategoryIds()
+        {
+            var targetSymbol = new ElementIdModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.FamilySymbol",
+                Category = "Doors",
+                FamilyName = "Single-Flush",
+                IsTemplate = true
+            };
+            var noneTarget = new ElementIdModel
+            {
+                Id = -1,
+                Name = string.Empty
+            };
+            var filter = new ParameterFilterElementModel
+            {
+                Name = "Door Filter",
+                Categories = new List<CategoryIdModel>
+                {
+                    new CategoryIdModel { Name = "Doors", Id = -2000023 }
+                },
+                RootRule = new FilterRuleModel
+                {
+                    RuleType = "LogicalAnd",
+                    InnerRules = new List<FilterRuleModel>
+                    {
+                        new FilterRuleModel
+                        {
+                            RuleType = "ParameterFilter",
+                            ParameterId = new ParameterIdModel { BuiltInParameterName = "SYMBOL_ID_PARAM", Id = -1002050 },
+                            Evaluator = "FilterElementIdRule:FilterNumericEquals",
+                            RuleElementId = targetSymbol
+                        },
+                        new FilterRuleModel
+                        {
+                            RuleType = "ParameterFilter",
+                            ParameterId = new ParameterIdModel { BuiltInParameterName = "SYMBOL_ID_PARAM", Id = -1002050 },
+                            Evaluator = "FilterElementIdRule:FilterNumericEquals",
+                            RuleElementId = noneTarget
+                        }
+                    }
+                }
+            };
+
+            var results = RevitDomDependencyScanner.Scan(filter)
+                .Where(r => !ReferenceEquals(r, filter.ElementId))
+                .ToList();
+
+            Assert.AreEqual(1, results.Count, $"Unexpected dependencies: {string.Join(", ", results.Select(r => $"{r.Name}({r.Id})"))}");
+            Assert.AreSame(targetSymbol, results[0]);
+        }
+
+        [Test]
+        public void Scan_FiltersNonExtractableNegativeSentinels_WhilePreservingRealReferences()
+        {
+            var realLevel = new ElementIdModel { Id = 1234, Name = "Level 1", Class = "Autodesk.Revit.DB.Level" };
+            var view = new ViewModel
+            {
+                Name = "Floor Plan",
+                PlanSettings = new PlanSettingsModel
+                {
+                    ViewRange = new PlanViewRangeModel
+                    {
+                        TopLevelId = new ElementIdModel { Id = -2, Name = "Level Above" },      // PlanViewRange.LevelAbove
+                        CutPlaneLevelId = new ElementIdModel { Id = -3, Name = "Current" },     // PlanViewRange.Current
+                        BottomLevelId = new ElementIdModel { Id = -4, Name = "Level Below" },   // PlanViewRange.LevelBelow
+                        ViewDepthLevelId = new ElementIdModel { Id = -1, Name = "Unlimited" }   // PlanViewRange.Unlimited
+                    },
+                    UnderlayBaseLevelId = realLevel
+                },
+                CategoryGraphicOverrides = new List<CategoryGraphicOverridesModel>
+                {
+                    new CategoryGraphicOverridesModel
+                    {
+                        Category = new CategoryIdModel { Name = "Walls", Id = -2000011 },
+                        GraphicOverride = new OverrideGraphicSettingsModel
+                        {
+                            CutLinePatternId = new ElementIdModel { Id = -3000010, Name = "Solid", Class = "Autodesk.Revit.DB.LinePatternElement" }
+                        }
+                    }
+                }
+            };
+
+            var results = RevitDomDependencyScanner.Scan(view)
+                .Where(r => !ReferenceEquals(r, view.ElementId))
+                .ToList();
+
+            Assert.AreEqual(1, results.Count, $"Unexpected sentinel dependencies: {string.Join(", ", results.Select(r => $"{r.Name}({r.Id})"))}");
+            Assert.AreSame(realLevel, results[0]);
+        }
     }
 }

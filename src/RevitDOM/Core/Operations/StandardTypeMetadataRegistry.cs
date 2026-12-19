@@ -641,7 +641,7 @@ namespace Synthetic.RevitDOM.Operations
                     bucketName: "ParameterFilters",
                     defaultClass: "Autodesk.Revit.DB.ParameterFilterElement",
                     modelType: typeof(ParameterFilterElementModel),
-                    tier: 4,
+                    tier: 6,
                     scope: DocumentScope.ProjectOnly,
                     groupName: "Standards & Categories",
                     className: "Filters"),

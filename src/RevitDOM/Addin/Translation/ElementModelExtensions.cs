@@ -162,7 +162,7 @@ namespace Synthetic.RevitDOM.Translation
             }
             if (revitElement is ParameterFilterElement parameterFilterElement)
             {
-                return parameterFilterElement.ToModel(revitElement.Document);
+                return parameterFilterElement.ToModel(revitElement.Document, isTemplate);
             }
 
             var serializeElement = new ElementModel();

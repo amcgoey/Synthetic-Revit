@@ -1195,5 +1195,192 @@ META	2	1
             Assert.IsNotNull(targetFarClip);
             Assert.AreEqual(1, targetFarClip!.AsInteger());
         }
+
+        [Test]
+        public void ToRevit_ColdBatch_ImportsFamilySymbolBeforeParameterFilter_RoundTripsLevelPhaseAndDisambiguatesFamilySymbolByFamilyName()
+        {
+            Document docA = OpenIsolatedTestTemplateCopy();
+            Document docB = OpenIsolatedTestTemplateCopy();
+
+            // Pick a loadable FamilySymbol shared across both TestTemplate copies (prefer two distinct families in the same category for FamilyName disambiguation).
+            var symbolsA = new FilteredElementCollector(docA)
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .Where(s => s.GetType() == typeof(FamilySymbol)
+                    && s.Family != null
+                    && !s.Family.IsInPlace
+                    && s.Category != null
+                    && !string.IsNullOrEmpty(s.Family.Name))
+                .ToList();
+            Assert.IsNotEmpty(symbolsA, "Need a loadable FamilySymbol in TestTemplate.");
+
+            var sameCatPair = symbolsA
+                .GroupBy(s => BuiltInIdHelper.GetIdValue(s.Category.Id))
+                .Select(g => g.GroupBy(s => s.Family.Name, StringComparer.OrdinalIgnoreCase).Select(fg => fg.First()).ToList())
+                .FirstOrDefault(list => list.Count >= 2);
+
+            FamilySymbol seedA = sameCatPair != null ? sameCatPair[0] : symbolsA[0];
+            string familyNameA = seedA.Family.Name;
+            string collidingTypeName = "Ticket417_Target_Type";
+            string targetLevelName = "Ticket417_Level";
+            string targetPhaseName = "Ticket417_Phase";
+
+            FamilySymbol targetSymA;
+            Level levelA;
+            Phase phaseA;
+            ParameterFilterElement filterA;
+            ElementId wallsCatId = BuiltInIdHelper.ToElementId(BuiltInCategory.OST_Walls);
+
+            using (var tA = new Transaction(docA, "Setup Cold Batch Filter Source"))
+            {
+                tA.Start();
+                targetSymA = (FamilySymbol)seedA.Duplicate(collidingTypeName);
+                levelA = Level.Create(docA, 12.0);
+                levelA.Name = targetLevelName;
+                phaseA = new FilteredElementCollector(docA).OfClass(typeof(Phase)).Cast<Phase>().First();
+                targetPhaseName = phaseA.Name;
+
+                // Note: In Revit View Filters (ParameterFilterElement), ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM are excluded from
+                // GetFilterableParametersInCommon and rejected by SetElementFilter; WALL_BASE_CONSTRAINT (Level) and PHASE_CREATED (Phase)
+                // are real filterable ElementId parameters on Walls.
+                filterA = ParameterFilterElement.Create(docA, "Ticket417_ColdBatch_Filter", new[] { wallsCatId });
+                var phaseParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.PHASE_CREATED);
+                var levelParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.WALL_BASE_CONSTRAINT);
+                var commentsParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+
+#if REVIT2023
+                FilterRule phaseRule = ParameterFilterRuleFactory.CreateEqualsRule(phaseParamId, phaseA.Id);
+                FilterRule levelRule = ParameterFilterRuleFactory.CreateEqualsRule(levelParamId, levelA.Id);
+                FilterRule invertedComments = new FilterInverseRule(ParameterFilterRuleFactory.CreateContainsRule(commentsParamId, "ExcludeMe", true));
+#else
+                FilterRule phaseRule = new FilterElementIdRule(new ParameterValueProvider(phaseParamId), new FilterNumericEquals(), phaseA.Id);
+                FilterRule levelRule = new FilterElementIdRule(new ParameterValueProvider(levelParamId), new FilterNumericEquals(), levelA.Id);
+                FilterRule invertedComments = new FilterInverseRule(new FilterStringRule(new ParameterValueProvider(commentsParamId), new FilterStringContains(), "ExcludeMe"));
+#endif
+                FilterRule hasNoValueMark = ParameterFilterRuleFactory.CreateHasNoValueParameterRule(BuiltInIdHelper.ToElementId(BuiltInParameter.ALL_MODEL_MARK));
+
+                filterA.SetElementFilter(new LogicalAndFilter(new List<ElementFilter>
+                {
+                    new ElementParameterFilter(phaseRule),
+                    new ElementParameterFilter(levelRule),
+                    new ElementParameterFilter(invertedComments),
+                    new ElementParameterFilter(hasNoValueMark)
+                }));
+                tA.Commit();
+            }
+
+            // Prepare matching Level & Phase in docB with DIFFERENT numeric IDs, plus a colliding-name decoy FamilySymbol in a different family.
+            Level levelB;
+            Phase phaseB;
+            ElementId? decoySymIdB = null;
+            using (var tB = new Transaction(docB, "Setup DocB Level Phase & Decoy"))
+            {
+                tB.Start();
+                // Offset DocB element IDs so levelB.Id is guaranteed to differ from levelA.Id.
+                Level.Create(docB, 99.0).Name = "Ticket417_IdOffset_Spacer";
+                levelB = Level.Create(docB, 12.0);
+                levelB.Name = targetLevelName;
+                phaseB = new FilteredElementCollector(docB).OfClass(typeof(Phase)).Cast<Phase>().First(p => string.Equals(p.Name, targetPhaseName, StringComparison.OrdinalIgnoreCase));
+
+                if (sameCatPair != null)
+                {
+                    var decoySeedB = new FilteredElementCollector(docB)
+                        .OfClass(typeof(FamilySymbol))
+                        .Cast<FamilySymbol>()
+                        .FirstOrDefault(s => s.GetType() == typeof(FamilySymbol)
+                            && s.Family != null
+                            && string.Equals(s.Family.Name, sameCatPair[1].Family.Name, StringComparison.OrdinalIgnoreCase));
+                    if (decoySeedB != null)
+                    {
+                        decoySymIdB = ((FamilySymbol)decoySeedB.Duplicate(collidingTypeName)).Id;
+                    }
+                }
+                tB.Commit();
+            }
+
+            // Extract from docA in template mode, serialize/deserialize through JSON, and deliberately order FILTER before SYMBOL.
+            var engine = new StandardSerializationEngine();
+            var extracted = engine.ByRevit(new Element[] { filterA, targetSymA }, docA, isTemplate: true).ToList();
+            string json = PocoJsonSerializer.ToJson(extracted);
+            var hydrated = PocoJsonSerializer.FromJson(json).ToList();
+
+            var unsorted = hydrated
+                .OrderByDescending(m => m is ParameterFilterElementModel ? 1 : 0)
+                .ToList();
+
+            var results = engine.ToRevit(unsorted, docB).ToList();
+            Assert.AreEqual(2, results.Count);
+            Assert.IsInstanceOf<ElementTypeModel>(results[0].Model, "Tier 5 FamilySymbol must execute strictly before Tier 6 ParameterFilterElement.");
+            Assert.IsInstanceOf<ParameterFilterElementModel>(results[1].Model, "Tier 6 ParameterFilterElement must execute strictly after Tier 5 FamilySymbol.");
+            foreach (var r in results)
+            {
+                Assert.IsTrue(r.Success, $"Import failed for '{(r.Model as ElementModel)?.Name}': {r.Message}");
+                Assert.IsEmpty(r.Warnings, $"Expected zero skipped-rule warnings for '{(r.Model as ElementModel)?.Name}'. Actual: {string.Join("; ", r.Warnings)}");
+            }
+
+            // Verify imported Level, Phase, FilterInverseRule, and HasNoValue in docB.
+            var importedFilterB = new FilteredElementCollector(docB)
+                .OfClass(typeof(ParameterFilterElement))
+                .Cast<ParameterFilterElement>()
+                .FirstOrDefault(f => f.Name == "Ticket417_ColdBatch_Filter");
+            Assert.IsNotNull(importedFilterB);
+
+            var rtModel = importedFilterB!.ToModel(docB, isTemplate: false, identityService: new RevitIdentityService());
+            Assert.IsNotNull(rtModel.RootRule);
+            Assert.AreEqual(4, rtModel.RootRule!.InnerRules.Count);
+
+            var phaseLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.PHASE_CREATED);
+            var levelLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.WALL_BASE_CONSTRAINT);
+            var invertedLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+            var hasNoValueLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.ALL_MODEL_MARK);
+
+            Assert.AreEqual(BuiltInIdHelper.GetIdValue(phaseB.Id), phaseLeaf.RuleElementId?.Id, "Phase FilterElementIdRule must bind to docB Phase.");
+            Assert.AreEqual(BuiltInIdHelper.GetIdValue(levelB.Id), levelLeaf.RuleElementId?.Id, "Level FilterElementIdRule must bind to docB Level.");
+            Assert.IsTrue(invertedLeaf.IsInverted, "FilterInverseRule must round-trip IsInverted=true.");
+            Assert.AreEqual("ExcludeMe", invertedLeaf.RuleValue);
+            Assert.AreEqual("HasNoValue", hasNoValueLeaf.RuleType);
+            Assert.IsFalse(hasNoValueLeaf.IsInverted);
+
+            // Verify newly imported FamilySymbol exists in docB and BuildNativeFilter disambiguates it by FamilyName against the colliding-name decoy!
+            var importedSymB = new FilteredElementCollector(docB)
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .FirstOrDefault(s => s.Name == collidingTypeName && string.Equals(s.Family?.Name, familyNameA, StringComparison.OrdinalIgnoreCase));
+            Assert.IsNotNull(importedSymB, "Cold single-batch import must create target FamilySymbol in docB.");
+
+            SerializationResultModel.ClearWarnings();
+            var familySymbolRule = new FilterRuleModel
+            {
+                RuleType = "ParameterFilter",
+                ParameterId = new ParameterIdModel
+                {
+                    BuiltInParameterName = "ELEM_TYPE_PARAM",
+                    Id = (long)BuiltInParameter.ELEM_TYPE_PARAM,
+                    IsTemplate = true
+                },
+                Evaluator = "FilterElementIdRule:FilterNumericEquals",
+                RuleElementId = new ElementIdModel
+                {
+                    Name = collidingTypeName,
+                    Class = "Autodesk.Revit.DB.FamilySymbol",
+                    Category = seedA.Category.Name,
+                    FamilyName = familyNameA,
+                    IsTemplate = true
+                }
+            };
+            var builtFilter = ParameterFilterElementTranslator.BuildNativeFilter(familySymbolRule, docB, new RevitIdentityService()) as ElementParameterFilter;
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings,
+                $"Unexpected warnings building FamilySymbol FilterElementIdRule: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+            Assert.IsNotNull(builtFilter);
+            var builtIdRule = builtFilter!.GetRules().Single() as FilterElementIdRule;
+            Assert.IsNotNull(builtIdRule);
+            Assert.AreEqual(BuiltInIdHelper.GetIdValue(importedSymB!.Id), BuiltInIdHelper.GetIdValue(builtIdRule!.RuleValue),
+                "FilterElementIdRule must bind to the newly imported FamilySymbol in docB.");
+            if (decoySymIdB != null)
+            {
+                Assert.AreNotEqual(BuiltInIdHelper.GetIdValue(decoySymIdB), BuiltInIdHelper.GetIdValue(builtIdRule.RuleValue),
+                    "FamilyName disambiguation must prevent binding to colliding-name decoy FamilySymbol.");
+            }
+        }
     }
 }
