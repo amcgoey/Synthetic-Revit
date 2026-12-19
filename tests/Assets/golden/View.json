@@ -56,12 +56,8 @@
       },
       "NonControlledParameterIds": [
         {
-          "Class": "",
-          "Category": "",
-          "Name": "",
-          "Aliases": null,
-          "Id": -1006905,
-          "UniqueId": null
+          "BuiltInParameterName": "VIEW_SCALE",
+          "Id": -1005150
         }
       ],
       "DisplayStyle": {
