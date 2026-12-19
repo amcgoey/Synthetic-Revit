@@ -28,6 +28,11 @@ namespace Synthetic.RevitDOM.Translation
         ParameterIdModel ToParameterIdModel(Parameter parameter, Document doc, bool isTemplate = false);
 
         /// <summary>
+        /// Extracts a Revit Category into a self-contained, cache-free CategoryIdModel including recursive ParentCategory.
+        /// </summary>
+        CategoryIdModel ToCategoryIdModel(Category category, Document doc, bool isTemplate = false);
+
+        /// <summary>
         /// Resolves an ElementIdModel to its native Revit ElementId.
         /// </summary>
         ElementId ResolveElementId(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument);
@@ -52,6 +57,13 @@ namespace Synthetic.RevitDOM.Translation
         /// (built-in name, SharedGuid via Guid.TryParse, negative built-in ID &lt; -1, positive ID only in SameDocument, then name).
         /// </summary>
         ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument);
+
+        /// <summary>
+        /// Resolves a self-contained CategoryIdModel to its live Revit Category
+        /// (built-in name, negative built-in ID &lt; -1, positive ID only in SameDocument and non-template,
+        /// parent-scoped SubCategories lookup, then top-level lookup).
+        /// </summary>
+        Category? ResolveCategory(CategoryIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument);
 
         /// <summary>
         /// Resolves a collection of ElementIdModels into their native Revit Elements.

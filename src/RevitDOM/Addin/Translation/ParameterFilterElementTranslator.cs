@@ -28,7 +28,7 @@ namespace Synthetic.RevitDOM.Translation
                 Category cat = Category.GetCategory(doc, catId);
                 if (cat != null)
                 {
-                    model.Categories.Add(cat.ToCategoryIdModel(doc, model.IsTemplate));
+                    model.Categories.Add(_identityService.ToCategoryIdModel(cat, doc, model.IsTemplate));
                 }
             }
 
@@ -45,7 +45,7 @@ namespace Synthetic.RevitDOM.Translation
             if (doc == null) throw new ArgumentNullException(nameof(doc));
 
             ICollection<ElementId> categoryIds = model.Categories
-                .Select(c => c.GetCategory(doc)?.Id)
+                .Select(c => _identityService.ResolveCategory(c, doc)?.Id)
                 .Where(id => id != null)
                 .Select(id => id!)
                 .ToList();

@@ -413,7 +413,7 @@ namespace Synthetic.RevitDOM.Operations
                     groupName: "Standards & Categories",
                     className: "Categories",
                     customKeySelector: m => (m is CategoryModel cat)
-                        ? FormatCompositeKey(cat.ParentCategoryName, cat.Name)
+                        ? FormatCompositeKey(cat.CategoryId?.ParentCategory?.Name, cat.Name)
                         : FormatCompositeKey(null, (m as ElementModel)?.Name)),
 
                 // 7. HostObjTypes

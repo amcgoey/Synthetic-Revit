@@ -489,16 +489,16 @@ namespace Synthetic.RevitDOM.Translation
             return ScheduleKind.SingleCategory;
         }
 
-        private static ElementIdModel CreateCategoryIdModel(ElementId catId, long catIdVal, Document doc, bool isStandardsTemplate)
+        private static CategoryIdModel CreateCategoryIdModel(ElementId catId, long catIdVal, Document doc, bool isStandardsTemplate)
         {
-            string name = BuiltInIdHelper.TryGetBuiltInCategoryName(catIdVal, out string? bicName) && bicName != null
-                ? bicName
-                : Category.GetCategory(doc, catId)?.Name ?? string.Empty;
+            BuiltInIdHelper.TryGetBuiltInCategoryName(catIdVal, out string? bicName);
+            string name = bicName ?? Category.GetCategory(doc, catId)?.Name ?? string.Empty;
 
-            return new ElementIdModel
+            return new CategoryIdModel
             {
                 Id = catIdVal,
                 Name = name,
+                BuiltInCategoryName = bicName,
                 IsTemplate = isStandardsTemplate
             };
         }
@@ -513,7 +513,8 @@ namespace Synthetic.RevitDOM.Translation
             if (settings.Kind == ScheduleKind.ViewList) return CreateElementId((long)BuiltInCategory.OST_Views);
             if (settings.CategoryId == null) return ElementId.InvalidElementId;
 
-            return identityService.ResolveElementId(settings.CategoryId, doc);
+            Category? resolved = identityService.ResolveCategory(settings.CategoryId, doc);
+            return resolved?.Id ?? ElementId.InvalidElementId;
         }
 
         private static bool IsUnsupportedCalculatedOrCombined(ScheduleFieldModel fieldModel)

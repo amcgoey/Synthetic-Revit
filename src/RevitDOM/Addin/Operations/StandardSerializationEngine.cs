@@ -179,10 +179,6 @@ namespace Synthetic.RevitDOM.Operations
                             {
                                 viewModel.View = null;
                             }
-                            if (incomingElementModel is CategoryModel categoryModel)
-                            {
-                                categoryModel.RevitCategory = null;
-                            }
                         }
                     }
 
@@ -228,23 +224,29 @@ namespace Synthetic.RevitDOM.Operations
                         // Preserve aliases list before it gets cleared by identity model updates
                         var aliases = elementModel.Aliases != null ? new List<string>(elementModel.Aliases) : null;
 
-                        // Resolve the primary element using disambiguated target resolution without aliases
+                        // Resolve the primary element (or Category) using disambiguated target resolution without aliases
                         // to prevent resolving the primary element to its own alias elements.
-                        var element = StandardTypeRegistry.ResolveTargetElement(
-                            elementModel,
-                            doc,
-                            _identityService,
-                            allowPositiveId: isSameLiveDocument);
+                        object? targetObject = elementModel is CategoryModel incomingCategoryModel
+                            ? (object?)StandardTypeRegistry.ResolveTargetCategory(
+                                incomingCategoryModel,
+                                doc,
+                                _identityService,
+                                isSameLiveDocument ? IdentityMatchMode.SameDocument : IdentityMatchMode.CrossDocument)
+                            : StandardTypeRegistry.ResolveTargetElement(
+                                elementModel,
+                                doc,
+                                _identityService,
+                                allowPositiveId: isSameLiveDocument);
 
                         bool isUnchanged = false;
-                        if (element != null)
+                        if (targetObject != null)
                         {
-                            isUnchanged = IsElementSameAsModel(elementModel, element, doc);
+                            isUnchanged = IsElementSameAsModel(elementModel, targetObject, doc);
                         }
 
                         if (isUnchanged)
                         {
-                            BindResultingElementToModel(element, elementModel, doc, aliases, modelsWithAliases);
+                            BindResultingElementToModel(targetObject!, elementModel, doc, aliases, modelsWithAliases);
 
                             var unchangedResult = new SerializationResultModel(model, identityModel)
                             {
@@ -264,7 +266,7 @@ namespace Synthetic.RevitDOM.Operations
                                 doc.ExecuteTransaction($"Import {modelName}", effectivePreprocessor, () =>
                                 {
                                     // Inject specific properties and handle creation
-                                    var resultingElement = translator.InjectSpecifics(elementModel, element, doc);
+                                    var resultingElement = translator.InjectSpecifics(elementModel, targetObject, doc);
                                     if (resultingElement == null)
                                     {
                                         if (elementModel is ViewModel && SerializationResultModel.CurrentThreadWarnings.Count > 0)
@@ -301,7 +303,7 @@ namespace Synthetic.RevitDOM.Operations
                                 }
                                 else
                                 {
-                                    string actionStr = (element == null) ? "Created" : "Updated";
+                                    string actionStr = (targetObject == null) ? "Created" : "Updated";
                                     var writeResult = new SerializationResultModel(model, identityModel) { Action = actionStr };
                                     results.Add(writeResult);
                                     QueueViewFamilyTypeForDefaultTemplatePostPass(elementModel, writeResult, pendingViewFamilyTypeBindings);
@@ -461,7 +463,7 @@ namespace Synthetic.RevitDOM.Operations
                     {
                         if (instance is ElementIdModel eid) return eid.Id < 0;
                         if (instance is ElementModel em) return em.Id < 0;
-                        if (instance is CategoryIdModel cid) return cid.Id < 0;
+                        if (instance is CategoryIdModel cid) return cid.Id < -1;
                         if (instance is ParameterIdModel pid) return pid.Id < -1;
                         return false;
                     };
@@ -471,16 +473,31 @@ namespace Synthetic.RevitDOM.Operations
             }
         }
 
-        private bool IsElementSameAsModel(ElementModel incomingModel, Element liveElement, Document doc)
+        private bool IsElementSameAsModel(ElementModel incomingModel, object liveObject, Document doc)
         {
-            // 1. Extract the live element into an ElementModel to compare translator-specific properties
+            // 1. Extract the live object into an ElementModel to compare translator-specific properties
             var savedWarnings = new List<string>(SerializationResultModel.CurrentThreadWarnings);
             try
             {
                 SerializationResultModel.ClearWarnings();
-                var liveModel = liveElement is Autodesk.Revit.DB.View liveView
-                    ? (ElementModel)ViewTranslator.ExtractLiveViewModel(liveView, doc, _identityService, incomingModel.IsTemplate)
-                    : _dispatcher.Extract(liveElement, isTemplate: true) as ElementModel;
+                ElementModel? liveModel;
+                if (liveObject is Autodesk.Revit.DB.Category liveCategory)
+                {
+                    liveModel = _dispatcher.Extract(liveCategory, doc, isTemplate: true) as ElementModel;
+                }
+                else if (liveObject is Autodesk.Revit.DB.View liveView)
+                {
+                    liveModel = ViewTranslator.ExtractLiveViewModel(liveView, doc, _identityService, incomingModel.IsTemplate);
+                }
+                else if (liveObject is Element liveElem)
+                {
+                    liveModel = _dispatcher.Extract(liveElem, isTemplate: true) as ElementModel;
+                }
+                else
+                {
+                    return false;
+                }
+
                 if (liveModel == null) return false;
 
                 // Clone both models to avoid modifying the original structures
@@ -519,8 +536,8 @@ namespace Synthetic.RevitDOM.Operations
                 }
             }
 
-            // 2. Compare parameters
-            if (incomingModel.Parameters != null)
+            // 2. Compare parameters (Categories do not carry Revit Element parameters)
+            if (liveObject is Element liveElement && incomingModel.Parameters != null)
             {
                 foreach (var paramModel in incomingModel.Parameters)
                 {
@@ -574,6 +591,7 @@ namespace Synthetic.RevitDOM.Operations
         private ElementId BindResultingElementToModel(object resultingElement, ElementModel elementModel, Document doc, List<string>? aliases, List<(ElementId PrimaryId, ElementModel Model)> modelsWithAliases)
         {
             ElementId primaryId = ElementId.InvalidElementId;
+            bool isCategory = false;
             if (resultingElement is Element revitElement)
             {
                 elementModel.Element = revitElement;
@@ -583,20 +601,24 @@ namespace Synthetic.RevitDOM.Operations
             }
             else if (resultingElement is Autodesk.Revit.DB.Category revitCategory)
             {
+                isCategory = true;
+                CategoryIdModel catIdModel = _identityService.ToCategoryIdModel(revitCategory, doc, elementModel.IsTemplate);
+
                 elementModel.Element = revitCategory;
                 elementModel.Document = doc;
-                elementModel.ElementId = _identityService.ToModel(revitCategory.Id, doc);
+                elementModel.ElementId = new ElementIdModel
+                {
+                    Name = revitCategory.Name,
+                    Class = "Autodesk.Revit.DB.Category",
+                    Category = revitCategory.Name,
+                    Id = catIdModel.Id,
+                    IsTemplate = elementModel.IsTemplate
+                };
                 primaryId = revitCategory.Id;
 
                 if (elementModel is CategoryModel categoryModel)
                 {
-                    categoryModel.RevitCategory = revitCategory;
-#if REVIT2023
-                    categoryModel.CategoryId.Id = revitCategory.Id.IntegerValue;
-#else
-                    categoryModel.CategoryId.Id = revitCategory.Id.Value;
-#endif
-                    categoryModel.CategoryId.Name = revitCategory.Name;
+                    categoryModel.CategoryId = catIdModel;
                 }
             }
             else
@@ -610,8 +632,9 @@ namespace Synthetic.RevitDOM.Operations
                 elementModel.Aliases = aliases;
             }
 
-            // Queue for alias processing if successful and aliases exist
-            if (aliases != null && aliases.Count > 0 && primaryId != ElementId.InvalidElementId)
+            // Queue for alias processing if successful and aliases exist.
+            // Categories are excluded from AliasSwapEngine and doc.Delete (ADR-0022).
+            if (!isCategory && aliases != null && aliases.Count > 0 && primaryId != ElementId.InvalidElementId)
             {
                 modelsWithAliases.Add((primaryId, elementModel));
             }
