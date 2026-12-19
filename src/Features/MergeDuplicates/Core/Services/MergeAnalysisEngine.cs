@@ -105,7 +105,8 @@ namespace Synthetic.Features.MergeDuplicates.Services
         {
             if (parameter == null) return string.Empty;
             string valueString = string.Empty;
-            if (parameter.StorageType == "ElementId" && parameter.ValueElemId != null)
+            string storageType = parameter.ParameterId?.StorageType ?? string.Empty;
+            if (storageType == "ElementId" && parameter.ValueElemId != null)
             {
                 valueString = !string.IsNullOrEmpty(parameter.ValueElemId.Name) ? parameter.ValueElemId.Name : parameter.ValueElemId.Id.ToString();
             }
@@ -113,7 +114,7 @@ namespace Synthetic.Features.MergeDuplicates.Services
             {
                 valueString = parameter.Value ?? string.Empty;
             }
-            return $"{parameter.StorageType}:{valueString}";
+            return $"{storageType}:{valueString}";
         }
 
         /// <summary>
@@ -139,9 +140,10 @@ namespace Synthetic.Features.MergeDuplicates.Services
             item.Parameters = new Dictionary<string, string>();
             foreach (var parameter in element.Parameters)
             {
-                if (!string.IsNullOrEmpty(parameter.Name) && !item.Parameters.ContainsKey(parameter.Name))
+                string paramName = parameter.ParameterId?.Name ?? string.Empty;
+                if (!string.IsNullOrEmpty(paramName) && !item.Parameters.ContainsKey(paramName))
                 {
-                    item.Parameters[parameter.Name] = parameter.StorageType;
+                    item.Parameters[paramName] = parameter.ParameterId?.StorageType ?? string.Empty;
                 }
             }
 
@@ -158,10 +160,11 @@ namespace Synthetic.Features.MergeDuplicates.Services
                     };
                     foreach (var parameter in nestedType.Parameters)
                     {
-                        if (!string.IsNullOrEmpty(parameter.Name) && !typeModel.Parameters.ContainsKey(parameter.Name))
+                        string paramName = parameter.ParameterId?.Name ?? string.Empty;
+                        if (!string.IsNullOrEmpty(paramName) && !typeModel.Parameters.ContainsKey(paramName))
                         {
-                            if (IsIdentityParameter(parameter.Name)) continue;
-                            typeModel.Parameters[parameter.Name] = GetParameterValueString(parameter);
+                            if (IsIdentityParameter(paramName)) continue;
+                            typeModel.Parameters[paramName] = GetParameterValueString(parameter);
                         }
                     }
                     item.Types.Add(typeModel);
@@ -178,10 +181,11 @@ namespace Synthetic.Features.MergeDuplicates.Services
                 };
                 foreach (var parameter in element.Parameters)
                 {
-                    if (!string.IsNullOrEmpty(parameter.Name) && !typeModel.Parameters.ContainsKey(parameter.Name))
+                    string paramName = parameter.ParameterId?.Name ?? string.Empty;
+                    if (!string.IsNullOrEmpty(paramName) && !typeModel.Parameters.ContainsKey(paramName))
                     {
-                        if (IsIdentityParameter(parameter.Name)) continue;
-                        typeModel.Parameters[parameter.Name] = GetParameterValueString(parameter);
+                        if (IsIdentityParameter(paramName)) continue;
+                        typeModel.Parameters[paramName] = GetParameterValueString(parameter);
                     }
                 }
                 item.Types.Add(typeModel);

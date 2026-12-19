@@ -95,7 +95,9 @@ namespace SyntheticTests.RevitDOM
             Assert.AreEqual(5, hostObj.Structure.Layers[1].Priority);
 
             Assert.AreEqual(1, hostObj.Parameters.Count);
-            Assert.AreEqual("Type Comments", hostObj.Parameters[0].Name);
+            Assert.AreEqual("Type Comments", hostObj.Parameters[0].ParameterId.Name);
+            Assert.AreEqual("ALL_MODEL_TYPE_COMMENTS", hostObj.Parameters[0].ParameterId.BuiltInParameterName);
+            Assert.AreEqual(-1002051L, hostObj.Parameters[0].ParameterId.Id);
         }
 
         [Test]

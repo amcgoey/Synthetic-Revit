@@ -276,7 +276,7 @@ namespace Synthetic.RevitDOM.Translation
             // Purge View-owned BuiltInParameters from generic parameters
             if (model.Parameters != null)
             {
-                model.Parameters.RemoveAll(p => IsViewOwnedBuiltInParameter(p.Id));
+                model.Parameters.RemoveAll(p => IsViewOwnedBuiltInParameter(p.ParameterId?.Id ?? 0));
             }
         }
 

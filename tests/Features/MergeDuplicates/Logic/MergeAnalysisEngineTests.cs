@@ -79,10 +79,13 @@ namespace SyntheticTests.Features.MergeDuplicates
         {
             return new ParameterModel
             {
-                Name = name,
-                Value = value,
-                StorageType = storageType,
-                Id = id
+                ParameterId = new ParameterIdModel
+                {
+                    Name = name,
+                    StorageType = storageType,
+                    Id = id
+                },
+                Value = value
             };
         }
 

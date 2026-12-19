@@ -384,8 +384,11 @@ namespace SyntheticTests.RevitDOM
 
                 var diffMaterialParam = new ParameterModel
                 {
-                    Name = "Material",
-                    StorageType = "ElementId",
+                    ParameterId = new ParameterIdModel
+                    {
+                        Name = "Material",
+                        StorageType = "ElementId"
+                    },
                     ValueElemId = materialModel
                 };
                 Assert.AreEqual(
@@ -429,8 +432,11 @@ namespace SyntheticTests.RevitDOM
 
                 var diffParam = new ParameterModel
                 {
-                    Name = "SentinelParam",
-                    StorageType = "ElementId",
+                    ParameterId = new ParameterIdModel
+                    {
+                        Name = "SentinelParam",
+                        StorageType = "ElementId"
+                    },
                     ValueElemId = sentinelModel
                 };
                 Assert.AreEqual(

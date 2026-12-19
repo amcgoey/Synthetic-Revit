@@ -166,6 +166,15 @@ namespace Synthetic.RevitDOM.Translation
                 model.Name = parameter.Definition.Name;
             }
 
+            if (parameter.IsShared && string.IsNullOrEmpty(model.SharedGuid))
+            {
+                Guid paramGuid = parameter.GUID;
+                if (paramGuid != Guid.Empty)
+                {
+                    model.SharedGuid = paramGuid.ToString();
+                }
+            }
+
             return model;
         }
 

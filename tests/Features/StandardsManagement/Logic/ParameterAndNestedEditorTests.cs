@@ -18,13 +18,9 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
         public void Value_WhenLinePatternSetToSolid_UsesAdr0014SolidSentinel()
         {
             var param = new ParameterModel(
-                "LinePattern",
+                new ParameterIdModel { Name = "LinePattern", StorageType = "ElementId", Id = 1 },
                 "Dash",
                 new ElementIdModel { Class = "Autodesk.Revit.DB.LinePatternElement", Name = "Dash", Id = 123 },
-                "ElementId",
-                1,
-                null,
-                false,
                 false);
 
             var vm = new ParameterWrapperVM(param);
@@ -56,13 +52,9 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             };
 
             var matParam = new ParameterModel(
-                "Structural Material",
+                new ParameterIdModel { Name = "Structural Material", StorageType = "ElementId", Id = 1 },
                 "Concrete",
                 new ElementIdModel { Class = "Autodesk.Revit.DB.Material", Category = "Materials", Name = "Concrete" },
-                "ElementId",
-                1,
-                null,
-                false,
                 false);
 
             var matVm = new ParameterWrapperVM(matParam, null, null, null, null, catalog, () => pool);
@@ -74,13 +66,9 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             CollectionAssert.Contains(matRefs, "Brick");
 
             var wallTypeParam = new ParameterModel(
-                "Base Wall Type",
+                new ParameterIdModel { Name = "Base Wall Type", StorageType = "ElementId", Id = 2 },
                 "",
                 new ElementIdModel { Class = "Autodesk.Revit.DB.WallType", Name = "" },
-                "ElementId",
-                2,
-                null,
-                false,
                 false);
 
             var wallTypeVm = new ParameterWrapperVM(wallTypeParam, null, null, null, null, catalog, () => pool);
@@ -208,7 +196,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
         public void EditNestedDataCommand_WhenUnsupported_PromptsViaIUserPromptService()
         {
             var promptService = new FakeUserPromptService();
-            var param = new ParameterModel("Comments", "Test", null, "String", 1, null, false, false);
+            var param = new ParameterModel(new ParameterIdModel { Name = "Comments", StorageType = "String", Id = 1 }, "Test", null, false);
             var parent = new ElementModel { Class = "Autodesk.Revit.DB.WallType", Name = "Wall" };
             var vm = new ParameterWrapperVM(param, parent, null, promptService);
 

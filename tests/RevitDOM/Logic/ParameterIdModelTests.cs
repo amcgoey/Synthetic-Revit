@@ -141,5 +141,34 @@ namespace SyntheticTests.RevitDOM
             Assert.IsFalse(baseModel == null);
             Assert.IsTrue(baseModel != null);
         }
+
+        [Test]
+        public void ParameterModel_SerializesSingleParameterIdIdentity_AndPropagatesIsTemplate()
+        {
+            var model = new ParameterModel
+            {
+                ParameterId = new ParameterIdModel
+                {
+                    Name = "CustomNote",
+                    StorageType = "String",
+                    Id = 4567
+                },
+                Value = "hello",
+                IsReadOnly = false,
+                IsTemplate = true
+            };
+
+            Assert.IsTrue(model.ParameterId.IsTemplate);
+            JObject json = JObject.Parse(ParameterModel.ToJSON(model));
+
+            Assert.IsTrue(json.ContainsKey("ParameterId"));
+            Assert.IsFalse(json.ContainsKey("Name"));
+            Assert.IsFalse(json.ContainsKey("StorageType"));
+            Assert.IsFalse(json.ContainsKey("Id"));
+            Assert.IsFalse(json.ContainsKey("GUID"));
+            Assert.IsFalse(json.ContainsKey("IsShared"));
+            Assert.IsFalse(((JObject)json["ParameterId"]!).ContainsKey("Id"),
+                "Positive ParameterId.Id must be suppressed when ParameterModel.IsTemplate is true.");
+        }
     }
 }

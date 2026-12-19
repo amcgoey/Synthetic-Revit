@@ -67,13 +67,14 @@
       "UniqueId": null,
       "Parameters": [
         {
-          "Name": "Type Comments",
+          "ParameterId": {
+            "BuiltInParameterName": "ALL_MODEL_TYPE_COMMENTS",
+            "Name": "Type Comments",
+            "StorageType": "String",
+            "Id": -1002051
+          },
           "Value": "Golden partition wall type",
           "ValueElemId": null,
-          "StorageType": "String",
-          "Id": -1002051,
-          "GUID": null,
-          "IsShared": false,
           "IsReadOnly": false
         }
       ],
