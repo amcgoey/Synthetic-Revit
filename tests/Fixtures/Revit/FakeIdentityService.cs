@@ -99,6 +99,51 @@ namespace SyntheticTests.Modules.RevitDOM
             return model!;
         }
 
+        public CategoryIdModel ToCategoryIdModel(Category category, Document doc, bool isTemplate = false)
+        {
+            if (category == null) return null!;
+
+            long idVal = BuiltInIdHelper.GetIdValue(category.Id);
+            BuiltInIdHelper.TryGetBuiltInCategoryName(idVal, out string? bicName);
+
+            var model = new CategoryIdModel
+            {
+                Name = category.Name ?? string.Empty,
+                BuiltInCategoryName = bicName,
+                Id = idVal,
+                IsTemplate = isTemplate
+            };
+
+            if (category.Parent != null)
+            {
+                model.ParentCategory = ToCategoryIdModel(category.Parent, doc, isTemplate);
+            }
+
+            return model;
+        }
+
+        public Category? ResolveCategory(CategoryIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            if (model == null || doc == null) return null;
+
+            if (BuiltInIdHelper.TryParseBuiltInCategory(model.BuiltInCategoryName, out BuiltInCategory bic))
+            {
+                return Category.GetCategory(doc, bic);
+            }
+
+            if (model.Id < -1)
+            {
+                return Category.GetCategory(doc, BuiltInIdHelper.CreateElementId(model.Id));
+            }
+
+            if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
+            {
+                return Category.GetCategory(doc, BuiltInIdHelper.CreateElementId(model.Id));
+            }
+
+            return null;
+        }
+
         public ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (model == null) return ElementId.InvalidElementId;

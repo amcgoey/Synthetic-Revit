@@ -58,7 +58,7 @@ namespace Synthetic.RevitDOM.Translation
                 {
                     if (cat != null)
                     {
-                        model.Categories.Add(cat.ToCategoryIdModel(doc, model.IsTemplate));
+                        model.Categories.Add(_identityService.ToCategoryIdModel(cat, doc, model.IsTemplate));
                     }
                 }
 
@@ -151,7 +151,7 @@ namespace Synthetic.RevitDOM.Translation
             {
                 foreach (var catModel in model.Categories)
                 {
-                    Category cat = catModel.GetCategory(doc);
+                    Category? cat = _identityService.ResolveCategory(catModel, doc);
                     if (cat != null)
                     {
                         categorySet.Insert(cat);

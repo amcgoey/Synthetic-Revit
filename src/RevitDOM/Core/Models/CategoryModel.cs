@@ -17,9 +17,10 @@ namespace Synthetic.RevitDOM.Models
         {
             get
             {
-                if (!string.IsNullOrEmpty(ParentCategoryName))
+                string? parentName = CategoryId?.ParentCategory?.Name;
+                if (!string.IsNullOrEmpty(parentName))
                 {
-                    return ParentCategoryName!;
+                    return parentName!;
                 }
                 return "Built-In Categories";
             }
@@ -35,11 +36,6 @@ namespace Synthetic.RevitDOM.Models
             set { }
         }
 
-        /// <summary>
-        /// Gets or sets the name of the parent category, if applicable.
-        /// </summary>
-        public string? ParentCategoryName { get; set; }
-
         private string? _categoryGroupLevel1;
         /// <summary>
         /// Gets or sets the Level 1 category grouping (e.g. Line Styles, Model Categories).
@@ -50,13 +46,14 @@ namespace Synthetic.RevitDOM.Models
             {
                 if (string.IsNullOrEmpty(_categoryGroupLevel1))
                 {
+                    string? parentName = CategoryId?.ParentCategory?.Name;
                     bool isLineStyle = string.Equals(Name, "Lines", StringComparison.OrdinalIgnoreCase) ||
-                                       string.Equals(ParentCategoryName, "Lines", StringComparison.OrdinalIgnoreCase);
+                                       string.Equals(parentName, "Lines", StringComparison.OrdinalIgnoreCase);
 
                     bool isImported = (Name != null && (Name.StartsWith("Imports in ", StringComparison.OrdinalIgnoreCase) ||
                                       Name.IndexOf(".dwg", StringComparison.OrdinalIgnoreCase) >= 0)) ||
-                                      (ParentCategoryName != null && (ParentCategoryName.StartsWith("Imports in ", StringComparison.OrdinalIgnoreCase) ||
-                                      ParentCategoryName.IndexOf(".dwg", StringComparison.OrdinalIgnoreCase) >= 0));
+                                      (parentName != null && (parentName.StartsWith("Imports in ", StringComparison.OrdinalIgnoreCase) ||
+                                      parentName.IndexOf(".dwg", StringComparison.OrdinalIgnoreCase) >= 0));
 
                     if (isLineStyle) return "Line Styles";
                     if (isImported) return "Imported Categories";
@@ -78,7 +75,8 @@ namespace Synthetic.RevitDOM.Models
             {
                 if (string.IsNullOrEmpty(_categoryGroupLevel2))
                 {
-                    return !string.IsNullOrEmpty(ParentCategoryName) ? ParentCategoryName! : (Name ?? string.Empty);
+                    string? parentName = CategoryId?.ParentCategory?.Name;
+                    return !string.IsNullOrEmpty(parentName) ? parentName! : (Name ?? string.Empty);
                 }
                 return _categoryGroupLevel2!;
             }
@@ -126,20 +124,9 @@ namespace Synthetic.RevitDOM.Models
         public ElementIdModel? LinePatternCut { get; set; }
 
         /// <summary>
-        /// Gets or sets the CategoryIdModel wrapper. Ignored in JSON.
+        /// Gets or sets the self-contained <see cref="CategoryIdModel"/> identity wrapper including any parent category.
         /// </summary>
-        [JsonIgnoreAttribute]
         public CategoryIdModel CategoryId { get; set; }
-
-        /// <summary>
-        /// Gets or sets the underlying Revit Category object. Ignored in JSON.
-        /// </summary>
-        [JsonIgnoreAttribute]
-        public object? RevitCategory
-        {
-            get => this.CategoryId.Category;
-            set => this.CategoryId.Category = value;
-        }
 
         /// <summary>
         /// Initializes a new instance of the CategoryModel class.
