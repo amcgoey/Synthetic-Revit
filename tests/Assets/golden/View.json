@@ -56,12 +56,8 @@
       },
       "NonControlledParameterIds": [
         {
-          "Class": "",
-          "Category": "",
-          "Name": "",
-          "Aliases": null,
-          "Id": -1006905,
-          "UniqueId": null
+          "BuiltInParameterName": "VIEW_SCALE",
+          "Id": -1005150
         }
       ],
       "DisplayStyle": {
@@ -308,7 +304,6 @@
             "Name": "Walls",
             "Id": -2000011
           },
-          "ParentCategory": null,
           "IsHidden": false,
           "GraphicOverride": null
         }

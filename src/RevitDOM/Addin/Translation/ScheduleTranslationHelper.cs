@@ -12,23 +12,9 @@ namespace Synthetic.RevitDOM.Translation
     /// </summary>
     internal static class ScheduleTranslationHelper
     {
-        internal static long GetIdValue(ElementId id)
-        {
-#if REVIT2023
-            return id.IntegerValue;
-#else
-            return id.Value;
-#endif
-        }
+        internal static long GetIdValue(ElementId id) => BuiltInIdHelper.GetIdValue(id);
 
-        internal static ElementId CreateElementId(long value)
-        {
-#if REVIT2023
-            return new ElementId((int)value);
-#else
-            return new ElementId(value);
-#endif
-        }
+        internal static ElementId CreateElementId(long value) => BuiltInIdHelper.CreateElementId(value);
 
         internal static ScheduleSettingsModel ExtractScheduleSettings(
             ViewSchedule viewSchedule,
@@ -83,20 +69,7 @@ namespace Synthetic.RevitDOM.Translation
 
                 if (field.ParameterId != ElementId.InvalidElementId)
                 {
-                    ElementIdModel? paramModel = identityService.ToModel(field.ParameterId, doc, isStandardsTemplate);
-                    if (paramModel != null && paramModel.Id < 0 && string.IsNullOrEmpty(paramModel.Name))
-                    {
-#if REVIT2023
-                        int bipVal = (int)paramModel.Id;
-#else
-                        long bipVal = paramModel.Id;
-#endif
-                        if (Enum.IsDefined(typeof(BuiltInParameter), bipVal))
-                        {
-                            paramModel.Name = ((BuiltInParameter)bipVal).ToString();
-                        }
-                    }
-                    fieldModel.ParameterId = paramModel;
+                    fieldModel.ParameterId = identityService.ToParameterIdModel(field.ParameterId, doc, isStandardsTemplate);
                 }
 
                 settings.Fields.Add(fieldModel);
@@ -343,7 +316,7 @@ namespace Synthetic.RevitDOM.Translation
                 }
 
                 ElementId resolvedParamId = fieldModel.ParameterId != null
-                    ? identityService.ResolveElementId(fieldModel.ParameterId, doc)
+                    ? identityService.ResolveParameterId(fieldModel.ParameterId, doc)
                     : ElementId.InvalidElementId;
 
                 ScheduleField? targetField = FindMatchingExistingField(def, existingFieldIds, claimedExistingIds, fieldModel, resolvedParamId);
@@ -516,27 +489,16 @@ namespace Synthetic.RevitDOM.Translation
             return ScheduleKind.SingleCategory;
         }
 
-        private static ElementIdModel CreateCategoryIdModel(ElementId catId, long catIdVal, Document doc, bool isStandardsTemplate)
+        private static CategoryIdModel CreateCategoryIdModel(ElementId catId, long catIdVal, Document doc, bool isStandardsTemplate)
         {
-            string name = string.Empty;
-#if REVIT2023
-            int bicVal = (int)catIdVal;
-#else
-            long bicVal = catIdVal;
-#endif
-            if (Enum.IsDefined(typeof(BuiltInCategory), bicVal))
-            {
-                name = ((BuiltInCategory)bicVal).ToString();
-            }
-            else
-            {
-                name = Category.GetCategory(doc, catId)?.Name ?? string.Empty;
-            }
+            BuiltInIdHelper.TryGetBuiltInCategoryName(catIdVal, out string? bicName);
+            string name = bicName ?? Category.GetCategory(doc, catId)?.Name ?? string.Empty;
 
-            return new ElementIdModel
+            return new CategoryIdModel
             {
                 Id = catIdVal,
                 Name = name,
+                BuiltInCategoryName = bicName,
                 IsTemplate = isStandardsTemplate
             };
         }
@@ -551,7 +513,8 @@ namespace Synthetic.RevitDOM.Translation
             if (settings.Kind == ScheduleKind.ViewList) return CreateElementId((long)BuiltInCategory.OST_Views);
             if (settings.CategoryId == null) return ElementId.InvalidElementId;
 
-            return identityService.ResolveElementId(settings.CategoryId, doc);
+            Category? resolved = identityService.ResolveCategory(settings.CategoryId, doc);
+            return resolved?.Id ?? ElementId.InvalidElementId;
         }
 
         private static bool IsUnsupportedCalculatedOrCombined(ScheduleFieldModel fieldModel)
@@ -632,13 +595,15 @@ namespace Synthetic.RevitDOM.Translation
                 field.IsHidden = model.IsHidden;
 
                 if (model.HorizontalAlignment != null &&
-                    Enum.TryParse(model.HorizontalAlignment.Value, out ScheduleHorizontalAlignment align))
+                    Enum.TryParse(model.HorizontalAlignment.Value, out ScheduleHorizontalAlignment align) &&
+                    field.HorizontalAlignment != align)
                 {
                     field.HorizontalAlignment = align;
                 }
 
                 if (model.DisplayType != null &&
-                    Enum.TryParse(model.DisplayType.Value, out ScheduleFieldDisplayType displayType))
+                    Enum.TryParse(model.DisplayType.Value, out ScheduleFieldDisplayType displayType) &&
+                    field.DisplayType != displayType)
                 {
                     field.DisplayType = displayType;
                 }

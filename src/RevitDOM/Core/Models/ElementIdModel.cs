@@ -1,15 +1,24 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Synthetic.RevitDOM.Operations;
 
 namespace Synthetic.RevitDOM.Models
 {
     /// <summary>
     /// Model that acts as a wrapper for Revit ElementIds to facilitate JSON serialization.
-    /// Supports resolving element instances by UniqueId, Id, Name, or Aliases.
+    /// Value equality and hashing represent canonical cross-document identity keys;
+    /// contextual 5-step Identity Comparison lives on <c>IPocoIdentityService</c> and <c>IIdentityService</c>.
     /// </summary>
     public class ElementIdModel : ObjectModel, IEquatable<ElementIdModel>
     {
+        /// <summary>
+        /// Same-document comparer keyed on <see cref="UniqueId"/> (if non-empty), else positive <see cref="Id"/> (&gt; 0),
+        /// falling back to canonical <see cref="ElementIdModel"/> value equality.
+        /// Keeps identically named same-document elements distinct in Duplicate Merging rows.
+        /// </summary>
+        public static IEqualityComparer<ElementIdModel> SameDocumentComparer { get; } = new SameDocumentElementIdComparer();
+
         #region Public Properties
 
         /// <summary>
@@ -21,6 +30,13 @@ namespace Synthetic.RevitDOM.Models
         /// Gets or sets the category name of the referenced Revit element.
         /// </summary>
         public string Category { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Gets or sets the optional family name used to disambiguate <c>FamilySymbol</c> references
+        /// when distinct families in the same category share a type name.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string? FamilyName { get; set; }
 
         /// <summary>
         /// Name of the element the Id belongs too.
@@ -69,7 +85,10 @@ namespace Synthetic.RevitDOM.Models
         /// <returns>True if UniqueId should be serialized; otherwise, false.</returns>
         public bool ShouldSerializeUniqueId()
         {
-            return !IsTemplate || string.Equals(Class, "Autodesk.Revit.DB.SharedParameterElement", StringComparison.Ordinal);
+            return !IsTemplate || string.Equals(
+                StandardTypeMetadataRegistry.NormalizeClassName(Class),
+                "Autodesk.Revit.DB.SharedParameterElement",
+                StringComparison.OrdinalIgnoreCase);
         }
 
         #endregion
@@ -112,8 +131,86 @@ namespace Synthetic.RevitDOM.Models
         #region Equality and Hashing
 
         /// <summary>
+        /// Trims whitespace from an identity token, returning <see cref="string.Empty"/> for null or whitespace-only values.
+        /// </summary>
+        public static string NormalizeToken(string? value)
+        {
+            return string.IsNullOrWhiteSpace(value) ? string.Empty : value!.Trim();
+        }
+
+        private readonly struct CanonicalKey
+        {
+            public readonly bool HasName;
+            public readonly string NormClass;
+            public readonly string NormCategory;
+            public readonly string NormFamilyName;
+            public readonly string NormName;
+            public readonly string NormUniqueId;
+            public readonly long BuiltInId;
+
+            public CanonicalKey(
+                bool hasName,
+                string normClass,
+                string normCategory,
+                string normFamilyName,
+                string normName,
+                string normUniqueId,
+                long builtInId)
+            {
+                HasName = hasName;
+                NormClass = normClass;
+                NormCategory = normCategory;
+                NormFamilyName = normFamilyName;
+                NormName = normName;
+                NormUniqueId = normUniqueId;
+                BuiltInId = builtInId;
+            }
+        }
+
+        private static CanonicalKey GetCanonicalKey(ElementIdModel model)
+        {
+            string normClass = StandardTypeMetadataRegistry.NormalizeClassName(model.Class);
+            string normName = NormalizeToken(model.Name);
+            long builtInId = model.Id < -1 ? model.Id : 0;
+
+            if (normName.Length > 0)
+            {
+                return new CanonicalKey(
+                    hasName: true,
+                    normClass: normClass,
+                    normCategory: NormalizeToken(model.Category),
+                    normFamilyName: NormalizeToken(model.FamilyName),
+                    normName: normName,
+                    normUniqueId: string.Empty,
+                    builtInId: builtInId);
+            }
+
+            string normUniqueId = NormalizeToken(model.UniqueId);
+            if (normUniqueId.Length > 0)
+            {
+                return new CanonicalKey(
+                    hasName: false,
+                    normClass: normClass,
+                    normCategory: string.Empty,
+                    normFamilyName: string.Empty,
+                    normName: string.Empty,
+                    normUniqueId: normUniqueId,
+                    builtInId: 0);
+            }
+
+            return new CanonicalKey(
+                hasName: false,
+                normClass: normClass,
+                normCategory: string.Empty,
+                normFamilyName: string.Empty,
+                normName: string.Empty,
+                normUniqueId: string.Empty,
+                builtInId: builtInId);
+        }
+
+        /// <summary>
         /// Determines whether the specified object is equal to the current <see cref="ElementIdModel"/>
-        /// using the 5-step fallback identity strategy.
+        /// using strict, transitive canonical cross-document value equality.
         /// </summary>
         public override bool Equals(object? obj)
         {
@@ -122,105 +219,41 @@ namespace Synthetic.RevitDOM.Models
 
         /// <summary>
         /// Indicates whether the current <see cref="ElementIdModel"/> is equal to another <see cref="ElementIdModel"/>
-        /// using the 5-step fallback identity strategy (UniqueId -> Id -> Class Guard -> Name + Class/Category -> Aliases).
+        /// using strict, transitive canonical cross-document value equality (no Aliases or cross-step OR fallbacks).
         /// </summary>
         public bool Equals(ElementIdModel? other)
         {
             if (ReferenceEquals(other, null)) return false;
             if (ReferenceEquals(this, other)) return true;
 
-            // Step 1: UniqueId match
-            if (!string.IsNullOrEmpty(this.UniqueId) && !string.IsNullOrEmpty(other.UniqueId))
-            {
-                if (!string.Equals(this.UniqueId, other.UniqueId, StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
+            CanonicalKey left = GetCanonicalKey(this);
+            CanonicalKey right = GetCanonicalKey(other);
 
-                if (!string.IsNullOrEmpty(this.Class) &&
-                    !string.IsNullOrEmpty(other.Class) &&
-                    !string.Equals(this.Class, other.Class, StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-                return true;
-            }
-
-            // Step 2: Id integer match (preserving built-in negative IDs, e.g. -2000100)
-            if (this.Id == other.Id)
-            {
-                if (this.Id != 0 && this.Id != -1)
-                {
-                    if (!string.IsNullOrEmpty(this.Class) &&
-                        !string.IsNullOrEmpty(other.Class) &&
-                        !string.Equals(this.Class, other.Class, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return false;
-                    }
-                    return true;
-                }
-
-                // If Id is 0 or -1 (default / invalid element ID), match only if both models are default/invalid empty models.
-                bool thisIsEmpty = string.IsNullOrEmpty(this.UniqueId) && string.IsNullOrEmpty(this.Name) && (this.Aliases == null || this.Aliases.Count == 0);
-                bool otherIsEmpty = string.IsNullOrEmpty(other.UniqueId) && string.IsNullOrEmpty(other.Name) && (other.Aliases == null || other.Aliases.Count == 0);
-
-                if (thisIsEmpty && otherIsEmpty)
-                {
-                    if (!string.IsNullOrEmpty(this.Class) &&
-                        !string.IsNullOrEmpty(other.Class) &&
-                        !string.Equals(this.Class, other.Class, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return false;
-                    }
-                    return true;
-                }
-            }
-
-            // Step 3: Type/Class Guard verification
-            // If both specify a non-empty Class and they differ, they represent different types.
-            if (!string.IsNullOrEmpty(this.Class) &&
-                !string.IsNullOrEmpty(other.Class) &&
-                !string.Equals(this.Class, other.Class, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            // Step 4: Name + Class/Category match (case-insensitive)
-            if (!string.IsNullOrEmpty(this.Name) && !string.IsNullOrEmpty(other.Name))
-            {
-                if (string.Equals(this.Name, other.Name, StringComparison.OrdinalIgnoreCase))
-                {
-                    // If both specify a Category, they must match
-                    if (!string.IsNullOrEmpty(this.Category) &&
-                        !string.IsNullOrEmpty(other.Category) &&
-                        !string.Equals(this.Category, other.Category, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return false;
-                    }
-                    return true;
-                }
-            }
-
-            // Step 5: Aliases match / Name vs Aliases cross-match (case-insensitive)
-            if (HasMatchingAlias(other.Aliases, this.Name)) return true;
-            if (HasMatchingAlias(this.Aliases, other.Name)) return true;
-            if (HasMatchingAlias(this.Aliases, other.Aliases)) return true;
-
-            return false;
+            return left.HasName == right.HasName
+                && left.BuiltInId == right.BuiltInId
+                && string.Equals(left.NormClass, right.NormClass, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(left.NormCategory, right.NormCategory, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(left.NormFamilyName, right.NormFamilyName, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(left.NormName, right.NormName, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(left.NormUniqueId, right.NormUniqueId, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
-        /// Determines whether a collection of aliases contains a target string (case-insensitive, ignoring null or empty items).
+        /// Determines whether a collection of aliases contains a target string (trimmed, case-insensitive, ignoring null or whitespace items).
         /// </summary>
         /// <param name="aliases">The collection of aliases to search.</param>
         /// <param name="target">The target string to search for.</param>
         /// <returns>True if a matching alias is found; otherwise, false.</returns>
         public static bool HasMatchingAlias(IEnumerable<string>? aliases, string? target)
         {
-            if (aliases == null || string.IsNullOrEmpty(target)) return false;
+            if (aliases == null) return false;
+            string normTarget = NormalizeToken(target);
+            if (normTarget.Length == 0) return false;
+
             foreach (var alias in aliases)
             {
-                if (!string.IsNullOrEmpty(alias) && string.Equals(target, alias, StringComparison.OrdinalIgnoreCase))
+                string normAlias = NormalizeToken(alias);
+                if (normAlias.Length > 0 && string.Equals(normTarget, normAlias, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -229,7 +262,7 @@ namespace Synthetic.RevitDOM.Models
         }
 
         /// <summary>
-        /// Determines whether two collections of aliases share any matching string (case-insensitive, ignoring null or empty items).
+        /// Determines whether two collections of aliases share any matching string (trimmed, case-insensitive, ignoring null or whitespace items).
         /// </summary>
         /// <param name="aliasesA">The first collection of aliases.</param>
         /// <param name="aliasesB">The second collection of aliases.</param>
@@ -239,7 +272,8 @@ namespace Synthetic.RevitDOM.Models
             if (aliasesA == null || aliasesB == null) return false;
             foreach (var aliasA in aliasesA)
             {
-                if (!string.IsNullOrEmpty(aliasA) && HasMatchingAlias(aliasesB, aliasA))
+                string normA = NormalizeToken(aliasA);
+                if (normA.Length > 0 && HasMatchingAlias(aliasesB, normA))
                 {
                     return true;
                 }
@@ -248,59 +282,66 @@ namespace Synthetic.RevitDOM.Models
         }
 
         /// <summary>
-        /// Computes a hash code using normalized Name + Class/Category when Name is populated,
-        /// falling back to UniqueId/Id when Name is empty.
+        /// Computes a hash code strictly consistent with canonical <see cref="Equals(ElementIdModel?)"/>.
         /// </summary>
         public override int GetHashCode()
         {
             unchecked
             {
+                CanonicalKey key = GetCanonicalKey(this);
                 int hash = 17;
-                string normClass = Class?.Trim() ?? string.Empty;
-
-                if (!string.IsNullOrWhiteSpace(Name))
-                {
-                    string normName = Name.Trim();
-                    string normCategory = Category?.Trim() ?? string.Empty;
-                    hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(normName);
-                    if (!string.IsNullOrEmpty(normClass))
-                    {
-                        hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(normClass);
-                    }
-                    if (!string.IsNullOrEmpty(normCategory))
-                    {
-                        hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(normCategory);
-                    }
-                    return hash;
-                }
-
-                if (!string.IsNullOrWhiteSpace(UniqueId))
-                {
-                    string normUniqueId = UniqueId.Trim();
-                    hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(normUniqueId);
-                    if (!string.IsNullOrEmpty(normClass))
-                    {
-                        hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(normClass);
-                    }
-                    return hash;
-                }
-
-                if (Id != 0)
-                {
-                    hash = hash * 31 + Id.GetHashCode();
-                    if (!string.IsNullOrEmpty(normClass))
-                    {
-                        hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(normClass);
-                    }
-                    return hash;
-                }
-
-                if (!string.IsNullOrEmpty(normClass))
-                {
-                    hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(normClass);
-                }
-
+                hash = hash * 31 + key.HasName.GetHashCode();
+                hash = hash * 31 + key.BuiltInId.GetHashCode();
+                hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(key.NormClass);
+                hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(key.NormCategory);
+                hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(key.NormFamilyName);
+                hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(key.NormName);
+                hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(key.NormUniqueId);
                 return hash;
+            }
+        }
+
+        private sealed class SameDocumentElementIdComparer : IEqualityComparer<ElementIdModel>
+        {
+            public bool Equals(ElementIdModel? x, ElementIdModel? y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (ReferenceEquals(x, null) || ReferenceEquals(y, null)) return false;
+
+                string xUid = NormalizeToken(x.UniqueId);
+                string yUid = NormalizeToken(y.UniqueId);
+                if (xUid.Length > 0 || yUid.Length > 0)
+                {
+                    if (xUid.Length == 0 || yUid.Length == 0) return false;
+                    return string.Equals(xUid, yUid, StringComparison.OrdinalIgnoreCase);
+                }
+
+                long xPosId = x.Id > 0 ? x.Id : 0;
+                long yPosId = y.Id > 0 ? y.Id : 0;
+                if (xPosId > 0 || yPosId > 0)
+                {
+                    return xPosId == yPosId;
+                }
+
+                return x.Equals(y);
+            }
+
+            public int GetHashCode(ElementIdModel obj)
+            {
+                if (obj == null) return 0;
+
+                string uid = NormalizeToken(obj.UniqueId);
+                if (uid.Length > 0)
+                {
+                    return unchecked(397 ^ StringComparer.OrdinalIgnoreCase.GetHashCode(uid));
+                }
+
+                if (obj.Id > 0)
+                {
+                    return unchecked(7919 ^ obj.Id.GetHashCode());
+                }
+
+                return obj.GetHashCode();
             }
         }
 

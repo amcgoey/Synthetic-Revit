@@ -11,13 +11,13 @@
       "UniqueId": null,
       "Parameters": [
         {
-          "Name": "Text Size",
+          "ParameterId": {
+            "Name": "Text Size",
+            "StorageType": "Double",
+            "Id": -1006306
+          },
           "Value": "0.0078125",
           "ValueElemId": null,
-          "StorageType": "Double",
-          "Id": -1006306,
-          "GUID": null,
-          "IsShared": false,
           "IsReadOnly": false
         }
       ],
@@ -37,13 +37,13 @@
       "UniqueId": null,
       "Parameters": [
         {
-          "Name": "Text Size",
+          "ParameterId": {
+            "Name": "Text Size",
+            "StorageType": "Double",
+            "Id": -1006306
+          },
           "Value": "0.0078125",
           "ValueElemId": null,
-          "StorageType": "Double",
-          "Id": -1006306,
-          "GUID": null,
-          "IsShared": false,
           "IsReadOnly": false
         }
       ],

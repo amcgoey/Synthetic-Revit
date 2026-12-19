@@ -244,7 +244,7 @@ namespace Synthetic.RevitDOM.Translation
                 ICollection<ElementId> nonControlledIds = view.GetNonControlledTemplateParameterIds();
                 foreach (ElementId id in nonControlledIds)
                 {
-                    ElementIdModel? idModel = ExtractNonControlledParameterId(id, doc, isStandardsTemplate);
+                    ParameterIdModel? idModel = _identityService.ToParameterIdModel(id, doc, isStandardsTemplate);
                     if (idModel != null)
                     {
                         model.NonControlledParameterIds.Add(idModel);
@@ -252,8 +252,10 @@ namespace Synthetic.RevitDOM.Translation
                 }
 
                 model.NonControlledParameterIds = model.NonControlledParameterIds
-                    .OrderBy(id => id.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(id => id.Id)
+                    .OrderBy(id => id.BuiltInParameterName ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.SharedGuid ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.Name ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.Id < -1 ? id.Id : 0)
                     .ToList();
             }
 
@@ -274,7 +276,7 @@ namespace Synthetic.RevitDOM.Translation
             // Purge View-owned BuiltInParameters from generic parameters
             if (model.Parameters != null)
             {
-                model.Parameters.RemoveAll(p => IsViewOwnedBuiltInParameter(p.Id));
+                model.Parameters.RemoveAll(p => IsViewOwnedBuiltInParameter(p.ParameterId?.Id ?? 0));
             }
         }
 
@@ -566,7 +568,7 @@ namespace Synthetic.RevitDOM.Translation
                     {
                         foreach (CategoryGraphicOverridesModel catOverride in model.CategoryGraphicOverrides)
                         {
-                            Category? resolvedCat = catOverride.Category?.GetCategory(doc, catOverride.ParentCategory);
+                            Category? resolvedCat = _identityService.ResolveCategory(catOverride.Category, doc);
                             if (resolvedCat != null)
                             {
                                 appliedCategoryIds.Add(resolvedCat.Id);
@@ -1756,57 +1758,6 @@ namespace Synthetic.RevitDOM.Translation
             }
         }
 
-        private ElementIdModel? ExtractNonControlledParameterId(ElementId id, Document doc, bool isStandardsTemplate)
-        {
-            if (id == null || id == ElementId.InvalidElementId) return null;
-
-            long idVal;
-#if REVIT2023
-            idVal = id.IntegerValue;
-#else
-            idVal = id.Value;
-#endif
-
-            if (idVal < 0)
-            {
-                string name = string.Empty;
-#if REVIT2023
-                if (idVal >= int.MinValue && idVal <= int.MaxValue && Enum.IsDefined(typeof(BuiltInParameter), (int)idVal))
-                {
-                    name = "BuiltInParameter." + ((BuiltInParameter)(int)idVal).ToString();
-                }
-#else
-                if (Enum.IsDefined(typeof(BuiltInParameter), idVal))
-                {
-                    name = "BuiltInParameter." + ((BuiltInParameter)idVal).ToString();
-                }
-#endif
-
-                return new ElementIdModel
-                {
-                    Id = idVal,
-                    Name = name,
-                    Class = "Autodesk.Revit.DB.ParameterElement",
-                    IsTemplate = isStandardsTemplate
-                };
-            }
-
-            Element? paramElem = doc.GetElement(id);
-            if (paramElem is SharedParameterElement spe)
-            {
-                return new ElementIdModel
-                {
-                    Id = idVal,
-                    Name = spe.Name,
-                    Class = "Autodesk.Revit.DB.SharedParameterElement",
-                    UniqueId = spe.GuidValue.ToString(),
-                    IsTemplate = isStandardsTemplate
-                };
-            }
-
-            return _identityService.ToModel(id, doc, isStandardsTemplate);
-        }
-
         private void InjectNonControlledParameterIds(ViewModel model, RevitView revitElement, Document doc)
         {
             List<ElementId> nonControlledIds = new List<ElementId>();
@@ -1815,31 +1766,24 @@ namespace Synthetic.RevitDOM.Translation
 
             if (model.NonControlledParameterIds != null)
             {
-                foreach (ElementIdModel idModel in model.NonControlledParameterIds)
+                foreach (ParameterIdModel idModel in model.NonControlledParameterIds)
                 {
                     if (idModel == null) continue;
 
-                    ElementId resolvedId = _identityService.ResolveElementId(idModel, doc);
-                    if (resolvedId == ElementId.InvalidElementId && idModel.Id < -1)
-                    {
-#if REVIT2023
-                        resolvedId = new ElementId((int)idModel.Id);
-#else
-                        resolvedId = new ElementId(idModel.Id);
-#endif
-                    }
+                    string displayName = idModel.BuiltInParameterName ?? idModel.Name ?? idModel.SharedGuid ?? "(unnamed)";
+                    ElementId resolvedId = _identityService.ResolveParameterId(idModel, doc);
 
                     if (resolvedId == ElementId.InvalidElementId)
                     {
                         SerializationResultModel.LogWarning(
-                            $"Could not resolve NonControlledParameterId '{idModel.Name}' (Id={idModel.Id}) on view template '{model.Name}'. Skipping.");
+                            $"Could not resolve NonControlledParameterId '{displayName}' (Id={idModel.Id}) on view template '{model.Name}'. Skipping.");
                         continue;
                     }
 
                     if (!validParamSet.Contains(resolvedId))
                     {
                         SerializationResultModel.LogWarning(
-                            $"Parameter '{idModel.Name}' (Id={idModel.Id}) is not a valid template parameter for view template '{model.Name}'. Skipping.");
+                            $"Parameter '{displayName}' (Id={idModel.Id}) is not a valid template parameter for view template '{model.Name}'. Skipping.");
                         continue;
                     }
 

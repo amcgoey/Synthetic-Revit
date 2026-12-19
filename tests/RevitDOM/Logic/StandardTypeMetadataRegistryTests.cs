@@ -226,5 +226,79 @@ namespace SyntheticTests.RevitDOM
             Assert.IsNotNull(roundTrippedA102);
             Assert.IsNull(roundTrippedA102!.SheetSettings!.TitleBlockTypeId);
         }
+
+        [Test]
+        public void NormalizeClassName_NormalizesNamespaceAliasesWhitespaceAndUnregisteredRevitTypes()
+        {
+            Assert.AreEqual(string.Empty, StandardTypeMetadataRegistry.NormalizeClassName(null));
+            Assert.AreEqual(string.Empty, StandardTypeMetadataRegistry.NormalizeClassName("   "));
+
+            // View namespace & whitespace normalization
+            Assert.AreEqual("Autodesk.Revit.DB.ViewPlan", StandardTypeMetadataRegistry.NormalizeClassName("ViewPlan"));
+            Assert.AreEqual("Autodesk.Revit.DB.ViewPlan", StandardTypeMetadataRegistry.NormalizeClassName("  ViewPlan  "));
+            Assert.AreEqual("Autodesk.Revit.DB.ViewPlan", StandardTypeMetadataRegistry.NormalizeClassName("Autodesk.Revit.DB.ViewPlan"));
+
+            // Architecture namespace alias normalization
+            Assert.AreEqual("Autodesk.Revit.DB.Architecture.RailingType", StandardTypeMetadataRegistry.NormalizeClassName("RailingType"));
+            Assert.AreEqual("Autodesk.Revit.DB.Architecture.RailingType", StandardTypeMetadataRegistry.NormalizeClassName("Autodesk.Revit.DB.RailingType"));
+            Assert.AreEqual("Autodesk.Revit.DB.Architecture.RailingType", StandardTypeMetadataRegistry.NormalizeClassName("Autodesk.Revit.DB.Architecture.RailingType"));
+            Assert.AreEqual("Autodesk.Revit.DB.Architecture.StairsType", StandardTypeMetadataRegistry.NormalizeClassName("StairsType"));
+            Assert.AreEqual("Autodesk.Revit.DB.Architecture.StairsType", StandardTypeMetadataRegistry.NormalizeClassName("Autodesk.Revit.DB.StairsType"));
+            Assert.AreEqual("Autodesk.Revit.DB.Architecture.FasciaType", StandardTypeMetadataRegistry.NormalizeClassName("FasciaType"));
+            Assert.AreEqual("Autodesk.Revit.DB.Architecture.GutterType", StandardTypeMetadataRegistry.NormalizeClassName("GutterType"));
+
+            // Unregistered Revit DB types
+            Assert.AreEqual("Autodesk.Revit.DB.Wall", StandardTypeMetadataRegistry.NormalizeClassName("Wall"));
+            Assert.AreEqual("Autodesk.Revit.DB.Level", StandardTypeMetadataRegistry.NormalizeClassName("Level"));
+            Assert.AreEqual("Autodesk.Revit.DB.Phase", StandardTypeMetadataRegistry.NormalizeClassName("Phase"));
+            Assert.AreEqual("Autodesk.Revit.DB.FamilySymbol", StandardTypeMetadataRegistry.NormalizeClassName("FamilySymbol"));
+            Assert.AreEqual("Autodesk.Revit.DB.ParameterElement", StandardTypeMetadataRegistry.NormalizeClassName("ParameterElement"));
+            Assert.AreEqual("Autodesk.Revit.DB.SharedParameterElement", StandardTypeMetadataRegistry.NormalizeClassName("SharedParameterElement"));
+
+            // Non-Revit custom qualified names preserved verbatim (trimmed)
+            Assert.AreEqual("Synthetic.WallType", StandardTypeMetadataRegistry.NormalizeClassName("  Synthetic.WallType  "));
+        }
+
+        [Test]
+        public void IsClassAssignableFrom_EvaluatesDirectionalRevitInheritanceAndRejectsSiblings()
+        {
+            // View hierarchy (directional, siblings rejected)
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("View", "ViewPlan"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("Autodesk.Revit.DB.View", "Autodesk.Revit.DB.ViewPlan"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("View", "View3D"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("View", "ViewSchedule"));
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsClassAssignableFrom("ViewPlan", "View"));
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsClassAssignableFrom("ViewPlan", "View3D"));
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsClassAssignableFrom("View3D", "ViewPlan"));
+
+            // HostObjAttributes / ElementType / Element hierarchy
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("HostObjAttributes", "WallType"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("HostObjAttributes", "FloorType"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("ElementType", "WallType"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("ElementType", "FamilySymbol"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("Element", "ElementType"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("Element", "Level"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("Element", "Phase"));
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsClassAssignableFrom("WallType", "FloorType"));
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsClassAssignableFrom("Element", "Category"));
+
+            // ParameterElement hierarchy
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("ParameterElement", "SharedParameterElement"));
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsClassAssignableFrom("SharedParameterElement", "ParameterElement"));
+
+            // TextElementType hierarchy
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("TextElementType", "TextNoteType"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("TextElementType", "ModelTextType"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("ElementType", "TextNoteType"));
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsClassAssignableFrom("TextNoteType", "ModelTextType"));
+
+            // DimensionType hierarchy
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("DimensionType", "SpotDimensionType"));
+            Assert.IsFalse(StandardTypeMetadataRegistry.IsClassAssignableFrom("SpotDimensionType", "DimensionType"));
+
+            // Architecture namespace aliases work across inheritance checks
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("ElementType", "Autodesk.Revit.DB.RailingType"));
+            Assert.IsTrue(StandardTypeMetadataRegistry.IsClassAssignableFrom("ElementType", "Autodesk.Revit.DB.Architecture.RailingType"));
+        }
     }
 }

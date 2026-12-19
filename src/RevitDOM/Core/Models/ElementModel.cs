@@ -210,13 +210,15 @@ namespace Synthetic.RevitDOM.Models
                                          jObj["IsViewTemplate"] != null ||
                                          jObj["PlanSettings"] != null ||
                                          jObj["ScheduleSettings"] != null ||
-                                         jObj["ViewRange"] != null ||
-                                         jObj["UnderlayId"] != null ||
                                          jObj["NonControlledParameterIds"] != null;
                     if (isViewPayload)
                     {
-                        PocoJsonSerializer.MigrateLegacyViewJObject(jObj, className);
-                        return jObj.ToObject<ViewModel>()!;
+                        var vm = jObj.ToObject<ViewModel>()!;
+                        if (string.IsNullOrEmpty(vm.Class) && !string.IsNullOrEmpty(className))
+                        {
+                            vm.Class = PocoJsonSerializer.NormalizeViewClassName(className)!;
+                        }
+                        return vm;
                     }
                 }
                 catch (JsonException)

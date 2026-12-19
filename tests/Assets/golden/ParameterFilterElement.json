@@ -16,12 +16,8 @@
           {
             "RuleType": "ParameterFilter",
             "ParameterId": {
-              "Class": "Autodesk.Revit.DB.ParameterElement",
-              "Category": "",
-              "Name": "BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS",
-              "Aliases": null,
-              "Id": -1001103,
-              "UniqueId": null
+              "BuiltInParameterName": "ALL_MODEL_INSTANCE_COMMENTS",
+              "Id": -1001103
             },
             "Evaluator": "FilterStringRule:FilterStringContains",
             "RuleValue": "Golden",
@@ -30,12 +26,8 @@
           {
             "RuleType": "ParameterFilter",
             "ParameterId": {
-              "Class": "Autodesk.Revit.DB.ParameterElement",
-              "Category": "",
-              "Name": "BuiltInParameter.ALL_MODEL_MARK",
-              "Aliases": null,
-              "Id": -1001203,
-              "UniqueId": null
+              "BuiltInParameterName": "ALL_MODEL_MARK",
+              "Id": -1001203
             },
             "Evaluator": "FilterStringRule:FilterStringEquals",
             "RuleValue": "G1",

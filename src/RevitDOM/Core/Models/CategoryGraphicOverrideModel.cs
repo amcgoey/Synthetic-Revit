@@ -8,14 +8,9 @@ namespace Synthetic.RevitDOM.Models
     public class CategoryGraphicOverridesModel : ObjectModel
     {
         /// <summary>
-        /// Gets or sets the target category model.
+        /// Gets or sets the self-contained target category identity (embedding any parent category).
         /// </summary>
         public CategoryIdModel Category { get; set; } = new CategoryIdModel();
-
-        /// <summary>
-        /// Gets or sets the parent category model, if one exists.
-        /// </summary>
-        public CategoryIdModel? ParentCategory { get; set; }
 
         /// <summary>
         /// Gets or sets a value indicating whether the category is hidden in the view.

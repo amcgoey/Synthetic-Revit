@@ -22,6 +22,7 @@ namespace Synthetic.RevitDOM.Operations
 
             return models
                 .OrderBy(GetTypeTier)
+                .ThenBy(GetWithinTierOrder)
                 .ThenBy(m => (m is ElementModel em) ? (em.Class ?? string.Empty) : string.Empty, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(m => (m is ElementTypeModel et) ? (et.FamilyName ?? string.Empty) : string.Empty, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(m => (m is ElementModel em) ? (em.Name ?? string.Empty) : string.Empty, StringComparer.OrdinalIgnoreCase);
@@ -30,6 +31,13 @@ namespace Synthetic.RevitDOM.Operations
         private static int GetTypeTier(ObjectModel model)
         {
             return StandardTypeMetadataRegistry.GetTier(model);
+        }
+
+        private static int GetWithinTierOrder(ObjectModel model)
+        {
+            // ParameterFilters share Tier 6 with ViewTemplates/BrowserOrganizations so post-Tier-6
+            // ViewFamilyType bindings remain unchanged, while guaranteeing filters run before templates.
+            return model is ParameterFilterElementModel ? 0 : 1;
         }
     }
 }

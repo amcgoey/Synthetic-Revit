@@ -71,7 +71,7 @@ namespace Synthetic.RevitDOM.Models
         /// <summary>
         /// Gets or sets the list of parameter IDs that are not controlled by this template.
         /// </summary>
-        public List<ElementIdModel> NonControlledParameterIds { get; set; } = new List<ElementIdModel>();
+        public List<ParameterIdModel> NonControlledParameterIds { get; set; } = new List<ParameterIdModel>();
 
         /// <summary>
         /// Serializes <see cref="NonControlledParameterIds"/> only for View Templates when non-empty.

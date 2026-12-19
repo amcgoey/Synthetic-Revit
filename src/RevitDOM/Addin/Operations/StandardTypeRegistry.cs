@@ -241,7 +241,7 @@ namespace Synthetic.RevitDOM.Operations
                     {
                         new TranslatorBinding(
                             typeof(ParameterElementModel),
-                            _ => new ParameterElementTranslator(),
+                            id => new ParameterElementTranslator(id),
                             new[] { typeof(ParameterElement), typeof(SharedParameterElement) },
                             new[] { "Autodesk.Revit.DB.ParameterElement", "Autodesk.Revit.DB.SharedParameterElement" })
                     },
@@ -743,6 +743,43 @@ namespace Synthetic.RevitDOM.Operations
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Resolves the target live Revit <see cref="Category"/> for an incoming <see cref="CategoryModel"/>
+        /// using <see cref="CategoryModel.CategoryId"/> rather than the overridden <see cref="CategoryModel.Class"/> display label.
+        /// </summary>
+        public static Category? ResolveTargetCategory(
+            CategoryModel incomingModel,
+            Document doc,
+            IIdentityService? identityService = null,
+            IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            if (incomingModel == null || doc == null) return null;
+
+            IIdentityService resolver = identityService ?? new RevitIdentityService();
+            CategoryIdModel? catId = incomingModel.CategoryId;
+            if (catId == null)
+            {
+                catId = new CategoryIdModel
+                {
+                    Name = incomingModel.Name ?? string.Empty,
+                    IsTemplate = incomingModel.IsTemplate
+                };
+            }
+            else if (string.IsNullOrEmpty(catId.Name) && !string.IsNullOrEmpty(incomingModel.Name))
+            {
+                catId = new CategoryIdModel
+                {
+                    Name = incomingModel.Name,
+                    BuiltInCategoryName = catId.BuiltInCategoryName,
+                    Id = catId.Id,
+                    ParentCategory = catId.ParentCategory,
+                    IsTemplate = incomingModel.IsTemplate || catId.IsTemplate
+                };
+            }
+
+            return resolver.ResolveCategory(catId, doc, mode);
         }
     }
 }
