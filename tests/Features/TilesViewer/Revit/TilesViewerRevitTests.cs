@@ -969,11 +969,9 @@ namespace SyntheticTests.Features.TilesViewer
                 "test_models",
                 "PropertyLineTestFixture2023.rvt");
 
-            if (!File.Exists(fixturePath))
-            {
-                Assert.Ignore(
-                    $"Pending checked-in Revit 2023 PropertyLine test fixture at '{fixturePath}' (tracked in #391).");
-            }
+            Assert.IsTrue(
+                File.Exists(fixturePath),
+                $"Expected checked-in Revit 2023 PropertyLine test fixture at '{fixturePath}'.");
 
             Document doc = OpenIsolatedModelCopy(fixturePath);
 
