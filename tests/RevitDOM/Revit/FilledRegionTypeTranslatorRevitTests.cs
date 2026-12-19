@@ -108,13 +108,14 @@ namespace SyntheticTests.RevitDOM
 
                     Assert.IsNotNull(fillPatternElem);
 
+                    var identityService = new RevitIdentityService();
                     var model = new FilledRegionTypeModel
                     {
                         Name = "Test_Injection_Region_Type",
                         ForegroundPatternColor = new ColorModel(0, 255, 0), // Green
                         BackgroundPatternColor = new ColorModel(255, 255, 0), // Yellow
-                        ForegroundPatternId = fillPatternElem.Id.ToModel(doc, false),
-                        BackgroundPatternId = fillPatternElem.Id.ToModel(doc, false)
+                        ForegroundPatternId = identityService.ToModel(fillPatternElem.Id, doc, false),
+                        BackgroundPatternId = identityService.ToModel(fillPatternElem.Id, doc, false)
                     };
 
                     FilledRegionType? resultType = null;

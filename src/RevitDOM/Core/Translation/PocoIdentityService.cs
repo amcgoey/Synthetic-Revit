@@ -13,83 +13,92 @@ namespace Synthetic.RevitDOM.Translation
     public class PocoIdentityService : IPocoIdentityService
     {
         /// <inheritdoc />
-        public ElementModel? ResolveElement(ElementIdModel model, IEnumerable<ElementModel> pool)
+        public ElementModel? ResolveElement(ElementIdModel model, IEnumerable<ElementModel> pool, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (model == null || pool == null) return null;
 
-            // Step 1: UniqueId search
-            if (!string.IsNullOrEmpty(model.UniqueId))
+            List<ElementModel> candidates = pool as List<ElementModel> ?? pool.ToList();
+            string normModelUid = GetEffectiveUniqueId(model);
+            string normModelName = ElementIdModel.NormalizeToken(model.Name);
+
+            // Step 1: Built-In / Magic ID (< -1, never -1 or 0)
+            if (model.Id < -1)
             {
-                var match = pool.FirstOrDefault(p => string.Equals(p.UniqueId, model.UniqueId, StringComparison.OrdinalIgnoreCase));
-                if (match != null)
+                var builtInMatch = candidates.FirstOrDefault(p => p.Id == model.Id && VerifyAssignableType(p, model.Class));
+                if (builtInMatch != null) return builtInMatch;
+            }
+
+            // Step 2: UniqueId search (with Type Guard)
+            if (normModelUid.Length > 0)
+            {
+                var uidMatch = candidates.FirstOrDefault(p =>
                 {
-                    // Step 3: Type Guard verification
-                    if (VerifyType(match, model.Class))
-                    {
-                        return match;
-                    }
+                    string candUid = ElementIdModel.NormalizeToken(p.UniqueId);
+                    return candUid.Length > 0
+                        && string.Equals(candUid, normModelUid, StringComparison.OrdinalIgnoreCase)
+                        && VerifyAssignableType(p, model.Class);
+                });
+                if (uidMatch != null) return uidMatch;
+
+                if (mode == IdentityMatchMode.SameDocument)
+                {
+                    return null;
                 }
             }
 
-            // Step 2: Id (integer) search
-            if (model.Id != 0)
+            // Step 3: Positive Id search (opt-in SameDocument only, never when IsTemplate == true)
+            if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
             {
-                var match = pool.FirstOrDefault(p => p.Id == model.Id);
-                if (match != null)
-                {
-                    // Step 3: Type Guard verification
-                    if (VerifyType(match, model.Class))
-                    {
-                        return match;
-                    }
-                }
+                var idMatch = candidates.FirstOrDefault(p => p.Id == model.Id && VerifyAssignableType(p, model.Class));
+                if (idMatch != null) return idMatch;
             }
 
-            // Step 4: Name match (within expected Revit Class)
-            if (!string.IsNullOrEmpty(model.Name) && !string.IsNullOrEmpty(model.Class))
+            // Step 4: Class / Category / FamilyName + Name match (case-insensitive, trimmed)
+            if (normModelName.Length > 0 && !string.IsNullOrWhiteSpace(model.Class))
             {
-                var match = pool.FirstOrDefault(p => 
-                    string.Equals(p.Name, model.Name, StringComparison.OrdinalIgnoreCase) && 
-                    VerifyType(p, model.Class));
-                if (match != null) return match;
+                var nameMatch = candidates.FirstOrDefault(p =>
+                    MatchesScopeGuards(p, model) &&
+                    string.Equals(ElementIdModel.NormalizeToken(p.Name), normModelName, StringComparison.OrdinalIgnoreCase));
+                if (nameMatch != null) return nameMatch;
             }
 
-            // Step 5: Alias match (within expected Revit Class)
-            if (model.Aliases != null && model.Aliases.Count > 0 && !string.IsNullOrEmpty(model.Class))
+            // Step 5: Alias match (within same Class / Category / FamilyName scope)
+            if (model.Aliases != null && model.Aliases.Count > 0 && !string.IsNullOrWhiteSpace(model.Class))
             {
-                // 5a. Check if candidate's Name matches any alias in model.Aliases
-                var match = pool.FirstOrDefault(p => 
-                    ElementIdModel.HasMatchingAlias(model.Aliases, p.Name) && 
-                    VerifyType(p, model.Class));
-                if (match != null) return match;
+                // 5a. Candidate Name matches any alias in model.Aliases
+                var aliasToName = candidates.FirstOrDefault(p =>
+                    MatchesScopeGuards(p, model) &&
+                    ElementIdModel.HasMatchingAlias(model.Aliases, p.Name));
+                if (aliasToName != null) return aliasToName;
 
-                // 5b. Check if candidate's Aliases cross-match model.Aliases
-                var aliasMatch = pool.FirstOrDefault(p => 
-                    ElementIdModel.HasMatchingAlias(model.Aliases, p.Aliases) && 
-                    VerifyType(p, model.Class));
-                if (aliasMatch != null) return aliasMatch;
+                // 5b. Candidate Aliases cross-match model.Aliases
+                var aliasToAlias = candidates.FirstOrDefault(p =>
+                    MatchesScopeGuards(p, model) &&
+                    ElementIdModel.HasMatchingAlias(model.Aliases, p.Aliases));
+                if (aliasToAlias != null) return aliasToAlias;
             }
 
-            // Fallback alias match: check if the candidate POCO's aliases contain the target model's Name
-            if (!string.IsNullOrEmpty(model.Name) && !string.IsNullOrEmpty(model.Class))
+            // 5c. Candidate Aliases contain target model.Name
+            if (normModelName.Length > 0 && !string.IsNullOrWhiteSpace(model.Class))
             {
-                var match = pool.FirstOrDefault(p => 
-                    ElementIdModel.HasMatchingAlias(p.Aliases, model.Name) && 
-                    VerifyType(p, model.Class));
-                if (match != null) return match;
+                var nameToAlias = candidates.FirstOrDefault(p =>
+                    MatchesScopeGuards(p, model) &&
+                    ElementIdModel.HasMatchingAlias(p.Aliases, normModelName));
+                if (nameToAlias != null) return nameToAlias;
             }
 
             return null;
         }
 
         /// <inheritdoc />
-        public IEnumerable<ElementModel> ResolveElements(IEnumerable<ElementIdModel> models, IEnumerable<ElementModel> pool)
+        public IEnumerable<ElementModel> ResolveElements(IEnumerable<ElementIdModel> models, IEnumerable<ElementModel> pool, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (models == null || pool == null) yield break;
 
+            List<ElementModel> candidates = pool as List<ElementModel> ?? pool.ToList();
             foreach (var model in models)
             {
-                var resolved = ResolveElement(model, pool);
+                var resolved = ResolveElement(model, candidates, mode);
                 if (resolved != null)
                 {
                     yield return resolved;
@@ -98,80 +107,177 @@ namespace Synthetic.RevitDOM.Translation
         }
 
         /// <inheritdoc />
-        public bool AreSameIdentity(ElementIdModel? a, ElementIdModel? b)
+        public bool AreSameIdentity(ElementIdModel? a, ElementIdModel? b, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (ReferenceEquals(a, b)) return true;
             if (a == null || b == null) return false;
-            return a.Equals(b);
-        }
 
-        /// <inheritdoc />
-        public bool AreSameIdentity(ElementModel? a, ElementModel? b)
-        {
-            if (ReferenceEquals(a, b)) return true;
-            if (a == null || b == null) return false;
-            if (a.ElementId == null || b.ElementId == null) return false;
-            return AreSameIdentity(a.ElementId, b.ElementId);
-        }
+            // Step 3 Type Guard (exact normalized class equality preserves symmetry and transitivity)
+            string classA = StandardTypeMetadataRegistry.NormalizeClassName(a.Class);
+            string classB = StandardTypeMetadataRegistry.NormalizeClassName(b.Class);
+            if (classA.Length > 0 && classB.Length > 0 && !string.Equals(classA, classB, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
 
-        /// <inheritdoc />
-        public bool AreSameIdentity(ElementIdModel? a, ElementModel? b)
-        {
-            if (a == null && b == null) return true;
-            if (a == null || b == null || b.ElementId == null) return false;
-            return AreSameIdentity(a, b.ElementId);
-        }
+            // Step 1: Built-in / Magic ID (< -1, never -1 or 0)
+            if (a.Id < -1 && b.Id < -1)
+            {
+                return a.Id == b.Id;
+            }
 
-        /// <inheritdoc />
-        public bool AreSameIdentity(ElementModel? a, ElementIdModel? b)
-        {
-            if (a == null && b == null) return true;
-            if (a == null || b == null || a.ElementId == null) return false;
-            return AreSameIdentity(a.ElementId, b);
-        }
+            // Step 2: UniqueId
+            string uidA = GetEffectiveUniqueId(a);
+            string uidB = GetEffectiveUniqueId(b);
+            if (uidA.Length > 0 && uidB.Length > 0)
+            {
+                if (string.Equals(uidA, uidB, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
 
-        private bool VerifyType(ElementModel poco, string expectedClass)
-        {
-            if (string.IsNullOrEmpty(expectedClass)) return true;
-            if (string.IsNullOrEmpty(poco.Class)) return true;
+                if (mode == IdentityMatchMode.SameDocument)
+                {
+                    return false;
+                }
+            }
 
-            if (string.Equals(poco.Class, expectedClass, StringComparison.OrdinalIgnoreCase))
+            // Step 3: Positive Id (SameDocument only, never when IsTemplate == true)
+            if (mode == IdentityMatchMode.SameDocument && !a.IsTemplate && !b.IsTemplate && a.Id > 0 && b.Id > 0)
+            {
+                if (a.Id == b.Id)
+                {
+                    return true;
+                }
+            }
+
+            string nameA = ElementIdModel.NormalizeToken(a.Name);
+            string nameB = ElementIdModel.NormalizeToken(b.Name);
+            bool aEmpty = uidA.Length == 0 && a.Id >= -1 && nameA.Length == 0 && !HasAnyNonEmptyAlias(a.Aliases);
+            bool bEmpty = uidB.Length == 0 && b.Id >= -1 && nameB.Length == 0 && !HasAnyNonEmptyAlias(b.Aliases);
+            if (aEmpty && bEmpty)
             {
                 return true;
             }
 
-            foreach (var candidate in StandardTypeMetadataRegistry.GetNamespaceAliasCandidates(poco.Class))
+            // Category & FamilyName scope guards for Steps 4 & 5
+            string catA = ElementIdModel.NormalizeToken(a.Category);
+            string catB = ElementIdModel.NormalizeToken(b.Category);
+            if (catA.Length > 0 && catB.Length > 0 && !string.Equals(catA, catB, StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(candidate, expectedClass, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
+                return false;
             }
 
-            foreach (var candidate in StandardTypeMetadataRegistry.GetNamespaceAliasCandidates(expectedClass))
+            string famA = ElementIdModel.NormalizeToken(a.FamilyName);
+            string famB = ElementIdModel.NormalizeToken(b.FamilyName);
+            if (famA.Length > 0 && famB.Length > 0 && !string.Equals(famA, famB, StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(candidate, poco.Class, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
+                return false;
             }
 
-            var pocoDesc = StandardTypeMetadataRegistry.GetDescriptorByClass(poco.Class);
-            var expectedDesc = StandardTypeMetadataRegistry.GetDescriptorByClass(expectedClass);
-            if (pocoDesc != null && expectedDesc != null)
+            // Step 4: Name match (case-insensitive, trimmed)
+            if (nameA.Length > 0 && nameB.Length > 0 && string.Equals(nameA, nameB, StringComparison.OrdinalIgnoreCase))
             {
-                if (pocoDesc.ModelType == typeof(ViewModel) && expectedDesc.ModelType == typeof(ViewModel))
-                {
-                    return true;
-                }
-
-                if (ReferenceEquals(pocoDesc, expectedDesc) && pocoDesc.BucketName != "HostObjTypes")
-                {
-                    return true;
-                }
+                return true;
             }
+
+            // Step 5: Aliases cross-match
+            if (ElementIdModel.HasMatchingAlias(b.Aliases, nameA)) return true;
+            if (ElementIdModel.HasMatchingAlias(a.Aliases, nameB)) return true;
+            if (ElementIdModel.HasMatchingAlias(a.Aliases, b.Aliases)) return true;
 
             return false;
+        }
+
+        /// <inheritdoc />
+        public bool AreSameIdentity(ElementModel? a, ElementModel? b, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null) return false;
+            if (a.ElementId == null || b.ElementId == null) return false;
+            return AreSameIdentity(a.ElementId, b.ElementId, mode);
+        }
+
+        /// <inheritdoc />
+        public bool AreSameIdentity(ElementIdModel? a, ElementModel? b, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            if (a == null && b == null) return true;
+            if (a == null || b == null || b.ElementId == null) return false;
+            return AreSameIdentity(a, b.ElementId, mode);
+        }
+
+        /// <inheritdoc />
+        public bool AreSameIdentity(ElementModel? a, ElementIdModel? b, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            if (a == null && b == null) return true;
+            if (a == null || b == null || a.ElementId == null) return false;
+            return AreSameIdentity(a.ElementId, b, mode);
+        }
+
+        private static string GetEffectiveUniqueId(ElementIdModel model)
+        {
+            if (model.IsTemplate && !IsSharedParameterClass(model.Class))
+            {
+                return string.Empty;
+            }
+
+            return ElementIdModel.NormalizeToken(model.UniqueId);
+        }
+
+        private static bool IsSharedParameterClass(string? className)
+        {
+            return string.Equals(
+                StandardTypeMetadataRegistry.NormalizeClassName(className),
+                "Autodesk.Revit.DB.SharedParameterElement",
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool HasAnyNonEmptyAlias(IEnumerable<string>? aliases)
+        {
+            if (aliases == null) return false;
+            foreach (string alias in aliases)
+            {
+                if (ElementIdModel.NormalizeToken(alias).Length > 0) return true;
+            }
+            return false;
+        }
+
+        private static bool MatchesScopeGuards(ElementModel candidate, ElementIdModel reference)
+        {
+            if (!VerifyAssignableType(candidate, reference.Class))
+            {
+                return false;
+            }
+
+            string refCat = ElementIdModel.NormalizeToken(reference.Category);
+            string candCat = ElementIdModel.NormalizeToken(candidate.Category);
+            if (refCat.Length > 0 && candCat.Length > 0 && !string.Equals(refCat, candCat, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string refFam = ElementIdModel.NormalizeToken(reference.FamilyName);
+            if (refFam.Length > 0)
+            {
+                string candFam = candidate is ElementTypeModel et && !string.IsNullOrWhiteSpace(et.FamilyName)
+                    ? ElementIdModel.NormalizeToken(et.FamilyName)
+                    : ElementIdModel.NormalizeToken(candidate.ElementId?.FamilyName);
+
+                if (candFam.Length == 0 || !string.Equals(refFam, candFam, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool VerifyAssignableType(ElementModel poco, string expectedClass)
+        {
+            if (string.IsNullOrWhiteSpace(expectedClass)) return true;
+            if (string.IsNullOrWhiteSpace(poco.Class)) return true;
+
+            return StandardTypeMetadataRegistry.IsClassAssignableFrom(expectedClass, poco.Class);
         }
     }
 }

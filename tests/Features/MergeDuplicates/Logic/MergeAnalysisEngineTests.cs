@@ -264,6 +264,11 @@ namespace SyntheticTests.Features.MergeDuplicates
             Assert.AreEqual(2, row.Options.Count);
             Assert.AreEqual("Override", row.Options[0].DisplayText);
             Assert.AreEqual("Standard", row.Options[1].DisplayText);
+            Assert.AreEqual(2, row.Values.Count, "Same-document colliding-name elements must retain distinct Values entries.");
+            Assert.AreNotEqual(row.IsSourceWinning, row.IsTargetWinning, "Winning radio selections must be mutually exclusive.");
+            Assert.IsTrue(row.IsTargetWinning);
+            Assert.IsFalse(row.IsSourceWinning);
+            Assert.AreEqual("Standard", row.WinningValue);
         }
 
         [Test]

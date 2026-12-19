@@ -50,7 +50,7 @@ namespace SyntheticTests.Modules.RevitDOM
 
         public ElementIdModel ToModel(ElementId id, Document doc, bool isTemplate = false)
         {
-            if (id == null) return null;
+            if (id == null) return null!;
 
             long idVal;
 #if REVIT2023
@@ -64,18 +64,10 @@ namespace SyntheticTests.Modules.RevitDOM
                 return model;
             }
 
-            return new ElementIdModel
-            {
-                Id = idVal,
-                Name = $"FakeElement_{idVal}",
-                Class = "Autodesk.Revit.DB.Element",
-                UniqueId = $"fake-uid-{idVal}",
-                Category = "Generic",
-                IsTemplate = isTemplate
-            };
+            return null!;
         }
 
-        public ElementId ResolveElementId(ElementIdModel model, Document doc)
+        public ElementId ResolveElementId(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (model == null) return ElementId.InvalidElementId;
 
@@ -88,26 +80,22 @@ namespace SyntheticTests.Modules.RevitDOM
 #endif
             }
 
-#if REVIT2023
-            return new ElementId((int)model.Id);
-#else
-            return new ElementId(model.Id);
-#endif
+            return ElementId.InvalidElementId;
         }
 
-        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null)
+        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            return ResolveViewId(model, doc, isTemplate: true, expectedViewType: expectedViewType);
+            return ResolveViewId(model, doc, isTemplate: true, expectedViewType: expectedViewType, mode: mode);
         }
 
-        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null)
+        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            return model == null ? ElementId.InvalidElementId : ResolveElementId(model, doc);
+            return model == null ? ElementId.InvalidElementId : ResolveElementId(model, doc, mode);
         }
 
-        public Element ResolveElement(ElementIdModel model, Document doc)
+        public Element ResolveElement(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            if (model == null) return null;
+            if (model == null) return null!;
 
             if (!string.IsNullOrEmpty(model.UniqueId) && _uniqueIdToElement.TryGetValue(model.UniqueId, out var elemByUid))
             {
@@ -119,10 +107,10 @@ namespace SyntheticTests.Modules.RevitDOM
                 return elemByName;
             }
 
-            return null;
+            return null!;
         }
 
-        public IEnumerable<Element> GetElementsByElementIdModels(Document doc, IEnumerable<ElementIdModel> identifiers)
+        public IEnumerable<Element> GetElementsByElementIdModels(Document doc, IEnumerable<ElementIdModel> identifiers, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             var resolvedElements = new List<Element>();
             if (identifiers == null) return resolvedElements;
@@ -130,7 +118,7 @@ namespace SyntheticTests.Modules.RevitDOM
             foreach (var model in identifiers)
             {
                 if (model == null) continue;
-                var elem = ResolveElement(model, doc);
+                var elem = ResolveElement(model, doc, mode);
                 if (elem != null)
                 {
                     resolvedElements.Add(elem);

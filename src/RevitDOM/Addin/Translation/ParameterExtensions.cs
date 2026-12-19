@@ -36,7 +36,7 @@ namespace Synthetic.RevitDOM.Translation
             {
                 if (parameter.StorageType == StorageType.ElementId)
                 {
-                    model.ValueElemId = parameter.AsElementId().ToModel(doc, isTemplate);
+                    model.ValueElemId = new RevitIdentityService().ToModel(parameter.AsElementId(), doc, isTemplate);
                 }
                 else if (parameter.StorageType == StorageType.Integer)
                 {

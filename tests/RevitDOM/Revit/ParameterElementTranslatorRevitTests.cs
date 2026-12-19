@@ -79,7 +79,7 @@ META	2	1
                             t.Commit();
                         }
 
-                        var translator = new ParameterElementTranslator();
+                        var translator = new ParameterElementTranslator(new RevitIdentityService());
                         var model = new ParameterElementModel { IsTemplate = false };
                         model.Populate(sharedParamElem!, false);
 
@@ -141,7 +141,7 @@ META	2	1
                     Assert.IsNotNull(nonSharedParam);
                     Assert.IsNotInstanceOf<SharedParameterElement>(nonSharedParam);
 
-                    var translator = new ParameterElementTranslator();
+                    var translator = new ParameterElementTranslator(new RevitIdentityService());
                     var model = new ParameterElementModel
                     {
                         IsTemplate = false,
@@ -206,7 +206,7 @@ META	2	1
                             IsTemplate = false
                         };
 
-                        var translator = new ParameterElementTranslator();
+                        var translator = new ParameterElementTranslator(new RevitIdentityService());
 
                         // Act
                         ParameterElement? injectedElem = null;

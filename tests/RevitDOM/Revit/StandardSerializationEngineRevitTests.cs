@@ -61,7 +61,7 @@ namespace SyntheticTests.RevitDOM
                 // Create a successful model using ElementModel targeting the level
                 var successModel = new ElementModel
                 {
-                    ElementId = defaultLevel!.Id.ToModel(doc),
+                    ElementId = new RevitIdentityService().ToModel(defaultLevel!.Id, doc),
                     Name = "SomeDifferentName"
                 };
 
@@ -121,7 +121,7 @@ namespace SyntheticTests.RevitDOM
                 // Create a valid model targeting the level
                 var successModel = new ElementModel
                 {
-                    ElementId = defaultLevel!.Id.ToModel(doc),
+                    ElementId = new RevitIdentityService().ToModel(defaultLevel!.Id, doc),
                     Name = defaultLevel.Name
                 };
 
@@ -161,7 +161,7 @@ namespace SyntheticTests.RevitDOM
                 // Create a model matching the level exactly
                 var unchangedModel = new ElementModel
                 {
-                    ElementId = defaultLevel!.Id.ToModel(doc),
+                    ElementId = new RevitIdentityService().ToModel(defaultLevel!.Id, doc),
                     Name = defaultLevel.Name
                 };
 

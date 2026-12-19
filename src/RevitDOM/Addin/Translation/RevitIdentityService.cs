@@ -6,6 +6,7 @@ using Synthetic.Platform.Revit;
 using View = Autodesk.Revit.DB.View;
 
 using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Operations;
 using Synthetic.RevitDOM.Translation;
 
 namespace Synthetic.RevitDOM.Translation
@@ -52,7 +53,14 @@ namespace Synthetic.RevitDOM.Translation
                 {
                     model.Name = elem.Name;
                     model.Class = elem.GetType().FullName ?? string.Empty;
-                    model.UniqueId = elem.UniqueId;
+                    model.UniqueId = elem is SharedParameterElement spe
+                        ? spe.GuidValue.ToString()
+                        : elem.UniqueId;
+
+                    if (elem is FamilySymbol familySymbol && !string.IsNullOrEmpty(familySymbol.FamilyName))
+                    {
+                        model.FamilyName = familySymbol.FamilyName;
+                    }
 
                     Category cat = elem.Category;
                     if (cat != null)
@@ -73,7 +81,7 @@ namespace Synthetic.RevitDOM.Translation
                      string.IsNullOrEmpty(model.Class)));
         }
 
-        public ElementId ResolveElementId(ElementIdModel model, Document doc)
+        public ElementId ResolveElementId(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (model == null ||
                 string.Equals(model.Name, "<None>", StringComparison.Ordinal) ||
@@ -94,7 +102,7 @@ namespace Synthetic.RevitDOM.Translation
                 return builtInId;
             }
 
-            var elem = ResolveElement(model, doc);
+            var elem = ResolveElement(model, doc, mode);
             if (elem != null)
             {
                 return elem.Id;
@@ -108,12 +116,12 @@ namespace Synthetic.RevitDOM.Translation
             return ElementId.InvalidElementId;
         }
 
-        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null)
+        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            return ResolveViewId(model, doc, isTemplate: true, expectedViewType: expectedViewType);
+            return ResolveViewId(model, doc, isTemplate: true, expectedViewType: expectedViewType, mode: mode);
         }
 
-        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null)
+        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (model == null || doc == null ||
                 string.Equals(model.Name, "<None>", StringComparison.Ordinal) ||
@@ -134,7 +142,7 @@ namespace Synthetic.RevitDOM.Translation
                     return false;
                 }
 
-                if (!string.IsNullOrEmpty(model.Class) && !VerifyType(view, model.Class))
+                if (!string.IsNullOrWhiteSpace(model.Class) && !VerifyType(view, model.Class))
                 {
                     return false;
                 }
@@ -142,16 +150,22 @@ namespace Synthetic.RevitDOM.Translation
                 return true;
             }
 
-            if (!string.IsNullOrEmpty(model.UniqueId))
+            string normUid = ElementIdModel.NormalizeToken(model.UniqueId);
+            if (!model.IsTemplate && normUid.Length > 0)
             {
-                Element byUniqueId = doc.GetElement(model.UniqueId);
+                Element byUniqueId = doc.GetElement(normUid);
                 if (MatchesViewCriteria(byUniqueId))
                 {
                     return byUniqueId.Id;
                 }
+
+                if (mode == IdentityMatchMode.SameDocument)
+                {
+                    return ElementId.InvalidElementId;
+                }
             }
 
-            if (model.Id < 0 || (!model.IsTemplate && model.Id > 0))
+            if (model.Id < -1 || (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0))
             {
                 Element byId = doc.GetElement(CreateElementId(model.Id));
                 if (MatchesViewCriteria(byId))
@@ -160,7 +174,7 @@ namespace Synthetic.RevitDOM.Translation
                 }
             }
 
-            Type expectedType = !string.IsNullOrEmpty(model.Class) ? GetRevitType(model.Class) : null;
+            Type expectedType = !string.IsNullOrWhiteSpace(model.Class) ? GetRevitType(model.Class) : null;
             if (expectedType == null || !typeof(View).IsAssignableFrom(expectedType))
             {
                 expectedType = typeof(View);
@@ -172,9 +186,10 @@ namespace Synthetic.RevitDOM.Translation
                 .Where(v => v.IsTemplate == isTemplate && (expectedViewType == null || v.ViewType == expectedViewType.Value))
                 .ToList();
 
-            if (!string.IsNullOrEmpty(model.Name))
+            string normName = ElementIdModel.NormalizeToken(model.Name);
+            if (normName.Length > 0)
             {
-                View? byName = candidates.FirstOrDefault(v => string.Equals(v.Name, model.Name, StringComparison.Ordinal));
+                View? byName = candidates.FirstOrDefault(v => string.Equals(ElementIdModel.NormalizeToken(v.Name), normName, StringComparison.OrdinalIgnoreCase));
                 if (byName != null)
                 {
                     return byName.Id;
@@ -185,8 +200,9 @@ namespace Synthetic.RevitDOM.Translation
             {
                 foreach (string alias in model.Aliases)
                 {
-                    if (string.IsNullOrEmpty(alias)) continue;
-                    View? byAlias = candidates.FirstOrDefault(v => string.Equals(v.Name, alias, StringComparison.Ordinal));
+                    string normAlias = ElementIdModel.NormalizeToken(alias);
+                    if (normAlias.Length == 0) continue;
+                    View? byAlias = candidates.FirstOrDefault(v => string.Equals(ElementIdModel.NormalizeToken(v.Name), normAlias, StringComparison.OrdinalIgnoreCase));
                     if (byAlias != null)
                     {
                         return byAlias.Id;
@@ -197,88 +213,141 @@ namespace Synthetic.RevitDOM.Translation
             return ElementId.InvalidElementId;
         }
 
-        public Element ResolveElement(ElementIdModel model, Document doc)
+        public Element ResolveElement(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (model == null || doc == null) return null;
 
-            Element elem = null;
+            bool isSharedParam = IsSharedParameterClass(model.Class);
+            string normUid = (!model.IsTemplate || isSharedParam)
+                ? ElementIdModel.NormalizeToken(model.UniqueId)
+                : string.Empty;
 
-            // Step 1: UniqueId search
-            if (!string.IsNullOrEmpty(model.UniqueId))
+            // Step 1: SharedParameterElement GUID or Built-In negative ID (< -1, never -1)
+            if (normUid.Length > 0 && Guid.TryParse(normUid, out Guid guidValue))
             {
-                if (Guid.TryParse(model.UniqueId, out Guid guidValue))
+                Element? byGuid = SharedParameterElement.Lookup(doc, guidValue);
+                if (byGuid != null && MatchesElementGuards(byGuid, model))
                 {
-                    elem = SharedParameterElement.Lookup(doc, guidValue);
-                }
-
-                if (elem == null)
-                {
-                    elem = doc.GetElement(model.UniqueId);
-                }
-            }
-
-            // Step 2: Id (integer) search
-            if (elem == null && (model.Id < 0 || (!model.IsTemplate && model.Id > 0)))
-            {
-#if REVIT2023
-                var id = new ElementId((int)model.Id);
-#else
-                var id = new ElementId(model.Id);
-#endif
-                elem = doc.GetElement(id);
-            }
-
-            // Step 3: Type Guard verification on any element resolved by UniqueId or Id
-            if (elem != null && !string.IsNullOrEmpty(model.Class))
-            {
-                if (!VerifyType(elem, model.Class))
-                {
-                    // Type mismatch - discard to prevent false positives and fallback to name/aliases search
-                    elem = null;
+                    return byGuid;
                 }
             }
 
-            // Step 4: Name match (within expected Revit Type)
-            if (elem == null && !string.IsNullOrEmpty(model.Name) && !string.IsNullOrEmpty(model.Class))
+            if (model.Id < -1)
             {
-                Type expectedType = GetRevitType(model.Class);
+                Element? byBuiltInId = doc.GetElement(CreateElementId(model.Id));
+                if (byBuiltInId != null && MatchesElementGuards(byBuiltInId, model))
+                {
+                    return byBuiltInId;
+                }
+            }
+
+            // Step 2: UniqueId search (with Type / Category / FamilyName guard)
+            if (normUid.Length > 0)
+            {
+                Element? byUniqueId = doc.GetElement(normUid);
+                if (byUniqueId != null && MatchesElementGuards(byUniqueId, model))
+                {
+                    return byUniqueId;
+                }
+
+                if (mode == IdentityMatchMode.SameDocument)
+                {
+                    return null;
+                }
+            }
+
+            // Step 3: Positive Id search (opt-in SameDocument only, never when IsTemplate == true)
+            if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
+            {
+                Element? byPosId = doc.GetElement(CreateElementId(model.Id));
+                if (byPosId != null && MatchesElementGuards(byPosId, model))
+                {
+                    return byPosId;
+                }
+            }
+
+            // Step 4: Name match (case-insensitive, trimmed, within expected Revit Type + Category + FamilyName)
+            string normName = ElementIdModel.NormalizeToken(model.Name);
+            string normClass = ElementIdModel.NormalizeToken(model.Class);
+            if (normName.Length > 0 && normClass.Length > 0)
+            {
+                Type expectedType = GetRevitType(normClass);
                 if (expectedType != null)
                 {
-                    elem = ResolveByNameWithViewAmbiguityCheck(model.Name, expectedType, model.Class, doc);
+                    Element? byName = ResolveByNameWithGuards(normName, expectedType, model, doc);
+                    if (byName != null) return byName;
                 }
             }
 
-            // Step 5: Alias match (within expected Revit Type)
-            if (elem == null && model.Aliases != null && model.Aliases.Count > 0 && !string.IsNullOrEmpty(model.Class))
+            // Step 5: Alias match (same Type + Category + FamilyName guards)
+            if (model.Aliases != null && model.Aliases.Count > 0 && normClass.Length > 0)
             {
-                Type expectedType = GetRevitType(model.Class);
+                Type expectedType = GetRevitType(normClass);
                 if (expectedType != null)
                 {
                     foreach (string alias in model.Aliases)
                     {
-                        if (!string.IsNullOrEmpty(alias))
+                        string normAlias = ElementIdModel.NormalizeToken(alias);
+                        if (normAlias.Length == 0) continue;
+                        Element? byAlias = ResolveByNameWithGuards(normAlias, expectedType, model, doc);
+                        if (byAlias != null)
                         {
-                            elem = ResolveByNameWithViewAmbiguityCheck(alias, expectedType, model.Class, doc);
-                            if (elem != null)
-                            {
-                                break;
-                            }
+                            return byAlias;
                         }
                     }
                 }
             }
 
-            return elem;
+            return null;
         }
 
-        private Element? ResolveByNameWithViewAmbiguityCheck(string candidateName, Type expectedType, string className, Document doc)
+        private static bool IsSharedParameterClass(string? className)
+        {
+            return string.Equals(
+                StandardTypeMetadataRegistry.NormalizeClassName(className),
+                "Autodesk.Revit.DB.SharedParameterElement",
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool MatchesElementGuards(Element elem, ElementIdModel model)
+        {
+            if (!string.IsNullOrWhiteSpace(model.Class) && !VerifyType(elem, model.Class))
+            {
+                return false;
+            }
+
+            string refCat = ElementIdModel.NormalizeToken(model.Category);
+            if (refCat.Length > 0)
+            {
+                string elemCat = elem.Category != null ? ElementIdModel.NormalizeToken(elem.Category.Name) : string.Empty;
+                if (elemCat.Length == 0 || !string.Equals(refCat, elemCat, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            string refFam = ElementIdModel.NormalizeToken(model.FamilyName);
+            if (refFam.Length > 0)
+            {
+                if (!(elem is FamilySymbol fs) ||
+                    !string.Equals(refFam, ElementIdModel.NormalizeToken(fs.FamilyName), StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private Element? ResolveByNameWithGuards(string candidateName, Type expectedType, ElementIdModel model, Document doc)
         {
             if (typeof(View).IsAssignableFrom(expectedType))
             {
                 var matchingViews = new FilteredElementCollector(doc)
                     .OfClass(expectedType)
                     .Cast<View>()
-                    .Where(v => string.Equals(v.Name, candidateName, StringComparison.Ordinal))
+                    .Where(v => string.Equals(ElementIdModel.NormalizeToken(v.Name), candidateName, StringComparison.OrdinalIgnoreCase)
+                                && MatchesElementGuards(v, model))
                     .ToList();
 
                 if (matchingViews.Count > 1 &&
@@ -286,16 +355,19 @@ namespace Synthetic.RevitDOM.Translation
                     matchingViews.Any(v => !v.IsTemplate))
                 {
                     SerializationResultModel.LogWarning(
-                        $"Ambiguous bare View lookup for '{candidateName}' ({className}) matched multiple views with differing IsTemplate values; use ResolveViewTemplate or ResolveViewId.");
+                        $"Ambiguous bare View lookup for '{candidateName}' ({model.Class}) matched multiple views with differing IsTemplate values; use ResolveViewTemplate or ResolveViewId.");
                 }
 
                 return matchingViews.FirstOrDefault();
             }
 
-            return Select.ElementByNameClass(candidateName, expectedType, doc);
+            IEnumerable<Element> collector = new FilteredElementCollector(doc).OfClass(expectedType);
+            return collector.FirstOrDefault(e =>
+                string.Equals(ElementIdModel.NormalizeToken(e.Name), candidateName, StringComparison.OrdinalIgnoreCase)
+                && MatchesElementGuards(e, model));
         }
 
-        public IEnumerable<Element> GetElementsByElementIdModels(Document doc, IEnumerable<ElementIdModel> identifiers)
+        public IEnumerable<Element> GetElementsByElementIdModels(Document doc, IEnumerable<ElementIdModel> identifiers, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             var resolvedElements = new List<Element>();
             if (identifiers == null || doc == null) return resolvedElements;
@@ -303,7 +375,7 @@ namespace Synthetic.RevitDOM.Translation
             foreach (var model in identifiers)
             {
                 if (model == null) continue;
-                var elem = ResolveElement(model, doc);
+                var elem = ResolveElement(model, doc, mode);
                 if (elem != null)
                 {
                     resolvedElements.Add(elem);

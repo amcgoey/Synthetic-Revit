@@ -90,7 +90,7 @@ namespace Synthetic.RevitDOM.Models
         public ParameterDiffRowModel()
         {
             _winningValueElementId = new ElementIdModel { Id = -1 };
-            _values = new Dictionary<ElementIdModel, string>();
+            _values = new Dictionary<ElementIdModel, string>(ElementIdModel.SameDocumentComparer);
             _valueList = new List<string>();
             _options = new List<ParameterValueOption>();
         }
@@ -119,7 +119,15 @@ namespace Synthetic.RevitDOM.Models
         public Dictionary<ElementIdModel, string> Values
         {
             get => _values;
-            set => SetProperty(ref _values, value);
+            set
+            {
+                var normalized = value == null
+                    ? new Dictionary<ElementIdModel, string>(ElementIdModel.SameDocumentComparer)
+                    : ReferenceEquals(value.Comparer, ElementIdModel.SameDocumentComparer)
+                        ? value
+                        : new Dictionary<ElementIdModel, string>(value, ElementIdModel.SameDocumentComparer);
+                SetProperty(ref _values, normalized);
+            }
         }
 
         /// <summary>
@@ -139,7 +147,9 @@ namespace Synthetic.RevitDOM.Models
             get => _winningValueElementId;
             set
             {
-                SetProperty(ref _winningValueElementId, value);
+                if (ElementIdModel.SameDocumentComparer.Equals(_winningValueElementId, value)) return;
+                _winningValueElementId = value;
+                OnPropertyChanged();
                 OnPropertyChanged(nameof(IsSourceWinning));
                 OnPropertyChanged(nameof(IsTargetWinning));
                 OnPropertyChanged(nameof(WinningValue));
@@ -148,7 +158,11 @@ namespace Synthetic.RevitDOM.Models
 
         private bool IsOptionWinning(int index)
         {
-            return Options != null && Options.Count > index && Options[index].ElementId != null && WinningValueElementId != null && WinningValueElementId == Options[index].ElementId;
+            return Options != null
+                && Options.Count > index
+                && Options[index].ElementId != null
+                && WinningValueElementId != null
+                && ElementIdModel.SameDocumentComparer.Equals(WinningValueElementId, Options[index].ElementId);
         }
 
         private void SetOptionWinning(int index, bool value)

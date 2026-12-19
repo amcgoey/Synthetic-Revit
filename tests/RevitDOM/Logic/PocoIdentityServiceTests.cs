@@ -58,13 +58,103 @@ namespace SyntheticTests.RevitDOM
         }
 
         [Test]
-        public void ResolveElement_ById_ReturnsCorrectMatch()
+        public void ResolveElement_ById_SkipsPositiveIdInCrossDocument_MatchesInSameDocument()
         {
             var reference = new ElementIdModel { Id = 1002, Class = "Autodesk.Revit.DB.Material" };
-            var result = _service.ResolveElement(reference, _pool);
 
+            // Default CrossDocument skips positive IDs
+            Assert.IsNull(_service.ResolveElement(reference, _pool));
+
+            // Opt-in SameDocument resolves positive IDs
+            var result = _service.ResolveElement(reference, _pool, IdentityMatchMode.SameDocument);
             Assert.IsNotNull(result);
-            Assert.AreEqual("Default Glass", result.Name);
+            Assert.AreEqual("Default Glass", result!.Name);
+        }
+
+        [Test]
+        public void ResolveElement_RejectsInvalidMinusOneId_AndSkipsTemplatePositiveId()
+        {
+            var pool = new List<ElementModel>
+            {
+                new MaterialModel { Id = -1, Name = "InvalidA", Class = "Autodesk.Revit.DB.Material" },
+                new MaterialModel { Id = 555, Name = "TemplateMat", Class = "Autodesk.Revit.DB.Material" },
+                new MaterialModel { Id = -2000100, Name = "Walls", Class = "Autodesk.Revit.DB.Category" }
+            };
+
+            Assert.IsNull(_service.ResolveElement(new ElementIdModel { Id = -1, Class = "Autodesk.Revit.DB.Material" }, pool, IdentityMatchMode.SameDocument));
+            Assert.IsNull(_service.ResolveElement(new ElementIdModel { Id = 555, Class = "Autodesk.Revit.DB.Material", IsTemplate = true }, pool, IdentityMatchMode.SameDocument));
+            Assert.IsNotNull(_service.ResolveElement(new ElementIdModel { Id = -2000100, Class = "Autodesk.Revit.DB.Category", IsTemplate = true }, pool, IdentityMatchMode.CrossDocument));
+        }
+
+        [Test]
+        public void ResolveElement_DistinctUniqueIds_FallThroughInCrossDocument_RejectInSameDocument()
+        {
+            var reference = new ElementIdModel
+            {
+                UniqueId = "other-doc-guid",
+                Id = 9999,
+                Name = "Structural Concrete",
+                Class = "Autodesk.Revit.DB.Material"
+            };
+
+            var crossDocMatch = _service.ResolveElement(reference, _pool);
+            Assert.IsNotNull(crossDocMatch);
+            Assert.AreEqual("material-guid-1", crossDocMatch!.UniqueId);
+
+            Assert.IsNull(_service.ResolveElement(reference, _pool, IdentityMatchMode.SameDocument));
+        }
+
+        [Test]
+        public void ResolveElement_CategoryAndFamilyName_DisambiguateCollidingNames()
+        {
+            var pool = new List<ElementModel>
+            {
+                new ElementTypeModel
+                {
+                    UniqueId = "fam-a-std",
+                    Id = 101,
+                    Name = "Standard",
+                    Class = "Autodesk.Revit.DB.FamilySymbol",
+                    Category = "Doors",
+                    FamilyName = "Single-Flush"
+                },
+                new ElementTypeModel
+                {
+                    UniqueId = "fam-b-std",
+                    Id = 102,
+                    Name = "Standard",
+                    Class = "Autodesk.Revit.DB.FamilySymbol",
+                    Category = "Doors",
+                    FamilyName = "Double-Flush"
+                },
+                new ElementTypeModel
+                {
+                    UniqueId = "win-std",
+                    Id = 103,
+                    Name = "Standard",
+                    Class = "Autodesk.Revit.DB.FamilySymbol",
+                    Category = "Windows",
+                    FamilyName = "Single-Flush"
+                }
+            };
+
+            var targetDoor = new ElementIdModel
+            {
+                Name = "  standard ",
+                Class = "FamilySymbol",
+                Category = "doors",
+                FamilyName = "Double-Flush"
+            };
+            Assert.AreEqual("fam-b-std", _service.ResolveElement(targetDoor, pool)?.UniqueId);
+
+            var targetWindow = new ElementIdModel
+            {
+                Name = "Standard",
+                Class = "Autodesk.Revit.DB.FamilySymbol",
+                Category = "Windows",
+                FamilyName = "Single-Flush"
+            };
+            Assert.AreEqual("win-std", _service.ResolveElement(targetWindow, pool)?.UniqueId);
         }
 
         [Test]
@@ -111,7 +201,7 @@ namespace SyntheticTests.RevitDOM
                 new ElementIdModel { UniqueId = "non-existent-guid", Class = "Autodesk.Revit.DB.Material" }
             };
 
-            var results = _service.ResolveElements(references, _pool).ToList();
+            var results = _service.ResolveElements(references, _pool, IdentityMatchMode.SameDocument).ToList();
 
             Assert.AreEqual(2, results.Count);
             Assert.IsTrue(results.Any(r => r.Name == "Structural Concrete"));
@@ -238,6 +328,28 @@ namespace SyntheticTests.RevitDOM
             // Non-view class still fails type verification
             var wrongType = new ElementIdModel { UniqueId = "template-guid-1", Class = "Autodesk.Revit.DB.Material" };
             Assert.IsNull(_service.ResolveElement(wrongType, pool));
+
+            // Sibling view classes do not match each other
+            var sibling3D = new ElementIdModel { UniqueId = "template-guid-1", Class = "Autodesk.Revit.DB.View3D" };
+            Assert.IsNull(_service.ResolveElement(sibling3D, pool));
+
+            // Non-bucketed base classes (Element, ElementType, TextElementType) work directionally
+            var mixedPool = new List<ElementModel>
+            {
+                new ElementTypeModel { UniqueId = "text-note-1", Name = "1/4\" Arial", Class = "Autodesk.Revit.DB.TextNoteType" },
+                new ElementTypeModel { UniqueId = "wall-type-1", Name = "Generic 8\"", Class = "Autodesk.Revit.DB.WallType" }
+            };
+            Assert.AreEqual("text-note-1", _service.ResolveElement(new ElementIdModel { Name = "1/4\" Arial", Class = "TextElementType" }, mixedPool)?.UniqueId);
+            Assert.AreEqual("text-note-1", _service.ResolveElement(new ElementIdModel { Name = "1/4\" Arial", Class = "ElementType" }, mixedPool)?.UniqueId);
+            Assert.AreEqual("wall-type-1", _service.ResolveElement(new ElementIdModel { Name = "Generic 8\"", Class = "Element" }, mixedPool)?.UniqueId);
+
+            // AreSameIdentity uses exact normalized class equality (symmetric & transitive)
+            var baseViewRef = new ElementIdModel { UniqueId = "template-guid-1", Class = "Autodesk.Revit.DB.View" };
+            var planViewRef = new ElementIdModel { UniqueId = "template-guid-1", Class = "ViewPlan" };
+            var planViewQualified = new ElementIdModel { UniqueId = "template-guid-1", Class = "Autodesk.Revit.DB.ViewPlan" };
+            Assert.IsFalse(_service.AreSameIdentity(baseViewRef, planViewRef));
+            Assert.IsFalse(_service.AreSameIdentity(planViewRef, baseViewRef));
+            Assert.IsTrue(_service.AreSameIdentity(planViewRef, planViewQualified));
         }
     }
 }
