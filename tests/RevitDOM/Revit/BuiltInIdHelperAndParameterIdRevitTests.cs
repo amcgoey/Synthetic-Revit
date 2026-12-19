@@ -220,6 +220,7 @@ META	2	1
                     Assert.AreEqual(ElementId.InvalidElementId, service.ResolveParameterId(wrongGuidSameName, doc));
 
                     // Malformed SharedGuid logs warning instead of throwing FormatException
+                    // and MUST return InvalidElementId without falling through to Id or Name.
                     SerializationResultModel.ClearWarnings();
                     var malformedGuid = new ParameterIdModel
                     {
@@ -230,6 +231,54 @@ META	2	1
                     Assert.AreEqual(ElementId.InvalidElementId, service.ResolveParameterId(malformedGuid, doc));
                     Assert.IsTrue(SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("not-a-valid-guid")),
                         $"Expected malformed GUID warning. Actual: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+
+                    SerializationResultModel.ClearWarnings();
+                    var malformedWithNegativeBuiltInAndName = new ParameterIdModel
+                    {
+                        Name = "Ticket414_SharedNote",
+                        SharedGuid = "not-a-valid-guid-bip",
+                        Id = BuiltInIdHelper.GetIdValue(scaleId),
+                        IsTemplate = true
+                    };
+                    Assert.AreEqual(ElementId.InvalidElementId,
+                        service.ResolveParameterId(malformedWithNegativeBuiltInAndName, doc),
+                        "Malformed SharedGuid must not fall through to negative built-in Id or matching Name.");
+                    Assert.IsTrue(SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("not-a-valid-guid-bip")),
+                        $"Expected malformed GUID warning. Actual: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+
+                    SerializationResultModel.ClearWarnings();
+                    var malformedWithLivePosIdAndName = new ParameterIdModel
+                    {
+                        Name = "Ticket414_SharedNote",
+                        SharedGuid = "not-a-valid-guid-pos",
+                        Id = BuiltInIdHelper.GetIdValue(spe.Id),
+                        IsTemplate = false
+                    };
+                    Assert.AreEqual(ElementId.InvalidElementId,
+                        service.ResolveParameterId(malformedWithLivePosIdAndName, doc, IdentityMatchMode.SameDocument),
+                        "Malformed SharedGuid must not fall through to live positive ParameterElement Id or Name under SameDocument.");
+                    Assert.IsTrue(SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("not-a-valid-guid-pos")),
+                        $"Expected malformed GUID warning. Actual: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+
+                    ParameterElement? nonSharedParam = new FilteredElementCollector(doc)
+                        .OfClass(typeof(ParameterElement))
+                        .Cast<ParameterElement>()
+                        .FirstOrDefault(pe => !(pe is SharedParameterElement) && !string.IsNullOrWhiteSpace(pe.Name));
+                    if (nonSharedParam != null)
+                    {
+                        SerializationResultModel.ClearWarnings();
+                        var malformedWithNonSharedName = new ParameterIdModel
+                        {
+                            Name = nonSharedParam.Name,
+                            SharedGuid = "not-a-valid-guid-nonshared",
+                            IsTemplate = true
+                        };
+                        Assert.AreEqual(ElementId.InvalidElementId,
+                            service.ResolveParameterId(malformedWithNonSharedName, doc),
+                            "Malformed SharedGuid must not fall through to a non-shared ParameterElement by Name.");
+                        Assert.IsTrue(SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("not-a-valid-guid-nonshared")),
+                            $"Expected malformed GUID warning. Actual: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+                    }
                 }
                 finally
                 {

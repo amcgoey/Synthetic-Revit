@@ -181,5 +181,151 @@ namespace SyntheticTests.RevitDOM
                     "Zero false-positive 'Dependency not found' warnings should be logged for OST_Doors.");
             });
         }
+
+        [Test]
+        public void PocoToRevitDiffEngine_Compare_IsolatesCurrentThreadWarningsForCategoryAndView()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                const string sentinel = "SENTINEL_PREEXISTING_WARNING";
+                var innerIdentity = new RevitIdentityService();
+                var warningIdentity = new WarningEmittingCategoryIdentityService(innerIdentity);
+
+                // 1. CategoryModel extraction warning must not leak out of CompareCategory
+                Category wallsCat = Category.GetCategory(doc, BuiltInCategory.OST_Walls);
+                CategoryModel incomingCategory = wallsCat.ToCategoryModel(doc, isTemplate: true);
+                incomingCategory.LineWeightProjection = (wallsCat.GetLineWeight(GraphicsStyleType.Projection) ?? 1) == 5 ? 6 : 5;
+
+                SerializationResultModel.ClearWarnings();
+                SerializationResultModel.LogWarning(sentinel);
+                try
+                {
+                    var diffEngine = new PocoToRevitDiffEngine(warningIdentity);
+                    _ = diffEngine.Compare(new ObjectModel[] { incomingCategory }, doc).ToList();
+
+                    Assert.IsTrue(warningIdentity.WarningEmitted,
+                        "Expected CategoryTranslator.ExtractSpecifics to hit the warning-emitting identity path.");
+                    CollectionAssert.AreEqual(new[] { sentinel }, SerializationResultModel.CurrentThreadWarnings,
+                        "CompareCategory must preserve pre-existing warnings and leak zero new warnings.");
+                }
+                finally
+                {
+                    SerializationResultModel.ClearWarnings();
+                }
+
+                // 2. ViewModel CompareIdRef ambiguous bare View lookup warning must not leak out of CompareViewSpecificProperties
+                var vftFloor = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ViewFamilyType))
+                    .Cast<ViewFamilyType>()
+                    .FirstOrDefault(vt => vt.ViewFamily == ViewFamily.FloorPlan);
+                var level = new FilteredElementCollector(doc)
+                    .OfClass(typeof(Level))
+                    .Cast<Level>()
+                    .FirstOrDefault();
+                Assert.IsNotNull(vftFloor, "Expected a FloorPlan ViewFamilyType.");
+                Assert.IsNotNull(level, "Expected a Level.");
+
+                string sharedViewName = "DiffWarningIsolation_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                View? liveFloor = null;
+                View? templateFloor = null;
+                doc.ExecuteTransaction("Create Ambiguous View Pair", FailurePipelines.ObserveOnly(), () =>
+                {
+                    liveFloor = ViewPlan.Create(doc, vftFloor!.Id, level!.Id);
+                    liveFloor.Name = sharedViewName;
+
+                    var seedFloor = ViewPlan.Create(doc, vftFloor.Id, level.Id);
+                    templateFloor = seedFloor.CreateViewTemplate();
+                    templateFloor.Name = sharedViewName;
+                    doc.Delete(seedFloor.Id);
+                });
+
+                // Sanity check that the bare View lookup actually emits the ambiguous warning on this fixture
+                SerializationResultModel.ClearWarnings();
+                var ambiguousRef = new ElementIdModel
+                {
+                    Name = sharedViewName,
+                    Class = "Autodesk.Revit.DB.View",
+                    IsTemplate = true
+                };
+                _ = innerIdentity.ResolveElementId(ambiguousRef, doc);
+                Assert.IsTrue(SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("Ambiguous bare View lookup")),
+                    $"Expected ambiguous bare View lookup warning. Actual: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+
+                var incomingView = new ViewModel
+                {
+                    Name = sharedViewName,
+                    Class = templateFloor!.GetType().FullName ?? "Autodesk.Revit.DB.ViewPlan",
+                    Category = "Views",
+                    IsTemplate = true,
+                    IsViewTemplate = true,
+                    ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", templateFloor.ViewType.ToString()),
+                    Phase = ambiguousRef
+                };
+
+                SerializationResultModel.ClearWarnings();
+                SerializationResultModel.LogWarning(sentinel);
+                try
+                {
+                    var diffEngine = new PocoToRevitDiffEngine(innerIdentity);
+                    _ = diffEngine.Compare(new ObjectModel[] { incomingView }, doc).ToList();
+
+                    CollectionAssert.AreEqual(new[] { sentinel }, SerializationResultModel.CurrentThreadWarnings,
+                        "CompareViewSpecificProperties must preserve pre-existing warnings and leak zero new warnings from CompareIdRef.");
+                }
+                finally
+                {
+                    SerializationResultModel.ClearWarnings();
+                }
+            });
+        }
+
+        private sealed class WarningEmittingCategoryIdentityService : IIdentityService
+        {
+            private readonly IIdentityService _inner;
+
+            public WarningEmittingCategoryIdentityService(IIdentityService inner)
+            {
+                _inner = inner;
+            }
+
+            public bool WarningEmitted { get; private set; }
+
+            public ElementIdModel ToModel(ElementId id, Document doc, bool isTemplate = false)
+                => _inner.ToModel(id, doc, isTemplate);
+
+            public ParameterIdModel ToParameterIdModel(ElementId paramId, Document doc, bool isTemplate = false, string? storageType = null)
+                => _inner.ToParameterIdModel(paramId, doc, isTemplate, storageType);
+
+            public ParameterIdModel ToParameterIdModel(Parameter parameter, Document doc, bool isTemplate = false)
+                => _inner.ToParameterIdModel(parameter, doc, isTemplate);
+
+            public CategoryIdModel ToCategoryIdModel(Category category, Document doc, bool isTemplate = false)
+            {
+                WarningEmitted = true;
+                SerializationResultModel.LogWarning("CATEGORY_EXTRACT_WARNING");
+                return _inner.ToCategoryIdModel(category, doc, isTemplate);
+            }
+
+            public ElementId ResolveElementId(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+                => _inner.ResolveElementId(model, doc, mode);
+
+            public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+                => _inner.ResolveViewTemplate(model, doc, expectedViewType, mode);
+
+            public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+                => _inner.ResolveViewId(model, doc, isTemplate, expectedViewType, mode);
+
+            public Element ResolveElement(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+                => _inner.ResolveElement(model, doc, mode);
+
+            public ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+                => _inner.ResolveParameterId(model, doc, mode);
+
+            public Category? ResolveCategory(CategoryIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+                => _inner.ResolveCategory(model, doc, mode);
+
+            public IEnumerable<Element> GetElementsByElementIdModels(Document doc, IEnumerable<ElementIdModel> identifiers, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+                => _inner.GetElementsByElementIdModels(doc, identifiers, mode);
+        }
     }
 }

@@ -335,6 +335,7 @@ namespace Synthetic.RevitDOM.Translation
                 {
                     SerializationResultModel.LogWarning(
                         $"Malformed SharedGuid '{normGuid}' on ParameterIdModel '{model.Name ?? model.BuiltInParameterName ?? "(unnamed)"}'.");
+                    return ElementId.InvalidElementId;
                 }
             }
 
