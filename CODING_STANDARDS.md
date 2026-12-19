@@ -118,7 +118,7 @@ Applies to allowlisted legacy types in `DormantBoyScoutAllowlist` (`AutoTagger`,
 
 ## 5. Cross-Cutting ADR Rules
 
-- **`ADR 0020` (`ElementIdModel` 5-Step Value Equality):** Compare and dictionary-key headless BIM references via `ElementIdModel` / `IPocoIdentityService.AreSameIdentity()` (`UniqueId` -> `Id` -> `Class` guard -> `Name` + `Class`/`Category` -> `Aliases`), never reference equality or raw integers ([ADR 0020](docs/adr/0020-5-step-identity-fallback-for-elementidmodel-value-equality.md)).
+- **`ADR 0020` (Canonical Equality & Contextual Identity Comparison):** Use `ElementIdModel` canonical equality (`Class`, `Category`, `FamilyName`, `Name`, `BuiltInId < -1` — no `Aliases` or OR fallbacks) for dictionaries/sets, `ElementIdModel.SameDocumentComparer` for distinct same-document rows, and `IPocoIdentityService`/`IIdentityService` (`IdentityMatchMode.CrossDocument` default, `SameDocument` opt-in) for 5-step **Identity Comparison**. Route parameter and category identities through `ParameterIdModel` + `BuiltInIdHelper` + `ParameterEngine.FindParameter` and cache-free recursive `CategoryIdModel` (`ResolveCategory`, skipping `AliasSwapEngine`/`doc.Delete` for `CategoryModel`) ([ADR 0020](docs/adr/0020-5-step-identity-fallback-for-elementidmodel-value-equality.md)).
 
 - **`ADR 0022` (6-Phase `AliasSwapEngine`):** Route cross-category reference redirection through **RevitDOM**'s transaction-agnostic 6-phase `AliasSwapEngine` inside a caller-owned `DocumentTransactionExtensions` guarded transaction (`doc.IsModifiable` fail-fast) rather than ad-hoc `ChangeTypeId` loops ([ADR 0022](docs/adr/0022-unified-6-phase-alias-swap-and-reference-redirection-engine-architecture.md)).
 
