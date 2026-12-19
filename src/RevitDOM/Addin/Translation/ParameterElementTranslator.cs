@@ -10,6 +10,13 @@ namespace Synthetic.RevitDOM.Translation
 {
     internal class ParameterElementTranslator : IModelTranslator<ParameterElement, ParameterElementModel>
     {
+        private readonly IIdentityService _identityService;
+
+        public ParameterElementTranslator(IIdentityService identityService)
+        {
+            _identityService = identityService ?? throw new ArgumentNullException(nameof(identityService));
+        }
+
         public void ExtractSpecifics(ParameterElement revitElement, ParameterElementModel model, Document doc)
         {
             if (revitElement == null) throw new ArgumentNullException(nameof(revitElement));

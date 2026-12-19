@@ -241,7 +241,7 @@ namespace Synthetic.RevitDOM.Operations
                     {
                         new TranslatorBinding(
                             typeof(ParameterElementModel),
-                            _ => new ParameterElementTranslator(),
+                            id => new ParameterElementTranslator(id),
                             new[] { typeof(ParameterElement), typeof(SharedParameterElement) },
                             new[] { "Autodesk.Revit.DB.ParameterElement", "Autodesk.Revit.DB.SharedParameterElement" })
                     },

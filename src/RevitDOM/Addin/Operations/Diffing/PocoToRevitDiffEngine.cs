@@ -97,7 +97,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                     // Standard/POCO wrapper
                     var targetType = new DuplicateTypeModel
                     {
-                        RevitTypeId = fakeTargetId.ToModel(target, false),
+                        RevitTypeId = _identityService.ToModel(fakeTargetId, target, false),
                         Name = incomingModel.Name,
                         CanonicalKey = canonicalKey,
                         Parameters = new Dictionary<string, string>()
@@ -106,7 +106,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                     // Live/Existing wrapper
                     var sourceType = new DuplicateTypeModel
                     {
-                        RevitTypeId = liveElement.Id.ToModel(target, false),
+                        RevitTypeId = _identityService.ToModel(liveElement.Id, target, false),
                         Name = liveElement.Name,
                         CanonicalKey = canonicalKey,
                         Parameters = new Dictionary<string, string>()
@@ -149,19 +149,19 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                                     ParameterName = paramModel.Name,
                                     IsSchemaMismatch = isSchemaMismatch,
                                     HasConflict = hasConflict,
-                                    WinningValueElementId = fakeTargetId.ToModel(target, false),
+                                    WinningValueElementId = _identityService.ToModel(fakeTargetId, target, false),
                                     IsInjectEnabled = (p == null)
                                 };
 
-                                row.Values[liveElement.Id.ToModel(target, false)] = srcVal;
-                                row.Values[fakeTargetId.ToModel(target, false)] = tgtVal;
+                                row.Values[_identityService.ToModel(liveElement.Id, target, false)] = srcVal;
+                                row.Values[_identityService.ToModel(fakeTargetId, target, false)] = tgtVal;
 
                                 row.ValueList = new List<string> { srcVal, tgtVal };
 
                                 row.Options = new List<ParameterValueOption>
                                 {
-                                    new ParameterValueOption { ElementId = liveElement.Id.ToModel(target, false), DisplayText = srcVal },
-                                    new ParameterValueOption { ElementId = fakeTargetId.ToModel(target, false), DisplayText = tgtVal }
+                                    new ParameterValueOption { ElementId = _identityService.ToModel(liveElement.Id, target, false), DisplayText = srcVal },
+                                    new ParameterValueOption { ElementId = _identityService.ToModel(fakeTargetId, target, false), DisplayText = tgtVal }
                                 };
 
                                 mapping.ParameterResolutions.Add(row);
@@ -175,8 +175,8 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                             incomingView,
                             liveView,
                             target,
-                            liveElement.Id.ToModel(target, false),
-                            fakeTargetId.ToModel(target, false),
+                            _identityService.ToModel(liveElement.Id, target, false),
+                            _identityService.ToModel(fakeTargetId, target, false),
                             sourceType,
                             targetType,
                             mapping);
@@ -189,7 +189,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                         {
                             targetItem = new DuplicateItemModel
                             {
-                                RevitElementId = ElementId.InvalidElementId.ToModel(target, false),
+                                RevitElementId = _identityService.ToModel(ElementId.InvalidElementId, target, false),
                                 ItemName = $"{incomingModel.Name} (Standard)",
                                 CategoryName = categoryName,
                                 IsPrimary = true,
@@ -206,7 +206,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
                         var sourceItem = new DuplicateItemModel
                         {
-                            RevitElementId = liveElement.Id.ToModel(target, false),
+                            RevitElementId = _identityService.ToModel(liveElement.Id, target, false),
                             ItemName = liveElement.Name,
                             CategoryName = categoryName,
                             IsPrimary = false,

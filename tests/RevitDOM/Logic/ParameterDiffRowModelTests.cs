@@ -148,5 +148,37 @@ namespace SyntheticTests.RevitDOM
             var option = new ParameterValueOption { DisplayText = "LookDown", TypedValue = planSettings };
             Assert.AreSame(planSettings, option.TypedValue);
         }
+
+        [Test]
+        public void SameDocumentCollidingNames_RetainDistinctValuesAndMutuallyExclusiveWinningSelections()
+        {
+            var sourceId = new ElementIdModel { Id = 1002, Name = "Running Section", Class = "Autodesk.Revit.DB.FamilySymbol", Category = "Detail Items" };
+            var targetId = new ElementIdModel { Id = 1001, Name = "Running Section", Class = "Autodesk.Revit.DB.FamilySymbol", Category = "Detail Items" };
+
+            var row = new ParameterDiffRowModel
+            {
+                ParameterName = "Type Comments",
+                Options = new List<ParameterValueOption>
+                {
+                    new ParameterValueOption { ElementId = sourceId, DisplayText = "Override" },
+                    new ParameterValueOption { ElementId = targetId, DisplayText = "Standard" }
+                },
+                WinningValueElementId = targetId
+            };
+            row.Values[sourceId] = "Override";
+            row.Values[targetId] = "Standard";
+
+            Assert.AreEqual(2, row.Values.Count, "Two same-document elements sharing a name must remain distinct dictionary entries.");
+            Assert.AreEqual("Override", row.GetValueForElement(sourceId));
+            Assert.AreEqual("Standard", row.GetValueForElement(targetId));
+            Assert.IsFalse(row.IsSourceWinning);
+            Assert.IsTrue(row.IsTargetWinning);
+            Assert.AreEqual("Standard", row.WinningValue);
+
+            row.IsSourceWinning = true;
+            Assert.IsTrue(row.IsSourceWinning);
+            Assert.IsFalse(row.IsTargetWinning);
+            Assert.AreEqual("Override", row.WinningValue);
+        }
     }
 }

@@ -25,23 +25,7 @@ namespace Synthetic.RevitDOM.Translation
             model.Element = elem;
             model.Document = elem.Document;
             model.ElementId = resolvedIdentity.ToModel(elem.Id, elem.Document, isTemplate);
-            model.Class = elem.GetType().FullName ?? string.Empty;
-            model.Name = elem.Name;
-
-            long idVal;
-#if REVIT2023
-            idVal = elem.Id.IntegerValue;
-#else
-            idVal = elem.Id.Value;
-#endif
-            model.Id = idVal;
-            model.UniqueId = elem.UniqueId;
             model.IsTemplate = isTemplate;
-
-            if (elem.Category != null)
-            {
-                model.Category = elem.Category.Name;
-            }
 
             if (model is ElementTypeModel elemTypeModel && elem is ElementType elemType)
             {

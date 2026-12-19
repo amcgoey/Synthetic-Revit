@@ -178,7 +178,7 @@ namespace SyntheticTests.RevitDOM
 
                     if (fp != null)
                     {
-                        model.CutForegroundPatternId = fp.Id.ToModel(doc);
+                        model.CutForegroundPatternId = new RevitIdentityService().ToModel(fp.Id, doc);
                     }
 
                     // Act

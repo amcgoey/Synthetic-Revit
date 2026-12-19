@@ -364,7 +364,7 @@ namespace Synthetic.RevitDOM.Translation
                     }
                     else
                     {
-                        model.LinePatternCut = linePatternCutId.ToModel(doc, isTemplate);
+                        model.LinePatternCut = new RevitIdentityService().ToModel(linePatternCutId, doc, isTemplate);
                     }
                 }
                 catch (Autodesk.Revit.Exceptions.InvalidOperationException)
@@ -394,7 +394,7 @@ namespace Synthetic.RevitDOM.Translation
             }
             else
             {
-                model.LinePatternProjection = linePatternProjId.ToModel(doc, isTemplate);
+                model.LinePatternProjection = new RevitIdentityService().ToModel(linePatternProjId, doc, isTemplate);
             }
 
             if (category.LineColor != null && category.LineColor.IsValid)
@@ -403,7 +403,7 @@ namespace Synthetic.RevitDOM.Translation
             }
             if (category.Material != null)
             {
-                model.Material = category.Material.Id.ToModel(doc, isTemplate);
+                model.Material = new RevitIdentityService().ToModel(category.Material.Id, doc, isTemplate);
             }
 
             if (category.Parent != null)

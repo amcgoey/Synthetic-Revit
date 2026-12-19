@@ -418,16 +418,17 @@ namespace SyntheticTests.Features.MergeDuplicates
                 ClusterName = $"Walls: {baseWallType.Name} Duplicates"
             };
 
+            var identityService = new RevitIdentityService();
             var primaryItem = new DuplicateItemModel
             {
                 ItemName = baseWallType.Name,
-                RevitElementId = baseWallType.Id.ToModel(doc),
+                RevitElementId = identityService.ToModel(baseWallType.Id, doc),
                 IsIncludedForMerge = true
             };
             var duplicateItem = new DuplicateItemModel
             {
                 ItemName = duplicateWallType.Name,
-                RevitElementId = duplicateWallType.Id.ToModel(doc),
+                RevitElementId = identityService.ToModel(duplicateWallType.Id, doc),
                 IsIncludedForMerge = true
             };
             cluster.Items.Add(primaryItem);
@@ -438,12 +439,12 @@ namespace SyntheticTests.Features.MergeDuplicates
             {
                 SourceType = new DuplicateTypeModel
                 {
-                    RevitTypeId = duplicateWallType.Id.ToModel(doc),
+                    RevitTypeId = identityService.ToModel(duplicateWallType.Id, doc),
                     Name = duplicateWallType.Name
                 },
                 TargetType = new DuplicateTypeModel
                 {
-                    RevitTypeId = baseWallType.Id.ToModel(doc),
+                    RevitTypeId = identityService.ToModel(baseWallType.Id, doc),
                     Name = baseWallType.Name
                 },
                 RecommendedAction = RecommendedAction.Migrate,
@@ -636,7 +637,7 @@ namespace SyntheticTests.Features.MergeDuplicates
             ParameterDiffRowModel descRow = targetCluster.TypeMappings.First().ParameterResolutions
                 .First(r => r.ParameterName.Equals("Description", StringComparison.OrdinalIgnoreCase));
             Assert.IsTrue(descRow.HasConflict);
-            descRow.WinningValueElementId = duplicateSymbol.Id.ToModel(doc);
+            descRow.WinningValueElementId = new RevitIdentityService().ToModel(duplicateSymbol.Id, doc);
 
             MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
                 new MergePlanRequest(new[] { targetCluster }),
@@ -795,7 +796,7 @@ namespace SyntheticTests.Features.MergeDuplicates
             var primary = new DuplicateItemModel
             {
                 ItemName = sourceFamily!.Name,
-                RevitElementId = sourceFamily.Id.ToModel(doc),
+                RevitElementId = new RevitIdentityService().ToModel(sourceFamily.Id, doc),
                 IsIncludedForMerge = true
             };
             var missingDup = new DuplicateItemModel

@@ -93,6 +93,175 @@ namespace Synthetic.RevitDOM.Operations
         private static readonly List<StandardTypeDescriptor> _canonicalDescriptors;
         private static readonly Dictionary<string, StandardTypeDescriptor> _byBucket;
         private static readonly Dictionary<string, StandardTypeDescriptor> _byClass;
+        private static readonly HashSet<string> _architectureClassShortNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "RailingType",
+            "StairsType",
+            "FasciaType",
+            "GutterType",
+            "BuildingPad",
+            "BuildingPadType",
+            "HandRailType",
+            "TopRailType",
+            "ContinuousRailType",
+            "Railing",
+            "Stairs",
+            "Room",
+            "MultistoryStairs"
+        };
+
+        private static readonly Dictionary<string, string> _classParentMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            // ElementTypes & HostObjAttributes
+            ["Autodesk.Revit.DB.ElementType"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.HostObjAttributes"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.WallType"] = "Autodesk.Revit.DB.HostObjAttributes",
+            ["Autodesk.Revit.DB.FloorType"] = "Autodesk.Revit.DB.HostObjAttributes",
+            ["Autodesk.Revit.DB.RoofType"] = "Autodesk.Revit.DB.HostObjAttributes",
+            ["Autodesk.Revit.DB.CeilingType"] = "Autodesk.Revit.DB.HostObjAttributes",
+            ["Autodesk.Revit.DB.Architecture.BuildingPadType"] = "Autodesk.Revit.DB.HostObjAttributes",
+            ["Autodesk.Revit.DB.ToposolidType"] = "Autodesk.Revit.DB.HostObjAttributes",
+            ["Autodesk.Revit.DB.CurtainSystemType"] = "Autodesk.Revit.DB.HostObjAttributes",
+            ["Autodesk.Revit.DB.WallFoundationType"] = "Autodesk.Revit.DB.HostObjAttributes",
+            ["Autodesk.Revit.DB.InsertableObject"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.FamilySymbol"] = "Autodesk.Revit.DB.InsertableObject",
+            ["Autodesk.Revit.DB.MullionType"] = "Autodesk.Revit.DB.FamilySymbol",
+            ["Autodesk.Revit.DB.HostedSweepType"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.Architecture.FasciaType"] = "Autodesk.Revit.DB.HostedSweepType",
+            ["Autodesk.Revit.DB.Architecture.GutterType"] = "Autodesk.Revit.DB.HostedSweepType",
+            ["Autodesk.Revit.DB.SlabEdgeType"] = "Autodesk.Revit.DB.HostedSweepType",
+            ["Autodesk.Revit.DB.Architecture.RailingType"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.Architecture.StairsType"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.Architecture.ContinuousRailType"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.Architecture.HandRailType"] = "Autodesk.Revit.DB.Architecture.ContinuousRailType",
+            ["Autodesk.Revit.DB.Architecture.TopRailType"] = "Autodesk.Revit.DB.Architecture.ContinuousRailType",
+            ["Autodesk.Revit.DB.FilledRegionType"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.DimensionType"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.SpotDimensionType"] = "Autodesk.Revit.DB.DimensionType",
+            ["Autodesk.Revit.DB.LineAndTextAttrSymbol"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.TextElementType"] = "Autodesk.Revit.DB.LineAndTextAttrSymbol",
+            ["Autodesk.Revit.DB.TextNoteType"] = "Autodesk.Revit.DB.TextElementType",
+            ["Autodesk.Revit.DB.ModelTextType"] = "Autodesk.Revit.DB.TextElementType",
+            ["Autodesk.Revit.DB.GridType"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.LevelType"] = "Autodesk.Revit.DB.ElementType",
+            ["Autodesk.Revit.DB.ViewFamilyType"] = "Autodesk.Revit.DB.ElementType",
+
+            // Views
+            ["Autodesk.Revit.DB.View"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.ViewPlan"] = "Autodesk.Revit.DB.View",
+            ["Autodesk.Revit.DB.View3D"] = "Autodesk.Revit.DB.View",
+            ["Autodesk.Revit.DB.ViewSection"] = "Autodesk.Revit.DB.View",
+            ["Autodesk.Revit.DB.ViewDrafting"] = "Autodesk.Revit.DB.View",
+            ["Autodesk.Revit.DB.ViewSheet"] = "Autodesk.Revit.DB.View",
+            ["Autodesk.Revit.DB.TableView"] = "Autodesk.Revit.DB.View",
+            ["Autodesk.Revit.DB.ViewSchedule"] = "Autodesk.Revit.DB.TableView",
+
+            // Parameters
+            ["Autodesk.Revit.DB.ParameterElement"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.SharedParameterElement"] = "Autodesk.Revit.DB.ParameterElement",
+            ["Autodesk.Revit.DB.GlobalParameter"] = "Autodesk.Revit.DB.ParameterElement",
+
+            // Filters, Materials, Patterns & Standards
+            ["Autodesk.Revit.DB.FilterElement"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.ParameterFilterElement"] = "Autodesk.Revit.DB.FilterElement",
+            ["Autodesk.Revit.DB.SelectionFilterElement"] = "Autodesk.Revit.DB.FilterElement",
+            ["Autodesk.Revit.DB.Material"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.FillPatternElement"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.LinePatternElement"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.PropertySetElement"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.AppearanceAssetElement"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.BrowserOrganization"] = "Autodesk.Revit.DB.Element",
+
+            // Datum, Phase, Instances & Host Objects
+            ["Autodesk.Revit.DB.DatumPlane"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.Level"] = "Autodesk.Revit.DB.DatumPlane",
+            ["Autodesk.Revit.DB.Grid"] = "Autodesk.Revit.DB.DatumPlane",
+            ["Autodesk.Revit.DB.Phase"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.PhaseFilter"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.GraphicsStyle"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.Family"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.Instance"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.FamilyInstance"] = "Autodesk.Revit.DB.Instance",
+            ["Autodesk.Revit.DB.HostObject"] = "Autodesk.Revit.DB.Element",
+            ["Autodesk.Revit.DB.Wall"] = "Autodesk.Revit.DB.HostObject",
+            ["Autodesk.Revit.DB.CeilingAndFloor"] = "Autodesk.Revit.DB.HostObject",
+            ["Autodesk.Revit.DB.Floor"] = "Autodesk.Revit.DB.CeilingAndFloor",
+            ["Autodesk.Revit.DB.Ceiling"] = "Autodesk.Revit.DB.CeilingAndFloor",
+            ["Autodesk.Revit.DB.Toposolid"] = "Autodesk.Revit.DB.CeilingAndFloor",
+            ["Autodesk.Revit.DB.RoofBase"] = "Autodesk.Revit.DB.HostObject",
+            ["Autodesk.Revit.DB.FootPrintRoof"] = "Autodesk.Revit.DB.RoofBase",
+            ["Autodesk.Revit.DB.ExtrusionRoof"] = "Autodesk.Revit.DB.RoofBase"
+        };
+
+        /// <summary>
+        /// Normalizes a Revit class name by trimming whitespace and collapsing namespace aliases
+        /// (<c>Autodesk.Revit.DB.*</c>, <c>Autodesk.Revit.DB.Architecture.*</c>, and bare short names)
+        /// into a single canonical string without referencing the Revit API.
+        /// </summary>
+        public static string NormalizeClassName(string? className)
+        {
+            if (string.IsNullOrWhiteSpace(className)) return string.Empty;
+
+            string trimmed = className!.Trim();
+            const string archPrefix = "Autodesk.Revit.DB.Architecture.";
+            const string dbPrefix = "Autodesk.Revit.DB.";
+
+            string? shortName = null;
+            if (trimmed.StartsWith(archPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                shortName = trimmed.Substring(archPrefix.Length);
+            }
+            else if (trimmed.StartsWith(dbPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                shortName = trimmed.Substring(dbPrefix.Length);
+            }
+            else if (!trimmed.Contains("."))
+            {
+                shortName = trimmed;
+            }
+
+            if (shortName == null)
+            {
+                return trimmed;
+            }
+
+            if (_architectureClassShortNames.Contains(shortName))
+            {
+                return archPrefix + shortName;
+            }
+
+            return dbPrefix + shortName;
+        }
+
+        /// <summary>
+        /// Evaluates directional Revit class assignability (<paramref name="expectedBaseClass"/> &lt;- <paramref name="candidateClass"/>)
+        /// using the pure string-keyed inheritance descriptor table.
+        /// </summary>
+        public static bool IsClassAssignableFrom(string? expectedBaseClass, string? candidateClass)
+        {
+            string normExpected = NormalizeClassName(expectedBaseClass);
+            string normCandidate = NormalizeClassName(candidateClass);
+            if (normExpected.Length == 0 || normCandidate.Length == 0) return false;
+
+            if (string.Equals(normExpected, normCandidate, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string current = normCandidate;
+            int depth = 0;
+            const int maxDepth = 32;
+            while (depth++ < maxDepth && _classParentMap.TryGetValue(current, out string? parent))
+            {
+                if (string.Equals(parent, normExpected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                current = parent;
+            }
+
+            return false;
+        }
 
         public static string FormatCompositeKey(string? prefix, string? name)
         {

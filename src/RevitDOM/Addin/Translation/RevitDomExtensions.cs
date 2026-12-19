@@ -21,18 +21,19 @@ namespace Synthetic.RevitDOM.Translation
         public static PlanViewRangeModel ToModel(this PlanViewRange viewRange, Document doc)
         {
             if (viewRange == null) return null;
+            var identityService = new RevitIdentityService();
             var model = new PlanViewRangeModel();
             model.TopOffset = viewRange.GetOffset(PlanViewPlane.TopClipPlane);
-            model.TopLevelId = viewRange.GetLevelId(PlanViewPlane.TopClipPlane).ToModel(doc, false);
+            model.TopLevelId = identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.TopClipPlane), doc, false);
 
             model.CutPlaneOffset = viewRange.GetOffset(PlanViewPlane.CutPlane);
-            model.CutPlaneLevelId = viewRange.GetLevelId(PlanViewPlane.CutPlane).ToModel(doc, false);
+            model.CutPlaneLevelId = identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.CutPlane), doc, false);
 
             model.BottomOffset = viewRange.GetOffset(PlanViewPlane.BottomClipPlane);
-            model.BottomLevelId = viewRange.GetLevelId(PlanViewPlane.BottomClipPlane).ToModel(doc, false);
+            model.BottomLevelId = identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.BottomClipPlane), doc, false);
 
             model.ViewDepthOffset = viewRange.GetOffset(PlanViewPlane.ViewDepthPlane);
-            model.ViewDepthLevelId = viewRange.GetLevelId(PlanViewPlane.ViewDepthPlane).ToModel(doc, false);
+            model.ViewDepthLevelId = identityService.ToModel(viewRange.GetLevelId(PlanViewPlane.ViewDepthPlane), doc, false);
 
             return model;
         }
@@ -233,12 +234,13 @@ namespace Synthetic.RevitDOM.Translation
             return model;
         }
 
-        public static ParameterElementModel ToModel(this ParameterElement type, bool isTemplate = false)
+        public static ParameterElementModel ToModel(this ParameterElement type, bool isTemplate = false, IIdentityService? identityService = null)
         {
             if (type == null) return null;
+            var resolvedIdentity = identityService ?? new RevitIdentityService();
             var model = new ParameterElementModel();
-            model.Populate(type, isTemplate);
-            var translator = new ParameterElementTranslator();
+            model.Populate(type, isTemplate, resolvedIdentity);
+            var translator = new ParameterElementTranslator(resolvedIdentity);
             translator.ExtractSpecifics(type, model, type.Document);
             return model;
         }
