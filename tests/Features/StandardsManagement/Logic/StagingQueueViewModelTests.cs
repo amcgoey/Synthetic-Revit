@@ -660,9 +660,9 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             {
                 new ViewFilterOverrideModel { FilterId = new ElementIdModel { Name = "Fire Rating" }, IsVisible = false, IsEnabled = true }
             };
-            var newNonControlled = new List<ElementIdModel>
+            var newNonControlled = new List<ParameterIdModel>
             {
-                new ElementIdModel { Id = -1006905, Name = "Detail Level" }
+                new ParameterIdModel { Id = -1011002, BuiltInParameterName = "VIEW_DETAIL_LEVEL", Name = "Detail Level" }
             };
             var newPlanSettings = new PlanSettingsModel
             {
@@ -717,7 +717,8 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             Assert.AreEqual(1, updated.ViewFilterOverrides?.Count);
             Assert.IsFalse(updated.ViewFilterOverrides![0].IsVisible);
             Assert.AreEqual(1, updated.NonControlledParameterIds.Count);
-            Assert.AreEqual(-1006905, updated.NonControlledParameterIds[0].Id);
+            Assert.AreEqual(-1011002, updated.NonControlledParameterIds[0].Id);
+            Assert.AreEqual("VIEW_DETAIL_LEVEL", updated.NonControlledParameterIds[0].BuiltInParameterName);
             Assert.AreEqual(4.5, updated.PlanSettings?.ViewRange?.CutPlaneOffset);
             Assert.AreEqual("LookDown", updated.PlanSettings?.UnderlayOrientation?.Value);
             Assert.IsTrue(updated.ThreeDSettings?.IsPerspective);

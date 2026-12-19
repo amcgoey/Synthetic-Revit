@@ -18,6 +18,16 @@ namespace Synthetic.RevitDOM.Translation
         ElementIdModel ToModel(ElementId id, Document doc, bool isTemplate = false);
 
         /// <summary>
+        /// Extracts a parameter ElementId into a portable ParameterIdModel.
+        /// </summary>
+        ParameterIdModel ToParameterIdModel(ElementId paramId, Document doc, bool isTemplate = false, string? storageType = null);
+
+        /// <summary>
+        /// Extracts a Revit Parameter into a portable ParameterIdModel including StorageType and definition name.
+        /// </summary>
+        ParameterIdModel ToParameterIdModel(Parameter parameter, Document doc, bool isTemplate = false);
+
+        /// <summary>
         /// Resolves an ElementIdModel to its native Revit ElementId.
         /// </summary>
         ElementId ResolveElementId(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument);
@@ -36,6 +46,12 @@ namespace Synthetic.RevitDOM.Translation
         /// Resolves an ElementIdModel to a native Revit Element.
         /// </summary>
         Element ResolveElement(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument);
+
+        /// <summary>
+        /// Resolves a portable ParameterIdModel to its native Revit parameter ElementId
+        /// (built-in name, SharedGuid via Guid.TryParse, negative built-in ID &lt; -1, positive ID only in SameDocument, then name).
+        /// </summary>
+        ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument);
 
         /// <summary>
         /// Resolves a collection of ElementIdModels into their native Revit Elements.

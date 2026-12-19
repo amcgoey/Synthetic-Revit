@@ -296,5 +296,20 @@ namespace SyntheticTests.RevitDOM
         {
             return _realService.ToModel(id, doc, isTemplate);
         }
+
+        public ParameterIdModel ToParameterIdModel(ElementId paramId, Document doc, bool isTemplate = false, string? storageType = null)
+        {
+            return _realService.ToParameterIdModel(paramId, doc, isTemplate, storageType);
+        }
+
+        public ParameterIdModel ToParameterIdModel(Parameter parameter, Document doc, bool isTemplate = false)
+        {
+            return _realService.ToParameterIdModel(parameter, doc, isTemplate);
+        }
+
+        public ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            return _realService.ResolveParameterId(model, doc, mode);
+        }
     }
 }

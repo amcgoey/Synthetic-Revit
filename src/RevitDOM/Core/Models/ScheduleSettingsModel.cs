@@ -97,7 +97,7 @@ namespace Synthetic.RevitDOM.Models
         /// Gets or sets the parameter ID for this field.
         /// </summary>
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
-        public ElementIdModel? ParameterId { get; set; }
+        public ParameterIdModel? ParameterId { get; set; }
 
         /// <summary>
         /// Gets or sets the schedule field name (from <c>ScheduleField.GetName()</c>).

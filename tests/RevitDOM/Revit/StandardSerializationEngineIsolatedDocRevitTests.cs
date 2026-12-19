@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -807,12 +808,12 @@ META	2	1
                     $"Extraction failed with warnings: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
                 var extractedVm = (ViewModel)extracted[0];
 
-                Assert.IsTrue(extractedVm.NonControlledParameterIds.Any(p => p.Name == "BuiltInParameter.VIEW_SCALE"),
-                    "Built-in non-controlled parameter must preserve its BuiltInParameter name.");
+                Assert.IsTrue(extractedVm.NonControlledParameterIds.Any(p => p.BuiltInParameterName == "VIEW_SCALE"),
+                    "Built-in non-controlled parameter must preserve its bare BuiltInParameterName.");
                 Assert.IsTrue(extractedVm.NonControlledParameterIds.Any(p =>
-                    p.Class == "Autodesk.Revit.DB.SharedParameterElement" &&
-                    string.Equals(p.UniqueId, sharedGuid.ToString(), StringComparison.OrdinalIgnoreCase)),
-                    "Shared parameter non-controlled ID must preserve its GuidValue in UniqueId.");
+                    string.Equals(p.SharedGuid, sharedGuid.ToString(), StringComparison.OrdinalIgnoreCase) &&
+                    p.SharedGuid != speA!.UniqueId),
+                    "Shared parameter non-controlled ID must preserve its GuidValue in SharedGuid (never doc-local UniqueId).");
 
                 string json = PocoJsonSerializer.ToJson(extracted);
                 var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
@@ -834,19 +835,17 @@ META	2	1
                 Assert.IsTrue(targetNonControlled.Contains(speB!.Id), "Shared parameter must be non-controlled in docB via GuidValue.");
 
                 // Now test invalid / inapplicable parameter IDs log warnings and do not abort valid ones
-                hydrated[0].NonControlledParameterIds.Add(new ElementIdModel
+                hydrated[0].NonControlledParameterIds.Add(new ParameterIdModel
                 {
                     Id = (long)BuiltInParameter.WALL_BASE_OFFSET,
-                    Name = "BuiltInParameter.WALL_BASE_OFFSET",
-                    Class = "Autodesk.Revit.DB.ParameterElement",
+                    BuiltInParameterName = "WALL_BASE_OFFSET",
                     IsTemplate = true
                 });
-                hydrated[0].NonControlledParameterIds.Add(new ElementIdModel
+                hydrated[0].NonControlledParameterIds.Add(new ParameterIdModel
                 {
                     Id = 99999999L,
                     Name = "Missing_Shared_Param",
-                    Class = "Autodesk.Revit.DB.SharedParameterElement",
-                    UniqueId = Guid.NewGuid().ToString(),
+                    SharedGuid = Guid.NewGuid().ToString(),
                     IsTemplate = true
                 });
 
@@ -857,6 +856,120 @@ META	2	1
                     $"Expected warning for inapplicable template parameter. Actual: {string.Join("; ", invalidResults[0].Warnings)}");
                 Assert.IsTrue(invalidResults[0].Warnings.Any(w => w.Contains("Missing_Shared_Param")),
                     $"Expected warning for unresolved shared parameter. Actual: {string.Join("; ", invalidResults[0].Warnings)}");
+            }
+            finally
+            {
+                App.SharedParametersFilename = originalSharedParamsFile;
+                if (File.Exists(tempFilePath))
+                {
+                    File.Delete(tempFilePath);
+                }
+            }
+        }
+
+        [Test]
+        public void ToRevit_ViewSchedule_RoundTripsBuiltInAndSharedParameterFieldsViaSharedGuidAcrossDocs()
+        {
+            Document docA = NewTrackedProjectDocument(UnitSystem.Metric);
+            Document docB = NewTrackedProjectDocument(UnitSystem.Metric);
+
+            string originalSharedParamsFile = App.SharedParametersFilename;
+            string tempFilePath = Path.Combine(Path.GetTempPath(), "temp_414_sched_sp_" + Guid.NewGuid().ToString("N") + ".txt");
+
+            try
+            {
+                File.WriteAllText(tempFilePath, @"# This is a Revit shared parameter file.
+*META	VERSION	MINVERSION
+META	2	1
+*GROUP	ID	NAME
+*PARAM	GUID	NAME	DATATYPE	DATAGROUP	VISIBLE	DESCRIPTION	USERMODIFIABLE	COLUMNHEADER
+");
+                App.SharedParametersFilename = tempFilePath;
+                DefinitionFile defFile = App.OpenSharedParameterFile();
+                Assert.IsNotNull(defFile);
+
+                DefinitionGroup group = defFile.Groups.Create("Ticket414ScheduleGroup");
+                Guid sharedGuid = Guid.NewGuid();
+                Definition definition = group.Definitions.Create(new ExternalDefinitionCreationOptions("Ticket414_DoorNote", SpecTypeId.String.Text)
+                {
+                    GUID = sharedGuid
+                });
+
+                SharedParameterElement? BindDoorSharedParam(Document targetDoc)
+                {
+                    CategorySet catSet = App.Create.NewCategorySet();
+                    catSet.Insert(targetDoc.Settings.Categories.get_Item(BuiltInCategory.OST_Doors));
+                    Binding binding = App.Create.NewInstanceBinding(catSet);
+                    targetDoc.ExecuteTransaction("Bind Door Shared Parameter", FailurePipelines.ObserveOnly(), () =>
+                    {
+#if REVIT2023
+                        targetDoc.ParameterBindings.Insert(definition, binding, BuiltInParameterGroup.PG_TEXT);
+#else
+                        targetDoc.ParameterBindings.Insert(definition, binding, GroupTypeId.Text);
+#endif
+                    });
+                    return SharedParameterElement.Lookup(targetDoc, sharedGuid);
+                }
+
+                SharedParameterElement? speA = BindDoorSharedParam(docA);
+                SharedParameterElement? speB = BindDoorSharedParam(docB);
+                Assert.IsNotNull(speA);
+                Assert.IsNotNull(speB);
+
+                ViewSchedule? sourceSchedule = null;
+                docA.ExecuteTransaction("Create Source Door Schedule", FailurePipelines.ObserveOnly(), () =>
+                {
+                    sourceSchedule = ViewSchedule.CreateSchedule(docA, new ElementId(BuiltInCategory.OST_Doors));
+                    sourceSchedule.Name = "Ticket414_Door_Schedule";
+
+                    var schedulable = sourceSchedule.Definition.GetSchedulableFields();
+                    SchedulableField markField = schedulable.First(f => f.ParameterId == new ElementId(BuiltInParameter.ALL_MODEL_MARK));
+                    SchedulableField sharedField = schedulable.First(f => f.ParameterId == speA!.Id);
+
+                    sourceSchedule.Definition.AddField(markField);
+                    sourceSchedule.Definition.AddField(sharedField);
+                });
+
+                var engine = new StandardSerializationEngine();
+                SerializationResultModel.ClearWarnings();
+                var extracted = engine.ByRevit(new Element[] { sourceSchedule! }, docA, isTemplate: true).ToList();
+                Assert.AreEqual(1, extracted.Count,
+                    $"Extraction failed: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+
+                var vm = (ViewModel)extracted[0];
+                Assert.IsNotNull(vm.ScheduleSettings);
+                Assert.AreEqual(2, vm.ScheduleSettings!.Fields.Count);
+
+                ParameterIdModel? markParam = vm.ScheduleSettings.Fields[0].ParameterId;
+                ParameterIdModel? sharedParam = vm.ScheduleSettings.Fields[1].ParameterId;
+                Assert.IsNotNull(markParam);
+                Assert.IsTrue(
+                    BuiltInIdHelper.TryParseBuiltInParameter(markParam!.BuiltInParameterName, out BuiltInParameter parsedMark) &&
+                    parsedMark == BuiltInParameter.ALL_MODEL_MARK,
+                    $"Expected BuiltInParameterName resolving to ALL_MODEL_MARK (-1001203), got '{markParam.BuiltInParameterName}'.");
+                Assert.AreEqual(BuiltInIdHelper.GetIdValue(new ElementId(BuiltInParameter.ALL_MODEL_MARK)), markParam.Id);
+                Assert.IsNotNull(sharedParam);
+                Assert.AreEqual(sharedGuid.ToString(), sharedParam!.SharedGuid);
+                Assert.AreNotEqual(speA!.UniqueId, sharedParam.SharedGuid, "Schedule field must serialize GuidValue, never doc-local UniqueId.");
+
+                string json = PocoJsonSerializer.ToJson(extracted);
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+                Assert.AreEqual(1, hydrated.Count);
+
+                var results = engine.ToRevit(hydrated, docB).ToList();
+                Assert.AreEqual(1, results.Count);
+                Assert.IsTrue(results[0].Success, results[0].Message);
+                Assert.IsEmpty(results[0].Warnings,
+                    $"Expected zero warnings on cross-doc schedule transfer. Actual: {string.Join("; ", results[0].Warnings)}");
+
+                ViewSchedule? targetSchedule = new FilteredElementCollector(docB)
+                    .OfClass(typeof(ViewSchedule))
+                    .Cast<ViewSchedule>()
+                    .FirstOrDefault(s => !s.IsTemplate && s.Name == "Ticket414_Door_Schedule");
+                Assert.IsNotNull(targetSchedule);
+                Assert.AreEqual(2, targetSchedule!.Definition.GetFieldCount());
+                Assert.AreEqual(new ElementId(BuiltInParameter.ALL_MODEL_MARK), targetSchedule.Definition.GetField(0).ParameterId);
+                Assert.AreEqual(speB!.Id, targetSchedule.Definition.GetField(1).ParameterId);
             }
             finally
             {

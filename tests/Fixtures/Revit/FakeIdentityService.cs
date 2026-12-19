@@ -67,6 +67,55 @@ namespace SyntheticTests.Modules.RevitDOM
             return null!;
         }
 
+        public ParameterIdModel ToParameterIdModel(ElementId paramId, Document doc, bool isTemplate = false, string? storageType = null)
+        {
+            if (paramId == null || paramId == ElementId.InvalidElementId) return null!;
+
+            long idVal = BuiltInIdHelper.GetIdValue(paramId);
+            if (idVal == -1) return null!;
+
+            if (BuiltInIdHelper.TryGetBuiltInParameterName(idVal, out string? bipName))
+            {
+                return new ParameterIdModel
+                {
+                    BuiltInParameterName = bipName,
+                    Id = idVal,
+                    StorageType = storageType,
+                    IsTemplate = isTemplate
+                };
+            }
+
+            return null!;
+        }
+
+        public ParameterIdModel ToParameterIdModel(Parameter parameter, Document doc, bool isTemplate = false)
+        {
+            if (parameter == null) return null!;
+            ParameterIdModel? model = ToParameterIdModel(parameter.Id, doc, isTemplate, parameter.StorageType.ToString());
+            if (model != null && string.IsNullOrEmpty(model.Name))
+            {
+                model.Name = parameter.Definition?.Name;
+            }
+            return model!;
+        }
+
+        public ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            if (model == null) return ElementId.InvalidElementId;
+
+            if (BuiltInIdHelper.TryParseBuiltInParameter(model.BuiltInParameterName, out BuiltInParameter bip))
+            {
+                return BuiltInIdHelper.ToElementId(bip);
+            }
+
+            if (model.Id < -1)
+            {
+                return BuiltInIdHelper.CreateElementId(model.Id);
+            }
+
+            return ElementId.InvalidElementId;
+        }
+
         public ElementId ResolveElementId(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (model == null) return ElementId.InvalidElementId;

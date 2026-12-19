@@ -73,6 +73,185 @@ namespace Synthetic.RevitDOM.Translation
             return model;
         }
 
+        public ParameterIdModel ToParameterIdModel(ElementId paramId, Document doc, bool isTemplate = false, string? storageType = null)
+        {
+            if (paramId == null || paramId == ElementId.InvalidElementId)
+            {
+                return null!;
+            }
+
+            long idVal = BuiltInIdHelper.GetIdValue(paramId);
+            if (idVal == -1)
+            {
+                return null!;
+            }
+
+            if (BuiltInIdHelper.TryGetBuiltInParameterName(idVal, out string? bipName))
+            {
+                return new ParameterIdModel
+                {
+                    BuiltInParameterName = bipName,
+                    Id = idVal,
+                    StorageType = storageType,
+                    IsTemplate = isTemplate
+                };
+            }
+
+            if (idVal < -1)
+            {
+                return new ParameterIdModel
+                {
+                    Id = idVal,
+                    StorageType = storageType,
+                    IsTemplate = isTemplate
+                };
+            }
+
+            if (doc != null)
+            {
+                Element? paramElem = doc.GetElement(paramId);
+                if (paramElem is SharedParameterElement spe)
+                {
+                    return new ParameterIdModel
+                    {
+                        Name = spe.Name,
+                        SharedGuid = spe.GuidValue.ToString(),
+                        Id = idVal,
+                        StorageType = storageType,
+                        IsTemplate = isTemplate
+                    };
+                }
+
+                if (paramElem is ParameterElement pe)
+                {
+                    return new ParameterIdModel
+                    {
+                        Name = pe.Name,
+                        Id = idVal,
+                        StorageType = storageType,
+                        IsTemplate = isTemplate
+                    };
+                }
+            }
+
+            return new ParameterIdModel
+            {
+                Id = idVal,
+                StorageType = storageType,
+                IsTemplate = isTemplate
+            };
+        }
+
+        public ParameterIdModel ToParameterIdModel(Parameter parameter, Document doc, bool isTemplate = false)
+        {
+            if (parameter == null)
+            {
+                return null!;
+            }
+
+            string storageType = parameter.StorageType.ToString();
+            ParameterIdModel? model = ToParameterIdModel(parameter.Id, doc, isTemplate, storageType);
+            if (model == null)
+            {
+                return new ParameterIdModel
+                {
+                    Name = parameter.Definition?.Name,
+                    StorageType = storageType,
+                    IsTemplate = isTemplate
+                };
+            }
+
+            if (string.IsNullOrEmpty(model.Name) && parameter.Definition != null)
+            {
+                model.Name = parameter.Definition.Name;
+            }
+
+            return model;
+        }
+
+        public ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            if (model == null || doc == null)
+            {
+                return ElementId.InvalidElementId;
+            }
+
+            // Step 1a: Validated BuiltInParameter enum name
+            if (BuiltInIdHelper.TryParseBuiltInParameter(model.BuiltInParameterName, out BuiltInParameter bipFromName))
+            {
+                return BuiltInIdHelper.ToElementId(bipFromName);
+            }
+
+            // Step 1b: SharedParameterElement portable GuidValue
+            string normGuid = ElementIdModel.NormalizeToken(model.SharedGuid);
+            bool hasValidGuid = false;
+            if (normGuid.Length > 0)
+            {
+                if (Guid.TryParse(normGuid, out Guid sharedGuid))
+                {
+                    hasValidGuid = true;
+                    SharedParameterElement? spe = SharedParameterElement.Lookup(doc, sharedGuid);
+                    if (spe != null)
+                    {
+                        return spe.Id;
+                    }
+                }
+                else
+                {
+                    SerializationResultModel.LogWarning(
+                        $"Malformed SharedGuid '{normGuid}' on ParameterIdModel '{model.Name ?? model.BuiltInParameterName ?? "(unnamed)"}'.");
+                }
+            }
+
+            // Step 1c: Valid negative built-in ID (< -1, never -1)
+            if (model.Id < -1)
+            {
+                return BuiltInIdHelper.CreateElementId(model.Id);
+            }
+
+            // Step 2/3: Positive ID (opt-in SameDocument only, never when IsTemplate == true)
+            if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
+            {
+                Element? byPosId = doc.GetElement(BuiltInIdHelper.CreateElementId(model.Id));
+                if (byPosId is ParameterElement)
+                {
+                    return byPosId.Id;
+                }
+            }
+
+            // Step 4: Case-insensitive ParameterElement name match (never hijacking a conflicting SharedParameterElement GUID)
+            string normName = ElementIdModel.NormalizeToken(model.Name);
+            if (normName.Length > 0)
+            {
+                var candidates = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ParameterElement))
+                    .Cast<ParameterElement>();
+
+                foreach (ParameterElement pe in candidates)
+                {
+                    if (!string.Equals(ElementIdModel.NormalizeToken(pe.Name), normName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (hasValidGuid && pe is SharedParameterElement)
+                    {
+                        continue;
+                    }
+
+                    if (normGuid.Length > 0 && pe is SharedParameterElement candidateSpe &&
+                        !string.Equals(candidateSpe.GuidValue.ToString(), normGuid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    return pe.Id;
+                }
+            }
+
+            return ElementId.InvalidElementId;
+        }
+
         internal static bool IsSolidLinePatternReference(ElementIdModel model)
         {
             return model.Id == -3000010 ||
@@ -391,59 +570,32 @@ namespace Synthetic.RevitDOM.Translation
 
         private ElementId? InterceptBuiltIn(ElementIdModel model)
         {
-            if (TryParseBuiltIn(model.Name, out long nameVal))
+            if (BuiltInIdHelper.TryParseBuiltInCategory(model.Name, out BuiltInCategory bicName))
             {
-                return CreateElementId(nameVal);
+                return BuiltInIdHelper.ToElementId(bicName);
             }
 
-            if (TryParseBuiltIn(model.Class, out long classVal))
+            if (BuiltInIdHelper.TryParseBuiltInParameter(model.Name, out BuiltInParameter bipName))
             {
-                return CreateElementId(classVal);
+                return BuiltInIdHelper.ToElementId(bipName);
+            }
+
+            if (BuiltInIdHelper.TryParseBuiltInCategory(model.Class, out BuiltInCategory bicClass))
+            {
+                return BuiltInIdHelper.ToElementId(bicClass);
+            }
+
+            if (BuiltInIdHelper.TryParseBuiltInParameter(model.Class, out BuiltInParameter bipClass))
+            {
+                return BuiltInIdHelper.ToElementId(bipClass);
             }
 
             return null;
         }
 
-        private bool TryParseBuiltIn(string? str, out long value)
-        {
-            value = 0;
-            if (string.IsNullOrEmpty(str)) return false;
-
-            // Trim and normalize prefix if present
-            string cleanStr = str.Trim();
-            if (cleanStr.StartsWith("BuiltInCategory.", StringComparison.OrdinalIgnoreCase))
-            {
-                cleanStr = cleanStr.Substring("BuiltInCategory.".Length);
-            }
-            else if (cleanStr.StartsWith("BuiltInParameter.", StringComparison.OrdinalIgnoreCase))
-            {
-                cleanStr = cleanStr.Substring("BuiltInParameter.".Length);
-            }
-
-            // Try parsing as BuiltInCategory
-            if (Enum.TryParse(cleanStr, true, out BuiltInCategory bic))
-            {
-                value = (long)bic;
-                return true;
-            }
-
-            // Try parsing as BuiltInParameter
-            if (Enum.TryParse(cleanStr, true, out BuiltInParameter bip))
-            {
-                value = (long)bip;
-                return true;
-            }
-
-            return false;
-        }
-
         private ElementId CreateElementId(long value)
         {
-#if REVIT2023
-            return new ElementId((int)value);
-#else
-            return new ElementId(value);
-#endif
+            return BuiltInIdHelper.CreateElementId(value);
         }
 
         private bool VerifyType(Element elem, string className)

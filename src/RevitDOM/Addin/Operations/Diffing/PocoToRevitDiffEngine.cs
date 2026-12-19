@@ -511,15 +511,17 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
             if (incomingView.IsViewTemplate || liveViewModel.IsViewTemplate)
             {
-                var liveNonControlled = (liveViewModel.NonControlledParameterIds ?? new List<ElementIdModel>())
-                    .OrderBy(id => id.Id < 0 ? id.Id : 0)
-                    .ThenBy(id => id.UniqueId ?? string.Empty, StringComparer.Ordinal)
+                var liveNonControlled = (liveViewModel.NonControlledParameterIds ?? new List<ParameterIdModel>())
+                    .OrderBy(id => id.BuiltInParameterName ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.SharedGuid ?? string.Empty, StringComparer.Ordinal)
                     .ThenBy(id => id.Name ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.Id < -1 ? id.Id : 0)
                     .ToList();
-                var incomingNonControlled = (incomingView.NonControlledParameterIds ?? new List<ElementIdModel>())
-                    .OrderBy(id => id.Id < 0 ? id.Id : 0)
-                    .ThenBy(id => id.UniqueId ?? string.Empty, StringComparer.Ordinal)
+                var incomingNonControlled = (incomingView.NonControlledParameterIds ?? new List<ParameterIdModel>())
+                    .OrderBy(id => id.BuiltInParameterName ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.SharedGuid ?? string.Empty, StringComparer.Ordinal)
                     .ThenBy(id => id.Name ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.Id < -1 ? id.Id : 0)
                     .ToList();
                 CompareCanonicalJson(
                     DiffPropertyKind.ViewNonControlledParameterIds,

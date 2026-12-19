@@ -446,7 +446,8 @@ namespace Synthetic.RevitDOM.Operations
 
                 bool isIdTarget = typeof(ElementIdModel).IsAssignableFrom(declaringType) ||
                                   typeof(ElementModel).IsAssignableFrom(declaringType) ||
-                                  typeof(CategoryIdModel).IsAssignableFrom(declaringType);
+                                  typeof(CategoryIdModel).IsAssignableFrom(declaringType) ||
+                                  typeof(ParameterIdModel).IsAssignableFrom(declaringType);
 
                 if (!isIdTarget) return property;
 
@@ -461,6 +462,7 @@ namespace Synthetic.RevitDOM.Operations
                         if (instance is ElementIdModel eid) return eid.Id < 0;
                         if (instance is ElementModel em) return em.Id < 0;
                         if (instance is CategoryIdModel cid) return cid.Id < 0;
+                        if (instance is ParameterIdModel pid) return pid.Id < -1;
                         return false;
                     };
                 }

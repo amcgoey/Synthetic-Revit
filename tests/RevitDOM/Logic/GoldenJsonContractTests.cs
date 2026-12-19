@@ -193,7 +193,8 @@ namespace SyntheticTests.RevitDOM
             Assert.IsTrue(planTemplate!.IsViewTemplate);
             Assert.IsTrue(((ElementModel)planTemplate).IsTemplate);
             Assert.AreEqual(1, planTemplate.NonControlledParameterIds.Count);
-            Assert.AreEqual(-1006905L, planTemplate.NonControlledParameterIds[0].Id);
+            Assert.AreEqual("VIEW_SCALE", planTemplate.NonControlledParameterIds[0].BuiltInParameterName);
+            Assert.AreEqual(-1005150L, planTemplate.NonControlledParameterIds[0].Id);
             Assert.IsNotNull(planTemplate.PlanSettings);
             Assert.IsNotNull(planTemplate.PlanSettings!.ViewRange);
 

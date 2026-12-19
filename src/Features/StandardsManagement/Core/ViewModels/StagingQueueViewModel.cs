@@ -822,7 +822,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     viewModel.ViewFilterOverrides = (typed as IEnumerable<ViewFilterOverrideModel>)?.Select(m => m.DeepClone()).ToList();
                     break;
                 case DiffPropertyKind.ViewNonControlledParameterIds:
-                    viewModel.NonControlledParameterIds = (typed as IEnumerable<ElementIdModel>)?.Select(m => m.DeepClone()).ToList() ?? new List<ElementIdModel>();
+                    viewModel.NonControlledParameterIds = (typed as IEnumerable<ParameterIdModel>)?.Select(m => m.DeepClone()).ToList() ?? new List<ParameterIdModel>();
                     break;
                 case DiffPropertyKind.ViewPlanSettings:
                     viewModel.PlanSettings = (typed as PlanSettingsModel)?.DeepClone();
