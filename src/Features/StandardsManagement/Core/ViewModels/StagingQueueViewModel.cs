@@ -739,7 +739,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                             }
                             else
                             {
-                                var param = element.Parameters?.FirstOrDefault(p => p.Name == row.ParameterName);
+                                var param = element.Parameters?.FirstOrDefault(p => p.ParameterId?.Name == row.ParameterName);
                                 if (param != null)
                                 {
                                     param.Value = row.Options[0].DisplayText;
@@ -1055,17 +1055,20 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
                 string? guid = matchingParams[0].GUID;
                 long id = matchingParams[0].Id;
-                bool isShared = matchingParams[0].IsShared;
+                string? bipName = matchingParams[0].BuiltInParameterName;
 
                 // Create dummy ParameterModel representing the intersection
                 var dummyModel = new ParameterModel(
-                    common.Name,
+                    new ParameterIdModel
+                    {
+                        BuiltInParameterName = bipName,
+                        SharedGuid = guid,
+                        Name = common.Name,
+                        StorageType = common.StorageType,
+                        Id = id
+                    },
                     isMixed ? "<Varies>" : firstVal,
                     null,
-                    common.StorageType,
-                    (int)id,
-                    guid,
-                    isShared,
                     isReadOnly
                 );
 

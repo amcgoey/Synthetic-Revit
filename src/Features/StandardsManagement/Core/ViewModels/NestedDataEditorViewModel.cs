@@ -324,7 +324,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 }
 
                 bool isReadOnly = !prop.CanWrite;
-                var paramModel = new ParameterModel(name, valueStr, valElemId, storageType, 0, null, false, isReadOnly);
+                var paramModel = new ParameterModel(
+                    new ParameterIdModel { Name = name, StorageType = storageType },
+                    valueStr,
+                    valElemId,
+                    isReadOnly);
                 var wrapper = new ParameterWrapperVM(paramModel, null, null, null, null, _editorCatalog, () => _wrappedElements);
                 PropertyGridProperties.Add(wrapper);
                 _pocoPropertiesMapping[wrapper] = prop;

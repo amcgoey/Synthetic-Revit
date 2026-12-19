@@ -25,12 +25,18 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotNull(stringParam, "A parameter with String storage type should exist in the default document.");
 
                 // Act
-                var model = stringParam!.ToModel(doc, false);
+                var idService = new RevitIdentityService();
+                var model = new ParameterModel
+                {
+                    ParameterId = idService.ToParameterIdModel(stringParam!, doc, false),
+                    IsReadOnly = stringParam!.IsReadOnly,
+                    Value = stringParam.HasValue ? stringParam.AsString() : null
+                };
 
                 // Assert
                 Assert.IsNotNull(model, "ParameterModel should be successfully instantiated.");
-                Assert.AreEqual(stringParam!.Definition.Name, model.Name, "Parameter name should match.");
-                Assert.AreEqual("String", model.StorageType, "StorageType should be 'String'.");
+                Assert.AreEqual(stringParam!.Definition.Name, model.ParameterId.Name, "Parameter name should match.");
+                Assert.AreEqual("String", model.ParameterId.StorageType, "StorageType should be 'String'.");
                 Assert.AreEqual(stringParam.AsString(), model.Value, "Value should match string parameter AsString().");
                 Assert.AreEqual(stringParam.IsReadOnly, model.IsReadOnly, "IsReadOnly flag should match.");
             });
@@ -45,12 +51,18 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotNull(intParam, "A parameter with Integer storage type should exist in the default document.");
 
                 // Act
-                var model = intParam!.ToModel(doc, false);
+                var idService = new RevitIdentityService();
+                var model = new ParameterModel
+                {
+                    ParameterId = idService.ToParameterIdModel(intParam!, doc, false),
+                    IsReadOnly = intParam!.IsReadOnly,
+                    Value = intParam.HasValue ? intParam.AsInteger().ToString() : null
+                };
 
                 // Assert
                 Assert.IsNotNull(model, "ParameterModel should be successfully instantiated.");
-                Assert.AreEqual(intParam!.Definition.Name, model.Name, "Parameter name should match.");
-                Assert.AreEqual("Integer", model.StorageType, "StorageType should be 'Integer'.");
+                Assert.AreEqual(intParam!.Definition.Name, model.ParameterId.Name, "Parameter name should match.");
+                Assert.AreEqual("Integer", model.ParameterId.StorageType, "StorageType should be 'Integer'.");
                 Assert.AreEqual(intParam.AsInteger().ToString(), model.Value, "Value should match stringified Integer value.");
                 Assert.AreEqual(intParam.IsReadOnly, model.IsReadOnly, "IsReadOnly flag should match.");
             });
@@ -65,12 +77,18 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotNull(doubleParam, "A parameter with Double storage type should exist in the default document.");
 
                 // Act
-                var model = doubleParam!.ToModel(doc, false);
+                var idService = new RevitIdentityService();
+                var model = new ParameterModel
+                {
+                    ParameterId = idService.ToParameterIdModel(doubleParam!, doc, false),
+                    IsReadOnly = doubleParam!.IsReadOnly,
+                    Value = doubleParam.HasValue ? doubleParam.AsDouble().ToString() : null
+                };
 
                 // Assert
                 Assert.IsNotNull(model, "ParameterModel should be successfully instantiated.");
-                Assert.AreEqual(doubleParam!.Definition.Name, model.Name, "Parameter name should match.");
-                Assert.AreEqual("Double", model.StorageType, "StorageType should be 'Double'.");
+                Assert.AreEqual(doubleParam!.Definition.Name, model.ParameterId.Name, "Parameter name should match.");
+                Assert.AreEqual("Double", model.ParameterId.StorageType, "StorageType should be 'Double'.");
                 Assert.AreEqual(doubleParam.AsDouble().ToString(), model.Value, "Value should match stringified Double value.");
                 Assert.AreEqual(doubleParam.IsReadOnly, model.IsReadOnly, "IsReadOnly flag should match.");
             });
@@ -85,12 +103,18 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotNull(elemIdParam, "A parameter with ElementId storage type should exist in the default document.");
 
                 // Act
-                var model = elemIdParam!.ToModel(doc, false);
+                var idService = new RevitIdentityService();
+                var model = new ParameterModel
+                {
+                    ParameterId = idService.ToParameterIdModel(elemIdParam!, doc, false),
+                    IsReadOnly = elemIdParam!.IsReadOnly,
+                    ValueElemId = elemIdParam.HasValue ? idService.ToModel(elemIdParam.AsElementId(), doc, false) : null
+                };
 
                 // Assert
                 Assert.IsNotNull(model, "ParameterModel should be successfully instantiated.");
-                Assert.AreEqual(elemIdParam!.Definition.Name, model.Name, "Parameter name should match.");
-                Assert.AreEqual("ElementId", model.StorageType, "StorageType should be 'ElementId'.");
+                Assert.AreEqual(elemIdParam!.Definition.Name, model.ParameterId.Name, "Parameter name should match.");
+                Assert.AreEqual("ElementId", model.ParameterId.StorageType, "StorageType should be 'ElementId'.");
                 Assert.IsNotNull(model.ValueElemId, "ValueElemId model should be populated.");
                 
                 long expectedId;

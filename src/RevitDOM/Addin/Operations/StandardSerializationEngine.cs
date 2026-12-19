@@ -476,6 +476,7 @@ namespace Synthetic.RevitDOM.Operations
         private bool IsElementSameAsModel(ElementModel incomingModel, object liveObject, Document doc)
         {
             // 1. Extract the live object into an ElementModel to compare translator-specific properties
+            //    and compare parameters under one ThreadStatic warning-isolation scope.
             var savedWarnings = new List<string>(SerializationResultModel.CurrentThreadWarnings);
             try
             {
@@ -521,6 +522,53 @@ namespace Synthetic.RevitDOM.Operations
                 {
                     return false;
                 }
+
+                // 2. Compare parameters (Categories do not carry Revit Element parameters)
+                if (liveObject is Element liveElement && incomingModel.Parameters != null)
+                {
+                    foreach (var paramModel in incomingModel.Parameters)
+                    {
+                        ParameterIdModel? pid = paramModel.ParameterId;
+                        if (pid == null ||
+                            (string.IsNullOrEmpty(pid.Name) &&
+                             string.IsNullOrEmpty(pid.BuiltInParameterName) &&
+                             string.IsNullOrEmpty(pid.SharedGuid)))
+                        {
+                            continue;
+                        }
+                        if (paramModel.IsReadOnly) continue;
+
+                        Parameter? p = ParameterEngine.FindParameter(liveElement, pid, doc, IdentityMatchMode.CrossDocument, logWarnings: false);
+                        if (p == null)
+                        {
+                            // Check if incoming parameter specifies a non-empty target value
+                            bool hasTargetValue = (paramModel.Value != null) ||
+                                                 (paramModel.ValueElemId != null &&
+                                                  (!string.IsNullOrEmpty(paramModel.ValueElemId.Name) ||
+                                                   !string.IsNullOrEmpty(paramModel.ValueElemId.UniqueId) ||
+                                                   paramModel.ValueElemId.Id != 0));
+                            if (hasTargetValue)
+                            {
+                                return false;
+                            }
+                            continue;
+                        }
+
+                        string srcStorage = p.StorageType.ToString();
+                        string srcVal = Synthetic.RevitDOM.Operations.Diffing.PocoToRevitDiffEngine.GetParameterValueWithoutPrefix(p);
+
+                        string tgtStorage = pid.StorageType ?? "String";
+                        string tgtVal = Synthetic.RevitDOM.Operations.Diffing.PocoToRevitDiffEngine.GetJsonParameterValue(doc, paramModel, _identityService);
+
+                        bool isSchemaMismatch = (srcStorage != tgtStorage);
+                        bool hasConflict = (srcVal != tgtVal);
+
+                        if (isSchemaMismatch || hasConflict)
+                        {
+                            return false;
+                        }
+                    }
+                }
             }
             catch (Exception)
             {
@@ -533,46 +581,6 @@ namespace Synthetic.RevitDOM.Operations
                 if (savedWarnings.Count > 0)
                 {
                     SerializationResultModel.CurrentThreadWarnings.AddRange(savedWarnings);
-                }
-            }
-
-            // 2. Compare parameters (Categories do not carry Revit Element parameters)
-            if (liveObject is Element liveElement && incomingModel.Parameters != null)
-            {
-                foreach (var paramModel in incomingModel.Parameters)
-                {
-                    if (string.IsNullOrEmpty(paramModel.Name)) continue;
-                    if (paramModel.IsReadOnly) continue;
-
-                    Parameter? p = Synthetic.RevitDOM.Operations.Diffing.PocoToRevitDiffEngine.GetLiveParameter(liveElement, paramModel);
-                    if (p == null)
-                    {
-                        // Check if incoming parameter specifies a non-empty target value
-                        bool hasTargetValue = (paramModel.Value != null) ||
-                                             (paramModel.ValueElemId != null &&
-                                              (!string.IsNullOrEmpty(paramModel.ValueElemId.Name) ||
-                                               !string.IsNullOrEmpty(paramModel.ValueElemId.UniqueId) ||
-                                               paramModel.ValueElemId.Id != 0));
-                        if (hasTargetValue)
-                        {
-                            return false;
-                        }
-                        continue;
-                    }
-
-                    string srcStorage = p.StorageType.ToString();
-                    string srcVal = Synthetic.RevitDOM.Operations.Diffing.PocoToRevitDiffEngine.GetParameterValueWithoutPrefix(p);
-
-                    string tgtStorage = paramModel.StorageType ?? "String";
-                    string tgtVal = Synthetic.RevitDOM.Operations.Diffing.PocoToRevitDiffEngine.GetJsonParameterValue(doc, paramModel, _identityService);
-
-                    bool isSchemaMismatch = (srcStorage != tgtStorage);
-                    bool hasConflict = (srcVal != tgtVal);
-
-                    if (isSchemaMismatch || hasConflict)
-                    {
-                        return false;
-                    }
                 }
             }
 
@@ -706,7 +714,9 @@ namespace Synthetic.RevitDOM.Operations
                 }
 
                 ParameterModel? defaultTemplateParam = vftModel.Parameters?
-                    .FirstOrDefault(p => !p.IsReadOnly && p.Id == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE);
+                    .FirstOrDefault(p => !p.IsReadOnly &&
+                        (p.ParameterId?.Id == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE ||
+                         string.Equals(p.ParameterId?.BuiltInParameterName, nameof(BuiltInParameter.DEFAULT_VIEW_TEMPLATE), StringComparison.OrdinalIgnoreCase)));
                 if (defaultTemplateParam == null)
                 {
                     continue;

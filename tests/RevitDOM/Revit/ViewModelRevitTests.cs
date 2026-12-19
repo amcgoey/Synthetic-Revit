@@ -65,8 +65,8 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotEmpty(model.Parameters, "Parameters collection should contain items.");
                 foreach (var paramModel in model.Parameters)
                 {
-                    Assert.IsNotNull(paramModel.Name, "Parameter name should not be null.");
-                    Assert.IsNotNull(paramModel.StorageType, "Parameter StorageType should not be null.");
+                    Assert.IsNotNull(paramModel.ParameterId.Name, "Parameter name should not be null.");
+                    Assert.IsNotNull(paramModel.ParameterId.StorageType, "Parameter StorageType should not be null.");
                 }
             });
         }

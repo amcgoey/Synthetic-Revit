@@ -130,50 +130,65 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
                     bool isViewComparison = incomingModel is ViewModel && liveElement is RevitView;
 
-                    // Compare parameters
+                    // Compare parameters under ThreadStatic warning isolation
                     if (incomingModel.Parameters != null)
                     {
-                        foreach (var paramModel in incomingModel.Parameters)
+                        var savedWarnings = new List<string>(SerializationResultModel.CurrentThreadWarnings);
+                        try
                         {
-                            if (string.IsNullOrEmpty(paramModel.Name)) continue;
-                            if (isViewComparison && IsViewOwnedParameter(paramModel)) continue;
-
-                            Parameter? p = GetLiveParameter(liveElement, paramModel);
-                            string srcStorage = p != null ? p.StorageType.ToString() : (paramModel.StorageType ?? "String");
-                            string srcVal = p != null ? GetParameterValueWithoutPrefix(p) : string.Empty;
-
-                            string tgtStorage = paramModel.StorageType ?? "String";
-                            string tgtVal = GetJsonParameterValue(target, paramModel, _identityService);
-
-                            bool isSchemaMismatch = (srcStorage != tgtStorage);
-                            bool hasConflict = (srcVal != tgtVal);
-
-                            sourceType.Parameters[paramModel.Name] = $"{srcStorage}:{srcVal}";
-                            targetType.Parameters[paramModel.Name] = $"{tgtStorage}:{tgtVal}";
-
-                            if (hasConflict || isSchemaMismatch)
+                            SerializationResultModel.ClearWarnings();
+                            foreach (var paramModel in incomingModel.Parameters)
                             {
-                                var row = new ParameterDiffRowModel
+                                ParameterIdModel? pid = paramModel.ParameterId;
+                                string paramKey = pid?.Name ?? pid?.BuiltInParameterName ?? pid?.SharedGuid ?? string.Empty;
+                                if (string.IsNullOrEmpty(paramKey)) continue;
+                                if (isViewComparison && IsViewOwnedParameter(paramModel)) continue;
+
+                                Parameter? p = ParameterEngine.FindParameter(liveElement, pid, target, IdentityMatchMode.CrossDocument, logWarnings: false);
+                                string srcStorage = p != null ? p.StorageType.ToString() : (pid?.StorageType ?? "String");
+                                string srcVal = p != null ? GetParameterValueWithoutPrefix(p) : string.Empty;
+
+                                string tgtStorage = pid?.StorageType ?? "String";
+                                string tgtVal = GetJsonParameterValue(target, paramModel, _identityService);
+
+                                bool isSchemaMismatch = (srcStorage != tgtStorage);
+                                bool hasConflict = (srcVal != tgtVal);
+
+                                sourceType.Parameters[paramKey] = $"{srcStorage}:{srcVal}";
+                                targetType.Parameters[paramKey] = $"{tgtStorage}:{tgtVal}";
+
+                                if (hasConflict || isSchemaMismatch)
                                 {
-                                    ParameterName = paramModel.Name,
-                                    IsSchemaMismatch = isSchemaMismatch,
-                                    HasConflict = hasConflict,
-                                    WinningValueElementId = _identityService.ToModel(fakeTargetId, target, false),
-                                    IsInjectEnabled = (p == null)
-                                };
+                                    var row = new ParameterDiffRowModel
+                                    {
+                                        ParameterName = paramKey,
+                                        IsSchemaMismatch = isSchemaMismatch,
+                                        HasConflict = hasConflict,
+                                        WinningValueElementId = _identityService.ToModel(fakeTargetId, target, false),
+                                        IsInjectEnabled = (p == null)
+                                    };
 
-                                row.Values[_identityService.ToModel(liveElement.Id, target, false)] = srcVal;
-                                row.Values[_identityService.ToModel(fakeTargetId, target, false)] = tgtVal;
+                                    row.Values[_identityService.ToModel(liveElement.Id, target, false)] = srcVal;
+                                    row.Values[_identityService.ToModel(fakeTargetId, target, false)] = tgtVal;
 
-                                row.ValueList = new List<string> { srcVal, tgtVal };
+                                    row.ValueList = new List<string> { srcVal, tgtVal };
 
-                                row.Options = new List<ParameterValueOption>
-                                {
-                                    new ParameterValueOption { ElementId = _identityService.ToModel(liveElement.Id, target, false), DisplayText = srcVal },
-                                    new ParameterValueOption { ElementId = _identityService.ToModel(fakeTargetId, target, false), DisplayText = tgtVal }
-                                };
+                                    row.Options = new List<ParameterValueOption>
+                                    {
+                                        new ParameterValueOption { ElementId = _identityService.ToModel(liveElement.Id, target, false), DisplayText = srcVal },
+                                        new ParameterValueOption { ElementId = _identityService.ToModel(fakeTargetId, target, false), DisplayText = tgtVal }
+                                    };
 
-                                mapping.ParameterResolutions.Add(row);
+                                    mapping.ParameterResolutions.Add(row);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            SerializationResultModel.ClearWarnings();
+                            if (savedWarnings.Count > 0)
+                            {
+                                SerializationResultModel.CurrentThreadWarnings.AddRange(savedWarnings);
                             }
                         }
                     }
@@ -249,28 +264,8 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
         internal static Parameter? GetLiveParameter(Element elem, ParameterModel paramModel)
         {
-            Parameter? param = null;
-            if (paramModel.IsShared && !string.IsNullOrEmpty(paramModel.GUID))
-            {
-                try
-                {
-                    param = elem.get_Parameter(new Guid(paramModel.GUID));
-                }
-                catch {}
-            }
-            if (param == null && paramModel.Id < 0)
-            {
-                try
-                {
-                    param = elem.get_Parameter((BuiltInParameter)paramModel.Id);
-                }
-                catch {}
-            }
-            if (param == null)
-            {
-                param = elem.LookupParameter(paramModel.Name);
-            }
-            return param;
+            if (elem == null || paramModel == null) return null;
+            return ParameterEngine.FindParameter(elem, paramModel.ParameterId, elem.Document, IdentityMatchMode.CrossDocument, logWarnings: false);
         }
 
         private void CompareCategory(
@@ -430,7 +425,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
         internal static string GetJsonParameterValue(Document doc, ParameterModel paramModel, IIdentityService identityService)
         {
-            if (paramModel.StorageType == "ElementId")
+            if (paramModel.ParameterId?.StorageType == "ElementId")
             {
                 ElementId targetId = paramModel.ValueElemId != null
                     ? identityService.ResolveElementId(paramModel.ValueElemId, doc)
@@ -458,8 +453,18 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
         private static bool IsViewOwnedParameter(ParameterModel paramModel)
         {
-            return ViewTranslator.IsViewOwnedBuiltInParameter(paramModel.Id) ||
-                   (paramModel.Id == 0 && ViewTranslator.IsViewOwnedParameterName(paramModel.Name));
+            ParameterIdModel? pid = paramModel.ParameterId;
+            if (pid == null) return false;
+            if (pid.Id < -1 && ViewTranslator.IsViewOwnedBuiltInParameter(pid.Id))
+            {
+                return true;
+            }
+            if (BuiltInIdHelper.TryParseBuiltInParameter(pid.BuiltInParameterName, out BuiltInParameter bip) &&
+                ViewTranslator.IsViewOwnedBuiltInParameter((long)bip))
+            {
+                return true;
+            }
+            return pid.Id == 0 && ViewTranslator.IsViewOwnedParameterName(pid.Name);
         }
 
         private void CompareViewSpecificProperties(

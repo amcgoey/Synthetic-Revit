@@ -666,9 +666,14 @@ namespace SyntheticTests.RevitDOM
                 {
                     new ParameterModel
                     {
-                        Id = (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE,
-                        Name = "Default View Template",
-                        StorageType = "ElementId",
+                        ParameterId = new ParameterIdModel
+                        {
+                            Id = (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE,
+                            BuiltInParameterName = nameof(BuiltInParameter.DEFAULT_VIEW_TEMPLATE),
+                            Name = "Default View Template",
+                            StorageType = "ElementId",
+                            IsTemplate = true
+                        },
                         IsReadOnly = false,
                         IsTemplate = true,
                         ValueElemId = new ElementIdModel
