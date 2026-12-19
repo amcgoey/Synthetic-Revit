@@ -14,7 +14,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
         [Test]
         public void IsDirty_ShouldBeTrue_WhenParameterValueAltered()
         {
-            var paramModel = new ParameterModel("LineWidth", "1", null, "Integer", 12345, null, false, false);
+            var paramModel = new ParameterModel(new ParameterIdModel { Name = "LineWidth", StorageType = "Integer", Id = 12345 }, "1", null, false);
             var elementModel = new ElementModel
             {
                 Class = "Autodesk.Revit.DB.LinePatternElement",
@@ -151,7 +151,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
         [Test]
         public void GetUpdatedModel_ViewModel_PreservesRealParametersWithoutLeakingSyntheticWrappers()
         {
-            var realParam = new ParameterModel("View Scale", "48", null, "Integer", -1006900, null, false, false);
+            var realParam = new ParameterModel(new ParameterIdModel { Name = "View Scale", StorageType = "Integer", Id = -1006900 }, "48", null, false);
             var viewModel = new ViewModel
             {
                 Class = "Autodesk.Revit.DB.ViewPlan",
@@ -173,7 +173,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             var updated = (ViewModel)wrapper.GetUpdatedModel();
 
             Assert.AreEqual(1, updated.Parameters.Count);
-            Assert.AreEqual("View Scale", updated.Parameters[0].Name);
+            Assert.AreEqual("View Scale", updated.Parameters[0].ParameterId.Name);
             Assert.AreEqual("48", updated.Parameters[0].Value);
         }
 

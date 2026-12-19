@@ -60,7 +60,7 @@ namespace Synthetic.RevitDOM.Operations
             bool isViewModel = model is ViewModel;
             foreach (var paramModel in model.Parameters)
             {
-                if (isViewModel && ViewTranslator.IsViewOwnedBuiltInParameter(paramModel.Id))
+                if (isViewModel && IsViewOwnedBuiltInParameter(paramModel.ParameterId))
                 {
                     continue;
                 }
@@ -81,14 +81,15 @@ namespace Synthetic.RevitDOM.Operations
         /// </summary>
         public static void InjectParameter(ParameterModel paramModel, Element element, IIdentityService identityService)
         {
-            if (paramModel.IsReadOnly) return;
+            if (paramModel == null || paramModel.IsReadOnly) return;
 
-            Parameter param = GetParameter(paramModel, element);
+            Parameter? param = FindParameter(element, paramModel.ParameterId, element.Document, IdentityMatchMode.CrossDocument, logWarnings: true);
             if (param != null && !param.IsReadOnly)
             {
+                string storageType = paramModel.ParameterId?.StorageType ?? string.Empty;
                 try
                 {
-                    switch (paramModel.StorageType)
+                    switch (storageType)
                     {
                         case "Double":
                             if (paramModel.Value != null)
@@ -115,7 +116,8 @@ namespace Synthetic.RevitDOM.Operations
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"Error modifying parameter '{paramModel.Name}' (ID: {paramModel.Id}) on element: {ex.Message}");
+                    SerializationResultModel.LogWarning(
+                        $"Error modifying parameter '{paramModel.ParameterId?.Name}' (ID: {paramModel.ParameterId?.Id}) on element '{element.Name}': {ex.Message}");
                 }
             }
         }
@@ -129,67 +131,171 @@ namespace Synthetic.RevitDOM.Operations
         }
 
         /// <summary>
-        /// Finds the parameter on the Revit element matching the model's description.
+        /// Shared live parameter resolver used by both Deep Diff Comparison and parameter injection.
+        /// Order: validated BuiltInParameterName -&gt; SharedGuid (Guid.TryParse) -&gt; negative built-in ID (&lt; -1)
+        /// -&gt; positive ID (opt-in SameDocument only, type-checked as ParameterElement)
+        /// -&gt; Name + StorageType match across Element.GetParameters(Name).
         /// </summary>
-        private static Parameter GetParameter(ParameterModel paramModel, Element element)
+        public static Parameter? FindParameter(
+            Element element,
+            ParameterIdModel? parameterId,
+            Document? doc,
+            IdentityMatchMode mode = IdentityMatchMode.CrossDocument,
+            bool logWarnings = true)
         {
-            Document doc = element.Document;
-
-            // 1. Shared parameter lookup
-            if (paramModel.IsShared && !string.IsNullOrEmpty(paramModel.GUID))
+            if (element == null || parameterId == null)
             {
-                return element.get_Parameter(new Guid(paramModel.GUID));
+                return null;
             }
 
-            // 2. BuiltInParameter lookup
-            if (paramModel.Id < 0)
-            {
-                return element.get_Parameter((BuiltInParameter)paramModel.Id);
-            }
+            Document effectiveDoc = doc ?? element.Document;
+            bool isBuiltIn = false;
 
-            // 3. User parameter lookup by definition ID
-            if (paramModel.Id > 0)
+            // 1a. Validated BuiltInParameter enum name
+            if (BuiltInIdHelper.TryParseBuiltInParameter(parameterId.BuiltInParameterName, out BuiltInParameter bipFromName))
             {
-#if REVIT2023
-                ParameterElement paramElem = (ParameterElement)doc.GetElement(new ElementId((int)paramModel.Id));
-#else
-                ParameterElement paramElem = (ParameterElement)doc.GetElement(new ElementId(paramModel.Id));
-#endif
-                if (paramElem != null)
+                isBuiltIn = true;
+                Parameter? byBipName = element.get_Parameter(bipFromName);
+                if (byBipName != null)
                 {
-                    Definition def = paramElem.GetDefinition();
-                    return element.get_Parameter(def);
+                    return byBipName;
+                }
+            }
+
+            // 1b. Shared parameter GUID (never fall through to Name when GUID is provided)
+            string normGuid = ElementIdModel.NormalizeToken(parameterId.SharedGuid);
+            if (normGuid.Length > 0)
+            {
+                if (Guid.TryParse(normGuid, out Guid sharedGuid))
+                {
+                    return element.get_Parameter(sharedGuid);
+                }
+
+                if (logWarnings)
+                {
+                    SerializationResultModel.LogWarning(
+                        $"Malformed SharedGuid '{normGuid}' for parameter '{parameterId.Name ?? parameterId.BuiltInParameterName ?? "(unnamed)"}' on element '{element.Name}'.");
+                }
+
+                return null;
+            }
+
+            // 1c. Validated negative BuiltInParameter ID (< -1, never -1)
+            if (parameterId.Id < -1)
+            {
+                isBuiltIn = true;
+                if (BuiltInIdHelper.TryGetBuiltInParameterName(parameterId.Id, out string? bipName) &&
+                    BuiltInIdHelper.TryParseBuiltInParameter(bipName, out BuiltInParameter bipFromId))
+                {
+                    return element.get_Parameter(bipFromId);
+                }
+
+                return null;
+            }
+
+            if (isBuiltIn)
+            {
+                return null;
+            }
+
+            string normStorage = ElementIdModel.NormalizeToken(parameterId.StorageType);
+
+            // 2. Opt-in SameDocument positive ID lookup (never blind-cast non-ParameterElement IDs)
+            if (mode == IdentityMatchMode.SameDocument && !parameterId.IsTemplate && parameterId.Id > 0 && effectiveDoc != null)
+            {
+                if (effectiveDoc.GetElement(BuiltInIdHelper.CreateElementId(parameterId.Id)) is ParameterElement paramElem)
+                {
+                    Definition? def = paramElem.GetDefinition();
+                    if (def != null)
+                    {
+                        Parameter? byDef = element.get_Parameter(def);
+                        if (byDef != null &&
+                            (normStorage.Length == 0 || string.Equals(byDef.StorageType.ToString(), normStorage, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            return byDef;
+                        }
+                    }
+                }
+            }
+
+            // 3. Non-shared custom project parameter lookup by Name + StorageType
+            string normName = ElementIdModel.NormalizeToken(parameterId.Name);
+            if (normName.Length > 0)
+            {
+                IList<Parameter> matches = element.GetParameters(normName);
+                if (matches == null || matches.Count == 0)
+                {
+                    var caseInsensitive = new List<Parameter>();
+                    foreach (Parameter candidate in element.Parameters)
+                    {
+                        if (candidate?.Definition != null &&
+                            string.Equals(ElementIdModel.NormalizeToken(candidate.Definition.Name), normName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            caseInsensitive.Add(candidate);
+                        }
+                    }
+                    matches = caseInsensitive;
+                }
+
+                if (matches.Count > 0)
+                {
+                    Parameter? nonSharedMatch = MatchByStorageType(matches, normStorage, requireNonShared: true);
+                    if (nonSharedMatch != null)
+                    {
+                        return nonSharedMatch;
+                    }
+
+                    return MatchByStorageType(matches, normStorage, requireNonShared: false);
                 }
             }
 
             return null;
         }
 
+        private static Parameter? MatchByStorageType(IList<Parameter> candidates, string normStorage, bool requireNonShared)
+        {
+            foreach (Parameter candidate in candidates)
+            {
+                if (candidate == null) continue;
+                if (requireNonShared && candidate.IsShared) continue;
+                if (normStorage.Length > 0 &&
+                    !string.Equals(candidate.StorageType.ToString(), normStorage, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                return candidate;
+            }
+
+            return null;
+        }
+
+        private static bool IsViewOwnedBuiltInParameter(ParameterIdModel? parameterId)
+        {
+            if (parameterId == null) return false;
+            if (parameterId.Id < -1 && ViewTranslator.IsViewOwnedBuiltInParameter(parameterId.Id))
+            {
+                return true;
+            }
+
+            if (BuiltInIdHelper.TryParseBuiltInParameter(parameterId.BuiltInParameterName, out BuiltInParameter bip))
+            {
+                return ViewTranslator.IsViewOwnedBuiltInParameter((long)bip);
+            }
+
+            return false;
+        }
+
         private static ParameterModel ToModel(Parameter parameter, Document doc, bool isTemplate, IIdentityService identityService)
         {
-            if (parameter == null) return null;
-            
-            long idVal;
-#if REVIT2023
-            idVal = parameter.Id.IntegerValue;
-#else
-            idVal = parameter.Id.Value;
-#endif
+            if (parameter == null) return null!;
 
             var model = new ParameterModel
             {
-                Name = parameter.Definition.Name,
-                StorageType = parameter.StorageType.ToString(),
+                ParameterId = identityService.ToParameterIdModel(parameter, doc, isTemplate),
                 IsReadOnly = parameter.IsReadOnly,
-                Id = idVal,
-                IsShared = parameter.IsShared,
                 IsTemplate = isTemplate
             };
-
-            if (parameter.IsShared && parameter.GUID != null)
-            {
-                model.GUID = parameter.GUID.ToString();
-            }
 
             if (parameter.HasValue)
             {

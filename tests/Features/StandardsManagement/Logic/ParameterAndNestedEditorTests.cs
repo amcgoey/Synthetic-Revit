@@ -18,13 +18,9 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
         public void Value_WhenLinePatternSetToSolid_UsesAdr0014SolidSentinel()
         {
             var param = new ParameterModel(
-                "LinePattern",
+                new ParameterIdModel { Name = "LinePattern", StorageType = "ElementId", Id = 1 },
                 "Dash",
                 new ElementIdModel { Class = "Autodesk.Revit.DB.LinePatternElement", Name = "Dash", Id = 123 },
-                "ElementId",
-                1,
-                null,
-                false,
                 false);
 
             var vm = new ParameterWrapperVM(param);
@@ -56,13 +52,9 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             };
 
             var matParam = new ParameterModel(
-                "Structural Material",
+                new ParameterIdModel { Name = "Structural Material", StorageType = "ElementId", Id = 1 },
                 "Concrete",
                 new ElementIdModel { Class = "Autodesk.Revit.DB.Material", Category = "Materials", Name = "Concrete" },
-                "ElementId",
-                1,
-                null,
-                false,
                 false);
 
             var matVm = new ParameterWrapperVM(matParam, null, null, null, null, catalog, () => pool);
@@ -74,13 +66,9 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             CollectionAssert.Contains(matRefs, "Brick");
 
             var wallTypeParam = new ParameterModel(
-                "Base Wall Type",
+                new ParameterIdModel { Name = "Base Wall Type", StorageType = "ElementId", Id = 2 },
                 "",
                 new ElementIdModel { Class = "Autodesk.Revit.DB.WallType", Name = "" },
-                "ElementId",
-                2,
-                null,
-                false,
                 false);
 
             var wallTypeVm = new ParameterWrapperVM(wallTypeParam, null, null, null, null, catalog, () => pool);
@@ -208,7 +196,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
         public void EditNestedDataCommand_WhenUnsupported_PromptsViaIUserPromptService()
         {
             var promptService = new FakeUserPromptService();
-            var param = new ParameterModel("Comments", "Test", null, "String", 1, null, false, false);
+            var param = new ParameterModel(new ParameterIdModel { Name = "Comments", StorageType = "String", Id = 1 }, "Test", null, false);
             var parent = new ElementModel { Class = "Autodesk.Revit.DB.WallType", Name = "Wall" };
             var vm = new ParameterWrapperVM(param, parent, null, promptService);
 
@@ -257,13 +245,19 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                 {
                     new CategoryGraphicOverridesModel
                     {
-                        ParentCategory = new CategoryIdModel { Name = "Walls", Id = -2000011 },
-                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000012 },
+                        Category = new CategoryIdModel
+                        {
+                            Name = "Hidden Lines",
+                            Id = -2000012,
+                            ParentCategory = new CategoryIdModel { Name = "Walls", Id = -2000011 }
+                        },
                         IsHidden = true
                     }
                 }
             };
 
+            var wallParentTemplate = new CategoryIdModel { Name = "Walls", Id = -2000011 };
+            var doorParentTemplate = new CategoryIdModel { Name = "Doors", Id = -2000023 };
             var catalog = new StandardsEditorCatalogSnapshot
             {
                 DefaultCategoryOverrides = new[]
@@ -275,8 +269,12 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                     },
                     new CategoryGraphicOverridesModel
                     {
-                        ParentCategory = new CategoryIdModel { Name = "Walls", Id = -2000011 },
-                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000012 },
+                        Category = new CategoryIdModel
+                        {
+                            Name = "Hidden Lines",
+                            Id = -2000012,
+                            ParentCategory = wallParentTemplate
+                        },
                         IsHidden = false
                     },
                     new CategoryGraphicOverridesModel
@@ -286,8 +284,12 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                     },
                     new CategoryGraphicOverridesModel
                     {
-                        ParentCategory = new CategoryIdModel { Name = "Doors", Id = -2000023 },
-                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000024 },
+                        Category = new CategoryIdModel
+                        {
+                            Name = "Hidden Lines",
+                            Id = -2000024,
+                            ParentCategory = doorParentTemplate
+                        },
                         IsHidden = false
                     }
                 }
@@ -315,10 +317,17 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             vgParam.EditNestedDataCommand.Execute(null);
 
             Assert.AreEqual(2, viewModel.CategoryGraphicOverrides.Count);
-            Assert.IsTrue(viewModel.CategoryGraphicOverrides.Any(o =>
-                o.ParentCategory?.Name == "Walls" && o.Category?.Name == "Hidden Lines" && o.IsHidden));
-            Assert.IsTrue(viewModel.CategoryGraphicOverrides.Any(o =>
-                o.ParentCategory?.Name == "Doors" && o.Category?.Name == "Hidden Lines" && !o.IsHidden && o.GraphicOverride?.Halftone == true));
+            CategoryGraphicOverridesModel savedWallHidden = viewModel.CategoryGraphicOverrides.First(o =>
+                o.Category?.ParentCategory?.Name == "Walls" && o.Category?.Name == "Hidden Lines" && o.IsHidden);
+            CategoryGraphicOverridesModel savedDoorHidden = viewModel.CategoryGraphicOverrides.First(o =>
+                o.Category?.ParentCategory?.Name == "Doors" && o.Category?.Name == "Hidden Lines" && !o.IsHidden && o.GraphicOverride?.Halftone == true);
+            Assert.IsNotNull(savedWallHidden);
+            Assert.IsNotNull(savedDoorHidden);
+            Assert.AreNotSame(doorParentTemplate, savedDoorHidden.Category.ParentCategory,
+                "CloneOverrideTemplate must deep-clone Category.ParentCategory.");
+            savedDoorHidden.Category.ParentCategory!.Name = "MutatedDoors";
+            Assert.AreEqual("Doors", doorParentTemplate.Name,
+                "Mutating a cloned override's ParentCategory must not mutate the source catalog template.");
             Assert.AreEqual(0, viewModel.Parameters.Count);
         }
     }

@@ -59,8 +59,8 @@ namespace SyntheticTests.Features.StandardsManagement
         public void Execute_SearchParameterValues_ReplacesMatchInEditableParameters()
         {
             // Arrange
-            var param1 = new ParameterModel("Comments", "Legacy value", null, "String", 1, null, false, false);
-            var param2 = new ParameterModel("Mark", "ReadOnly value", null, "String", 2, null, false, true); // ReadOnly
+            var param1 = new ParameterModel(new ParameterIdModel { Name = "Comments", StorageType = "String", Id = 1 }, "Legacy value", null, false);
+            var param2 = new ParameterModel(new ParameterIdModel { Name = "Mark", StorageType = "String", Id = 2 }, "ReadOnly value", null, true); // ReadOnly
             var element = new ElementModel
             {
                 Name = "Wall",
@@ -80,7 +80,7 @@ namespace SyntheticTests.Features.StandardsManagement
         public void Execute_SearchBoth_ReplacesBothNamesAndParams()
         {
             // Arrange
-            var param = new ParameterModel("Comments", "Text value", null, "String", 1, null, false, false);
+            var param = new ParameterModel(new ParameterIdModel { Name = "Comments", StorageType = "String", Id = 1 }, "Text value", null, false);
             var element = new ElementModel
             {
                 Name = "Wall-value",

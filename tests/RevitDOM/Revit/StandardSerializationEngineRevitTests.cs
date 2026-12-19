@@ -979,7 +979,6 @@ namespace SyntheticTests.RevitDOM
                     Class = "Autodesk.Revit.DB.Category",
                     Document = docA,
                     Element = dummyObj,
-                    RevitCategory = dummyObj,
                     IsTemplate = false
                 };
 
@@ -998,7 +997,8 @@ namespace SyntheticTests.RevitDOM
                     Assert.AreEqual(docB.Title, boundWall.Document.Title, "Rebound WallType must belong to docB.");
                 }
                 Assert.IsNull(viewModel.View, "ViewModel.View should be cleared.");
-                Assert.IsNull(catModel.RevitCategory, "CategoryModel.RevitCategory should be cleared.");
+                Assert.AreNotSame(docA, catModel.Document, "Stale CategoryModel.Document reference must be cleared.");
+                Assert.AreNotSame(dummyObj, catModel.Element, "Stale CategoryModel.Element reference must be cleared.");
             });
         }
 

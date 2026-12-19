@@ -276,7 +276,7 @@ namespace Synthetic.RevitDOM.Translation
             // Purge View-owned BuiltInParameters from generic parameters
             if (model.Parameters != null)
             {
-                model.Parameters.RemoveAll(p => IsViewOwnedBuiltInParameter(p.Id));
+                model.Parameters.RemoveAll(p => IsViewOwnedBuiltInParameter(p.ParameterId?.Id ?? 0));
             }
         }
 
@@ -568,7 +568,7 @@ namespace Synthetic.RevitDOM.Translation
                     {
                         foreach (CategoryGraphicOverridesModel catOverride in model.CategoryGraphicOverrides)
                         {
-                            Category? resolvedCat = catOverride.Category?.GetCategory(doc, catOverride.ParentCategory);
+                            Category? resolvedCat = _identityService.ResolveCategory(catOverride.Category, doc);
                             if (resolvedCat != null)
                             {
                                 appliedCategoryIds.Add(resolvedCat.Id);

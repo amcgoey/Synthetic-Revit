@@ -166,7 +166,142 @@ namespace Synthetic.RevitDOM.Translation
                 model.Name = parameter.Definition.Name;
             }
 
+            if (parameter.IsShared && string.IsNullOrEmpty(model.SharedGuid))
+            {
+                Guid paramGuid = parameter.GUID;
+                if (paramGuid != Guid.Empty)
+                {
+                    model.SharedGuid = paramGuid.ToString();
+                }
+            }
+
             return model;
+        }
+
+        public CategoryIdModel ToCategoryIdModel(Category category, Document doc, bool isTemplate = false)
+        {
+            return ToCategoryIdModelInternal(category, isTemplate, 0);
+        }
+
+        private static CategoryIdModel ToCategoryIdModelInternal(Category category, bool isTemplate, int depth)
+        {
+            if (category == null)
+            {
+                return null!;
+            }
+
+            long idVal = BuiltInIdHelper.GetIdValue(category.Id);
+            BuiltInIdHelper.TryGetBuiltInCategoryName(idVal, out string? bicName);
+
+            var model = new CategoryIdModel
+            {
+                Name = category.Name ?? string.Empty,
+                BuiltInCategoryName = bicName,
+                Id = idVal,
+                IsTemplate = isTemplate
+            };
+
+            if (category.Parent != null && depth < 16)
+            {
+                model.ParentCategory = ToCategoryIdModelInternal(category.Parent, isTemplate, depth + 1);
+            }
+
+            return model;
+        }
+
+        public Category? ResolveCategory(CategoryIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            if (model == null || doc == null)
+            {
+                return null;
+            }
+
+            // Step 1a: Validated BuiltInCategory enum name
+            if (BuiltInIdHelper.TryParseBuiltInCategory(model.BuiltInCategoryName, out BuiltInCategory bicFromName))
+            {
+                Category? byBic = Category.GetCategory(doc, bicFromName);
+                if (byBic != null)
+                {
+                    return byBic;
+                }
+            }
+
+            // Step 1b: Valid negative built-in category ID (< -1, never -1)
+            if (model.Id < -1)
+            {
+                Category? byNegId = Category.GetCategory(doc, BuiltInIdHelper.CreateElementId(model.Id));
+                if (byNegId != null)
+                {
+                    return byNegId;
+                }
+            }
+
+            // Step 2: Positive ID (opt-in SameDocument only, never when IsTemplate == true)
+            if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
+            {
+                Category? byPosId = Category.GetCategory(doc, BuiltInIdHelper.CreateElementId(model.Id));
+                if (byPosId != null)
+                {
+                    return byPosId;
+                }
+            }
+
+            string normName = ElementIdModel.NormalizeToken(model.Name);
+
+            // Step 3: Parent-scoped subcategory lookup (never fall back across unrelated parents)
+            if (model.ParentCategory != null)
+            {
+                if (normName.Length == 0)
+                {
+                    return null;
+                }
+
+                Category? parent = ResolveCategory(model.ParentCategory, doc, mode);
+                if (parent == null)
+                {
+                    return null;
+                }
+
+                return parent.SubCategories
+                    .Cast<Category>()
+                    .FirstOrDefault(c => string.Equals(ElementIdModel.NormalizeToken(c.Name), normName, StringComparison.OrdinalIgnoreCase));
+            }
+
+            // Step 4: Top-level category lookup (including OST_* token fallback)
+            if (normName.Length == 0)
+            {
+                return null;
+            }
+
+            if (BuiltInIdHelper.TryParseBuiltInCategory(normName, out BuiltInCategory bicFromDisplayName))
+            {
+                Category? byBicName = Category.GetCategory(doc, bicFromDisplayName);
+                if (byBicName != null)
+                {
+                    return byBicName;
+                }
+            }
+
+            Category? topLevel = doc.Settings.Categories
+                .Cast<Category>()
+                .FirstOrDefault(c => string.Equals(ElementIdModel.NormalizeToken(c.Name), normName, StringComparison.OrdinalIgnoreCase));
+            if (topLevel != null)
+            {
+                return topLevel;
+            }
+
+            foreach (Category parent in doc.Settings.Categories)
+            {
+                Category? sub = parent.SubCategories
+                    .Cast<Category>()
+                    .FirstOrDefault(c => string.Equals(ElementIdModel.NormalizeToken(c.Name), normName, StringComparison.OrdinalIgnoreCase));
+                if (sub != null)
+                {
+                    return sub;
+                }
+            }
+
+            return null;
         }
 
         public ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
@@ -279,6 +414,18 @@ namespace Synthetic.RevitDOM.Translation
             if (builtInId != null)
             {
                 return builtInId;
+            }
+
+            if (IsCategoryClass(model.Class))
+            {
+                var catIdModel = new CategoryIdModel
+                {
+                    Name = model.Name,
+                    Id = model.Id,
+                    IsTemplate = model.IsTemplate
+                };
+                Category? category = ResolveCategory(catIdModel, doc, mode);
+                return category?.Id ?? ElementId.InvalidElementId;
             }
 
             var elem = ResolveElement(model, doc, mode);
@@ -395,6 +542,7 @@ namespace Synthetic.RevitDOM.Translation
         public Element ResolveElement(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
             if (model == null || doc == null) return null;
+            if (IsCategoryClass(model.Class)) return null;
 
             bool isSharedParam = IsSharedParameterClass(model.Class);
             string normUid = (!model.IsTemplate || isSharedParam)
@@ -488,6 +636,14 @@ namespace Synthetic.RevitDOM.Translation
                 StringComparison.OrdinalIgnoreCase);
         }
 
+        private static bool IsCategoryClass(string? className)
+        {
+            return string.Equals(
+                StandardTypeMetadataRegistry.NormalizeClassName(className),
+                "Autodesk.Revit.DB.Category",
+                StringComparison.OrdinalIgnoreCase);
+        }
+
         private bool MatchesElementGuards(Element elem, ElementIdModel model)
         {
             if (!string.IsNullOrWhiteSpace(model.Class) && !VerifyType(elem, model.Class))
@@ -520,6 +676,11 @@ namespace Synthetic.RevitDOM.Translation
 
         private Element? ResolveByNameWithGuards(string candidateName, Type expectedType, ElementIdModel model, Document doc)
         {
+            if (!typeof(Element).IsAssignableFrom(expectedType))
+            {
+                return null;
+            }
+
             if (typeof(View).IsAssignableFrom(expectedType))
             {
                 var matchingViews = new FilteredElementCollector(doc)

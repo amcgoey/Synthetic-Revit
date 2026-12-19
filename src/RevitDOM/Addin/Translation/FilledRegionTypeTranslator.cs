@@ -41,10 +41,13 @@ namespace Synthetic.RevitDOM.Translation
             if (model.Parameters != null)
             {
                 model.Parameters.RemoveAll(p =>
-                    p.Id == (long)BuiltInParameter.FOREGROUND_PATTERN_COLOR_PARAM ||
-                    p.Id == (long)BuiltInParameter.BACKGROUND_PATTERN_COLOR_PARAM ||
-                    p.Id == (long)BuiltInParameter.FOREGROUND_ANY_PATTERN_ID_PARAM ||
-                    p.Id == (long)BuiltInParameter.BACKGROUND_DRAFT_PATTERN_ID_PARAM);
+                {
+                    long id = p.ParameterId?.Id ?? 0;
+                    return id == (long)BuiltInParameter.FOREGROUND_PATTERN_COLOR_PARAM ||
+                           id == (long)BuiltInParameter.BACKGROUND_PATTERN_COLOR_PARAM ||
+                           id == (long)BuiltInParameter.FOREGROUND_ANY_PATTERN_ID_PARAM ||
+                           id == (long)BuiltInParameter.BACKGROUND_DRAFT_PATTERN_ID_PARAM;
+                });
             }
         }
 

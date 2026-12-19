@@ -50,10 +50,13 @@ namespace SyntheticTests.Features.StandardsManagement
                     {
                         new ParameterModel
                         {
-                            Name = "Description",
-                            Value = "Synthetic Integration Test Material Description",
-                            StorageType = "String",
-                            Id = (int)BuiltInParameter.ALL_MODEL_DESCRIPTION
+                            ParameterId = new ParameterIdModel
+                            {
+                                Name = "Description",
+                                StorageType = "String",
+                                Id = (long)BuiltInParameter.ALL_MODEL_DESCRIPTION
+                            },
+                            Value = "Synthetic Integration Test Material Description"
                         }
                     };
 

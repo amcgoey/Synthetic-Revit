@@ -78,10 +78,10 @@ namespace SyntheticTests.RevitDOM
                     // Verify Purge Rule
                     Assert.IsNotNull(model.Parameters);
                     var overlappingParams = model.Parameters.Where(p =>
-                        p.Id == (long)BuiltInParameter.FOREGROUND_PATTERN_COLOR_PARAM ||
-                        p.Id == (long)BuiltInParameter.BACKGROUND_PATTERN_COLOR_PARAM ||
-                        p.Id == (long)BuiltInParameter.FOREGROUND_ANY_PATTERN_ID_PARAM ||
-                        p.Id == (long)BuiltInParameter.BACKGROUND_DRAFT_PATTERN_ID_PARAM
+                        p.ParameterId.Id == (long)BuiltInParameter.FOREGROUND_PATTERN_COLOR_PARAM ||
+                        p.ParameterId.Id == (long)BuiltInParameter.BACKGROUND_PATTERN_COLOR_PARAM ||
+                        p.ParameterId.Id == (long)BuiltInParameter.FOREGROUND_ANY_PATTERN_ID_PARAM ||
+                        p.ParameterId.Id == (long)BuiltInParameter.BACKGROUND_DRAFT_PATTERN_ID_PARAM
                     ).ToList();
 
                     Assert.IsEmpty(overlappingParams, "Redundant built-in parameters were not purged from parameters collection.");

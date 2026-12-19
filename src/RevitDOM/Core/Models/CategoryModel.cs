@@ -17,9 +17,10 @@ namespace Synthetic.RevitDOM.Models
         {
             get
             {
-                if (!string.IsNullOrEmpty(ParentCategoryName))
+                string? parentName = CategoryId?.ParentCategory?.Name;
+                if (!string.IsNullOrEmpty(parentName))
                 {
-                    return ParentCategoryName!;
+                    return parentName!;
                 }
                 return "Built-In Categories";
             }
@@ -35,11 +36,6 @@ namespace Synthetic.RevitDOM.Models
             set { }
         }
 
-        /// <summary>
-        /// Gets or sets the name of the parent category, if applicable.
-        /// </summary>
-        public string? ParentCategoryName { get; set; }
-
         private string? _categoryGroupLevel1;
         /// <summary>
         /// Gets or sets the Level 1 category grouping (e.g. Line Styles, Model Categories).
@@ -50,13 +46,14 @@ namespace Synthetic.RevitDOM.Models
             {
                 if (string.IsNullOrEmpty(_categoryGroupLevel1))
                 {
+                    string? parentName = CategoryId?.ParentCategory?.Name;
                     bool isLineStyle = string.Equals(Name, "Lines", StringComparison.OrdinalIgnoreCase) ||
-                                       string.Equals(ParentCategoryName, "Lines", StringComparison.OrdinalIgnoreCase);
+                                       string.Equals(parentName, "Lines", StringComparison.OrdinalIgnoreCase);
 
                     bool isImported = (Name != null && (Name.StartsWith("Imports in ", StringComparison.OrdinalIgnoreCase) ||
                                       Name.IndexOf(".dwg", StringComparison.OrdinalIgnoreCase) >= 0)) ||
-                                      (ParentCategoryName != null && (ParentCategoryName.StartsWith("Imports in ", StringComparison.OrdinalIgnoreCase) ||
-                                      ParentCategoryName.IndexOf(".dwg", StringComparison.OrdinalIgnoreCase) >= 0));
+                                      (parentName != null && (parentName.StartsWith("Imports in ", StringComparison.OrdinalIgnoreCase) ||
+                                      parentName.IndexOf(".dwg", StringComparison.OrdinalIgnoreCase) >= 0));
 
                     if (isLineStyle) return "Line Styles";
                     if (isImported) return "Imported Categories";
@@ -78,7 +75,8 @@ namespace Synthetic.RevitDOM.Models
             {
                 if (string.IsNullOrEmpty(_categoryGroupLevel2))
                 {
-                    return !string.IsNullOrEmpty(ParentCategoryName) ? ParentCategoryName! : (Name ?? string.Empty);
+                    string? parentName = CategoryId?.ParentCategory?.Name;
+                    return !string.IsNullOrEmpty(parentName) ? parentName! : (Name ?? string.Empty);
                 }
                 return _categoryGroupLevel2!;
             }
@@ -126,20 +124,9 @@ namespace Synthetic.RevitDOM.Models
         public ElementIdModel? LinePatternCut { get; set; }
 
         /// <summary>
-        /// Gets or sets the CategoryIdModel wrapper. Ignored in JSON.
+        /// Gets or sets the self-contained <see cref="CategoryIdModel"/> identity wrapper including any parent category.
         /// </summary>
-        [JsonIgnoreAttribute]
         public CategoryIdModel CategoryId { get; set; }
-
-        /// <summary>
-        /// Gets or sets the underlying Revit Category object. Ignored in JSON.
-        /// </summary>
-        [JsonIgnoreAttribute]
-        public object? RevitCategory
-        {
-            get => this.CategoryId.Category;
-            set => this.CategoryId.Category = value;
-        }
 
         /// <summary>
         /// Initializes a new instance of the CategoryModel class.
@@ -160,24 +147,16 @@ namespace Synthetic.RevitDOM.Models
             this.Parameters = new List<ParameterModel>();
 
             this.Parameters.Add(new ParameterModel(
-                "LineWeightProjection",
+                new ParameterIdModel { Name = "LineWeightProjection", StorageType = "Integer" },
                 this.LineWeightProjection?.ToString() ?? "",
                 null,
-                "Integer",
-                0,
-                "",
-                false,
                 false
             ));
 
             this.Parameters.Add(new ParameterModel(
-                "LineWeightCut",
+                new ParameterIdModel { Name = "LineWeightCut", StorageType = "Integer" },
                 this.LineWeightCut?.ToString() ?? "",
                 null,
-                "Integer",
-                0,
-                "",
-                false,
                 false
             ));
 
@@ -187,46 +166,30 @@ namespace Synthetic.RevitDOM.Models
                 colorStr = $"{this.LineColor.Red}, {this.LineColor.Green}, {this.LineColor.Blue}";
             }
             this.Parameters.Add(new ParameterModel(
-                "LineColor",
+                new ParameterIdModel { Name = "LineColor", StorageType = "String" },
                 colorStr,
                 null,
-                "String",
-                0,
-                "",
-                false,
                 false
             ));
 
             this.Parameters.Add(new ParameterModel(
-                "Material",
+                new ParameterIdModel { Name = "Material", StorageType = "ElementId" },
                 this.Material?.Name ?? "",
                 this.Material,
-                "ElementId",
-                0,
-                "",
-                false,
                 false
             ));
 
             this.Parameters.Add(new ParameterModel(
-                "LinePatternProjection",
+                new ParameterIdModel { Name = "LinePatternProjection", StorageType = "ElementId" },
                 this.LinePatternProjection?.Name ?? "",
                 this.LinePatternProjection,
-                "ElementId",
-                0,
-                "",
-                false,
                 false
             ));
 
             this.Parameters.Add(new ParameterModel(
-                "LinePatternCut",
+                new ParameterIdModel { Name = "LinePatternCut", StorageType = "ElementId" },
                 this.LinePatternCut?.Name ?? "",
                 this.LinePatternCut,
-                "ElementId",
-                0,
-                "",
-                false,
                 false
             ));
         }
@@ -238,7 +201,7 @@ namespace Synthetic.RevitDOM.Models
         {
             if (this.Parameters == null) return;
 
-            var pLineWeightProjection = this.Parameters.FirstOrDefault(p => p.Name == "LineWeightProjection");
+            var pLineWeightProjection = this.Parameters.FirstOrDefault(p => p.ParameterId?.Name == "LineWeightProjection");
             if (pLineWeightProjection != null && int.TryParse(pLineWeightProjection.Value, out int lwp))
             {
                 this.LineWeightProjection = lwp;
@@ -248,7 +211,7 @@ namespace Synthetic.RevitDOM.Models
                 this.LineWeightProjection = null;
             }
 
-            var pLineWeightCut = this.Parameters.FirstOrDefault(p => p.Name == "LineWeightCut");
+            var pLineWeightCut = this.Parameters.FirstOrDefault(p => p.ParameterId?.Name == "LineWeightCut");
             if (pLineWeightCut != null && int.TryParse(pLineWeightCut.Value, out int lwc))
             {
                 this.LineWeightCut = lwc;
@@ -258,7 +221,7 @@ namespace Synthetic.RevitDOM.Models
                 this.LineWeightCut = null;
             }
 
-            var pLineColor = this.Parameters.FirstOrDefault(p => p.Name == "LineColor");
+            var pLineColor = this.Parameters.FirstOrDefault(p => p.ParameterId?.Name == "LineColor");
             if (pLineColor != null && !string.IsNullOrWhiteSpace(pLineColor.Value))
             {
                 var parts = pLineColor.Value!.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
@@ -271,7 +234,7 @@ namespace Synthetic.RevitDOM.Models
                 }
             }
 
-            var pMaterial = this.Parameters.FirstOrDefault(p => p.Name == "Material");
+            var pMaterial = this.Parameters.FirstOrDefault(p => p.ParameterId?.Name == "Material");
             if (pMaterial != null)
             {
                 if (pMaterial.ValueElemId != null)
@@ -288,7 +251,7 @@ namespace Synthetic.RevitDOM.Models
                 }
             }
 
-            var pLinePatternProjection = this.Parameters.FirstOrDefault(p => p.Name == "LinePatternProjection");
+            var pLinePatternProjection = this.Parameters.FirstOrDefault(p => p.ParameterId?.Name == "LinePatternProjection");
             if (pLinePatternProjection != null)
             {
                 if (pLinePatternProjection.ValueElemId != null)
@@ -305,7 +268,7 @@ namespace Synthetic.RevitDOM.Models
                 }
             }
 
-            var pLinePatternCut = this.Parameters.FirstOrDefault(p => p.Name == "LinePatternCut");
+            var pLinePatternCut = this.Parameters.FirstOrDefault(p => p.ParameterId?.Name == "LinePatternCut");
             if (pLinePatternCut != null)
             {
                 if (pLinePatternCut.ValueElemId != null)

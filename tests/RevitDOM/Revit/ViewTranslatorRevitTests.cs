@@ -329,7 +329,7 @@ namespace SyntheticTests.RevitDOM
                 hydratedSheet.Name = "Injected_Unified_Sheet";
                 hydratedSheet.UniqueId = null;
                 hydratedSheet.Id = 0;
-                var sheetNumParam = hydratedSheet.Parameters.FirstOrDefault(p => p.Id == (long)BuiltInParameter.SHEET_NUMBER);
+                var sheetNumParam = hydratedSheet.Parameters.FirstOrDefault(p => p.ParameterId.Id == (long)BuiltInParameter.SHEET_NUMBER);
                 if (sheetNumParam != null)
                 {
                     sheetNumParam.Value = "U-102";
@@ -632,7 +632,7 @@ namespace SyntheticTests.RevitDOM
                     ScheduleSettings = new ScheduleSettingsModel
                     {
                         Kind = ScheduleKind.SingleCategory,
-                        CategoryId = new ElementIdModel { Name = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
+                        CategoryId = new CategoryIdModel { Name = "OST_Doors", BuiltInCategoryName = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
                         Fields = new List<ScheduleFieldModel>
                         {
                             new ScheduleFieldModel
@@ -676,7 +676,7 @@ namespace SyntheticTests.RevitDOM
                     ScheduleSettings = new ScheduleSettingsModel
                     {
                         Kind = ScheduleKind.SingleCategory,
-                        CategoryId = new ElementIdModel { Name = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
+                        CategoryId = new CategoryIdModel { Name = "OST_Doors", BuiltInCategoryName = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
                         Fields = new List<ScheduleFieldModel>
                         {
                             new ScheduleFieldModel
@@ -784,7 +784,7 @@ namespace SyntheticTests.RevitDOM
 
                 foreach (long ownedId in viewOwnedIds)
                 {
-                    Assert.IsFalse(extracted.Parameters.Any(p => p.Id == ownedId),
+                    Assert.IsFalse(extracted.Parameters.Any(p => p.ParameterId.Id == ownedId),
                         $"View-owned BuiltInParameter {ownedId} must be purged on extraction.");
                 }
 
@@ -793,9 +793,13 @@ namespace SyntheticTests.RevitDOM
                 {
                     new ParameterModel
                     {
-                        Id = (long)BuiltInParameter.VIEW_SCALE,
-                        Name = "View Scale",
-                        StorageType = "Integer",
+                        ParameterId = new ParameterIdModel
+                        {
+                            Id = (long)BuiltInParameter.VIEW_SCALE,
+                            BuiltInParameterName = nameof(BuiltInParameter.VIEW_SCALE),
+                            Name = "View Scale",
+                            StorageType = "Integer"
+                        },
                         Value = "200"
                     }
                 };

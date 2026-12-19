@@ -105,7 +105,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     ParameterModel? baselineParam = null;
                     if (_baselineModel?.Parameters != null)
                     {
-                        baselineParam = _baselineModel.Parameters.FirstOrDefault(p => p.Name == param.Name);
+                        baselineParam = _baselineModel.Parameters.FirstOrDefault(p => p.ParameterId?.Name == param.ParameterId?.Name);
                     }
                     Parameters.Add(CreateParameterWrapper(param, _model, baselineParam));
                 }
@@ -115,26 +115,18 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             if (_model is HostObjTypeModel)
             {
                 AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                    "CompoundStructure",
+                    new ParameterIdModel { Name = "CompoundStructure", StorageType = "ComplexNested" },
                     "Complex structure data",
                     null,
-                    "ComplexNested",
-                    0,
-                    null,
-                    false,
                     false
                 ), _model, null));
             }
             else if (_model is ViewModel)
             {
                 AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                    "VisibilityGraphics",
+                    new ParameterIdModel { Name = "VisibilityGraphics", StorageType = "ComplexNested" },
                     "Complex graphics override data",
                     null,
-                    "ComplexNested",
-                    0,
-                    null,
-                    false,
                     false
                 ), _model, null));
             }
@@ -145,19 +137,19 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 if (_model is FillPatternElementModel fpModel)
                 {
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "Target",
+                        new ParameterIdModel { Name = "Target", StorageType = "String" },
                         fpModel.Pattern?.Target.ToString() ?? "",
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "HostOrientation",
+                        new ParameterIdModel { Name = "HostOrientation", StorageType = "String" },
                         fpModel.Pattern?.HostOrientation.ToString() ?? "",
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "GridCount",
+                        new ParameterIdModel { Name = "GridCount", StorageType = "Integer" },
                         fpModel.Pattern?.FillGrids?.Count.ToString() ?? "0",
-                        null, "Integer", 0, "", false, true
+                        null, true
                     ), _model, null));
                 }
             }
@@ -166,17 +158,17 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 if (_model is LinePatternElementModel lpModel)
                 {
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "SegmentCount",
+                        new ParameterIdModel { Name = "SegmentCount", StorageType = "Integer" },
                         lpModel.Segments?.Count.ToString() ?? "0",
-                        null, "Integer", 0, "", false, true
+                        null, true
                     ), _model, null));
                     if (lpModel.Segments != null)
                     {
                         string desc = string.Join(", ", lpModel.Segments.Select(s => $"{s.Type}: {s.Length}"));
                         AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                            "Segments",
+                            new ParameterIdModel { Name = "Segments", StorageType = "String" },
                             desc,
-                            null, "String", 0, "", false, true
+                            null, true
                         ), _model, null));
                     }
                 }
@@ -186,17 +178,17 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 if (_model is ParameterFilterElementModel pfm && pfm.Categories != null)
                 {
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "FilterCategories",
+                        new ParameterIdModel { Name = "FilterCategories", StorageType = "String" },
                         string.Join(", ", pfm.Categories.Select(c => c.Name)),
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                 }
                 else
                 {
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "FilterCategories",
+                        new ParameterIdModel { Name = "FilterCategories", StorageType = "String" },
                         "Offline / Not loaded",
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                 }
             }
@@ -205,32 +197,32 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 if (_model is ParameterElementModel pem && !string.IsNullOrEmpty(pem.SharedParameterGuid))
                 {
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "GUID",
+                        new ParameterIdModel { Name = "GUID", StorageType = "String" },
                         pem.SharedParameterGuid!,
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "ParameterName",
+                        new ParameterIdModel { Name = "ParameterName", StorageType = "String" },
                         pem.Name,
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "ParameterGroup",
+                        new ParameterIdModel { Name = "ParameterGroup", StorageType = "String" },
                         pem.ParameterGroup ?? string.Empty,
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "ParameterType",
+                        new ParameterIdModel { Name = "ParameterType", StorageType = "String" },
                         pem.ParameterType ?? string.Empty,
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                 }
                 else
                 {
                     AddSyntheticParameter(CreateParameterWrapper(new ParameterModel(
-                        "GUID",
+                        new ParameterIdModel { Name = "GUID", StorageType = "String" },
                         "Offline / Not loaded",
-                        null, "String", 0, "", false, true
+                        null, true
                     ), _model, null));
                 }
             }
@@ -547,14 +539,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                     var valStr = val?.ToString() ?? string.Empty;
 
                     var dummyParam = new ParameterModel(
-                        Name: prop.Name,
-                        Value: valStr,
-                        ValueElemId: null,
-                        StorageType: targetType.Name,
-                        Id: 0,
-                        GUID: null,
-                        IsShared: false,
-                        IsReadOnly: isReadOnly
+                        new ParameterIdModel { Name = prop.Name, StorageType = targetType.Name },
+                        valStr,
+                        null,
+                        isReadOnly
                     );
 
                     // Find corresponding baseline value for dirty tracking if available
@@ -566,14 +554,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         {
                             var baseVal = baselineProp.GetValue(_baselineModel);
                             baselineParam = new ParameterModel(
-                                Name: prop.Name,
-                                Value: baseVal?.ToString() ?? string.Empty,
-                                ValueElemId: null,
-                                StorageType: targetType.Name,
-                                Id: 0,
-                                GUID: null,
-                                IsShared: false,
-                                IsReadOnly: isReadOnly
+                                new ParameterIdModel { Name = prop.Name, StorageType = targetType.Name },
+                                baseVal?.ToString() ?? string.Empty,
+                                null,
+                                isReadOnly
                             );
                         }
                     }

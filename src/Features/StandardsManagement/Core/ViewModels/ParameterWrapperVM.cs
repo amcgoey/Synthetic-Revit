@@ -93,14 +93,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         {
             _nestedDataTarget = nestedDataTarget ?? throw new ArgumentNullException(nameof(nestedDataTarget));
             _model = new ParameterModel(
-                Name: propertyName,
-                Value: "[Complex Nested Data]",
-                ValueElemId: null,
-                StorageType: "String",
-                Id: 0,
-                GUID: null,
-                IsShared: false,
-                IsReadOnly: !IsSupportedNestedDataTarget(_nestedDataTarget)
+                new ParameterIdModel { Name = propertyName, StorageType = "String" },
+                "[Complex Nested Data]",
+                null,
+                !IsSupportedNestedDataTarget(_nestedDataTarget)
             );
             _userPromptService = userPromptService;
             _dialogService = dialogService;
@@ -122,27 +118,32 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// <summary>
         /// Gets the parameter Name. (Read-Only)
         /// </summary>
-        public string Name => _model.Name;
+        public string Name => _model.ParameterId?.Name ?? string.Empty;
 
         /// <summary>
         /// Gets the parameter StorageType (e.g. Integer, Double, ElementId, String). (Read-Only)
         /// </summary>
-        public string StorageType => _model.StorageType;
+        public string StorageType => _model.ParameterId?.StorageType ?? string.Empty;
 
         /// <summary>
         /// Gets the parameter Id. (Read-Only)
         /// </summary>
-        public long Id => _model.Id;
+        public long Id => _model.ParameterId?.Id ?? 0;
 
         /// <summary>
         /// Gets the parameter GUID if it is a shared parameter. (Read-Only)
         /// </summary>
-        public string? GUID => _model.GUID;
+        public string? GUID => _model.ParameterId?.SharedGuid;
 
         /// <summary>
         /// Gets whether the parameter is a shared parameter. (Read-Only)
         /// </summary>
-        public bool IsShared => _model.IsShared;
+        public bool IsShared => !string.IsNullOrEmpty(_model.ParameterId?.SharedGuid);
+
+        /// <summary>
+        /// Gets the built-in parameter enum name, if applicable. (Read-Only)
+        /// </summary>
+        public string? BuiltInParameterName => _model.ParameterId?.BuiltInParameterName;
 
         private bool _isDirty;
         /// <summary>

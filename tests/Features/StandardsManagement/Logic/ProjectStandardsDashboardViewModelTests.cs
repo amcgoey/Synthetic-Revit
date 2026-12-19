@@ -158,7 +158,7 @@ namespace SyntheticTests.Features.StandardsManagement
                 SurfaceForegroundPatternId = new ElementIdModel { Name = "OldPattern", Id = 123, UniqueId = "uid-1" },
                 Parameters = new List<ParameterModel>
                 {
-                    new ParameterModel("Fill Pattern", "OldAlias", null, "ElementId", 1, null, false, false)
+                    new ParameterModel(new ParameterIdModel { Name = "Fill Pattern", StorageType = "ElementId", Id = 1 }, "OldAlias", null, false)
                 }
             };
             var dependentItem = new QueueItemModel(dependentMat, true, true);
@@ -206,13 +206,9 @@ namespace SyntheticTests.Features.StandardsManagement
                 Parameters = new List<ParameterModel>
                 {
                     new ParameterModel(
-                        "View Template",
+                        new ParameterIdModel { Name = "View Template", StorageType = "ElementId", Id = -1006905 },
                         "Standard",
                         new ElementIdModel { Name = "Standard", Class = "Autodesk.Revit.DB.View", Id = 10, UniqueId = "tpl-uid" },
-                        "ElementId",
-                        -1006905,
-                        null,
-                        false,
                         false)
                 }
             }, true, true);

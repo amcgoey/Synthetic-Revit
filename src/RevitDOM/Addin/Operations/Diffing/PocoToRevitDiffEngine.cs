@@ -82,6 +82,15 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
                     if (string.IsNullOrEmpty(incomingModel.Class)) continue;
 
+                    if (incomingModel is CategoryModel incomingCategory)
+                    {
+                        Category? liveCategory = StandardTypeRegistry.ResolveTargetCategory(incomingCategory, target, _identityService);
+                        if (liveCategory == null) continue;
+
+                        CompareCategory(incomingCategory, liveCategory, target, categoryName, ref fakeIdCounter, cluster);
+                        continue;
+                    }
+
                     Element? liveElement = StandardTypeRegistry.ResolveTargetElement(incomingModel, target);
                     if (liveElement == null) continue; // No match found, skip
 
@@ -121,50 +130,65 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
                     bool isViewComparison = incomingModel is ViewModel && liveElement is RevitView;
 
-                    // Compare parameters
+                    // Compare parameters under ThreadStatic warning isolation
                     if (incomingModel.Parameters != null)
                     {
-                        foreach (var paramModel in incomingModel.Parameters)
+                        var savedWarnings = new List<string>(SerializationResultModel.CurrentThreadWarnings);
+                        try
                         {
-                            if (string.IsNullOrEmpty(paramModel.Name)) continue;
-                            if (isViewComparison && IsViewOwnedParameter(paramModel)) continue;
-
-                            Parameter? p = GetLiveParameter(liveElement, paramModel);
-                            string srcStorage = p != null ? p.StorageType.ToString() : (paramModel.StorageType ?? "String");
-                            string srcVal = p != null ? GetParameterValueWithoutPrefix(p) : string.Empty;
-
-                            string tgtStorage = paramModel.StorageType ?? "String";
-                            string tgtVal = GetJsonParameterValue(target, paramModel, _identityService);
-
-                            bool isSchemaMismatch = (srcStorage != tgtStorage);
-                            bool hasConflict = (srcVal != tgtVal);
-
-                            sourceType.Parameters[paramModel.Name] = $"{srcStorage}:{srcVal}";
-                            targetType.Parameters[paramModel.Name] = $"{tgtStorage}:{tgtVal}";
-
-                            if (hasConflict || isSchemaMismatch)
+                            SerializationResultModel.ClearWarnings();
+                            foreach (var paramModel in incomingModel.Parameters)
                             {
-                                var row = new ParameterDiffRowModel
+                                ParameterIdModel? pid = paramModel.ParameterId;
+                                string paramKey = pid?.Name ?? pid?.BuiltInParameterName ?? pid?.SharedGuid ?? string.Empty;
+                                if (string.IsNullOrEmpty(paramKey)) continue;
+                                if (isViewComparison && IsViewOwnedParameter(paramModel)) continue;
+
+                                Parameter? p = ParameterEngine.FindParameter(liveElement, pid, target, IdentityMatchMode.CrossDocument, logWarnings: false);
+                                string srcStorage = p != null ? p.StorageType.ToString() : (pid?.StorageType ?? "String");
+                                string srcVal = p != null ? GetParameterValueWithoutPrefix(p) : string.Empty;
+
+                                string tgtStorage = pid?.StorageType ?? "String";
+                                string tgtVal = GetJsonParameterValue(target, paramModel, _identityService);
+
+                                bool isSchemaMismatch = (srcStorage != tgtStorage);
+                                bool hasConflict = (srcVal != tgtVal);
+
+                                sourceType.Parameters[paramKey] = $"{srcStorage}:{srcVal}";
+                                targetType.Parameters[paramKey] = $"{tgtStorage}:{tgtVal}";
+
+                                if (hasConflict || isSchemaMismatch)
                                 {
-                                    ParameterName = paramModel.Name,
-                                    IsSchemaMismatch = isSchemaMismatch,
-                                    HasConflict = hasConflict,
-                                    WinningValueElementId = _identityService.ToModel(fakeTargetId, target, false),
-                                    IsInjectEnabled = (p == null)
-                                };
+                                    var row = new ParameterDiffRowModel
+                                    {
+                                        ParameterName = paramKey,
+                                        IsSchemaMismatch = isSchemaMismatch,
+                                        HasConflict = hasConflict,
+                                        WinningValueElementId = _identityService.ToModel(fakeTargetId, target, false),
+                                        IsInjectEnabled = (p == null)
+                                    };
 
-                                row.Values[_identityService.ToModel(liveElement.Id, target, false)] = srcVal;
-                                row.Values[_identityService.ToModel(fakeTargetId, target, false)] = tgtVal;
+                                    row.Values[_identityService.ToModel(liveElement.Id, target, false)] = srcVal;
+                                    row.Values[_identityService.ToModel(fakeTargetId, target, false)] = tgtVal;
 
-                                row.ValueList = new List<string> { srcVal, tgtVal };
+                                    row.ValueList = new List<string> { srcVal, tgtVal };
 
-                                row.Options = new List<ParameterValueOption>
-                                {
-                                    new ParameterValueOption { ElementId = _identityService.ToModel(liveElement.Id, target, false), DisplayText = srcVal },
-                                    new ParameterValueOption { ElementId = _identityService.ToModel(fakeTargetId, target, false), DisplayText = tgtVal }
-                                };
+                                    row.Options = new List<ParameterValueOption>
+                                    {
+                                        new ParameterValueOption { ElementId = _identityService.ToModel(liveElement.Id, target, false), DisplayText = srcVal },
+                                        new ParameterValueOption { ElementId = _identityService.ToModel(fakeTargetId, target, false), DisplayText = tgtVal }
+                                    };
 
-                                mapping.ParameterResolutions.Add(row);
+                                    mapping.ParameterResolutions.Add(row);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            SerializationResultModel.ClearWarnings();
+                            if (savedWarnings.Count > 0)
+                            {
+                                SerializationResultModel.CurrentThreadWarnings.AddRange(savedWarnings);
                             }
                         }
                     }
@@ -240,28 +264,137 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
         internal static Parameter? GetLiveParameter(Element elem, ParameterModel paramModel)
         {
-            Parameter? param = null;
-            if (paramModel.IsShared && !string.IsNullOrEmpty(paramModel.GUID))
+            if (elem == null || paramModel == null) return null;
+            return ParameterEngine.FindParameter(elem, paramModel.ParameterId, elem.Document, IdentityMatchMode.CrossDocument, logWarnings: false);
+        }
+
+        private void CompareCategory(
+            CategoryModel incomingCategory,
+            Category liveCategory,
+            Document target,
+            string categoryName,
+            ref long fakeIdCounter,
+            DuplicateClusterModel cluster)
+        {
+            ElementId fakeTargetId = BuiltInIdHelper.CreateElementId(fakeIdCounter--);
+            long liveIdVal = BuiltInIdHelper.GetIdValue(liveCategory.Id);
+            string canonicalKey = StandardTypeMetadataRegistry.GetCanonicalKey(incomingCategory);
+
+            var liveModel = new CategoryModel { IsTemplate = incomingCategory.IsTemplate };
+            new CategoryTranslator(_identityService).ExtractSpecifics(liveCategory, liveModel, target);
+
+            ElementIdModel targetElemId = _identityService.ToModel(fakeTargetId, target, false);
+            var sourceElemId = new ElementIdModel
             {
-                try
+                Name = liveCategory.Name,
+                Class = "Autodesk.Revit.DB.Category",
+                Category = liveCategory.Name,
+                Id = liveIdVal,
+                IsTemplate = false
+            };
+
+            var targetType = new DuplicateTypeModel
+            {
+                RevitTypeId = targetElemId,
+                Name = incomingCategory.Name,
+                CanonicalKey = canonicalKey,
+                Parameters = new Dictionary<string, string>()
+            };
+
+            var sourceType = new DuplicateTypeModel
+            {
+                RevitTypeId = sourceElemId,
+                Name = liveCategory.Name,
+                CanonicalKey = canonicalKey,
+                Parameters = new Dictionary<string, string>()
+            };
+
+            var mapping = new TypeMappingModel
+            {
+                SourceType = sourceType,
+                TargetType = targetType,
+                RecommendedAction = RecommendedAction.Merge
+            };
+
+            void AddDiff(string propName, string storageType, string liveVal, string incomingVal)
+            {
+                sourceType.Parameters[propName] = $"{storageType}:{liveVal}";
+                targetType.Parameters[propName] = $"{storageType}:{incomingVal}";
+                if (string.Equals(liveVal, incomingVal, StringComparison.Ordinal)) return;
+
+                var row = new ParameterDiffRowModel
                 {
-                    param = elem.get_Parameter(new Guid(paramModel.GUID));
-                }
-                catch {}
-            }
-            if (param == null && paramModel.Id < 0)
-            {
-                try
+                    ParameterName = propName,
+                    HasConflict = true,
+                    WinningValueElementId = targetElemId,
+                    IsInjectEnabled = true
+                };
+                row.Values[sourceElemId] = liveVal;
+                row.Values[targetElemId] = incomingVal;
+                row.ValueList = new List<string> { liveVal, incomingVal };
+                row.Options = new List<ParameterValueOption>
                 {
-                    param = elem.get_Parameter((BuiltInParameter)paramModel.Id);
-                }
-                catch {}
+                    new ParameterValueOption { ElementId = sourceElemId, DisplayText = liveVal },
+                    new ParameterValueOption { ElementId = targetElemId, DisplayText = incomingVal }
+                };
+                mapping.ParameterResolutions.Add(row);
             }
-            if (param == null)
+
+            static string FormatColor(ColorModel? c) => c == null ? string.Empty : $"{c.Red}, {c.Green}, {c.Blue}";
+
+            AddDiff("LineWeightProjection", "Integer",
+                liveModel.LineWeightProjection?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                incomingCategory.LineWeightProjection?.ToString(CultureInfo.InvariantCulture) ?? string.Empty);
+
+            if (liveCategory.IsCuttable || incomingCategory.LineWeightCut.HasValue || incomingCategory.LinePatternCut != null)
             {
-                param = elem.LookupParameter(paramModel.Name);
+                AddDiff("LineWeightCut", "Integer",
+                    liveModel.LineWeightCut?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    incomingCategory.LineWeightCut?.ToString(CultureInfo.InvariantCulture) ?? string.Empty);
+                AddDiff("LinePatternCut", "ElementId",
+                    liveModel.LinePatternCut?.Name ?? string.Empty,
+                    incomingCategory.LinePatternCut?.Name ?? string.Empty);
             }
-            return param;
+
+            AddDiff("LineColor", "String", FormatColor(liveModel.LineColor), FormatColor(incomingCategory.LineColor));
+            AddDiff("Material", "ElementId", liveModel.Material?.Name ?? string.Empty, incomingCategory.Material?.Name ?? string.Empty);
+            AddDiff("LinePatternProjection", "ElementId",
+                liveModel.LinePatternProjection?.Name ?? string.Empty,
+                incomingCategory.LinePatternProjection?.Name ?? string.Empty);
+
+            if (mapping.ParameterResolutions.Count == 0) return;
+
+            var targetItem = cluster.Items.FirstOrDefault(item => item.IsPrimary);
+            if (targetItem == null)
+            {
+                targetItem = new DuplicateItemModel
+                {
+                    RevitElementId = _identityService.ToModel(ElementId.InvalidElementId, target, false),
+                    ItemName = $"{incomingCategory.Name} (Standard)",
+                    CategoryName = categoryName,
+                    IsPrimary = true,
+                    IsIncludedForMerge = true,
+                    IsLoadableFamily = false
+                };
+                cluster.Items.Add(targetItem);
+            }
+            targetItem.Types.Add(targetType);
+
+            var sourceItem = new DuplicateItemModel
+            {
+                RevitElementId = sourceElemId,
+                ItemName = liveCategory.Name,
+                CategoryName = categoryName,
+                IsPrimary = false,
+                IsIncludedForMerge = true,
+                IsLoadableFamily = false
+            };
+            sourceItem.Types.Add(sourceType);
+            cluster.Items.Add(sourceItem);
+
+            mapping.SourceFamily = sourceItem;
+            mapping.TargetFamily = targetItem;
+            cluster.TypeMappings.Add(mapping);
         }
 
         internal static string GetParameterValueWithoutPrefix(Parameter p)
@@ -292,7 +425,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
         internal static string GetJsonParameterValue(Document doc, ParameterModel paramModel, IIdentityService identityService)
         {
-            if (paramModel.StorageType == "ElementId")
+            if (paramModel.ParameterId?.StorageType == "ElementId")
             {
                 ElementId targetId = paramModel.ValueElemId != null
                     ? identityService.ResolveElementId(paramModel.ValueElemId, doc)
@@ -320,8 +453,18 @@ namespace Synthetic.RevitDOM.Operations.Diffing
 
         private static bool IsViewOwnedParameter(ParameterModel paramModel)
         {
-            return ViewTranslator.IsViewOwnedBuiltInParameter(paramModel.Id) ||
-                   (paramModel.Id == 0 && ViewTranslator.IsViewOwnedParameterName(paramModel.Name));
+            ParameterIdModel? pid = paramModel.ParameterId;
+            if (pid == null) return false;
+            if (pid.Id < -1 && ViewTranslator.IsViewOwnedBuiltInParameter(pid.Id))
+            {
+                return true;
+            }
+            if (BuiltInIdHelper.TryParseBuiltInParameter(pid.BuiltInParameterName, out BuiltInParameter bip) &&
+                ViewTranslator.IsViewOwnedBuiltInParameter((long)bip))
+            {
+                return true;
+            }
+            return pid.Id == 0 && ViewTranslator.IsViewOwnedParameterName(pid.Name);
         }
 
         private void CompareViewSpecificProperties(
@@ -478,12 +621,12 @@ namespace Synthetic.RevitDOM.Operations.Diffing
             CompareBool(DiffPropertyKind.ViewAnnotationCropActive, "Annotation Crop", liveViewModel.AnnotationCropActive, incomingView.AnnotationCropActive);
 
             var liveCatOverrides = (liveViewModel.CategoryGraphicOverrides ?? new List<CategoryGraphicOverridesModel>())
-                .OrderBy(o => o.ParentCategory?.Name ?? string.Empty, StringComparer.Ordinal)
+                .OrderBy(o => o.Category?.ParentCategory?.Name ?? string.Empty, StringComparer.Ordinal)
                 .ThenBy(o => o.Category?.Name ?? string.Empty, StringComparer.Ordinal)
                 .ThenBy(o => o.Category?.Id ?? 0)
                 .ToList();
             var incomingCatOverrides = (incomingView.CategoryGraphicOverrides ?? new List<CategoryGraphicOverridesModel>())
-                .OrderBy(o => o.ParentCategory?.Name ?? string.Empty, StringComparer.Ordinal)
+                .OrderBy(o => o.Category?.ParentCategory?.Name ?? string.Empty, StringComparer.Ordinal)
                 .ThenBy(o => o.Category?.Name ?? string.Empty, StringComparer.Ordinal)
                 .ThenBy(o => o.Category?.Id ?? 0)
                 .ToList();

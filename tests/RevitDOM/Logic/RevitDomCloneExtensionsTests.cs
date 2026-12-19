@@ -53,17 +53,23 @@ namespace SyntheticTests.RevitDOM
                 {
                     new ParameterModel
                     {
-                        Id = 2222,
-                        Name = "Height",
-                        Value = "3000",
-                        StorageType = "Double"
+                        ParameterId = new ParameterIdModel
+                        {
+                            Id = 2222,
+                            Name = "Height",
+                            StorageType = "Double"
+                        },
+                        Value = "3000"
                     },
                     new ParameterModel
                     {
-                        Id = 3333,
-                        Name = "Comments",
-                        Value = "Clean standards",
-                        StorageType = "String"
+                        ParameterId = new ParameterIdModel
+                        {
+                            Id = 3333,
+                            Name = "Comments",
+                            StorageType = "String"
+                        },
+                        Value = "Clean standards"
                     }
                 }
             };
@@ -79,10 +85,11 @@ namespace SyntheticTests.RevitDOM
             for (int i = 0; i < original.Parameters.Count; i++)
             {
                 Assert.AreNotSame(original.Parameters[i], clone.Parameters[i], "Nested items must have different references.");
-                Assert.AreEqual(original.Parameters[i].Id, clone.Parameters[i].Id);
-                Assert.AreEqual(original.Parameters[i].Name, clone.Parameters[i].Name);
+                Assert.AreNotSame(original.Parameters[i].ParameterId, clone.Parameters[i].ParameterId, "Nested ParameterId must have a different reference.");
+                Assert.AreEqual(original.Parameters[i].ParameterId.Id, clone.Parameters[i].ParameterId.Id);
+                Assert.AreEqual(original.Parameters[i].ParameterId.Name, clone.Parameters[i].ParameterId.Name);
                 Assert.AreEqual(original.Parameters[i].Value, clone.Parameters[i].Value);
-                Assert.AreEqual(original.Parameters[i].StorageType, clone.Parameters[i].StorageType);
+                Assert.AreEqual(original.Parameters[i].ParameterId.StorageType, clone.Parameters[i].ParameterId.StorageType);
             }
         }
 
@@ -99,7 +106,7 @@ namespace SyntheticTests.RevitDOM
                 {
                     new ParameterModel
                     {
-                        Name = "Color",
+                        ParameterId = new ParameterIdModel { Name = "Color" },
                         Value = "Red"
                     }
                 }
