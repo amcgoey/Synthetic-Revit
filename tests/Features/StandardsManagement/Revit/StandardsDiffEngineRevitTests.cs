@@ -51,7 +51,7 @@ namespace SyntheticTests.Features.StandardsManagement
 
             string originalValue = targetParam!.Value ?? "";
             string mutatedValue = originalValue + "_MutatedForTest";
-            if (targetParam.StorageType == "Double" || targetParam.StorageType == "Integer")
+            if (targetParam.ParameterId.StorageType == "Double" || targetParam.ParameterId.StorageType == "Integer")
             {
                 mutatedValue = "999";
             }
@@ -87,8 +87,8 @@ namespace SyntheticTests.Features.StandardsManagement
                 var mapping = cluster!.TypeMappings.FirstOrDefault(m => m.SourceType != null && m.SourceType.RevitTypeId.ToElementId() == context.TextNoteType.Id);
                 Assert.IsNotNull(mapping, "Should find a type mapping for the tested TextNoteType.");
 
-                var conflictRow = mapping!.ParameterResolutions.FirstOrDefault(r => r.ParameterName == context.TargetParam.Name);
-                Assert.IsNotNull(conflictRow, $"A parameter resolution row should exist for the mutated parameter '{context.TargetParam.Name}'.");
+                var conflictRow = mapping!.ParameterResolutions.FirstOrDefault(r => r.ParameterName == context.TargetParam.ParameterId.Name);
+                Assert.IsNotNull(conflictRow, $"A parameter resolution row should exist for the mutated parameter '{context.TargetParam.ParameterId.Name}'.");
                 Assert.IsTrue(conflictRow!.HasConflict, "The parameter resolution row should indicate a conflict.");
             });
         }

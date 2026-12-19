@@ -318,7 +318,11 @@ namespace SyntheticTests.RevitDOM
                     DimensionStyle = "Linear",
                     Parameters = new List<ParameterModel>
                     {
-                        new ParameterModel { Name = "SyntheticDiffTestParam", StorageType = "String", Value = "LinearUpdated" }
+                        new ParameterModel
+                        {
+                            ParameterId = new ParameterIdModel { Name = "SyntheticDiffTestParam", StorageType = "String" },
+                            Value = "LinearUpdated"
+                        }
                     }
                 };
                 var incomingAngular = new DimensionTypeModel
@@ -329,7 +333,11 @@ namespace SyntheticTests.RevitDOM
                     DimensionStyle = "Angular",
                     Parameters = new List<ParameterModel>
                     {
-                        new ParameterModel { Name = "SyntheticDiffTestParam", StorageType = "String", Value = "AngularUpdated" }
+                        new ParameterModel
+                        {
+                            ParameterId = new ParameterIdModel { Name = "SyntheticDiffTestParam", StorageType = "String" },
+                            Value = "AngularUpdated"
+                        }
                     }
                 };
 

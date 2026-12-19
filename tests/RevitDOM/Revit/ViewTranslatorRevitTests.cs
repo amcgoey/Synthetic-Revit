@@ -329,7 +329,7 @@ namespace SyntheticTests.RevitDOM
                 hydratedSheet.Name = "Injected_Unified_Sheet";
                 hydratedSheet.UniqueId = null;
                 hydratedSheet.Id = 0;
-                var sheetNumParam = hydratedSheet.Parameters.FirstOrDefault(p => p.Id == (long)BuiltInParameter.SHEET_NUMBER);
+                var sheetNumParam = hydratedSheet.Parameters.FirstOrDefault(p => p.ParameterId.Id == (long)BuiltInParameter.SHEET_NUMBER);
                 if (sheetNumParam != null)
                 {
                     sheetNumParam.Value = "U-102";
@@ -632,13 +632,13 @@ namespace SyntheticTests.RevitDOM
                     ScheduleSettings = new ScheduleSettingsModel
                     {
                         Kind = ScheduleKind.SingleCategory,
-                        CategoryId = new ElementIdModel { Name = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
+                        CategoryId = new CategoryIdModel { Name = "OST_Doors", BuiltInCategoryName = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
                         Fields = new List<ScheduleFieldModel>
                         {
                             new ScheduleFieldModel
                             {
                                 FieldType = new EnumModel("Autodesk.Revit.DB.ScheduleFieldType", "Instance"),
-                                ParameterId = new ElementIdModel { Name = "ALL_MODEL_MARK", Id = (long)BuiltInParameter.ALL_MODEL_MARK, IsTemplate = true },
+                                ParameterId = new ParameterIdModel { BuiltInParameterName = "ALL_MODEL_MARK", Id = (long)BuiltInParameter.ALL_MODEL_MARK, IsTemplate = true },
                                 FieldName = "Mark"
                             }
                         }
@@ -676,13 +676,13 @@ namespace SyntheticTests.RevitDOM
                     ScheduleSettings = new ScheduleSettingsModel
                     {
                         Kind = ScheduleKind.SingleCategory,
-                        CategoryId = new ElementIdModel { Name = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
+                        CategoryId = new CategoryIdModel { Name = "OST_Doors", BuiltInCategoryName = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
                         Fields = new List<ScheduleFieldModel>
                         {
                             new ScheduleFieldModel
                             {
                                 FieldType = new EnumModel("Autodesk.Revit.DB.ScheduleFieldType", "Instance"),
-                                ParameterId = new ElementIdModel { Name = "ALL_MODEL_MARK", Id = (long)BuiltInParameter.ALL_MODEL_MARK, IsTemplate = true },
+                                ParameterId = new ParameterIdModel { BuiltInParameterName = "ALL_MODEL_MARK", Id = (long)BuiltInParameter.ALL_MODEL_MARK, IsTemplate = true },
                                 FieldName = "Mark"
                             },
                             new ScheduleFieldModel
@@ -784,7 +784,7 @@ namespace SyntheticTests.RevitDOM
 
                 foreach (long ownedId in viewOwnedIds)
                 {
-                    Assert.IsFalse(extracted.Parameters.Any(p => p.Id == ownedId),
+                    Assert.IsFalse(extracted.Parameters.Any(p => p.ParameterId.Id == ownedId),
                         $"View-owned BuiltInParameter {ownedId} must be purged on extraction.");
                 }
 
@@ -793,9 +793,13 @@ namespace SyntheticTests.RevitDOM
                 {
                     new ParameterModel
                     {
-                        Id = (long)BuiltInParameter.VIEW_SCALE,
-                        Name = "View Scale",
-                        StorageType = "Integer",
+                        ParameterId = new ParameterIdModel
+                        {
+                            Id = (long)BuiltInParameter.VIEW_SCALE,
+                            BuiltInParameterName = nameof(BuiltInParameter.VIEW_SCALE),
+                            Name = "View Scale",
+                            StorageType = "Integer"
+                        },
                         Value = "200"
                     }
                 };
@@ -951,15 +955,17 @@ namespace SyntheticTests.RevitDOM
 
                 Assert.AreEqual(3, model.NonControlledParameterIds.Count);
                 var expected = model.NonControlledParameterIds
-                    .OrderBy(id => id.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(id => id.Id)
-                    .Select(id => (id.Name, id.Id))
+                    .OrderBy(id => id.BuiltInParameterName ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.SharedGuid ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.Name ?? string.Empty, StringComparer.Ordinal)
+                    .ThenBy(id => id.Id < -1 ? id.Id : 0)
+                    .Select(id => (id.BuiltInParameterName, id.SharedGuid, id.Name, id.Id < -1 ? id.Id : 0))
                     .ToList();
                 var actual = model.NonControlledParameterIds
-                    .Select(id => (id.Name, id.Id))
+                    .Select(id => (id.BuiltInParameterName, id.SharedGuid, id.Name, id.Id < -1 ? id.Id : 0))
                     .ToList();
                 CollectionAssert.AreEqual(expected, actual,
-                    "NonControlledParameterIds must be canonically sorted by Name (OrdinalIgnoreCase) then Id.");
+                    "NonControlledParameterIds must be canonically sorted by (BuiltInParameterName, SharedGuid, Name, Id < -1 ? Id : 0).");
             });
         }
     }

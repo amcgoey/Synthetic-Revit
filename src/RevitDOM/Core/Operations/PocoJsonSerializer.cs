@@ -194,11 +194,6 @@ namespace Synthetic.RevitDOM.Operations
 
                 Type targetType = ResolveHydrationTargetType(className, desc, bucketName);
 
-                if (targetType == typeof(ViewModel))
-                {
-                    MigrateLegacyViewJObject(itemObj, className);
-                }
-
                 var model = (ElementModel?)itemObj.ToObject(targetType, serializer);
                 if (model == null) return null;
 
@@ -263,112 +258,6 @@ namespace Synthetic.RevitDOM.Operations
                 return "Autodesk.Revit.DB.View";
             }
             return trimmed;
-        }
-
-        internal static void MigrateLegacyViewJObject(JObject itemObj, string? fallbackClassName = null)
-        {
-            if (itemObj == null) return;
-
-            // 1. Normalize short View class aliases
-            string? rawClass = itemObj["Class"]?.ToString() ?? fallbackClassName;
-            if (!string.IsNullOrWhiteSpace(rawClass))
-            {
-                string? normalized = NormalizeViewClassName(rawClass);
-                if (!string.IsNullOrEmpty(normalized))
-                {
-                    itemObj["Class"] = normalized;
-                }
-            }
-
-            // 2. Migrate legacy IsTemplate -> IsViewTemplate
-            if (itemObj["IsViewTemplate"] == null && itemObj["IsTemplate"] != null)
-            {
-                itemObj["IsViewTemplate"] = itemObj["IsTemplate"];
-            }
-            itemObj.Remove("IsTemplate");
-
-            // 3. Normalize nested PlanSettings fields (UnderlayId -> UnderlayBaseLevelId, integer UnderlayOrientation)
-            if (itemObj["PlanSettings"] is JObject existingPlanSettings)
-            {
-                if (existingPlanSettings["UnderlayBaseLevelId"] == null &&
-                    existingPlanSettings["UnderlayId"] != null &&
-                    existingPlanSettings["UnderlayId"]!.Type != JTokenType.Null)
-                {
-                    existingPlanSettings["UnderlayBaseLevelId"] = existingPlanSettings["UnderlayId"];
-                }
-                existingPlanSettings.Remove("UnderlayId");
-
-                if (existingPlanSettings["UnderlayOrientation"] != null &&
-                    existingPlanSettings["UnderlayOrientation"]!.Type == JTokenType.Integer)
-                {
-                    existingPlanSettings["UnderlayOrientation"] = ConvertUnderlayOrientationToken(existingPlanSettings["UnderlayOrientation"]!);
-                }
-            }
-
-            // 4. Migrate flat plan fields (ViewRange, UnderlayId, UnderlayOrientation) -> PlanSettings
-            bool hasFlatPlanFields = itemObj["ViewRange"] != null ||
-                                     itemObj["UnderlayId"] != null ||
-                                     itemObj["UnderlayOrientation"] != null;
-            if (hasFlatPlanFields)
-            {
-                var planSettings = itemObj["PlanSettings"] as JObject ?? new JObject();
-                if (planSettings["ViewRange"] == null && itemObj["ViewRange"] != null && itemObj["ViewRange"]!.Type != JTokenType.Null)
-                {
-                    planSettings["ViewRange"] = itemObj["ViewRange"];
-                }
-                if (planSettings["UnderlayBaseLevelId"] == null && itemObj["UnderlayId"] != null && itemObj["UnderlayId"]!.Type != JTokenType.Null)
-                {
-                    planSettings["UnderlayBaseLevelId"] = itemObj["UnderlayId"];
-                }
-                if (planSettings["UnderlayOrientation"] == null && itemObj["UnderlayOrientation"] != null && itemObj["UnderlayOrientation"]!.Type != JTokenType.Null)
-                {
-                    planSettings["UnderlayOrientation"] = ConvertUnderlayOrientationToken(itemObj["UnderlayOrientation"]!);
-                }
-
-                itemObj.Remove("ViewRange");
-                itemObj.Remove("UnderlayId");
-                itemObj.Remove("UnderlayOrientation");
-
-                if (planSettings.HasValues)
-                {
-                    itemObj["PlanSettings"] = planSettings;
-                }
-            }
-
-            // 4. Migrate List<int>/List<long> NonControlledParameterIds -> List<ElementIdModel>
-            if (itemObj["NonControlledParameterIds"] is JArray nonControlledArray)
-            {
-                for (int i = 0; i < nonControlledArray.Count; i++)
-                {
-                    var token = nonControlledArray[i];
-                    if (token.Type == JTokenType.Integer)
-                    {
-                        long idVal = token.Value<long>();
-                        nonControlledArray[i] = new JObject
-                        {
-                            ["Class"] = string.Empty,
-                            ["Category"] = string.Empty,
-                            ["Name"] = string.Empty,
-                            ["Id"] = idVal
-                        };
-                    }
-                }
-            }
-        }
-
-        private static JToken ConvertUnderlayOrientationToken(JToken token)
-        {
-            if (token.Type == JTokenType.Integer)
-            {
-                int val = token.Value<int>();
-                string enumValue = val == 1 ? "LookUp" : "LookDown";
-                return new JObject
-                {
-                    ["Type"] = "Autodesk.Revit.DB.UnderlayOrientation",
-                    ["Value"] = enumValue
-                };
-            }
-            return token;
         }
 
         private static Type ResolveHydrationTargetType(

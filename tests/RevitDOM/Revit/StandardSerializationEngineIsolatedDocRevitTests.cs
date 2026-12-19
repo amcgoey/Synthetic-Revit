@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -665,9 +666,14 @@ namespace SyntheticTests.RevitDOM
                 {
                     new ParameterModel
                     {
-                        Id = (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE,
-                        Name = "Default View Template",
-                        StorageType = "ElementId",
+                        ParameterId = new ParameterIdModel
+                        {
+                            Id = (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE,
+                            BuiltInParameterName = nameof(BuiltInParameter.DEFAULT_VIEW_TEMPLATE),
+                            Name = "Default View Template",
+                            StorageType = "ElementId",
+                            IsTemplate = true
+                        },
                         IsReadOnly = false,
                         IsTemplate = true,
                         ValueElemId = new ElementIdModel
@@ -807,12 +813,12 @@ META	2	1
                     $"Extraction failed with warnings: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
                 var extractedVm = (ViewModel)extracted[0];
 
-                Assert.IsTrue(extractedVm.NonControlledParameterIds.Any(p => p.Name == "BuiltInParameter.VIEW_SCALE"),
-                    "Built-in non-controlled parameter must preserve its BuiltInParameter name.");
+                Assert.IsTrue(extractedVm.NonControlledParameterIds.Any(p => p.BuiltInParameterName == "VIEW_SCALE"),
+                    "Built-in non-controlled parameter must preserve its bare BuiltInParameterName.");
                 Assert.IsTrue(extractedVm.NonControlledParameterIds.Any(p =>
-                    p.Class == "Autodesk.Revit.DB.SharedParameterElement" &&
-                    string.Equals(p.UniqueId, sharedGuid.ToString(), StringComparison.OrdinalIgnoreCase)),
-                    "Shared parameter non-controlled ID must preserve its GuidValue in UniqueId.");
+                    string.Equals(p.SharedGuid, sharedGuid.ToString(), StringComparison.OrdinalIgnoreCase) &&
+                    p.SharedGuid != speA!.UniqueId),
+                    "Shared parameter non-controlled ID must preserve its GuidValue in SharedGuid (never doc-local UniqueId).");
 
                 string json = PocoJsonSerializer.ToJson(extracted);
                 var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
@@ -834,19 +840,17 @@ META	2	1
                 Assert.IsTrue(targetNonControlled.Contains(speB!.Id), "Shared parameter must be non-controlled in docB via GuidValue.");
 
                 // Now test invalid / inapplicable parameter IDs log warnings and do not abort valid ones
-                hydrated[0].NonControlledParameterIds.Add(new ElementIdModel
+                hydrated[0].NonControlledParameterIds.Add(new ParameterIdModel
                 {
                     Id = (long)BuiltInParameter.WALL_BASE_OFFSET,
-                    Name = "BuiltInParameter.WALL_BASE_OFFSET",
-                    Class = "Autodesk.Revit.DB.ParameterElement",
+                    BuiltInParameterName = "WALL_BASE_OFFSET",
                     IsTemplate = true
                 });
-                hydrated[0].NonControlledParameterIds.Add(new ElementIdModel
+                hydrated[0].NonControlledParameterIds.Add(new ParameterIdModel
                 {
                     Id = 99999999L,
                     Name = "Missing_Shared_Param",
-                    Class = "Autodesk.Revit.DB.SharedParameterElement",
-                    UniqueId = Guid.NewGuid().ToString(),
+                    SharedGuid = Guid.NewGuid().ToString(),
                     IsTemplate = true
                 });
 
@@ -857,6 +861,120 @@ META	2	1
                     $"Expected warning for inapplicable template parameter. Actual: {string.Join("; ", invalidResults[0].Warnings)}");
                 Assert.IsTrue(invalidResults[0].Warnings.Any(w => w.Contains("Missing_Shared_Param")),
                     $"Expected warning for unresolved shared parameter. Actual: {string.Join("; ", invalidResults[0].Warnings)}");
+            }
+            finally
+            {
+                App.SharedParametersFilename = originalSharedParamsFile;
+                if (File.Exists(tempFilePath))
+                {
+                    File.Delete(tempFilePath);
+                }
+            }
+        }
+
+        [Test]
+        public void ToRevit_ViewSchedule_RoundTripsBuiltInAndSharedParameterFieldsViaSharedGuidAcrossDocs()
+        {
+            Document docA = NewTrackedProjectDocument(UnitSystem.Metric);
+            Document docB = NewTrackedProjectDocument(UnitSystem.Metric);
+
+            string originalSharedParamsFile = App.SharedParametersFilename;
+            string tempFilePath = Path.Combine(Path.GetTempPath(), "temp_414_sched_sp_" + Guid.NewGuid().ToString("N") + ".txt");
+
+            try
+            {
+                File.WriteAllText(tempFilePath, @"# This is a Revit shared parameter file.
+*META	VERSION	MINVERSION
+META	2	1
+*GROUP	ID	NAME
+*PARAM	GUID	NAME	DATATYPE	DATAGROUP	VISIBLE	DESCRIPTION	USERMODIFIABLE	COLUMNHEADER
+");
+                App.SharedParametersFilename = tempFilePath;
+                DefinitionFile defFile = App.OpenSharedParameterFile();
+                Assert.IsNotNull(defFile);
+
+                DefinitionGroup group = defFile.Groups.Create("Ticket414ScheduleGroup");
+                Guid sharedGuid = Guid.NewGuid();
+                Definition definition = group.Definitions.Create(new ExternalDefinitionCreationOptions("Ticket414_DoorNote", SpecTypeId.String.Text)
+                {
+                    GUID = sharedGuid
+                });
+
+                SharedParameterElement? BindDoorSharedParam(Document targetDoc)
+                {
+                    CategorySet catSet = App.Create.NewCategorySet();
+                    catSet.Insert(targetDoc.Settings.Categories.get_Item(BuiltInCategory.OST_Doors));
+                    Binding binding = App.Create.NewInstanceBinding(catSet);
+                    targetDoc.ExecuteTransaction("Bind Door Shared Parameter", FailurePipelines.ObserveOnly(), () =>
+                    {
+#if REVIT2023
+                        targetDoc.ParameterBindings.Insert(definition, binding, BuiltInParameterGroup.PG_TEXT);
+#else
+                        targetDoc.ParameterBindings.Insert(definition, binding, GroupTypeId.Text);
+#endif
+                    });
+                    return SharedParameterElement.Lookup(targetDoc, sharedGuid);
+                }
+
+                SharedParameterElement? speA = BindDoorSharedParam(docA);
+                SharedParameterElement? speB = BindDoorSharedParam(docB);
+                Assert.IsNotNull(speA);
+                Assert.IsNotNull(speB);
+
+                ViewSchedule? sourceSchedule = null;
+                docA.ExecuteTransaction("Create Source Door Schedule", FailurePipelines.ObserveOnly(), () =>
+                {
+                    sourceSchedule = ViewSchedule.CreateSchedule(docA, new ElementId(BuiltInCategory.OST_Doors));
+                    sourceSchedule.Name = "Ticket414_Door_Schedule";
+
+                    var schedulable = sourceSchedule.Definition.GetSchedulableFields();
+                    SchedulableField markField = schedulable.First(f => f.ParameterId == new ElementId(BuiltInParameter.ALL_MODEL_MARK));
+                    SchedulableField sharedField = schedulable.First(f => f.ParameterId == speA!.Id);
+
+                    sourceSchedule.Definition.AddField(markField);
+                    sourceSchedule.Definition.AddField(sharedField);
+                });
+
+                var engine = new StandardSerializationEngine();
+                SerializationResultModel.ClearWarnings();
+                var extracted = engine.ByRevit(new Element[] { sourceSchedule! }, docA, isTemplate: true).ToList();
+                Assert.AreEqual(1, extracted.Count,
+                    $"Extraction failed: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+
+                var vm = (ViewModel)extracted[0];
+                Assert.IsNotNull(vm.ScheduleSettings);
+                Assert.AreEqual(2, vm.ScheduleSettings!.Fields.Count);
+
+                ParameterIdModel? markParam = vm.ScheduleSettings.Fields[0].ParameterId;
+                ParameterIdModel? sharedParam = vm.ScheduleSettings.Fields[1].ParameterId;
+                Assert.IsNotNull(markParam);
+                Assert.IsTrue(
+                    BuiltInIdHelper.TryParseBuiltInParameter(markParam!.BuiltInParameterName, out BuiltInParameter parsedMark) &&
+                    parsedMark == BuiltInParameter.ALL_MODEL_MARK,
+                    $"Expected BuiltInParameterName resolving to ALL_MODEL_MARK (-1001203), got '{markParam.BuiltInParameterName}'.");
+                Assert.AreEqual(BuiltInIdHelper.GetIdValue(new ElementId(BuiltInParameter.ALL_MODEL_MARK)), markParam.Id);
+                Assert.IsNotNull(sharedParam);
+                Assert.AreEqual(sharedGuid.ToString(), sharedParam!.SharedGuid);
+                Assert.AreNotEqual(speA!.UniqueId, sharedParam.SharedGuid, "Schedule field must serialize GuidValue, never doc-local UniqueId.");
+
+                string json = PocoJsonSerializer.ToJson(extracted);
+                var hydrated = PocoJsonSerializer.FromJson(json).OfType<ViewModel>().ToList();
+                Assert.AreEqual(1, hydrated.Count);
+
+                var results = engine.ToRevit(hydrated, docB).ToList();
+                Assert.AreEqual(1, results.Count);
+                Assert.IsTrue(results[0].Success, results[0].Message);
+                Assert.IsEmpty(results[0].Warnings,
+                    $"Expected zero warnings on cross-doc schedule transfer. Actual: {string.Join("; ", results[0].Warnings)}");
+
+                ViewSchedule? targetSchedule = new FilteredElementCollector(docB)
+                    .OfClass(typeof(ViewSchedule))
+                    .Cast<ViewSchedule>()
+                    .FirstOrDefault(s => !s.IsTemplate && s.Name == "Ticket414_Door_Schedule");
+                Assert.IsNotNull(targetSchedule);
+                Assert.AreEqual(2, targetSchedule!.Definition.GetFieldCount());
+                Assert.AreEqual(new ElementId(BuiltInParameter.ALL_MODEL_MARK), targetSchedule.Definition.GetField(0).ParameterId);
+                Assert.AreEqual(speB!.Id, targetSchedule.Definition.GetField(1).ParameterId);
             }
             finally
             {
@@ -1081,6 +1199,193 @@ META	2	1
                                        ?? sectionTemplateB.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR);
             Assert.IsNotNull(targetFarClip);
             Assert.AreEqual(1, targetFarClip!.AsInteger());
+        }
+
+        [Test]
+        public void ToRevit_ColdBatch_ImportsFamilySymbolBeforeParameterFilter_RoundTripsLevelPhaseAndDisambiguatesFamilySymbolByFamilyName()
+        {
+            Document docA = OpenIsolatedTestTemplateCopy();
+            Document docB = OpenIsolatedTestTemplateCopy();
+
+            // Pick a loadable FamilySymbol shared across both TestTemplate copies (prefer two distinct families in the same category for FamilyName disambiguation).
+            var symbolsA = new FilteredElementCollector(docA)
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .Where(s => s.GetType() == typeof(FamilySymbol)
+                    && s.Family != null
+                    && !s.Family.IsInPlace
+                    && s.Category != null
+                    && !string.IsNullOrEmpty(s.Family.Name))
+                .ToList();
+            Assert.IsNotEmpty(symbolsA, "Need a loadable FamilySymbol in TestTemplate.");
+
+            var sameCatPair = symbolsA
+                .GroupBy(s => BuiltInIdHelper.GetIdValue(s.Category.Id))
+                .Select(g => g.GroupBy(s => s.Family.Name, StringComparer.OrdinalIgnoreCase).Select(fg => fg.First()).ToList())
+                .FirstOrDefault(list => list.Count >= 2);
+
+            FamilySymbol seedA = sameCatPair != null ? sameCatPair[0] : symbolsA[0];
+            string familyNameA = seedA.Family.Name;
+            string collidingTypeName = "Ticket417_Target_Type";
+            string targetLevelName = "Ticket417_Level";
+            string targetPhaseName = "Ticket417_Phase";
+
+            FamilySymbol targetSymA;
+            Level levelA;
+            Phase phaseA;
+            ParameterFilterElement filterA;
+            ElementId wallsCatId = BuiltInIdHelper.ToElementId(BuiltInCategory.OST_Walls);
+
+            using (var tA = new Transaction(docA, "Setup Cold Batch Filter Source"))
+            {
+                tA.Start();
+                targetSymA = (FamilySymbol)seedA.Duplicate(collidingTypeName);
+                levelA = Level.Create(docA, 12.0);
+                levelA.Name = targetLevelName;
+                phaseA = new FilteredElementCollector(docA).OfClass(typeof(Phase)).Cast<Phase>().First();
+                targetPhaseName = phaseA.Name;
+
+                // Note: In Revit View Filters (ParameterFilterElement), ELEM_TYPE_PARAM / ELEM_FAMILY_AND_TYPE_PARAM are excluded from
+                // GetFilterableParametersInCommon and rejected by SetElementFilter; WALL_BASE_CONSTRAINT (Level) and PHASE_CREATED (Phase)
+                // are real filterable ElementId parameters on Walls.
+                filterA = ParameterFilterElement.Create(docA, "Ticket417_ColdBatch_Filter", new[] { wallsCatId });
+                var phaseParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.PHASE_CREATED);
+                var levelParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.WALL_BASE_CONSTRAINT);
+                var commentsParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+
+#if REVIT2023
+                FilterRule phaseRule = ParameterFilterRuleFactory.CreateEqualsRule(phaseParamId, phaseA.Id);
+                FilterRule levelRule = ParameterFilterRuleFactory.CreateEqualsRule(levelParamId, levelA.Id);
+                FilterRule invertedComments = new FilterInverseRule(ParameterFilterRuleFactory.CreateContainsRule(commentsParamId, "ExcludeMe", true));
+#else
+                FilterRule phaseRule = new FilterElementIdRule(new ParameterValueProvider(phaseParamId), new FilterNumericEquals(), phaseA.Id);
+                FilterRule levelRule = new FilterElementIdRule(new ParameterValueProvider(levelParamId), new FilterNumericEquals(), levelA.Id);
+                FilterRule invertedComments = new FilterInverseRule(new FilterStringRule(new ParameterValueProvider(commentsParamId), new FilterStringContains(), "ExcludeMe"));
+#endif
+                FilterRule hasNoValueMark = ParameterFilterRuleFactory.CreateHasNoValueParameterRule(BuiltInIdHelper.ToElementId(BuiltInParameter.ALL_MODEL_MARK));
+
+                filterA.SetElementFilter(new LogicalAndFilter(new List<ElementFilter>
+                {
+                    new ElementParameterFilter(phaseRule),
+                    new ElementParameterFilter(levelRule),
+                    new ElementParameterFilter(invertedComments),
+                    new ElementParameterFilter(hasNoValueMark)
+                }));
+                tA.Commit();
+            }
+
+            // Prepare matching Level & Phase in docB with DIFFERENT numeric IDs, plus a colliding-name decoy FamilySymbol in a different family.
+            Level levelB;
+            Phase phaseB;
+            ElementId? decoySymIdB = null;
+            using (var tB = new Transaction(docB, "Setup DocB Level Phase & Decoy"))
+            {
+                tB.Start();
+                // Offset DocB element IDs so levelB.Id is guaranteed to differ from levelA.Id.
+                Level.Create(docB, 99.0).Name = "Ticket417_IdOffset_Spacer";
+                levelB = Level.Create(docB, 12.0);
+                levelB.Name = targetLevelName;
+                phaseB = new FilteredElementCollector(docB).OfClass(typeof(Phase)).Cast<Phase>().First(p => string.Equals(p.Name, targetPhaseName, StringComparison.OrdinalIgnoreCase));
+
+                if (sameCatPair != null)
+                {
+                    var decoySeedB = new FilteredElementCollector(docB)
+                        .OfClass(typeof(FamilySymbol))
+                        .Cast<FamilySymbol>()
+                        .FirstOrDefault(s => s.GetType() == typeof(FamilySymbol)
+                            && s.Family != null
+                            && string.Equals(s.Family.Name, sameCatPair[1].Family.Name, StringComparison.OrdinalIgnoreCase));
+                    if (decoySeedB != null)
+                    {
+                        decoySymIdB = ((FamilySymbol)decoySeedB.Duplicate(collidingTypeName)).Id;
+                    }
+                }
+                tB.Commit();
+            }
+
+            // Extract from docA in template mode, serialize/deserialize through JSON, and deliberately order FILTER before SYMBOL.
+            var engine = new StandardSerializationEngine();
+            var extracted = engine.ByRevit(new Element[] { filterA, targetSymA }, docA, isTemplate: true).ToList();
+            string json = PocoJsonSerializer.ToJson(extracted);
+            var hydrated = PocoJsonSerializer.FromJson(json).ToList();
+
+            var unsorted = hydrated
+                .OrderByDescending(m => m is ParameterFilterElementModel ? 1 : 0)
+                .ToList();
+
+            var results = engine.ToRevit(unsorted, docB).ToList();
+            Assert.AreEqual(2, results.Count);
+            Assert.IsInstanceOf<ElementTypeModel>(results[0].Model, "Tier 5 FamilySymbol must execute strictly before Tier 6 ParameterFilterElement.");
+            Assert.IsInstanceOf<ParameterFilterElementModel>(results[1].Model, "Tier 6 ParameterFilterElement must execute strictly after Tier 5 FamilySymbol.");
+            foreach (var r in results)
+            {
+                Assert.IsTrue(r.Success, $"Import failed for '{(r.Model as ElementModel)?.Name}': {r.Message}");
+                Assert.IsEmpty(r.Warnings, $"Expected zero skipped-rule warnings for '{(r.Model as ElementModel)?.Name}'. Actual: {string.Join("; ", r.Warnings)}");
+            }
+
+            // Verify imported Level, Phase, FilterInverseRule, and HasNoValue in docB.
+            var importedFilterB = new FilteredElementCollector(docB)
+                .OfClass(typeof(ParameterFilterElement))
+                .Cast<ParameterFilterElement>()
+                .FirstOrDefault(f => f.Name == "Ticket417_ColdBatch_Filter");
+            Assert.IsNotNull(importedFilterB);
+
+            var rtModel = importedFilterB!.ToModel(docB, isTemplate: false, identityService: new RevitIdentityService());
+            Assert.IsNotNull(rtModel.RootRule);
+            Assert.AreEqual(4, rtModel.RootRule!.InnerRules.Count);
+
+            var phaseLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.PHASE_CREATED);
+            var levelLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.WALL_BASE_CONSTRAINT);
+            var invertedLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+            var hasNoValueLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.ALL_MODEL_MARK);
+
+            Assert.AreEqual(BuiltInIdHelper.GetIdValue(phaseB.Id), phaseLeaf.RuleElementId?.Id, "Phase FilterElementIdRule must bind to docB Phase.");
+            Assert.AreEqual(BuiltInIdHelper.GetIdValue(levelB.Id), levelLeaf.RuleElementId?.Id, "Level FilterElementIdRule must bind to docB Level.");
+            Assert.IsTrue(invertedLeaf.IsInverted, "FilterInverseRule must round-trip IsInverted=true.");
+            Assert.AreEqual("ExcludeMe", invertedLeaf.RuleValue);
+            Assert.AreEqual("HasNoValue", hasNoValueLeaf.RuleType);
+            Assert.IsFalse(hasNoValueLeaf.IsInverted);
+
+            // Verify newly imported FamilySymbol exists in docB and BuildNativeFilter disambiguates it by FamilyName against the colliding-name decoy!
+            var importedSymB = new FilteredElementCollector(docB)
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .FirstOrDefault(s => s.Name == collidingTypeName && string.Equals(s.Family?.Name, familyNameA, StringComparison.OrdinalIgnoreCase));
+            Assert.IsNotNull(importedSymB, "Cold single-batch import must create target FamilySymbol in docB.");
+
+            SerializationResultModel.ClearWarnings();
+            var familySymbolRule = new FilterRuleModel
+            {
+                RuleType = "ParameterFilter",
+                ParameterId = new ParameterIdModel
+                {
+                    BuiltInParameterName = "ELEM_TYPE_PARAM",
+                    Id = (long)BuiltInParameter.ELEM_TYPE_PARAM,
+                    IsTemplate = true
+                },
+                Evaluator = "FilterElementIdRule:FilterNumericEquals",
+                RuleElementId = new ElementIdModel
+                {
+                    Name = collidingTypeName,
+                    Class = "Autodesk.Revit.DB.FamilySymbol",
+                    Category = seedA.Category.Name,
+                    FamilyName = familyNameA,
+                    IsTemplate = true
+                }
+            };
+            var builtFilter = ParameterFilterElementTranslator.BuildNativeFilter(familySymbolRule, docB, new RevitIdentityService()) as ElementParameterFilter;
+            Assert.IsEmpty(SerializationResultModel.CurrentThreadWarnings,
+                $"Unexpected warnings building FamilySymbol FilterElementIdRule: {string.Join("; ", SerializationResultModel.CurrentThreadWarnings)}");
+            Assert.IsNotNull(builtFilter);
+            var builtIdRule = builtFilter!.GetRules().Single() as FilterElementIdRule;
+            Assert.IsNotNull(builtIdRule);
+            Assert.AreEqual(BuiltInIdHelper.GetIdValue(importedSymB!.Id), BuiltInIdHelper.GetIdValue(builtIdRule!.RuleValue),
+                "FilterElementIdRule must bind to the newly imported FamilySymbol in docB.");
+            if (decoySymIdB != null)
+            {
+                Assert.AreNotEqual(BuiltInIdHelper.GetIdValue(decoySymIdB), BuiltInIdHelper.GetIdValue(builtIdRule.RuleValue),
+                    "FamilyName disambiguation must prevent binding to colliding-name decoy FamilySymbol.");
+            }
         }
     }
 }

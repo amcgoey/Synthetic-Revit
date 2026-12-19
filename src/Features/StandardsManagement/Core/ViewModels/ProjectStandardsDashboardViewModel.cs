@@ -529,11 +529,11 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                         handledIdModels.Add(param.ValueElemId);
                     }
 
-                    if (param.StorageType != "ElementId") continue;
+                    if (param.ParameterId?.StorageType != "ElementId") continue;
 
-                    bool isTemplateParam = param.Id == -1006905 ||
-                                           string.Equals(param.Name, "View Template", StringComparison.OrdinalIgnoreCase) ||
-                                           string.Equals(param.Name, "Default Template applied to new views", StringComparison.OrdinalIgnoreCase);
+                    bool isTemplateParam = param.ParameterId.Id == -1006905 ||
+                                           string.Equals(param.ParameterId.Name, "View Template", StringComparison.OrdinalIgnoreCase) ||
+                                           string.Equals(param.ParameterId.Name, "Default Template applied to new views", StringComparison.OrdinalIgnoreCase);
 
                     if (isTemplateParam && (!isSourceView || !isSourceViewTemplate))
                     {

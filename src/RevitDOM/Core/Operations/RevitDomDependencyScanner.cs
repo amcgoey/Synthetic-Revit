@@ -35,6 +35,21 @@ namespace Synthetic.RevitDOM.Operations
             public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
         }
 
+        private const long InvalidElementIdSentinel = -1L;
+        private const long PlanViewRangeLevelAboveSentinel = -2L;
+        private const long PlanViewRangeCurrentSentinel = -3L;
+        private const long PlanViewRangeLevelBelowSentinel = -4L;
+        private const long SolidLinePatternSentinel = -3000010L;
+
+        private static bool IsNonExtractableSentinel(ElementIdModel idModel)
+        {
+            return idModel.Id == InvalidElementIdSentinel
+                || idModel.Id == PlanViewRangeLevelAboveSentinel
+                || idModel.Id == PlanViewRangeCurrentSentinel
+                || idModel.Id == PlanViewRangeLevelBelowSentinel
+                || idModel.Id == SolidLinePatternSentinel;
+        }
+
         private static void ScanInternal(object? obj, HashSet<object> visited, List<ElementIdModel> results)
         {
             if (obj == null) return;
@@ -43,7 +58,10 @@ namespace Synthetic.RevitDOM.Operations
 
             if (obj is ElementIdModel idModel)
             {
-                results.Add(idModel);
+                if (!IsNonExtractableSentinel(idModel))
+                {
+                    results.Add(idModel);
+                }
             }
 
             if (obj is IEnumerable enumerable)

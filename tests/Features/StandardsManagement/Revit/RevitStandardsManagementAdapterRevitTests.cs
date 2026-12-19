@@ -183,7 +183,7 @@ namespace SyntheticTests.Features.StandardsManagement
                 ParameterModel? writableParam = model.Parameters?.FirstOrDefault(p => !p.IsReadOnly);
                 Assert.IsNotNull(writableParam, "TextNoteType must expose a writable parameter.");
 
-                writableParam!.Value = writableParam.StorageType == "Double" || writableParam.StorageType == "Integer"
+                writableParam!.Value = writableParam.ParameterId.StorageType == "Double" || writableParam.ParameterId.StorageType == "Integer"
                     ? "999"
                     : (writableParam.Value ?? string.Empty) + "_AdapterDiffMutated";
 

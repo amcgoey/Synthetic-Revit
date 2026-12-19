@@ -106,13 +106,14 @@
       "UniqueId": null,
       "Parameters": [
         {
-          "Name": "Comments",
+          "ParameterId": {
+            "BuiltInParameterName": "ALL_MODEL_INSTANCE_COMMENTS",
+            "Name": "Comments",
+            "StorageType": "String",
+            "Id": -1001103
+          },
           "Value": "Golden structural steel material",
           "ValueElemId": null,
-          "StorageType": "String",
-          "Id": -1001103,
-          "GUID": null,
-          "IsShared": false,
           "IsReadOnly": false
         }
       ],

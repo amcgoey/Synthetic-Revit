@@ -80,7 +80,10 @@ namespace SyntheticTests.RevitDOM
                 var model = new CategoryModel
                 {
                     Name = "TestSubcategory_" + Guid.NewGuid().ToString().Substring(0, 8),
-                    ParentCategoryName = "Walls"
+                    CategoryId = new CategoryIdModel
+                    {
+                        ParentCategory = new CategoryIdModel { Name = "Walls" }
+                    }
                 };
 
                 using (TransactionGroup tg = new TransactionGroup(doc, "Test Group"))
@@ -147,7 +150,10 @@ namespace SyntheticTests.RevitDOM
                 var model = new CategoryModel
                 {
                     Name = "TestSubcategory",
-                    ParentCategoryName = "NonExistentParentCategory"
+                    CategoryId = new CategoryIdModel
+                    {
+                        ParentCategory = new CategoryIdModel { Name = "NonExistentParentCategory" }
+                    }
                 };
 
                 using (TransactionGroup tg = new TransactionGroup(doc, "Test Group"))

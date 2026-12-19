@@ -287,7 +287,7 @@ namespace SyntheticTests.RevitDOM
                     ElementModel[] orderedBase = { candUnique, candId, candName, candAlias };
                     var pool = order.Select(idx => orderedBase[idx]).ToList();
 
-                    // Step 1: UniqueId takes precedence over Id, Name, and Aliases regardless of pool order.
+                    // Step 1: Negative built-in ID (< -1) takes precedence over doc-local UniqueId; otherwise UniqueId takes precedence over positive Id, Name, and Aliases.
                     var queryAll = new ElementIdModel
                     {
                         UniqueId = targetUniqueId.ToUpperInvariant(),
@@ -297,10 +297,11 @@ namespace SyntheticTests.RevitDOM
                         Aliases = new List<string> { aliasToken }
                     };
                     ElementModel? resolvedStep1 = service.ResolveElement(queryAll, pool);
-                    Assert.AreSame(candUnique, resolvedStep1, "Step 1 (UniqueId) must take precedence over Id, Name, and Aliases.");
+                    ElementModel expectedStep1 = targetId < -1 ? candId : candUnique;
+                    Assert.AreSame(expectedStep1, resolvedStep1, "Step 1 precedence must match built-in ID (< -1) or UniqueId over positive Id, Name, and Aliases.");
                     Assert.AreSame(resolvedStep1, service.ResolveElement(queryAll, pool), "ResolveElement must be deterministic.");
 
-                    // Step 2: Id takes precedence over Name and Aliases when UniqueId is absent.
+                    // Step 2: Id takes precedence over Name and Aliases in SameDocument mode when UniqueId is absent.
                     var queryId = new ElementIdModel
                     {
                         UniqueId = null,
@@ -309,7 +310,17 @@ namespace SyntheticTests.RevitDOM
                         Name = targetName,
                         Aliases = new List<string> { aliasToken }
                     };
-                    Assert.AreSame(candId, service.ResolveElement(queryId, pool), "Step 2 (Id) must take precedence over Name and Aliases.");
+                    Assert.AreSame(candId, service.ResolveElement(queryId, pool, IdentityMatchMode.SameDocument), "Step 2 (Id) must take precedence over Name and Aliases in SameDocument mode.");
+
+                    // CrossDocument skips positive IDs and falls through to Name; still matches negative built-in IDs (< -1).
+                    if (targetId > 0)
+                    {
+                        Assert.AreSame(candName, service.ResolveElement(queryId, pool, IdentityMatchMode.CrossDocument), "CrossDocument must skip positive IDs and fall through to Name.");
+                    }
+                    else
+                    {
+                        Assert.AreSame(candId, service.ResolveElement(queryId, pool, IdentityMatchMode.CrossDocument), "CrossDocument must preserve negative built-in IDs (< -1).");
+                    }
 
                     // Step 4: Class + Name takes precedence over Aliases when UniqueId and Id are absent.
                     var queryName = new ElementIdModel
@@ -365,8 +376,8 @@ namespace SyntheticTests.RevitDOM
                     Assert.IsNull(service.ResolveElement(wrongClassQuery, pool));
 
                     // ResolveElements preserves deterministic resolved subset.
-                    List<ElementModel> batch = service.ResolveElements(new[] { queryAll, queryId, wrongClassQuery }, pool).ToList();
-                    CollectionAssert.AreEqual(new[] { candUnique, candId }, batch);
+                    List<ElementModel> batch = service.ResolveElements(new[] { queryAll, queryId, wrongClassQuery }, pool, IdentityMatchMode.SameDocument).ToList();
+                    CollectionAssert.AreEqual(new[] { expectedStep1, candId }, batch);
                 }, iter: 300);
         }
 
@@ -393,14 +404,16 @@ namespace SyntheticTests.RevitDOM
                     var bUnique = new ElementIdModel { UniqueId = u1.ToUpperInvariant(), Id = idVal + 1, Class = cls, Category = cat2, Name = name2 };
                     Assert.IsTrue(service.AreSameIdentity(aUnique, bUnique));
 
-                    // Step 1 rejection: Differing non-empty UniqueIds reject even when Id, Class, Category, Name match.
+                    // Step 2 rejection in SameDocument vs fall-through in CrossDocument
                     var bDiffUnique = new ElementIdModel { UniqueId = u2, Id = idVal, Class = cls, Category = cat1, Name = name1 };
-                    Assert.IsFalse(service.AreSameIdentity(aUnique, bDiffUnique));
+                    Assert.IsFalse(service.AreSameIdentity(aUnique, bDiffUnique, IdentityMatchMode.SameDocument));
+                    Assert.IsTrue(service.AreSameIdentity(aUnique, bDiffUnique, IdentityMatchMode.CrossDocument));
 
-                    // Step 2: Without UniqueId, matching non-zero Id ignores differing Category and Name.
+                    // Step 3: Without UniqueId, matching positive Id matches only in SameDocument mode.
                     var aId = new ElementIdModel { Id = idVal, Class = cls, Category = cat1, Name = name1 };
                     var bId = new ElementIdModel { Id = idVal, Class = cls, Category = cat2, Name = name2 };
-                    Assert.IsTrue(service.AreSameIdentity(aId, bId));
+                    Assert.IsTrue(service.AreSameIdentity(aId, bId, IdentityMatchMode.SameDocument));
+                    Assert.IsFalse(service.AreSameIdentity(aId, bId, IdentityMatchMode.CrossDocument));
 
                     // Step 4: Without UniqueId and with differing non-zero Ids, Class + Category + Name matches.
                     var aName = new ElementIdModel { Id = idVal, Class = cls, Category = cat1, Name = name1, Aliases = new List<string> { alias1 } };
@@ -412,10 +425,10 @@ namespace SyntheticTests.RevitDOM
                     Assert.IsTrue(service.AreSameIdentity(aName, bNameWildcardCat));
                     Assert.IsFalse(service.AreSameIdentity(aName, bNameDiffCat), "Distinct non-empty Categories must prevent Step 4 Name match.");
 
-                    // Step 5: Without UniqueId/Id/Name match, overlapping Aliases or Name<->Alias cross-match succeeds within same Class.
+                    // Step 5: Without UniqueId/Id/Name match, overlapping Aliases or Name<->Alias cross-match succeeds within same Class and Category scope.
                     var aAlias = new ElementIdModel { Id = idVal, Class = cls, Category = cat1, Name = name1, Aliases = new List<string> { alias1 } };
-                    var bAliasByName = new ElementIdModel { Id = idVal + 1, Class = cls, Category = cat2, Name = alias1.ToUpperInvariant() };
-                    var bAliasBySharedAlias = new ElementIdModel { Id = idVal + 1, Class = cls, Category = cat2, Name = name2, Aliases = new List<string> { alias1.ToLowerInvariant() } };
+                    var bAliasByName = new ElementIdModel { Id = idVal + 1, Class = cls, Category = cat1, Name = alias1.ToUpperInvariant() };
+                    var bAliasBySharedAlias = new ElementIdModel { Id = idVal + 1, Class = cls, Category = cat1, Name = name2, Aliases = new List<string> { alias1.ToLowerInvariant() } };
 
                     Assert.IsTrue(service.AreSameIdentity(aAlias, bAliasByName));
                     Assert.IsTrue(service.AreSameIdentity(aAlias, bAliasBySharedAlias));

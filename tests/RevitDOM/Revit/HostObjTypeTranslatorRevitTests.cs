@@ -60,7 +60,7 @@ namespace SyntheticTests.RevitDOM
                                 {
                                     Function = "Structure",
                                     Width = 0.5, // 6 inches core
-                                    MaterialId = material.Id.ToModel(doc, false),
+                                    MaterialId = new RevitIdentityService().ToModel(material.Id, doc, false),
                                     StructuralMaterial = true,
 #if REVIT2023 || REVIT2024 || REVIT2025
                                     // Priority does not exist
@@ -72,7 +72,7 @@ namespace SyntheticTests.RevitDOM
                                 {
                                     Function = "Finish1",
                                     Width = 0.1, // 1.2 inches finish
-                                    MaterialId = material.Id.ToModel(doc, false),
+                                    MaterialId = new RevitIdentityService().ToModel(material.Id, doc, false),
                                     StructuralMaterial = false,
 #if REVIT2023 || REVIT2024 || REVIT2025
                                     // Priority does not exist

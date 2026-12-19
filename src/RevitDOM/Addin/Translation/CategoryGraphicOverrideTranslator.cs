@@ -22,13 +22,8 @@ namespace Synthetic.RevitDOM.Translation
             if (category == null || view == null) return null;
             Document document = view.Document;
             var model = new CategoryGraphicOverridesModel();
-            model.Category = category.ToCategoryIdModel(document, isTemplate);
+            model.Category = identityService.ToCategoryIdModel(category, document, isTemplate);
             model.IsHidden = view.GetCategoryHidden(category.Id);
-
-            if (category.Parent != null)
-            {
-                model.ParentCategory = category.Parent.ToCategoryIdModel(document, isTemplate);
-            }
 
             OverrideGraphicSettings overrideSettings = view.GetCategoryOverrides(category.Id);
             OverrideGraphicSettingsModel? serialOverride = ToModel(overrideSettings, category, document, identityService, isTemplate);
@@ -194,7 +189,7 @@ namespace Synthetic.RevitDOM.Translation
             }
 
             return overrides
-                .OrderBy(o => o.ParentCategory?.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(o => o.Category?.ParentCategory?.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(o => o.Category?.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(o => o.Category?.Id ?? 0)
                 .ToList();

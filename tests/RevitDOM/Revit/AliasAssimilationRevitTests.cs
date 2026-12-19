@@ -257,9 +257,9 @@ namespace SyntheticTests.RevitDOM
             _toDelete = toDelete;
         }
 
-        public ElementId ResolveElementId(ElementIdModel model, Document doc)
+        public ElementId ResolveElementId(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            var id = _realService.ResolveElementId(model, doc);
+            var id = _realService.ResolveElementId(model, doc, mode);
             if (id == _toDelete)
             {
                 using (var tx = new Transaction(_doc, "Delete Alias Element Early"))
@@ -272,29 +272,54 @@ namespace SyntheticTests.RevitDOM
             return id;
         }
 
-        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null)
+        public ElementId ResolveViewTemplate(ElementIdModel? model, Document doc, ViewType? expectedViewType = null, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            return _realService.ResolveViewTemplate(model, doc, expectedViewType);
+            return _realService.ResolveViewTemplate(model, doc, expectedViewType, mode);
         }
 
-        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null)
+        public ElementId ResolveViewId(ElementIdModel? model, Document doc, bool isTemplate, ViewType? expectedViewType = null, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            return _realService.ResolveViewId(model, doc, isTemplate, expectedViewType);
+            return _realService.ResolveViewId(model, doc, isTemplate, expectedViewType, mode);
         }
 
-        public Element ResolveElement(ElementIdModel model, Document doc)
+        public Element ResolveElement(ElementIdModel model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            return _realService.ResolveElement(model, doc);
+            return _realService.ResolveElement(model, doc, mode);
         }
 
-        public IEnumerable<Element> GetElementsByElementIdModels(Document doc, IEnumerable<ElementIdModel> identifiers)
+        public IEnumerable<Element> GetElementsByElementIdModels(Document doc, IEnumerable<ElementIdModel> identifiers, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
         {
-            return _realService.GetElementsByElementIdModels(doc, identifiers);
+            return _realService.GetElementsByElementIdModels(doc, identifiers, mode);
         }
 
         public ElementIdModel ToModel(ElementId id, Document doc, bool isTemplate = false)
         {
             return _realService.ToModel(id, doc, isTemplate);
+        }
+
+        public ParameterIdModel ToParameterIdModel(ElementId paramId, Document doc, bool isTemplate = false, string? storageType = null)
+        {
+            return _realService.ToParameterIdModel(paramId, doc, isTemplate, storageType);
+        }
+
+        public ParameterIdModel ToParameterIdModel(Parameter parameter, Document doc, bool isTemplate = false)
+        {
+            return _realService.ToParameterIdModel(parameter, doc, isTemplate);
+        }
+
+        public ElementId ResolveParameterId(ParameterIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            return _realService.ResolveParameterId(model, doc, mode);
+        }
+
+        public CategoryIdModel ToCategoryIdModel(Category category, Document doc, bool isTemplate = false)
+        {
+            return _realService.ToCategoryIdModel(category, doc, isTemplate);
+        }
+
+        public Category? ResolveCategory(CategoryIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            return _realService.ResolveCategory(model, doc, mode);
         }
     }
 }

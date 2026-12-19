@@ -23,28 +23,16 @@ namespace Synthetic.RevitDOM.Translation
             if (model == null) throw new ArgumentNullException(nameof(model));
 
             model.Name = revitElement.Name;
-
-            long catIdVal;
-#if REVIT2023
-            catIdVal = revitElement.Id.IntegerValue;
-#else
-            catIdVal = revitElement.Id.Value;
-#endif
+            model.CategoryId = _identityService.ToCategoryIdModel(revitElement, doc, model.IsTemplate);
 
             model.ElementId = new ElementIdModel
             {
                 Name = revitElement.Name,
                 Class = "Autodesk.Revit.DB.Category",
                 Category = revitElement.Name,
-                Id = catIdVal,
+                Id = model.CategoryId.Id,
                 IsTemplate = model.IsTemplate
             };
-
-            model.CategoryId.Id = catIdVal;
-            model.CategoryId.Name = revitElement.Name;
-            model.CategoryId.Category = revitElement;
-            model.CategoryId.Document = doc;
-            model.CategoryId.IsTemplate = model.IsTemplate;
 
             model.IsCuttable = revitElement.IsCuttable;
 
@@ -54,6 +42,10 @@ namespace Synthetic.RevitDOM.Translation
                 {
                     model.LineWeightCut = revitElement.GetLineWeight(GraphicsStyleType.Cut);
                     ElementId linePatternCutId = revitElement.GetLinePatternId(GraphicsStyleType.Cut);
+                    if (linePatternCutId == ElementId.InvalidElementId)
+                    {
+                        linePatternCutId = LinePatternElement.GetSolidPatternId();
+                    }
                     model.LinePatternCut = _identityService.ToModel(linePatternCutId, doc, model.IsTemplate);
                 }
                 catch (Autodesk.Revit.Exceptions.InvalidOperationException)
@@ -62,9 +54,18 @@ namespace Synthetic.RevitDOM.Translation
                     model.LinePatternCut = null;
                 }
             }
+            else
+            {
+                model.LineWeightCut = null;
+                model.LinePatternCut = null;
+            }
 
             model.LineWeightProjection = revitElement.GetLineWeight(GraphicsStyleType.Projection);
             ElementId linePatternProjId = revitElement.GetLinePatternId(GraphicsStyleType.Projection);
+            if (linePatternProjId == ElementId.InvalidElementId)
+            {
+                linePatternProjId = LinePatternElement.GetSolidPatternId();
+            }
             model.LinePatternProjection = _identityService.ToModel(linePatternProjId, doc, model.IsTemplate);
 
             if (revitElement.LineColor != null && revitElement.LineColor.IsValid)
@@ -75,11 +76,6 @@ namespace Synthetic.RevitDOM.Translation
             if (revitElement.Material != null)
             {
                 model.Material = _identityService.ToModel(revitElement.Material.Id, doc, model.IsTemplate);
-            }
-
-            if (revitElement.Parent != null)
-            {
-                model.ParentCategoryName = revitElement.Parent.Name;
             }
 
             string parentName = revitElement.Parent != null ? revitElement.Parent.Name : "";
@@ -125,11 +121,10 @@ namespace Synthetic.RevitDOM.Translation
 
             if (revitElement == null)
             {
-                if (!string.IsNullOrEmpty(model.ParentCategoryName))
+                CategoryIdModel? parentRef = model.CategoryId?.ParentCategory;
+                if (parentRef != null)
                 {
-                    RevitCategory? parentCategory = doc.Settings.Categories
-                        .Cast<RevitCategory>()
-                        .FirstOrDefault(c => c.Name.Equals(model.ParentCategoryName, StringComparison.OrdinalIgnoreCase));
+                    RevitCategory? parentCategory = _identityService.ResolveCategory(parentRef, doc);
 
                     if (parentCategory != null)
                     {
@@ -151,7 +146,7 @@ namespace Synthetic.RevitDOM.Translation
                     }
                     else
                     {
-                        SerializationResultModel.LogWarning($"Parent category '{model.ParentCategoryName}' not found; skipping creation of subcategory '{model.Name}'.");
+                        SerializationResultModel.LogWarning($"Parent category '{parentRef.Name}' not found; skipping creation of subcategory '{model.Name}'.");
                     }
                 }
                 else
@@ -239,83 +234,14 @@ namespace Synthetic.RevitDOM.Translation
     {
         public static CategoryIdModel ToCategoryIdModel(this RevitCategory category, Document document, bool isTemplate = false)
         {
-            if (category == null) return null;
-            var model = new CategoryIdModel
-            {
-                Category = category,
-                Document = document,
-                Name = category.Name,
-                IsTemplate = isTemplate
-            };
-
-            long idVal;
-#if REVIT2023
-            idVal = category.Id.IntegerValue;
-#else
-            idVal = category.Id.Value;
-#endif
-            model.Id = idVal;
-
-            return model;
+            if (category == null) return null!;
+            return new RevitIdentityService().ToCategoryIdModel(category, document, isTemplate);
         }
 
         public static RevitCategory? GetCategory(this CategoryIdModel model, Document document)
         {
-            return GetCategory(model, document, null);
-        }
-
-        public static RevitCategory? GetCategory(this CategoryIdModel model, Document document, CategoryIdModel? parentCategory)
-        {
-            if (model == null) return null;
-            if (document == null) return model.Category as RevitCategory;
-            var cachedCat = model.Category as RevitCategory;
-            if (cachedCat == null)
-            {
-                // In template mode, ignore positive document-specific IDs; only negative built-in IDs are portable.
-                if (model.Id < 0 || (!model.IsTemplate && model.Id != 0))
-                {
-#if REVIT2023
-                    cachedCat = RevitCategory.GetCategory(document, new ElementId((int)model.Id));
-#else
-                    cachedCat = RevitCategory.GetCategory(document, new ElementId(model.Id));
-#endif
-                }
-
-                if (cachedCat == null && parentCategory != null && !string.IsNullOrEmpty(model.Name))
-                {
-                    RevitCategory? parent = parentCategory.GetCategory(document);
-                    if (parent != null)
-                    {
-                        cachedCat = parent.SubCategories
-                            .Cast<RevitCategory>()
-                            .FirstOrDefault(c => c.Name.Equals(model.Name, StringComparison.OrdinalIgnoreCase));
-                    }
-                }
-
-                if (cachedCat == null && parentCategory == null && !string.IsNullOrEmpty(model.Name))
-                {
-                    cachedCat = document.Settings.Categories
-                        .Cast<RevitCategory>()
-                        .FirstOrDefault(c => c.Name.Equals(model.Name, StringComparison.OrdinalIgnoreCase));
-
-                    if (cachedCat == null)
-                    {
-                        foreach (RevitCategory parent in document.Settings.Categories)
-                        {
-                            RevitCategory sub = parent.SubCategories
-                                .Cast<RevitCategory>()
-                                .FirstOrDefault(c => c.Name.Equals(model.Name, StringComparison.OrdinalIgnoreCase));
-                            if (sub != null)
-                            {
-                                cachedCat = sub;
-                                break;
-                            }
-                        }
-                    }
-                }
-                model.Category = cachedCat;
-            }
-            return cachedCat;
+            if (model == null || document == null) return null;
+            return new RevitIdentityService().ResolveCategory(model, document);
         }
     }
 
@@ -323,134 +249,16 @@ namespace Synthetic.RevitDOM.Translation
     {
         public static CategoryModel ToCategoryModel(this RevitCategory category, Document doc, bool isTemplate = false)
         {
-            if (category == null) return null;
-            var model = new CategoryModel();
-            model.IsTemplate = isTemplate;
-            model.CategoryId = category.ToCategoryIdModel(doc, isTemplate);
-
-            long catIdVal;
-#if REVIT2023
-            catIdVal = category.Id.IntegerValue;
-#else
-            catIdVal = category.Id.Value;
-#endif
-
-            model.ElementId = new ElementIdModel
-            {
-                Name = category.Name,
-                Class = "Autodesk.Revit.DB.Category",
-                Category = category.Name,
-                Id = catIdVal,
-                IsTemplate = isTemplate
-            };
-
-            model.IsCuttable = category.IsCuttable;
-
-            if (category.IsCuttable)
-            {
-                try
-                {
-                    model.LineWeightCut = category.GetLineWeight(GraphicsStyleType.Cut);
-                    ElementId linePatternCutId = category.GetLinePatternId(GraphicsStyleType.Cut);
-                    if (linePatternCutId == ElementId.InvalidElementId || linePatternCutId == LinePatternElement.GetSolidPatternId())
-                    {
-                        long solidIdVal;
-#if REVIT2023
-                        solidIdVal = LinePatternElement.GetSolidPatternId().IntegerValue;
-#else
-                        solidIdVal = LinePatternElement.GetSolidPatternId().Value;
-#endif
-                        model.LinePatternCut = new ElementIdModel { Id = solidIdVal, Name = "Solid", Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" };
-                    }
-                    else
-                    {
-                        model.LinePatternCut = linePatternCutId.ToModel(doc, isTemplate);
-                    }
-                }
-                catch (Autodesk.Revit.Exceptions.InvalidOperationException)
-                {
-                    model.LineWeightCut = null;
-                    model.LinePatternCut = null;
-                }
-            }
-            else
-            {
-                model.LineWeightCut = null;
-                model.LinePatternCut = null;
-            }
-
-            model.LineWeightProjection = category.GetLineWeight(GraphicsStyleType.Projection);
-
-            ElementId linePatternProjId = category.GetLinePatternId(GraphicsStyleType.Projection);
-            if (linePatternProjId == ElementId.InvalidElementId || linePatternProjId == LinePatternElement.GetSolidPatternId())
-            {
-                long solidIdVal;
-#if REVIT2023
-                solidIdVal = LinePatternElement.GetSolidPatternId().IntegerValue;
-#else
-                solidIdVal = LinePatternElement.GetSolidPatternId().Value;
-#endif
-                model.LinePatternProjection = new ElementIdModel { Id = solidIdVal, Name = "Solid", Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" };
-            }
-            else
-            {
-                model.LinePatternProjection = linePatternProjId.ToModel(doc, isTemplate);
-            }
-
-            if (category.LineColor != null && category.LineColor.IsValid)
-            {
-                model.LineColor = category.LineColor.ToModel();
-            }
-            if (category.Material != null)
-            {
-                model.Material = category.Material.Id.ToModel(doc, isTemplate);
-            }
-
-            if (category.Parent != null)
-            {
-                model.ParentCategoryName = category.Parent.Name;
-            }
-
-            string parentName = category.Parent != null ? category.Parent.Name : "";
-            model.CategoryGroupLevel2 = !string.IsNullOrEmpty(parentName) ? parentName : category.Name;
-
-            bool isLineStyle = string.Equals(category.Name, "Lines", StringComparison.OrdinalIgnoreCase) || 
-                               string.Equals(parentName, "Lines", StringComparison.OrdinalIgnoreCase);
-
-            bool isImported = category.Name.StartsWith("Imports in ", StringComparison.OrdinalIgnoreCase) || 
-                              parentName.StartsWith("Imports in ", StringComparison.OrdinalIgnoreCase) ||
-                              category.Name.IndexOf(".dwg", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                              parentName.IndexOf(".dwg", StringComparison.OrdinalIgnoreCase) >= 0;
-
-            string lvl1 = "Model Categories";
-            if (isLineStyle)
-            {
-                lvl1 = "Line Styles";
-            }
-            else if (isImported)
-            {
-                lvl1 = "Imported Categories";
-            }
-            else if (category.CategoryType == CategoryType.Annotation)
-            {
-                lvl1 = "Annotation Categories";
-            }
-            else if (category.CategoryType == CategoryType.AnalyticalModel)
-            {
-                lvl1 = "Analytical Categories";
-            }
-            else if (category.CategoryType == CategoryType.Model)
-            {
-                lvl1 = "Model Categories";
-            }
-
-            model.CategoryGroupLevel1 = lvl1;
+            if (category == null) return null!;
+            var model = new CategoryModel { IsTemplate = isTemplate };
+            new CategoryTranslator(new RevitIdentityService()).ExtractSpecifics(category, model, doc);
             return model;
         }
 
-        public static RevitCategory GetCategory(this CategoryModel model, Document doc)
+        public static RevitCategory? GetCategory(this CategoryModel model, Document doc)
         {
-            return model.CategoryId.GetCategory(doc);
+            if (model?.CategoryId == null || doc == null) return null;
+            return new RevitIdentityService().ResolveCategory(model.CategoryId, doc);
         }
     }
 }

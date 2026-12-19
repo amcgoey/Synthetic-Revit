@@ -16,7 +16,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
         [SetUp]
         public void SetUp()
         {
-            _sourceParam = new ParameterModel("LineWidth", "1", null, "Integer", 12345, null, false, false);
+            _sourceParam = new ParameterModel(new ParameterIdModel { Name = "LineWidth", StorageType = "Integer", Id = 12345 }, "1", null, false);
             _sourceElement = new ElementModel
             {
                 Class = "Autodesk.Revit.DB.LinePatternElement",

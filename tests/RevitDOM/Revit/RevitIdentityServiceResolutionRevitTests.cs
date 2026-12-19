@@ -78,10 +78,10 @@ namespace SyntheticTests.RevitDOM
                 var service = new RevitIdentityService();
 
                 // Act
-                Element resolvedElem = service.ResolveElement(model, doc);
+                Element resolvedElem = service.ResolveElement(model, doc, IdentityMatchMode.SameDocument);
 
                 // Assert
-                Assert.IsNotNull(resolvedElem, "ResolveElement should resolve by standard ID fallback.");
+                Assert.IsNotNull(resolvedElem, "ResolveElement should resolve by standard ID fallback in SameDocument mode.");
                 Assert.AreEqual(defaultLevel.Id, resolvedElem.Id, "Resolved element ID should match.");
             });
         }
@@ -384,8 +384,11 @@ namespace SyntheticTests.RevitDOM
 
                 var diffMaterialParam = new ParameterModel
                 {
-                    Name = "Material",
-                    StorageType = "ElementId",
+                    ParameterId = new ParameterIdModel
+                    {
+                        Name = "Material",
+                        StorageType = "ElementId"
+                    },
                     ValueElemId = materialModel
                 };
                 Assert.AreEqual(
@@ -429,8 +432,11 @@ namespace SyntheticTests.RevitDOM
 
                 var diffParam = new ParameterModel
                 {
-                    Name = "SentinelParam",
-                    StorageType = "ElementId",
+                    ParameterId = new ParameterIdModel
+                    {
+                        Name = "SentinelParam",
+                        StorageType = "ElementId"
+                    },
                     ValueElemId = sentinelModel
                 };
                 Assert.AreEqual(
@@ -499,6 +505,123 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsTrue(
                     SerializationResultModel.CurrentThreadWarnings.Any(w => w.Contains("Ambiguous") && w.Contains("IsTemplate")),
                     "Bare View-class lookup spanning differing IsTemplate values must emit a structured warning.");
+            });
+        }
+
+        [Test]
+        public void ResolveElement_AndResolveViewId_CrossDocumentSkipsCollidingPositiveIds_AndStep4IsCaseInsensitive()
+        {
+            WithRolledBackDocumentPair((docA, docB) =>
+            {
+                Level? levelA = new FilteredElementCollector(docA).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault();
+                Level? levelB = new FilteredElementCollector(docB).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault();
+                Assert.IsNotNull(levelA);
+                Assert.IsNotNull(levelB);
+
+                var service = new RevitIdentityService();
+                long levelBId = GetElementIdValue(levelB!.Id);
+
+                // Reference carrying Doc B's positive ID but targeting a non-existent Level name
+                var collidingIdRef = new ElementIdModel
+                {
+                    Id = levelBId,
+                    Class = "Autodesk.Revit.DB.Level",
+                    Name = "NonExistent_Level_413",
+                    IsTemplate = false
+                };
+
+                // Default CrossDocument must NOT bind to Doc B's element sharing that positive ID
+                Assert.IsNull(service.ResolveElement(collidingIdRef, docB));
+                // Opt-in SameDocument resolves positive ID
+                Assert.AreEqual(levelB.Id, service.ResolveElement(collidingIdRef, docB, IdentityMatchMode.SameDocument)?.Id);
+
+                // Step 4 case-insensitive + trimmed lookup
+                var caseTrimRef = new ElementIdModel
+                {
+                    Class = "Autodesk.Revit.DB.Level",
+                    Name = $"  {levelB.Name.ToUpperInvariant()}  ",
+                    IsTemplate = false
+                };
+                Assert.AreEqual(levelB.Id, service.ResolveElement(caseTrimRef, docB)?.Id);
+
+                // ResolveViewId must also skip colliding positive IDs under default CrossDocument
+                Autodesk.Revit.DB.View? viewB = new FilteredElementCollector(docB)
+                    .OfClass(typeof(Autodesk.Revit.DB.View))
+                    .Cast<Autodesk.Revit.DB.View>()
+                    .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan);
+                if (viewB != null)
+                {
+                    long viewBId = GetElementIdValue(viewB.Id);
+                    var viewRef = new ElementIdModel
+                    {
+                        Id = viewBId,
+                        Class = viewB.GetType().FullName ?? "Autodesk.Revit.DB.ViewPlan",
+                        Name = "NonExistent_View_413",
+                        IsTemplate = false
+                    };
+                    Assert.AreEqual(ElementId.InvalidElementId, service.ResolveViewId(viewRef, docB, isTemplate: false, ViewType.FloorPlan));
+                    Assert.AreEqual(viewB.Id, service.ResolveViewId(viewRef, docB, isTemplate: false, ViewType.FloorPlan, IdentityMatchMode.SameDocument));
+
+                    var viewCaseTrimRef = new ElementIdModel
+                    {
+                        Class = viewB.GetType().FullName ?? "Autodesk.Revit.DB.ViewPlan",
+                        Name = $"  {viewB.Name.ToUpperInvariant()}  ",
+                        IsTemplate = false
+                    };
+                    Assert.AreEqual(viewB.Id, service.ResolveViewId(viewCaseTrimRef, docB, isTemplate: false, ViewType.FloorPlan));
+                }
+            });
+        }
+
+        [Test]
+        public void ResolveElement_Step1TypeMismatch_FallsBackToStep2_AndFamilyNameDisambiguatesCollidingSymbols()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                Level? level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault();
+                WallType? wallType = new FilteredElementCollector(doc).OfClass(typeof(WallType)).Cast<WallType>().FirstOrDefault();
+                Assert.IsNotNull(level);
+                Assert.IsNotNull(wallType);
+
+                var service = new RevitIdentityService();
+
+                // Step 1 UniqueId resolves Level, which fails WallType guard; Step 3 (SameDocument) resolves WallType by ID
+                var mismatchStep1 = new ElementIdModel
+                {
+                    UniqueId = level!.UniqueId,
+                    Id = GetElementIdValue(wallType!.Id),
+                    Class = typeof(WallType).FullName ?? "Autodesk.Revit.DB.WallType",
+                    Name = wallType.Name,
+                    IsTemplate = false
+                };
+                Assert.AreEqual(wallType.Id, service.ResolveElement(mismatchStep1, doc, IdentityMatchMode.CrossDocument)?.Id, "CrossDocument should fall through Step 2 mismatch to Step 4 Name match.");
+
+                // FamilySymbol FamilyName disambiguation
+                var symbols = new FilteredElementCollector(doc)
+                    .OfClass(typeof(FamilySymbol))
+                    .Cast<FamilySymbol>()
+                    .ToList();
+                var targetSymbol = symbols.FirstOrDefault(s => !string.IsNullOrEmpty(s.FamilyName) && !string.IsNullOrEmpty(s.Name) && s.Category != null);
+                if (targetSymbol != null)
+                {
+                    var matchingRef = new ElementIdModel
+                    {
+                        Class = "Autodesk.Revit.DB.FamilySymbol",
+                        Category = targetSymbol.Category.Name,
+                        FamilyName = targetSymbol.FamilyName,
+                        Name = targetSymbol.Name
+                    };
+                    Assert.AreEqual(targetSymbol.Id, service.ResolveElement(matchingRef, doc)?.Id);
+
+                    var wrongFamilyRef = new ElementIdModel
+                    {
+                        Class = "Autodesk.Revit.DB.FamilySymbol",
+                        Category = targetSymbol.Category.Name,
+                        FamilyName = "NoSuchFamily_413",
+                        Name = targetSymbol.Name
+                    };
+                    Assert.IsNull(service.ResolveElement(wrongFamilyRef, doc));
+                }
             });
         }
 

@@ -77,7 +77,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                     {
                         foreach (var param in el.Parameters)
                         {
-                            if (param.StorageType == "ElementId" &&
+                            if (param.ParameterId?.StorageType == "ElementId" &&
                                 string.Equals(param.Value, oldName, StringComparison.OrdinalIgnoreCase))
                             {
                                 param.Value = newName;
@@ -202,10 +202,10 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             var parent = new FakeDashboardParent();
             var vm = new StagingQueueViewModel(parent, new PocoIdentityService());
 
-            var matParam = new ParameterModel("Comments", "FindMe_MaterialVal", null, "String", 1, null, false, false);
+            var matParam = new ParameterModel(new ParameterIdModel { Name = "Comments", StorageType = "String", Id = 1 }, "FindMe_MaterialVal", null, false);
             var material = new ElementModel { Class = "Autodesk.Revit.DB.Material", Name = "FindMe_Material", Parameters = new List<ParameterModel> { matParam } };
 
-            var lpParam = new ParameterModel("Comments", "FindMe_LineVal", null, "String", 1, null, false, false);
+            var lpParam = new ParameterModel(new ParameterIdModel { Name = "Comments", StorageType = "String", Id = 1 }, "FindMe_LineVal", null, false);
             var linePattern = new ElementModel { Class = "Autodesk.Revit.DB.LinePatternElement", Name = "FindMe_LinePattern", Parameters = new List<ParameterModel> { lpParam } };
 
             var qMaterial = new QueueItemModel(material, true, false);
@@ -236,8 +236,8 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             var parent = new FakeDashboardParent();
             var vm = new StagingQueueViewModel(parent, new PocoIdentityService());
 
-            var writableParam = new ParameterModel("Comments", "FindMe_Writable", null, "String", 1, null, false, false);
-            var readOnlyParam = new ParameterModel("Category", "FindMe_ReadOnly", null, "String", 2, null, false, true);
+            var writableParam = new ParameterModel(new ParameterIdModel { Name = "Comments", StorageType = "String", Id = 1 }, "FindMe_Writable", null, false);
+            var readOnlyParam = new ParameterModel(new ParameterIdModel { Name = "Category", StorageType = "String", Id = 2 }, "FindMe_ReadOnly", null, true);
             var el = new ElementModel { Class = "Autodesk.Revit.DB.Material", Name = "FindMe_Mat", Parameters = new List<ParameterModel> { writableParam, readOnlyParam } };
 
             var qItem = new QueueItemModel(el, true, false);
@@ -251,8 +251,8 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
 
             var target = (ElementModel)qItem.TargetModel;
             Assert.AreEqual("FindMe_Mat", target.Name);
-            Assert.AreEqual("Replaced_Writable", target.Parameters!.First(p => p.Name == "Comments").Value);
-            Assert.AreEqual("FindMe_ReadOnly", target.Parameters!.First(p => p.Name == "Category").Value);
+            Assert.AreEqual("Replaced_Writable", target.Parameters!.First(p => p.ParameterId.Name == "Comments").Value);
+            Assert.AreEqual("FindMe_ReadOnly", target.Parameters!.First(p => p.ParameterId.Name == "Category").Value);
 
             vm.FindReplaceScope = SearchScope.ElementNames;
             vm.BatchFindReplaceCommand.Execute(null);
@@ -557,7 +557,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                 ViewType = new EnumModel("ViewType", "FloorPlan"),
                 Parameters = new List<ParameterModel>
                 {
-                    new ParameterModel("View Scale", "48", null, "Integer", -1006901, null, false, false)
+                    new ParameterModel(new ParameterIdModel { Name = "View Scale", StorageType = "Integer", Id = -1006901 }, "48", null, false)
                 }
             }, true, false);
 
@@ -569,7 +569,7 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                 ViewType = new EnumModel("ViewType", "FloorPlan"),
                 Parameters = new List<ParameterModel>
                 {
-                    new ParameterModel("View Scale", "48", null, "Integer", -1006901, null, false, false)
+                    new ParameterModel(new ParameterIdModel { Name = "View Scale", StorageType = "Integer", Id = -1006901 }, "48", null, false)
                 }
             }, true, false);
 
@@ -660,9 +660,9 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             {
                 new ViewFilterOverrideModel { FilterId = new ElementIdModel { Name = "Fire Rating" }, IsVisible = false, IsEnabled = true }
             };
-            var newNonControlled = new List<ElementIdModel>
+            var newNonControlled = new List<ParameterIdModel>
             {
-                new ElementIdModel { Id = -1006905, Name = "Detail Level" }
+                new ParameterIdModel { Id = -1011002, BuiltInParameterName = "VIEW_DETAIL_LEVEL", Name = "Detail Level" }
             };
             var newPlanSettings = new PlanSettingsModel
             {
@@ -717,7 +717,8 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             Assert.AreEqual(1, updated.ViewFilterOverrides?.Count);
             Assert.IsFalse(updated.ViewFilterOverrides![0].IsVisible);
             Assert.AreEqual(1, updated.NonControlledParameterIds.Count);
-            Assert.AreEqual(-1006905, updated.NonControlledParameterIds[0].Id);
+            Assert.AreEqual(-1011002, updated.NonControlledParameterIds[0].Id);
+            Assert.AreEqual("VIEW_DETAIL_LEVEL", updated.NonControlledParameterIds[0].BuiltInParameterName);
             Assert.AreEqual(4.5, updated.PlanSettings?.ViewRange?.CutPlaneOffset);
             Assert.AreEqual("LookDown", updated.PlanSettings?.UnderlayOrientation?.Value);
             Assert.IsTrue(updated.ThreeDSettings?.IsPerspective);
