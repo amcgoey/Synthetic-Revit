@@ -27,7 +27,7 @@ namespace Synthetic.RevitDOM.Models
         /// Gets or sets the target category ID (<c>BuiltInCategory</c> or null for multi-category).
         /// </summary>
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
-        public ElementIdModel? CategoryId { get; set; }
+        public CategoryIdModel? CategoryId { get; set; }
 
         /// <summary>
         /// Gets or sets the schedule kind.

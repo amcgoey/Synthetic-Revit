@@ -241,7 +241,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
         private static (string Parent, string Category) BuildOverrideKey(CategoryGraphicOverridesModel ov)
         {
-            return (ov.ParentCategory?.Name ?? string.Empty, ov.Category?.Name ?? string.Empty);
+            return (ov.Category?.ParentCategory?.Name ?? string.Empty, ov.Category?.Name ?? string.Empty);
         }
 
         private sealed class OverrideKeyComparer : IEqualityComparer<(string Parent, string Category)>
@@ -269,18 +269,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         {
             return new CategoryGraphicOverridesModel
             {
-                Category = template.Category == null ? null : new CategoryIdModel
-                {
-                    Name = template.Category.Name,
-                    Id = template.Category.Id,
-                    IsTemplate = template.Category.IsTemplate
-                },
-                ParentCategory = template.ParentCategory == null ? null : new CategoryIdModel
-                {
-                    Name = template.ParentCategory.Name,
-                    Id = template.ParentCategory.Id,
-                    IsTemplate = template.ParentCategory.IsTemplate
-                },
+                Category = template.Category == null ? null : template.Category.DeepClone(),
                 IsHidden = template.IsHidden,
                 GraphicOverride = new OverrideGraphicSettingsModel
                 {
@@ -552,7 +541,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         /// <summary>
         /// Gets the name of the parent category.
         /// </summary>
-        public string? ParentCategoryName => _override.ParentCategory?.Name;
+        public string? ParentCategoryName => _override.Category?.ParentCategory?.Name;
 
         /// <summary>
         /// Gets the group name, which is either the parent category name or the category name if it has no parent.

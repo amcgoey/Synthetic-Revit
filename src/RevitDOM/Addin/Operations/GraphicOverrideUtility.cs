@@ -22,7 +22,7 @@ namespace Synthetic.RevitDOM.Operations
             if (view == null) return;
 
             Document document = view.Document;
-            Category? category = serialOverride.Category.GetCategory(document, serialOverride.ParentCategory);
+            Category? category = identityService.ResolveCategory(serialOverride.Category, document);
 
             if (category != null)
             {

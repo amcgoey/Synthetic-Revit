@@ -632,7 +632,7 @@ namespace SyntheticTests.RevitDOM
                     ScheduleSettings = new ScheduleSettingsModel
                     {
                         Kind = ScheduleKind.SingleCategory,
-                        CategoryId = new ElementIdModel { Name = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
+                        CategoryId = new CategoryIdModel { Name = "OST_Doors", BuiltInCategoryName = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
                         Fields = new List<ScheduleFieldModel>
                         {
                             new ScheduleFieldModel
@@ -676,7 +676,7 @@ namespace SyntheticTests.RevitDOM
                     ScheduleSettings = new ScheduleSettingsModel
                     {
                         Kind = ScheduleKind.SingleCategory,
-                        CategoryId = new ElementIdModel { Name = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
+                        CategoryId = new CategoryIdModel { Name = "OST_Doors", BuiltInCategoryName = "OST_Doors", Id = (long)BuiltInCategory.OST_Doors, IsTemplate = true },
                         Fields = new List<ScheduleFieldModel>
                         {
                             new ScheduleFieldModel

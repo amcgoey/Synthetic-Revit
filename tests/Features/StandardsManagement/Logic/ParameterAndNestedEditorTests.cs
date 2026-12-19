@@ -245,13 +245,19 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                 {
                     new CategoryGraphicOverridesModel
                     {
-                        ParentCategory = new CategoryIdModel { Name = "Walls", Id = -2000011 },
-                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000012 },
+                        Category = new CategoryIdModel
+                        {
+                            Name = "Hidden Lines",
+                            Id = -2000012,
+                            ParentCategory = new CategoryIdModel { Name = "Walls", Id = -2000011 }
+                        },
                         IsHidden = true
                     }
                 }
             };
 
+            var wallParentTemplate = new CategoryIdModel { Name = "Walls", Id = -2000011 };
+            var doorParentTemplate = new CategoryIdModel { Name = "Doors", Id = -2000023 };
             var catalog = new StandardsEditorCatalogSnapshot
             {
                 DefaultCategoryOverrides = new[]
@@ -263,8 +269,12 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                     },
                     new CategoryGraphicOverridesModel
                     {
-                        ParentCategory = new CategoryIdModel { Name = "Walls", Id = -2000011 },
-                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000012 },
+                        Category = new CategoryIdModel
+                        {
+                            Name = "Hidden Lines",
+                            Id = -2000012,
+                            ParentCategory = wallParentTemplate
+                        },
                         IsHidden = false
                     },
                     new CategoryGraphicOverridesModel
@@ -274,8 +284,12 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
                     },
                     new CategoryGraphicOverridesModel
                     {
-                        ParentCategory = new CategoryIdModel { Name = "Doors", Id = -2000023 },
-                        Category = new CategoryIdModel { Name = "Hidden Lines", Id = -2000024 },
+                        Category = new CategoryIdModel
+                        {
+                            Name = "Hidden Lines",
+                            Id = -2000024,
+                            ParentCategory = doorParentTemplate
+                        },
                         IsHidden = false
                     }
                 }
@@ -303,10 +317,17 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             vgParam.EditNestedDataCommand.Execute(null);
 
             Assert.AreEqual(2, viewModel.CategoryGraphicOverrides.Count);
-            Assert.IsTrue(viewModel.CategoryGraphicOverrides.Any(o =>
-                o.ParentCategory?.Name == "Walls" && o.Category?.Name == "Hidden Lines" && o.IsHidden));
-            Assert.IsTrue(viewModel.CategoryGraphicOverrides.Any(o =>
-                o.ParentCategory?.Name == "Doors" && o.Category?.Name == "Hidden Lines" && !o.IsHidden && o.GraphicOverride?.Halftone == true));
+            CategoryGraphicOverridesModel savedWallHidden = viewModel.CategoryGraphicOverrides.First(o =>
+                o.Category?.ParentCategory?.Name == "Walls" && o.Category?.Name == "Hidden Lines" && o.IsHidden);
+            CategoryGraphicOverridesModel savedDoorHidden = viewModel.CategoryGraphicOverrides.First(o =>
+                o.Category?.ParentCategory?.Name == "Doors" && o.Category?.Name == "Hidden Lines" && !o.IsHidden && o.GraphicOverride?.Halftone == true);
+            Assert.IsNotNull(savedWallHidden);
+            Assert.IsNotNull(savedDoorHidden);
+            Assert.AreNotSame(doorParentTemplate, savedDoorHidden.Category.ParentCategory,
+                "CloneOverrideTemplate must deep-clone Category.ParentCategory.");
+            savedDoorHidden.Category.ParentCategory!.Name = "MutatedDoors";
+            Assert.AreEqual("Doors", doorParentTemplate.Name,
+                "Mutating a cloned override's ParentCategory must not mutate the source catalog template.");
             Assert.AreEqual(0, viewModel.Parameters.Count);
         }
     }

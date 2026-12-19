@@ -304,7 +304,6 @@
             "Name": "Walls",
             "Id": -2000011
           },
-          "ParentCategory": null,
           "IsHidden": false,
           "GraphicOverride": null
         }

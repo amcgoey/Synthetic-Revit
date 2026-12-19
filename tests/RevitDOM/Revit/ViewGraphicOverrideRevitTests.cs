@@ -53,13 +53,13 @@ namespace SyntheticTests.RevitDOM
                     {
                         Name = "Synthetic_Colliding_Subcat",
                         Id = doorSubcat!.Id.GetIdValue(),
-                        IsTemplate = true
-                    },
-                    ParentCategory = new CategoryIdModel
-                    {
-                        Name = wallsCat.Name,
-                        Id = wallsCat.Id.GetIdValue(),
-                        IsTemplate = true
+                        IsTemplate = true,
+                        ParentCategory = new CategoryIdModel
+                        {
+                            Name = wallsCat.Name,
+                            Id = wallsCat.Id.GetIdValue(),
+                            IsTemplate = true
+                        }
                     },
                     IsHidden = false,
                     GraphicOverride = new OverrideGraphicSettingsModel
@@ -253,10 +253,10 @@ namespace SyntheticTests.RevitDOM
                     "Unmodified visible category 'Windows' must be omitted.");
 
                 // Canonical order: top-level categories (ParentCategory == null) sorted by Name ("Doors", "Walls"),
-                // then subcategories sorted by ParentCategory.Name ("Walls") -> Category.Name ("Synthetic_Sort_Subcat").
-                int doorsIdx = overrides.FindIndex(o => o.ParentCategory == null && o.Category.Name == "Doors");
-                int wallsIdx = overrides.FindIndex(o => o.ParentCategory == null && o.Category.Name == "Walls");
-                int subcatIdx = overrides.FindIndex(o => o.ParentCategory?.Name == "Walls" && o.Category.Name == "Synthetic_Sort_Subcat");
+                // then subcategories sorted by Category.ParentCategory.Name ("Walls") -> Category.Name ("Synthetic_Sort_Subcat").
+                int doorsIdx = overrides.FindIndex(o => o.Category?.ParentCategory == null && o.Category?.Name == "Doors");
+                int wallsIdx = overrides.FindIndex(o => o.Category?.ParentCategory == null && o.Category?.Name == "Walls");
+                int subcatIdx = overrides.FindIndex(o => o.Category?.ParentCategory?.Name == "Walls" && o.Category?.Name == "Synthetic_Sort_Subcat");
 
                 Assert.GreaterOrEqual(doorsIdx, 0, "Hidden category 'Doors' must be retained.");
                 Assert.GreaterOrEqual(wallsIdx, 0, "Modified category 'Walls' must be retained.");

@@ -568,7 +568,7 @@ namespace Synthetic.RevitDOM.Translation
                     {
                         foreach (CategoryGraphicOverridesModel catOverride in model.CategoryGraphicOverrides)
                         {
-                            Category? resolvedCat = catOverride.Category?.GetCategory(doc, catOverride.ParentCategory);
+                            Category? resolvedCat = _identityService.ResolveCategory(catOverride.Category, doc);
                             if (resolvedCat != null)
                             {
                                 appliedCategoryIds.Add(resolvedCat.Id);

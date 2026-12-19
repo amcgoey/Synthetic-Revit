@@ -463,8 +463,8 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             {
                 var items = list.Cast<QueueItemModel>().ToList();
 
-                // Block merge if any selected item is a root/built-in category (CategoryModel with ParentCategoryName null/empty)
-                if (items.Any(e => e.Model is CategoryModel cat && string.IsNullOrEmpty(cat.ParentCategoryName)))
+                // Block merge if any selected item is a root/built-in category (CategoryModel with no ParentCategory)
+                if (items.Any(e => e.Model is CategoryModel cat && cat.CategoryId?.ParentCategory == null))
                 {
                     return false;
                 }

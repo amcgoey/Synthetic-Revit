@@ -85,7 +85,7 @@ namespace SyntheticTests.RevitDOM
                 ViewType = new EnumModel("Autodesk.Revit.DB.ViewType", "Schedule"),
                 ScheduleSettings = new ScheduleSettingsModel
                 {
-                    CategoryId = new ElementIdModel { Name = "OST_Doors", Id = -2000023, IsTemplate = true },
+                    CategoryId = new CategoryIdModel { Name = "OST_Doors", BuiltInCategoryName = "OST_Doors", Id = -2000023, IsTemplate = true },
                     Kind = ScheduleKind.SingleCategory,
                     IsMaterialTakeoff = false,
                     IsKeySchedule = false,
@@ -142,7 +142,7 @@ namespace SyntheticTests.RevitDOM
             Assert.IsNotNull(roundTripped);
             Assert.IsNotNull(roundTripped!.ScheduleSettings);
             Assert.AreEqual(ScheduleKind.SingleCategory, roundTripped.ScheduleSettings!.Kind);
-            Assert.AreEqual("OST_Doors", roundTripped.ScheduleSettings.CategoryId?.Name);
+            Assert.AreEqual("OST_Doors", roundTripped.ScheduleSettings.CategoryId?.BuiltInCategoryName);
             Assert.AreEqual(-2000023, roundTripped.ScheduleSettings.CategoryId?.Id);
             Assert.AreEqual(1, roundTripped.ScheduleSettings.Fields.Count);
             Assert.AreEqual("ALL_MODEL_MARK", roundTripped.ScheduleSettings.Fields[0].ParameterId?.BuiltInParameterName);
@@ -155,7 +155,7 @@ namespace SyntheticTests.RevitDOM
             Assert.AreEqual("Total Doors", roundTripped.ScheduleSettings.Appearance?.GrandTotalTitle);
 
             var deps = new System.Collections.Generic.List<ElementIdModel>(RevitDomDependencyScanner.Scan(roundTripped));
-            Assert.IsTrue(deps.Exists(d => d.Name == "OST_Doors"));
+            Assert.IsFalse(deps.Exists(d => d.Name == "OST_Doors"), "CategoryIdModel must not be emitted as an ElementIdModel dependency.");
             Assert.IsFalse(deps.Exists(d => d.Name == "ALL_MODEL_MARK"), "ParameterIdModel must not be emitted as an ElementIdModel dependency.");
             Assert.IsTrue(deps.Exists(d => d.Name == "Schedule Title"));
         }
@@ -706,24 +706,32 @@ namespace SyntheticTests.RevitDOM
                 Pattern = new FillPatternModel { Name = "Crosshatch", Target = "Model", HostOrientation = "ToHost" }
             };
 
-            // 3. Categories: "SubA" across "Walls" vs "Floors" + empty parent category name fallback
+            // 3. Categories: "SubA" across "Walls" vs "Floors" + empty parent category fallback
             var catWalls = new CategoryModel
             {
                 Name = "SubA",
                 Class = "Autodesk.Revit.DB.Category",
-                ParentCategoryName = "Walls"
+                CategoryId = new CategoryIdModel
+                {
+                    Name = "SubA",
+                    ParentCategory = new CategoryIdModel { Name = "Walls", BuiltInCategoryName = "OST_Walls", Id = -2000011 }
+                }
             };
             var catFloors = new CategoryModel
             {
                 Name = "SubA",
                 Class = "Autodesk.Revit.DB.Category",
-                ParentCategoryName = "Floors"
+                CategoryId = new CategoryIdModel
+                {
+                    Name = "SubA",
+                    ParentCategory = new CategoryIdModel { Name = "Floors", BuiltInCategoryName = "OST_Floors", Id = -2000032 }
+                }
             };
             var catTopLevel = new CategoryModel
             {
                 Name = "TopLevelCat",
                 Class = "Autodesk.Revit.DB.Category",
-                ParentCategoryName = null // empty prefix fallback to bare "{Name}"
+                CategoryId = new CategoryIdModel { Name = "TopLevelCat" }
             };
 
             // 4. Multi-family system buckets: HostObjTypes "Partition" (Basic Wall vs Curtain Wall) + empty FamilyName fallback
@@ -831,8 +839,8 @@ namespace SyntheticTests.RevitDOM
 
             var deserializedCats = deserialized.OfType<CategoryModel>().ToList();
             Assert.AreEqual(3, deserializedCats.Count);
-            Assert.IsTrue(deserializedCats.Any(c => c.ParentCategoryName == "Walls" && c.Name == "SubA"));
-            Assert.IsTrue(deserializedCats.Any(c => c.ParentCategoryName == "Floors" && c.Name == "SubA"));
+            Assert.IsTrue(deserializedCats.Any(c => c.CategoryId?.ParentCategory?.Name == "Walls" && c.Name == "SubA"));
+            Assert.IsTrue(deserializedCats.Any(c => c.CategoryId?.ParentCategory?.Name == "Floors" && c.Name == "SubA"));
             Assert.IsTrue(deserializedCats.Any(c => c.Name == "TopLevelCat"));
 
             var deserializedHosts = deserialized.OfType<HostObjTypeModel>().ToList();

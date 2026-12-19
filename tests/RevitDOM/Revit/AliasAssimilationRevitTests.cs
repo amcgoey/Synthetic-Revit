@@ -311,5 +311,15 @@ namespace SyntheticTests.RevitDOM
         {
             return _realService.ResolveParameterId(model, doc, mode);
         }
+
+        public CategoryIdModel ToCategoryIdModel(Category category, Document doc, bool isTemplate = false)
+        {
+            return _realService.ToCategoryIdModel(category, doc, isTemplate);
+        }
+
+        public Category? ResolveCategory(CategoryIdModel? model, Document doc, IdentityMatchMode mode = IdentityMatchMode.CrossDocument)
+        {
+            return _realService.ResolveCategory(model, doc, mode);
+        }
     }
 }

@@ -222,21 +222,19 @@ namespace Synthetic.Features.StandardsManagement.Adapters
 
             cancellationToken.ThrowIfCancellationRequested();
 
+            var identityService = new RevitIdentityService();
             var defaultOverrides = new List<CategoryGraphicOverridesModel>();
             foreach (Category category in activeDoc.Settings.Categories)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!category.IsVisibleInUI) continue;
 
-                defaultOverrides.Add(CreateDefaultCategoryOverride(category, activeDoc));
+                defaultOverrides.Add(CreateDefaultCategoryOverride(category, activeDoc, identityService));
 
-                CategoryIdModel parentCategoryId = category.ToCategoryIdModel(activeDoc, false);
                 foreach (Category subCategory in category.SubCategories)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    CategoryGraphicOverridesModel subOverride = CreateDefaultCategoryOverride(subCategory, activeDoc);
-                    subOverride.ParentCategory = parentCategoryId;
-                    defaultOverrides.Add(subOverride);
+                    defaultOverrides.Add(CreateDefaultCategoryOverride(subCategory, activeDoc, identityService));
                 }
             }
 
@@ -384,11 +382,11 @@ namespace Synthetic.Features.StandardsManagement.Adapters
             }
         }
 
-        private static CategoryGraphicOverridesModel CreateDefaultCategoryOverride(Category category, Document doc)
+        private static CategoryGraphicOverridesModel CreateDefaultCategoryOverride(Category category, Document doc, IIdentityService identityService)
         {
-            var catOverride = new CategoryGraphicOverridesModel
+            return new CategoryGraphicOverridesModel
             {
-                Category = category.ToCategoryIdModel(doc, false),
+                Category = identityService.ToCategoryIdModel(category, doc, false),
                 IsHidden = false,
                 GraphicOverride = new OverrideGraphicSettingsModel
                 {
@@ -401,11 +399,6 @@ namespace Synthetic.Features.StandardsManagement.Adapters
                     CutLinePatternId = new ElementIdModel { Class = "Autodesk.Revit.DB.LinePatternElement", Category = "" }
                 }
             };
-            if (category.Parent != null)
-            {
-                catOverride.ParentCategory = category.Parent.ToCategoryIdModel(doc, false);
-            }
-            return catOverride;
         }
 
         internal static string BuildDocumentKey(Document doc)
