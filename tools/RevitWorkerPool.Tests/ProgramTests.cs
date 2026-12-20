@@ -8,6 +8,7 @@ using RevitWorkerPool.Discovery;
 using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
+using RevitWorkerPool.Startup;
 using RevitWorkerPool.Supervisor;
 
 namespace RevitWorkerPool.Tests;
@@ -1496,6 +1497,175 @@ public class ProgramTests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Test]
+    public void FormatWarningBanner_IncludesBorderSirenEmojiReasonAndAction()
+    {
+        string banner = Program.FormatWarningBanner(
+            "LOCKED DESKTOP DETECTED",
+            "Input desktop is 'Winlogon'.",
+            "Unlock the desktop and re-run.");
+
+        string[] lines = banner.Split(Environment.NewLine);
+        Assert.That(lines.Length, Is.EqualTo(6));
+        Assert.That(lines[0], Is.EqualTo(new string('=', 72)));
+        Assert.That(lines[1], Is.EqualTo("🚨 WARNING: LOCKED DESKTOP DETECTED"));
+        Assert.That(lines[2], Is.EqualTo(new string('-', 72)));
+        Assert.That(lines[3], Is.EqualTo("Reason: Input desktop is 'Winlogon'."));
+        Assert.That(lines[4], Is.EqualTo("Action: Unlock the desktop and re-run."));
+        Assert.That(lines[5], Is.EqualTo(new string('=', 72)));
+    }
+
+    [Test]
+    public void TryConfigureUtf8Console_DoesNotThrow_AndSetsUtf8WhenConsoleSupportsIt()
+    {
+        Assert.DoesNotThrow(Program.TryConfigureUtf8Console);
+        if (!Console.IsOutputRedirected)
+        {
+            Assert.That(Console.OutputEncoding.CodePage, Is.EqualTo(System.Text.Encoding.UTF8.CodePage));
+        }
+    }
+
+    [Test]
+    public async Task RunCliAsync_LockedDesktop_EmitsBannerOnlyForDirectNonJson_AndKeepsJsonClean()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"RevitWorkerPool_Banner_{Guid.NewGuid():N}");
+        try
+        {
+            string revitDir = Path.Combine(tempRoot, "Autodesk", "Revit 2026");
+            Directory.CreateDirectory(revitDir);
+            File.WriteAllText(Path.Combine(revitDir, "Revit.exe"), string.Empty);
+
+            string assemblyPath = Path.Combine(tempRoot, "Synthetic.RevitTests.dll");
+            File.WriteAllBytes(assemblyPath, TestAssemblyCompiler.CompileToBytes(
+                "Synthetic.RevitTests",
+                """
+                using NUnit.Framework;
+                namespace Ns { [TestFixture] public class F { [Test] public void T() { } } }
+                """));
+
+            var discovery = new RevitInstallationDiscovery(
+                () => new[] { Path.Combine(tempRoot, "Autodesk") },
+                () => Array.Empty<UninstallRegistryEntry>());
+
+            var probe = new FakeDesktopLockProbe(DesktopLockProbeResult.Locked("Input desktop is 'Winlogon'."));
+            using var launcher = new StubWorkerProcessLauncher((server, _) =>
+            {
+                server.InitialIsBusy = true;
+            });
+
+            string pipeName = $"RevitWorkerPool_BannerTest_{Guid.NewGuid():N}";
+            await using var supervisor = new WorkerPoolSupervisor(
+                new SupervisorOptions
+                {
+                    PipeName = pipeName,
+                    CurrentLatestVersion = 2026,
+                    DefaultBootTimeout = TimeSpan.FromMilliseconds(200),
+                    IdleTimeout = TimeSpan.FromMinutes(25),
+                    TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                },
+                discovery,
+                launcher,
+                new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                bundleLeaseFactory: _ => new NoOpDisposable(),
+                desktopLockProbe: probe);
+            await using var ipcServer = new SupervisorIpcServer(
+                pipeName,
+                (req, ct) => supervisor.HandleIpcRequestAsync(req, ct));
+            supervisor.AttachIpcServer(ipcServer);
+            supervisor.Start();
+            ipcServer.Start();
+
+            // 1. Direct non-JSON run emits bordered 🚨 banner for locked desktop (and --no-shim).
+            using var runTextOut = new StringWriter();
+            using var runTextErr = new StringWriter();
+            int runTextExit = await Program.RunCliAsync(
+                new[]
+                {
+                    "run", "--version", "2026", "--assembly", assemblyPath,
+                    "--trx", Path.Combine(tempRoot, "out", "locked_text.trx"),
+                    "--boot-timeout-seconds", "1",
+                    "--pipe-name", pipeName, "--no-shim"
+                },
+                stdout: runTextOut,
+                stderr: runTextErr);
+            Assert.That(runTextExit, Is.EqualTo(2));
+            Assert.That(runTextErr.ToString(), Does.Contain("🚨").And.Contain("LOCKED DESKTOP").And.Contain("Reason:").And.Contain("Action:"));
+
+            // 2. JSON run keeps stdout strictly clean JSON with lockedDesktop=true and zero banners.
+            using var runJsonOut = new StringWriter();
+            using var runJsonErr = new StringWriter();
+            int runJsonExit = await Program.RunCliAsync(
+                new[]
+                {
+                    "run", "--version", "2026", "--assembly", assemblyPath,
+                    "--trx", Path.Combine(tempRoot, "out", "locked_json.trx"),
+                    "--boot-timeout-seconds", "1",
+                    "--pipe-name", pipeName, "--no-shim", "--json"
+                },
+                stdout: runJsonOut,
+                stderr: runJsonErr);
+            Assert.That(runJsonExit, Is.EqualTo(2));
+            OneShotRunResult? runJsonResult = JsonConvert.DeserializeObject<OneShotRunResult>(runJsonOut.ToString().Trim());
+            Assert.That(runJsonResult, Is.Not.Null);
+            Assert.That(runJsonResult!.LockedDesktop, Is.True);
+            Assert.That(runJsonOut.ToString(), Does.Not.Contain("🚨"));
+            Assert.That(runJsonErr.ToString(), Does.Not.Contain("🚨"));
+
+            // 3. Direct non-JSON warm emits bordered 🚨 banner for locked desktop.
+            using var warmTextOut = new StringWriter();
+            using var warmTextErr = new StringWriter();
+            int warmTextExit = await Program.RunCliAsync(
+                new[]
+                {
+                    "warm", "--version", "2026", "--count", "1",
+                    "--boot-timeout-seconds", "1",
+                    "--pipe-name", pipeName, "--no-shim"
+                },
+                stdout: warmTextOut,
+                stderr: warmTextErr);
+            Assert.That(warmTextExit, Is.EqualTo(2));
+            Assert.That(warmTextErr.ToString(), Does.Contain("🚨").And.Contain("LOCKED DESKTOP").And.Contain("Reason:").And.Contain("Action:"));
+
+            // 4. JSON warm keeps stdout strictly clean JSON with lockedDesktop=true and zero banners.
+            using var warmJsonOut = new StringWriter();
+            using var warmJsonErr = new StringWriter();
+            int warmJsonExit = await Program.RunCliAsync(
+                new[]
+                {
+                    "warm", "--version", "2026", "--count", "1",
+                    "--boot-timeout-seconds", "1",
+                    "--pipe-name", pipeName, "--no-shim", "--json"
+                },
+                stdout: warmJsonOut,
+                stderr: warmJsonErr);
+            Assert.That(warmJsonExit, Is.EqualTo(2));
+            WarmResult? warmJsonResult = JsonConvert.DeserializeObject<WarmResult>(warmJsonOut.ToString().Trim());
+            Assert.That(warmJsonResult, Is.Not.Null);
+            Assert.That(warmJsonResult!.LockedDesktop, Is.True);
+            Assert.That(warmJsonOut.ToString(), Does.Not.Contain("🚨"));
+            Assert.That(warmJsonErr.ToString(), Does.Not.Contain("🚨"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private sealed class FakeDesktopLockProbe : IDesktopLockProbe
+    {
+        private readonly DesktopLockProbeResult _result;
+
+        public FakeDesktopLockProbe(DesktopLockProbeResult result)
+        {
+            _result = result;
+        }
+
+        public DesktopLockProbeResult Probe() => _result;
     }
 
     private sealed class NoOpDisposable : IDisposable

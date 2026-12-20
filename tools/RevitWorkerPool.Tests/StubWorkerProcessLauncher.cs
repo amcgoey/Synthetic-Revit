@@ -18,15 +18,18 @@ public sealed class StubWorkerProcessLauncher : IWorkerProcessLauncher, IDisposa
 
     private readonly Action<InProcessPipeTestServer, WorkerLaunchRequest>? _configureServer;
     private readonly bool _usesCleanShim;
+    private readonly Func<WorkerLaunchRequest, int?>? _prePipeExitCodeProvider;
     private readonly ConcurrentQueue<WorkerLaunchRequest> _requests = new();
     private readonly ConcurrentBag<StubWorkerRecord> _records = new();
 
     public StubWorkerProcessLauncher(
         Action<InProcessPipeTestServer, WorkerLaunchRequest>? configureServer = null,
-        bool usesCleanShim = false)
+        bool usesCleanShim = false,
+        Func<WorkerLaunchRequest, int?>? prePipeExitCodeProvider = null)
     {
         _configureServer = configureServer;
         _usesCleanShim = usesCleanShim;
+        _prePipeExitCodeProvider = prePipeExitCodeProvider;
     }
 
     public bool UsesCleanShim => _usesCleanShim;
@@ -50,12 +53,17 @@ public sealed class StubWorkerProcessLauncher : IWorkerProcessLauncher, IDisposa
             ? WorkerLaunchRequest.CreateWorkerId()
             : request.WorkerId;
 
+        int? prePipeExitCode = _prePipeExitCodeProvider?.Invoke(request);
+
         var server = new InProcessPipeTestServer(processName, pid);
-        var record = new StubWorkerRecord(pid, workerId, server);
+        var record = new StubWorkerRecord(pid, workerId, server, prePipeExitCode);
         _records.Add(record);
 
-        _configureServer?.Invoke(server, request);
-        server.Start();
+        if (prePipeExitCode is null)
+        {
+            _configureServer?.Invoke(server, request);
+            server.Start();
+        }
 
         request.OnProcessCreatedBeforeResume?.Invoke(pid);
 
@@ -63,8 +71,8 @@ public sealed class StubWorkerProcessLauncher : IWorkerProcessLauncher, IDisposa
             pid,
             processName,
             workerId,
-            hasExited: () => record.IsTerminated,
-            exitCode: () => record.IsTerminated ? 0 : null,
+            hasExited: () => record.PrePipeExitCode.HasValue || record.IsTerminated,
+            exitCode: () => record.PrePipeExitCode ?? (record.IsTerminated ? 0 : null),
             terminateAsync: _ =>
             {
                 record.Terminate();
@@ -88,11 +96,16 @@ public sealed class StubWorkerProcessLauncher : IWorkerProcessLauncher, IDisposa
         private int _terminated;
         private int _disposed;
 
-        public StubWorkerRecord(int processId, string workerId, InProcessPipeTestServer server)
+        public StubWorkerRecord(
+            int processId,
+            string workerId,
+            InProcessPipeTestServer server,
+            int? prePipeExitCode = null)
         {
             ProcessId = processId;
             WorkerId = workerId;
             Server = server;
+            PrePipeExitCode = prePipeExitCode;
         }
 
         public int ProcessId { get; }
@@ -100,6 +113,8 @@ public sealed class StubWorkerProcessLauncher : IWorkerProcessLauncher, IDisposa
         public string WorkerId { get; }
 
         public InProcessPipeTestServer Server { get; }
+
+        public int? PrePipeExitCode { get; }
 
         public bool IsTerminated => Volatile.Read(ref _terminated) != 0;
 

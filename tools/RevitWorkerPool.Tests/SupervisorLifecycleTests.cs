@@ -10,6 +10,7 @@ using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
 using RevitWorkerPool.Pipe;
+using RevitWorkerPool.Startup;
 using RevitWorkerPool.Supervisor;
 using ricaun.NUnit.Models;
 
@@ -2218,5 +2219,135 @@ public class SupervisorLifecycleTests
         public SupervisorLaunchResult Launch(
             SupervisorClientLaunchOptions options,
             Action<string>? diagnosticLogger = null) => _launch(options, diagnosticLogger);
+    }
+
+    [Test]
+    public async Task RunAsync_SupervisorTimeoutCtsWithLockedDesktop_SetsLockedDesktopTrueAndProbesOnce()
+    {
+        var probe = new CountingDesktopLockProbe(DesktopLockProbeResult.Locked("Input desktop is 'Winlogon'."));
+        using var launcher = new StubWorkerProcessLauncher();
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = CreateUniquePipeName(),
+                CurrentLatestVersion = 2026,
+                DefaultBootTimeout = TimeSpan.FromMilliseconds(200),
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new HangingConnectPipeClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }),
+            desktopLockProbe: probe);
+
+        OneShotRunResult result = await supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = _fakeAssemblyPath,
+            TrxPath = Path.Combine(_tempRoot, "out", "sup_timeout_locked.trx"),
+            Shards = 1,
+            BootTimeout = TimeSpan.FromMilliseconds(200),
+            ExecutionTimeout = TimeSpan.FromSeconds(1)
+        });
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        Assert.That(result.LockedDesktop, Is.True);
+        Assert.That(result.Error, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(result.Error, Does.Contain("Winlogon"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task WarmAsync_BootTimeoutWithLockedDesktop_SetsLockedDesktopTrueAndProbesOnce()
+    {
+        var probe = new CountingDesktopLockProbe(DesktopLockProbeResult.Locked("Active screensaver detected."));
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = true;
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = CreateUniquePipeName(),
+                CurrentLatestVersion = 2026,
+                DefaultBootTimeout = TimeSpan.FromMilliseconds(200),
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }),
+            desktopLockProbe: probe);
+
+        WarmResult warm = await supervisor.WarmAsync(
+            version: 2026,
+            count: 1,
+            bootTimeout: TimeSpan.FromMilliseconds(200));
+
+        Assert.That(warm.Success, Is.False);
+        Assert.That(warm.ExitCode, Is.EqualTo(2));
+        Assert.That(warm.LockedDesktop, Is.True);
+        Assert.That(warm.Error, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(warm.Error, Does.Contain("screensaver"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+    }
+
+    private sealed class CountingDesktopLockProbe : IDesktopLockProbe
+    {
+        private readonly DesktopLockProbeResult _result;
+        public int CallCount;
+
+        public CountingDesktopLockProbe(DesktopLockProbeResult result)
+        {
+            _result = result;
+        }
+
+        public DesktopLockProbeResult Probe()
+        {
+            Interlocked.Increment(ref CallCount);
+            return _result;
+        }
+    }
+
+    private sealed class HangingConnectPipeClientFactory : IPipeTestClientFactory
+    {
+        public IPipeTestClient CreateClient(LaunchedWorkerProcess worker) => new HangingConnectPipeClient();
+    }
+
+    private sealed class HangingConnectPipeClient : IPipeTestClient
+    {
+        public bool IsConnected => false;
+
+        public event Action? Disconnected
+        {
+            add { }
+            remove { }
+        }
+
+        public async Task ConnectAndWaitForReadyAsync(
+            LaunchedWorkerProcess worker,
+            TimeSpan bootTimeout,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+
+        public Task<PipeTestExecutionResult> ExecuteTestsAsync(
+            TestRequest request,
+            LaunchedWorkerProcess worker,
+            TimeSpan executionTimeout,
+            Action<TestModel>? onTestCompleted = null,
+            CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public void Dispose() { }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

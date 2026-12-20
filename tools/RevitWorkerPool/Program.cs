@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -10,6 +11,7 @@ using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
 using RevitWorkerPool.Pipe;
+using RevitWorkerPool.Startup;
 using RevitWorkerPool.Supervisor;
 using RevitWorkerPool.Windowing;
 
@@ -20,9 +22,43 @@ namespace RevitWorkerPool;
 /// </summary>
 public static class Program
 {
+    internal const int WarningBannerWidth = 72;
+    private const string WarningBannerMarker = "\U0001f6a8";
+
     public static Task<int> Main(string[] args)
     {
+        TryConfigureUtf8Console();
         return RunCliAsync(args);
+    }
+
+    internal static void TryConfigureUtf8Console()
+    {
+        try
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+        }
+        catch (IOException)
+        {
+            // Redirected/headless hosts without a console handle may throw IOException; best-effort.
+        }
+    }
+
+    internal static string FormatWarningBanner(
+        string title,
+        string reason,
+        string action,
+        int width = WarningBannerWidth)
+    {
+        string outer = new('=', width);
+        string inner = new('-', width);
+        return string.Join(
+            Environment.NewLine,
+            outer,
+            $"{WarningBannerMarker} WARNING: {title.Trim()}",
+            inner,
+            $"Reason: {reason.Trim()}",
+            $"Action: {action.Trim()}",
+            outer);
     }
 
     internal static async Task<int> RunCliAsync(
@@ -242,6 +278,7 @@ public static class Program
         try
         {
             bool expectedShim = ShouldUseCleanShim(options.NoShim);
+            MaybeEmitNoShimBanner(options.JsonOutput, expectedShim, options.RevitVersion, errWriter);
             var launchOptions = new SupervisorClientLaunchOptions
             {
                 PipeName = options.PipeName,
@@ -294,6 +331,13 @@ public static class Program
                     $"readyStandby={warmResult.ReadyCount}, target={warmResult.TargetCount}, " +
                     $"totalResident={warmResult.Status?.TotalResident ?? warmResult.ReadyCount}/{warmResult.Status?.ActiveCap ?? SupervisorOptions.DefaultMaxActiveWorkers}");
             }
+            else if (warmResult.LockedDesktop)
+            {
+                errWriter.WriteLine(FormatWarningBanner(
+                    $"LOCKED DESKTOP DETECTED — Revit {warmResult.Version} Worker Pool warm stalled",
+                    warmResult.Error ?? "Interactive Windows desktop is locked or unavailable.",
+                    BootTimeoutHelper.LockedDesktopActionHint));
+            }
             else
             {
                 errWriter.WriteLine($"[RevitWorkerPool] Warm failed: {warmResult.Error}");
@@ -338,6 +382,8 @@ public static class Program
         Action<string>? logger = options!.Diagnostics ? msg => errWriter.WriteLine(msg) : null;
         using var cancelScope = new CancelKeyPressScope();
         CancellationToken cancellationToken = cancelScope.Token;
+
+        MaybeEmitNoShimBanner(options.JsonOutput, ShouldUseCleanShim(options.NoShim), options.RevitVersion, errWriter);
 
         if (options.OneShot || launcherFactory is not null || discoveryOverride is not null)
         {
@@ -1358,6 +1404,24 @@ public static class Program
         return true;
     }
 
+    private static void MaybeEmitNoShimBanner(
+        bool jsonOutput,
+        bool expectedShim,
+        int? revitVersion,
+        TextWriter errWriter)
+    {
+        if (jsonOutput || expectedShim)
+        {
+            return;
+        }
+
+        string targetLabel = revitVersion.HasValue ? $"Revit {revitVersion.Value}" : "Revit";
+        errWriter.WriteLine(FormatWarningBanner(
+            $"UNSHIMMED WORKER POOL MODE — {targetLabel} running without Clean-Launch Shim",
+            "Invoked with --no-shim (or SYNTHETIC_CLEAN_SHIM=0); third-party add-ins may load.",
+            "Remove --no-shim to restore Clean-Launch Shim isolation."));
+    }
+
     private static void WriteRunOutput(
         OneShotRunResult result,
         bool jsonOutput,
@@ -1374,6 +1438,13 @@ public static class Program
                 $"[RevitWorkerPool] Revit {result.Version} run completed: " +
                 $"Total={result.TotalTests}, Passed={result.PassedTests}, Failed={result.FailedTests}, " +
                 $"Skipped={result.SkippedTests}, Shards={result.ShardCount}, WorkerId={string.Join(",", result.WorkerIds)}, TRX='{result.TrxPath}'");
+        }
+        else if (result.LockedDesktop)
+        {
+            errWriter.WriteLine(FormatWarningBanner(
+                $"LOCKED DESKTOP DETECTED — Revit {result.Version} Worker Pool boot stalled",
+                result.Error ?? "Interactive Windows desktop is locked or unavailable.",
+                BootTimeoutHelper.LockedDesktopActionHint));
         }
         else
         {

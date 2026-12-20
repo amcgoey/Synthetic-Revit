@@ -4,10 +4,14 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
 using RevitWorkerPool.Pipe;
+using RevitWorkerPool.Startup;
 using ricaun.NUnit.Models;
 
 namespace RevitWorkerPool.Tests;
@@ -153,6 +157,185 @@ public class PipeProtocolTests
         await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(3));
 
         Assert.That(messages, Has.Some.Contains("IsBusy=False"));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void LockedDesktop_SerializesAndDeserializes_OnOneShotRunResultAndWarmResult(bool lockedDesktop)
+    {
+        var runResult = new OneShotRunResult
+        {
+            Success = false,
+            ExitCode = 2,
+            Version = 2026,
+            TrxPath = @"C:\temp\out.trx",
+            LockedDesktop = lockedDesktop,
+            Error = lockedDesktop ? "Desktop locked." : "Generic error."
+        };
+
+        string runJson = JsonConvert.SerializeObject(runResult, Formatting.None);
+        var runObj = JObject.Parse(runJson);
+        Assert.That(runObj["lockedDesktop"], Is.Not.Null);
+        Assert.That(runObj["lockedDesktop"]!.Value<bool>(), Is.EqualTo(lockedDesktop));
+        OneShotRunResult? runRoundTrip = JsonConvert.DeserializeObject<OneShotRunResult>(runJson);
+        Assert.That(runRoundTrip!.LockedDesktop, Is.EqualTo(lockedDesktop));
+
+        var warmResult = new WarmResult
+        {
+            Success = false,
+            ExitCode = 2,
+            Version = 2026,
+            TargetCount = 2,
+            ReadyCount = 0,
+            LockedDesktop = lockedDesktop,
+            Error = lockedDesktop ? "Desktop locked." : "Generic error."
+        };
+
+        string warmJson = JsonConvert.SerializeObject(warmResult, Formatting.None);
+        var warmObj = JObject.Parse(warmJson);
+        Assert.That(warmObj["lockedDesktop"], Is.Not.Null);
+        Assert.That(warmObj["lockedDesktop"]!.Value<bool>(), Is.EqualTo(lockedDesktop));
+        WarmResult? warmRoundTrip = JsonConvert.DeserializeObject<WarmResult>(warmJson);
+        Assert.That(warmRoundTrip!.LockedDesktop, Is.EqualTo(lockedDesktop));
+    }
+
+    [Test]
+    public void ConnectAndWaitForReady_PipeNeverOpenedTimeout_TagsLockedDesktop()
+    {
+        var probe = new CountingDesktopLockProbe(DesktopLockProbeResult.Locked("Input desktop is 'Winlogon'."));
+        var worker = new LaunchedWorkerProcess(
+            processId: 99991,
+            processName: $"MissingPipe_{Guid.NewGuid():N}",
+            workerId: "w_missing_pipe_lock",
+            hasExited: () => false,
+            exitCode: () => null,
+            terminateAsync: _ => Task.CompletedTask);
+
+        using var client = new RevitPipeTestClient(worker.PipeName, diagnosticLogger: null, desktopLockProbe: probe);
+
+        BootTimeoutException? ex = Assert.ThrowsAsync<BootTimeoutException>(async () =>
+            await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromMilliseconds(150)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex!.IsLockedDesktop, Is.True);
+        Assert.That(ex.ProbedDesktopLock, Is.True);
+        Assert.That(ex.Message, Does.Contain("pipe"));
+        Assert.That(ex.Message, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(ex.Message, Does.Contain("Winlogon"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task ConnectAndWaitForReady_IsBusyTimeout_TagsLockedDesktop()
+    {
+        var probe = new CountingDesktopLockProbe(DesktopLockProbeResult.Locked("Active screensaver detected."));
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = true;
+        });
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2026,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_isbusy_lock"
+        });
+
+        var factory = new RevitPipeTestClientFactory(diagnosticLogger: null, desktopLockProbe: probe);
+        await using IPipeTestClient client = factory.CreateClient(worker);
+
+        BootTimeoutException? ex = Assert.ThrowsAsync<BootTimeoutException>(async () =>
+            await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromMilliseconds(200)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex!.IsLockedDesktop, Is.True);
+        Assert.That(ex.ProbedDesktopLock, Is.True);
+        Assert.That(ex.Message, Does.Contain("IsBusy == false"));
+        Assert.That(ex.Message, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(ex.Message, Does.Contain("screensaver"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task ConnectAndWaitForReady_WorkerExitsBeforePipeOpens_ThrowsPrePipeWorkerExitException()
+    {
+        const int crashExitCode = -1073740791; // 0xC0000409
+        using var launcher = new StubWorkerProcessLauncher(
+            prePipeExitCodeProvider: _ => crashExitCode);
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2027,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_prepipe_crash"
+        });
+
+        using var client = new RevitPipeTestClient(worker.PipeName);
+
+        PrePipeWorkerExitException? ex = Assert.ThrowsAsync<PrePipeWorkerExitException>(async () =>
+            await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(2)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex!.ProcessId, Is.EqualTo(worker.ProcessId));
+        Assert.That(ex.ExitCode, Is.EqualTo(crashExitCode));
+        Assert.That(ex.PipeName, Is.EqualTo(worker.PipeName));
+        Assert.That(ex.WorkerId, Is.EqualTo("w_prepipe_crash"));
+        Assert.That(ex.Message, Does.Contain("-1073740791"));
+        Assert.That(ex.Message, Does.Contain(worker.PipeName));
+    }
+
+    [Test]
+    public async Task ConnectAndWaitForReady_WorkerExitsAfterPipeOpens_DoesNotThrowPrePipeWorkerExitException()
+    {
+        InProcessPipeTestServer? activeServer = null;
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            activeServer = server;
+            server.InitialIsBusy = true;
+        });
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2027,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_postpipe_exit"
+        });
+
+        using var client = new RevitPipeTestClient(worker.PipeName);
+
+        // Terminate the worker shortly after the pipe opens and handshake starts.
+        _ = Task.Run(async () =>
+        {
+            while (!activeServer!.ClientEverConnected)
+            {
+                await Task.Delay(5);
+            }
+
+            await worker.TerminateAsync();
+        });
+
+        Exception? ex = Assert.CatchAsync<Exception>(async () =>
+            await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(3)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex, Is.Not.InstanceOf<PrePipeWorkerExitException>());
+    }
+
+    private sealed class CountingDesktopLockProbe : IDesktopLockProbe
+    {
+        private readonly DesktopLockProbeResult _result;
+        public int CallCount;
+
+        public CountingDesktopLockProbe(DesktopLockProbeResult result)
+        {
+            _result = result;
+        }
+
+        public DesktopLockProbeResult Probe()
+        {
+            System.Threading.Interlocked.Increment(ref CallCount);
+            return _result;
+        }
     }
 
     [TestCase("", "\"\"")]
