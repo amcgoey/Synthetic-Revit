@@ -715,8 +715,7 @@ namespace Synthetic.RevitDOM.Operations
 
                 ParameterModel? defaultTemplateParam = vftModel.Parameters?
                     .FirstOrDefault(p => !p.IsReadOnly &&
-                        (p.ParameterId?.Id == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE ||
-                         string.Equals(p.ParameterId?.BuiltInParameterName, nameof(BuiltInParameter.DEFAULT_VIEW_TEMPLATE), StringComparison.OrdinalIgnoreCase)));
+                        ViewTemplateParameterClassifier.IsDefaultViewTemplateParameter(p.ParameterId));
                 if (defaultTemplateParam == null)
                 {
                     continue;
@@ -788,33 +787,10 @@ namespace Synthetic.RevitDOM.Operations
 
         private static ViewType? MapViewFamilyToViewType(ViewFamily viewFamily)
         {
-            switch (viewFamily)
-            {
-                case ViewFamily.FloorPlan:
-                    return ViewType.FloorPlan;
-                case ViewFamily.CeilingPlan:
-                    return ViewType.CeilingPlan;
-                case ViewFamily.StructuralPlan:
-                    return ViewType.EngineeringPlan;
-                case ViewFamily.AreaPlan:
-                    return ViewType.AreaPlan;
-                case ViewFamily.ThreeDimensional:
-                    return ViewType.ThreeD;
-                case ViewFamily.Section:
-                    return ViewType.Section;
-                case ViewFamily.Elevation:
-                    return ViewType.Elevation;
-                case ViewFamily.Detail:
-                    return ViewType.Detail;
-                case ViewFamily.Drafting:
-                    return ViewType.DraftingView;
-                case ViewFamily.Schedule:
-                    return ViewType.Schedule;
-                case ViewFamily.Legend:
-                    return ViewType.Legend;
-                default:
-                    return null;
-            }
+            string? mapped = ViewTemplateParameterClassifier.MapViewFamilyToViewType(viewFamily.ToString());
+            return mapped != null && Enum.TryParse(mapped, out ViewType viewType)
+                ? viewType
+                : (ViewType?)null;
         }
 
         public ObjectModel? ExtractCategory(Autodesk.Revit.DB.Category category, Document doc, bool isTemplate)
