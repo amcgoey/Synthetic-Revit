@@ -48,6 +48,49 @@ TEST_TEMPLATE_FILE_RE = re.compile(r"^TestTemplate(20\d{2})?\.rvt$", re.IGNORECA
 TRAILING_YEAR_RE = re.compile(r"(20\d{2})$")
 BASIC_FILE_INFO_FORMAT_MARKER = "Format:".encode("utf-16-le")
 BASIC_FILE_INFO_FORMAT_RE = re.compile(r"Format:\s*(20\d{2})")
+WARNING_BANNER_MARKER = "\U0001f6a8"
+WARNING_BANNER_WIDTH = 72
+_PRINT_LOCK = threading.Lock()
+
+
+def format_warning_banner(title, reason, action, width=WARNING_BANNER_WIDTH):
+    """Format a standardized bordered warning banner with Reason and Action lines."""
+    outer = "=" * width
+    inner = "-" * width
+    return "\n".join(
+        [
+            outer,
+            f"{WARNING_BANNER_MARKER} WARNING: {str(title).strip()}",
+            inner,
+            f"Reason: {str(reason).strip()}",
+            f"Action: {str(action).strip()}",
+            outer,
+        ]
+    )
+
+
+def configure_utf8_streams(stdout=None, stderr=None):
+    """Reconfigure stdout/stderr to UTF-8 with errors='replace' when supported."""
+    for stream in (sys.stdout if stdout is None else stdout, sys.stderr if stderr is None else stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+            pass
+
+
+def emit_warning_banner(title, reason, action, print_fn=None, width=WARNING_BANNER_WIDTH):
+    """Emit a bordered warning banner atomically so concurrent threads never interleave lines."""
+    banner = format_warning_banner(title=title, reason=reason, action=action, width=width)
+    if print_fn is not None:
+        print_fn(banner)
+    else:
+        configure_utf8_streams()
+        with _PRINT_LOCK:
+            print(banner, flush=True)
+    return banner
 
 
 def _parse_revit_major_version(version):
@@ -1173,7 +1216,12 @@ def probe_worker_pool(workspace_path, env=None):
 def resolve_worker_mode(no_pool, workspace_path, env=None):
     """Decide worker execution mode ('pool' vs 'cold') with clear diagnostic message."""
     if no_pool:
-        return "cold", None, "[TESTS] --no-pool specified; using isolated cold Revit workers."
+        banner = format_warning_banner(
+            title="MANUAL --no-pool COLD EXECUTION (VISIBLE REVIT)",
+            reason="--no-pool bypasses RevitWorkerPool and launches visible, unshimmed Revit windows under Startup Gate.",
+            action="Remove --no-pool to use the shimmed Worker Pool; automatic fallback is already handled deterministically.",
+        )
+        return "cold", None, banner
     pool_cmd = probe_worker_pool(workspace_path, env=env)
     if pool_cmd:
         return "pool", pool_cmd, f"[TESTS] Detected RevitWorkerPool at: {pool_cmd}"
@@ -1633,7 +1681,7 @@ def run_journal_cleanliness_gate(
         snapshot_path,
         "--assert-clean",
     ]
-    res = runner(cmd, capture_output=True, text=True)
+    res = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     parts = [p.strip() for p in (res.stdout, res.stderr) if p and p.strip()]
     return res.returncode == 0, "\n".join(parts)
 
@@ -1658,7 +1706,7 @@ def run_worker_journal_cleanliness_gate(
         str(worker_id).strip(),
         "--assert-clean",
     ]
-    res = runner(cmd, capture_output=True, text=True)
+    res = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     parts = [p.strip() for p in (res.stdout, res.stderr) if p and p.strip()]
     return res.returncode == 0, "\n".join(parts)
 
@@ -2484,7 +2532,7 @@ def execute_revit_tests_via_pool(
     )
 
     try:
-        res = run_fn(pool_args, capture_output=True, text=True)
+        res = run_fn(pool_args, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError as exc:
         _write_pool_log(out_file_path, pool_args, str(exc), "", None)
         msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
@@ -2723,7 +2771,7 @@ def _build_isolated_project(
     output_text = ""
     returncode = 0
     try:
-        res = subprocess.run(build_cmd, capture_output=True, text=True)
+        res = subprocess.run(build_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         returncode = res.returncode
         parts = [p for p in (getattr(res, "stdout", None), getattr(res, "stderr", None)) if p]
         output_text = "\n".join(parts).strip()
@@ -3314,7 +3362,9 @@ def run_test_suite(
     shards=None,
     no_auto_upgrade=False,
     fail_fast=False,
+    allow_visible_revit=False,
 ):
+    configure_utf8_streams()
     if shards is not None and shards < 1:
         print(f"[ERROR] --shards must be >= 1 (got {shards}).")
         sys.exit(2)
@@ -3367,19 +3417,25 @@ def run_test_suite(
 
     worker_mode = "cold"
     pool_cmd = None
-    if revit_targets:
-        worker_mode, pool_cmd, pool_msg = resolve_worker_mode(no_pool, workspace_path)
-        print(pool_msg)
-        if worker_mode == "cold" and shards is not None:
-            print("[TESTS] Note: --shards is only used in RevitWorkerPool mode; running single cold worker.")
-
     dotnet_exe = resolve_dotnet_exe(sdk_info)
     target_framework = (target_framework or "").strip()
-    print_lock = threading.Lock()
 
     def _safe_print(msg):
-        with print_lock:
+        with _PRINT_LOCK:
             print(msg, flush=True)
+
+    if revit_targets:
+        worker_mode, pool_cmd, pool_msg = resolve_worker_mode(no_pool, workspace_path)
+        _safe_print(pool_msg)
+        if no_shim:
+            emit_warning_banner(
+                title="CLEAN-LAUNCH SHIM DISABLED (--no-shim)",
+                reason="--no-shim disables the Clean-Launch Shim and runs unshimmed Revit workers under Startup Gate.",
+                action="Remove --no-shim unless intentionally debugging unshimmed add-in loading behavior.",
+                print_fn=_safe_print,
+            )
+        if worker_mode == "cold" and shards is not None:
+            _safe_print("[TESTS] Note: --shards is only used in RevitWorkerPool mode; running single cold worker.")
 
     all_results = []
 
@@ -3537,7 +3593,14 @@ def parse_cli_args(argv=None):
         dest="no_pool",
         action="store_true",
         default=False,
-        help="Bypass optional RevitWorkerPool and use isolated cold Revit workers",
+        help="Bypass RevitWorkerPool and use visible cold Revit workers (requires --allow-visible-revit)",
+    )
+    parser.add_argument(
+        "--allow-visible-revit",
+        dest="allow_visible_revit",
+        action="store_true",
+        default=False,
+        help="Explicit confirmation required when passing --no-pool (launches visible unshimmed Revit windows)",
     )
     parser.add_argument(
         "--no-shim",
@@ -3572,6 +3635,11 @@ def parse_cli_args(argv=None):
     parser.add_argument("pos_version", nargs="?", default="")
 
     args = parser.parse_args(argv)
+    if args.no_pool and not args.allow_visible_revit:
+        parser.error(
+            "--no-pool launches visible, unshimmed Revit windows and requires --allow-visible-revit. "
+            "Automatic fallback from RevitWorkerPool to cold execution is already handled deterministically by test_executor.py."
+        )
     if args.shards is not None and args.shards < 1:
         parser.error("--shards must be >= 1.")
 
@@ -3592,6 +3660,7 @@ def parse_cli_args(argv=None):
 
 
 if __name__ == "__main__":
+    configure_utf8_streams()
     _args = parse_cli_args()
     run_test_suite(
         _args.target_class,
@@ -3603,5 +3672,6 @@ if __name__ == "__main__":
         shards=_args.shards,
         no_auto_upgrade=_args.no_auto_upgrade,
         fail_fast=_args.fail_fast,
+        allow_visible_revit=_args.allow_visible_revit,
     )
 
