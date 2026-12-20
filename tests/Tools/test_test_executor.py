@@ -2106,6 +2106,67 @@ namespace SyntheticTests.Platform.Host
             )
             self.assertEqual(explicit_pipe_cmd[-2:], ["--pipe-name", "ExplicitPipe"])
 
+    def test_max_workers_cli_validation_and_forwarding_excludes_ambient_env(self):
+        from unittest import mock
+
+        # 1. CLI accepts 1..16 and defaults to None.
+        self.assertIsNone(te.parse_cli_args([]).max_workers)
+        self.assertEqual(te.parse_cli_args(["--max-workers", "1"]).max_workers, 1)
+        self.assertEqual(te.parse_cli_args(["--max-workers", "16"]).max_workers, 16)
+
+        for bad in ("0", "17", "-1"):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(["--max-workers", bad])
+            self.assertEqual(ctx.exception.code, 2)
+
+        # 2. Explicit max_workers forwards to RevitWorkerPool run; ambient env var does NOT.
+        with mock.patch.dict(os.environ, {"SYNTHETIC_WORKER_POOL_MAX_WORKERS": "12"}, clear=False):
+            env_only_cmd = te.build_worker_pool_run_command(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                assembly_path=r"C:\tmp\Synthetic.RevitTests.2026.dll",
+                trx_path=r"C:\tmp\results_2026.trx",
+                project_root=r"C:\repo",
+            )
+            self.assertNotIn("--max-workers", env_only_cmd)
+
+            explicit_cmd = te.build_worker_pool_run_command(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                assembly_path=r"C:\tmp\Synthetic.RevitTests.2026.dll",
+                trx_path=r"C:\tmp\results_2026.trx",
+                project_root=r"C:\repo",
+                max_workers=16,
+            )
+            idx = explicit_cmd.index("--max-workers")
+            self.assertEqual(explicit_cmd[idx : idx + 2], ["--max-workers", "16"])
+
+        # 3. execute_revit_tests_via_pool forwards max_workers.
+        captured_cmds = []
+
+        def fake_runner(cmd, **kwargs):
+            captured_cmds.append(cmd)
+            payload = '{"success":true,"exitCode":0,"version":2026,"trxPath":"a.trx","workerIds":[],"shardCount":1,"totalTests":1,"passedTests":1,"failedTests":0,"skippedTests":0,"zeroMatches":false,"shimEnabled":true}'
+            return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            te.execute_revit_tests_via_pool(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "out.log"),
+                max_workers=12,
+                runner=fake_runner,
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=lambda _: None,
+            )
+        self.assertEqual(len(captured_cmds), 1)
+        idx = captured_cmds[0].index("--max-workers")
+        self.assertEqual(captured_cmds[0][idx : idx + 2], ["--max-workers", "12"])
+
     def test_worker_journal_cleanliness_gate_invocation_and_real_worker_id_gating(self):
         captured_cmds = []
 

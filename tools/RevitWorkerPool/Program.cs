@@ -110,6 +110,11 @@ public static class Program
             return await ExecuteStatusCommandAsync(args[1..], wantsJson, outWriter, errWriter).ConfigureAwait(false);
         }
 
+        if (string.Equals(command, "scale", StringComparison.OrdinalIgnoreCase))
+        {
+            return await ExecuteScaleCommandAsync(args[1..], wantsJson, outWriter, errWriter).ConfigureAwait(false);
+        }
+
         if (string.Equals(command, "drain", StringComparison.OrdinalIgnoreCase))
         {
             return await ExecuteDrainCommandAsync(args[1..], wantsJson, outWriter, errWriter).ConfigureAwait(false);
@@ -284,6 +289,7 @@ public static class Program
                 PipeName = options.PipeName,
                 IdleTtlMinutes = options.IdleTtlMinutes,
                 MaxWorkers = options.MaxWorkers,
+                ExplicitMaxWorkers = options.ExplicitMaxWorkers,
                 NoShim = !expectedShim,
                 ProjectRoot = options.ProjectRoot ?? RevitInstallationDiscovery.FindRepositoryRoot(),
                 Diagnostics = options.Diagnostics
@@ -458,6 +464,7 @@ public static class Program
                 PipeName = options.PipeName,
                 IdleTtlMinutes = options.IdleTtlMinutes,
                 MaxWorkers = options.MaxWorkers,
+                ExplicitMaxWorkers = options.ExplicitMaxWorkers,
                 NoShim = !expectedShim,
                 ProjectRoot = resolvedProjectRoot,
                 Diagnostics = options.Diagnostics
@@ -540,7 +547,7 @@ public static class Program
         if (prePing is { Success: true, IsDraining: false, Status: { Running: true } preStatus })
         {
             ThrowIfShimModeMismatch(preStatus, launchOptions.PipeName, expectedShim);
-            WarnIfMaxWorkersMismatch(preStatus, launchOptions.PipeName, launchOptions.MaxWorkers, errWriter);
+            await ApplyExplicitOrWarnMaxWorkersAsync(preStatus, launchOptions, errWriter, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -568,8 +575,49 @@ public static class Program
         if (postPing is { Success: true, IsDraining: false, Status: { Running: true } postStatus })
         {
             ThrowIfShimModeMismatch(postStatus, launchOptions.PipeName, expectedShim);
-            WarnIfMaxWorkersMismatch(postStatus, launchOptions.PipeName, launchOptions.MaxWorkers, errWriter);
+            await ApplyExplicitOrWarnMaxWorkersAsync(postStatus, launchOptions, errWriter, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static async Task ApplyExplicitOrWarnMaxWorkersAsync(
+        PoolStatusSnapshot status,
+        SupervisorClientLaunchOptions launchOptions,
+        TextWriter errWriter,
+        CancellationToken cancellationToken)
+    {
+        if (launchOptions.ExplicitMaxWorkers is int explicitMax)
+        {
+            if (status.ActiveCap == explicitMax)
+            {
+                return;
+            }
+
+            SupervisorIpcResponse response = await SupervisorIpcClient.SetMaxWorkersAsync(
+                launchOptions.PipeName,
+                explicitMax,
+                TimeSpan.FromSeconds(5),
+                cancellationToken).ConfigureAwait(false);
+
+            ScaleResult scaleResult = response.ScaleResult ?? new ScaleResult
+            {
+                Success = response.Success,
+                ExitCode = response.ExitCode,
+                PreviousCap = status.ActiveCap,
+                ActiveCap = response.Status?.ActiveCap ?? status.ActiveCap,
+                Error = response.Error,
+                Status = response.Status
+            };
+
+            if (!scaleResult.Success)
+            {
+                throw new InvalidOperationException(
+                    scaleResult.Error ?? $"Failed to resize supervisor activeCap to {explicitMax}.");
+            }
+
+            return;
+        }
+
+        WarnIfMaxWorkersMismatch(status, launchOptions.PipeName, launchOptions.MaxWorkers, errWriter);
     }
 
     private static void WarnIfMaxWorkersMismatch(
@@ -698,6 +746,95 @@ public static class Program
         catch (Exception ex)
         {
             EmitCliError(ex.Message, options!.JsonOutput, outWriter, errWriter, () => new { success = false, exitCode = 2, error = ex.Message });
+            return 2;
+        }
+    }
+
+    private static async Task<int> ExecuteScaleCommandAsync(
+        string[] args,
+        bool wantsJson,
+        TextWriter outWriter,
+        TextWriter errWriter)
+    {
+        if (!TryParseScaleArguments(args, out ScaleCliOptions? options, out string? parseError))
+        {
+            EmitCliError(parseError!, wantsJson, outWriter, errWriter, () => new ScaleResult
+            {
+                Success = false,
+                ExitCode = 2,
+                Error = parseError
+            });
+            return 2;
+        }
+
+        using var cancelScope = new CancelKeyPressScope();
+        CancellationToken cancellationToken = cancelScope.Token;
+
+        try
+        {
+            SupervisorIpcResponse? ping = await SupervisorIpcClient.TryPingAsync(
+                options!.PipeName,
+                TimeSpan.FromMilliseconds(500),
+                cancellationToken).ConfigureAwait(false);
+
+            if (ping is null)
+            {
+                string notRunningErr =
+                    $"Worker pool supervisor is not running on pipe '{options.PipeName}'. Start it via 'warm' or 'run' before calling 'scale'.";
+                EmitCliError(notRunningErr, options.JsonOutput, outWriter, errWriter, () => new ScaleResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    Error = notRunningErr
+                });
+                return 2;
+            }
+
+            SupervisorIpcResponse response = await SupervisorIpcClient.SetMaxWorkersAsync(
+                options.PipeName,
+                options.MaxWorkers,
+                TimeSpan.FromSeconds(5),
+                cancellationToken).ConfigureAwait(false);
+
+            ScaleResult scaleResult = response.ScaleResult ?? new ScaleResult
+            {
+                Success = response.Success,
+                ExitCode = response.ExitCode,
+                PreviousCap = ping.Status?.ActiveCap ?? 0,
+                ActiveCap = response.Status?.ActiveCap ?? 0,
+                Error = response.Error,
+                Status = response.Status
+            };
+
+            if (options.JsonOutput)
+            {
+                outWriter.WriteLine(JsonConvert.SerializeObject(scaleResult, Formatting.None));
+            }
+            else if (scaleResult.Success)
+            {
+                PoolStatusSnapshot? st = scaleResult.Status;
+                outWriter.WriteLine(
+                    $"[RevitWorkerPool] Scaled supervisor PID={st?.SupervisorPid ?? 0} pipe='{options.PipeName}': " +
+                    $"activeCap {scaleResult.PreviousCap} -> {scaleResult.ActiveCap} " +
+                    $"(active={st?.Active ?? 0}, booting={st?.Booting ?? 0}, readyStandby={st?.ReadyStandby ?? 0}, " +
+                    $"totalResident={st?.TotalResident ?? 0}, ramAdmissionAllowed={st?.RamAdmissionAllowed ?? false}, " +
+                    $"bootThrottled={st?.BootThrottled ?? false}).");
+            }
+            else
+            {
+                errWriter.WriteLine($"[RevitWorkerPool] Scale failed: {scaleResult.Error}");
+            }
+
+            return scaleResult.ExitCode;
+        }
+        catch (Exception ex)
+        {
+            EmitCliError(ex.Message, options!.JsonOutput, outWriter, errWriter, () => new ScaleResult
+            {
+                Success = false,
+                ExitCode = 2,
+                Error = ex.Message
+            });
             return 2;
         }
     }
@@ -969,6 +1106,7 @@ public static class Program
             PipeName = pipeName,
             IdleTtlMinutes = idleTtlMinutes,
             MaxWorkers = resolvedMaxWorkers,
+            ExplicitMaxWorkers = cliMaxWorkers,
             NoShim = noShim,
             JsonOutput = jsonOutput,
             OneShot = oneShot,
@@ -1068,7 +1206,8 @@ public static class Program
             projectRoot,
             jsonOutput,
             diagnostics,
-            resolvedMaxWorkers);
+            resolvedMaxWorkers,
+            cliMaxWorkers);
         return true;
     }
 
@@ -1128,6 +1267,73 @@ public static class Program
         string pipeName = ResolvePipeName(cliPipeName, getEnvironmentVariable);
 
         options = new SupervisorCliOptions(pipeName, idleTtlMinutes, noShim, projectRoot, diagnostics, resolvedMaxWorkers);
+        return true;
+    }
+
+    internal static bool TryParseScaleArguments(
+        IReadOnlyList<string> args,
+        out ScaleCliOptions? options,
+        out string? error,
+        Func<string, string?>? getEnvironmentVariable = null)
+    {
+        options = null;
+        error = null;
+
+        int? cliMaxWorkers = null;
+        string? cliPipeName = null;
+        bool jsonOutput = false;
+        bool diagnostics = false;
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--max-workers":
+                    if (!TryParseIntOption(args, ref i, arg, out int parsedMaxWorkers, out error))
+                        return false;
+                    if (parsedMaxWorkers < SupervisorOptions.MinMaxActiveWorkers ||
+                        parsedMaxWorkers > SupervisorOptions.MaxMaxActiveWorkers)
+                    {
+                        error = $"--max-workers must be between {SupervisorOptions.MinMaxActiveWorkers} and {SupervisorOptions.MaxMaxActiveWorkers} (got {parsedMaxWorkers}).";
+                        return false;
+                    }
+                    cliMaxWorkers = parsedMaxWorkers;
+                    break;
+
+                case "--pipe-name":
+                    if (!TryConsumeValue(args, ref i, arg, out string? parsedPipe, out error))
+                        return false;
+                    if (string.IsNullOrWhiteSpace(parsedPipe))
+                    {
+                        error = "--pipe-name must not be empty.";
+                        return false;
+                    }
+                    cliPipeName = parsedPipe.Trim();
+                    break;
+
+                case "--json":
+                    jsonOutput = true;
+                    break;
+
+                case "--diagnostics":
+                    diagnostics = true;
+                    break;
+
+                default:
+                    error = $"Unknown option '{arg}' for scale command.";
+                    return false;
+            }
+        }
+
+        if (cliMaxWorkers is not int maxWorkers)
+        {
+            error = $"--max-workers <{SupervisorOptions.MinMaxActiveWorkers}-{SupervisorOptions.MaxMaxActiveWorkers}> is required for scale command.";
+            return false;
+        }
+
+        string pipeName = ResolvePipeName(cliPipeName, getEnvironmentVariable);
+        options = new ScaleCliOptions(maxWorkers, pipeName, jsonOutput, diagnostics);
         return true;
     }
 
@@ -1476,17 +1682,19 @@ public static class Program
         writer.WriteLine("Usage:");
         writer.WriteLine(
             "  RevitWorkerPool warm [--version <Year>] [--count <N>] [--boot-timeout-seconds <Sec>] " +
-            "[--max-workers <1-10>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
+            "[--max-workers <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool run --version <Year> --assembly <DllPath> --trx <TrxPath> " +
             "[--filter <Fragment>] [--category <Name>] [--shards <N>] [--timeout-seconds <Sec>] [--boot-timeout-seconds <Sec>] " +
-            "[--worker-id <Id>] [--max-workers <1-10>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--json] [--diagnostics]");
+            "[--worker-id <Id>] [--max-workers <1-16>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool status [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
+            "  RevitWorkerPool scale --max-workers <1-16> [--pipe-name <Name>] [--json] [--diagnostics]");
+        writer.WriteLine(
             "  RevitWorkerPool drain [--when-idle | --force] [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
-            "  RevitWorkerPool --supervisor [--max-workers <1-10>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
+            "  RevitWorkerPool --supervisor [--max-workers <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
     }
 
     internal sealed record WarmCliOptions(
@@ -1499,7 +1707,14 @@ public static class Program
         string? ProjectRoot,
         bool JsonOutput,
         bool Diagnostics,
-        int? MaxWorkers = null);
+        int? MaxWorkers = null,
+        int? ExplicitMaxWorkers = null);
+
+    internal sealed record ScaleCliOptions(
+        int MaxWorkers,
+        string PipeName,
+        bool JsonOutput,
+        bool Diagnostics);
 
     internal sealed record SupervisorCliOptions(
         string PipeName,

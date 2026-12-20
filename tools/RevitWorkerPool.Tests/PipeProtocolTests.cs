@@ -358,6 +358,53 @@ public class PipeProtocolTests
         }
     }
 
+    [Test]
+    public void SetMaxWorkers_WireContract_SerializesCamelCaseCommandAndStatusDiagnostics()
+    {
+        Assert.That(SupervisorIpcCommands.SetMaxWorkers, Is.EqualTo("setMaxWorkers"));
+
+        var req = new SupervisorIpcRequest
+        {
+            Command = SupervisorIpcCommands.SetMaxWorkers,
+            MaxWorkers = 16
+        };
+
+        var reqObj = JObject.Parse(JsonConvert.SerializeObject(req, Formatting.None));
+        Assert.That(reqObj["command"]!.Value<string>(), Is.EqualTo("setMaxWorkers"));
+        Assert.That(reqObj["maxWorkers"]!.Value<int>(), Is.EqualTo(16));
+
+        var status = new PoolStatusSnapshot
+        {
+            ActiveCap = 16,
+            AdmissionFloor = 4,
+            MaxConcurrentBoots = 4,
+            AvailableMemoryBytes = 20UL * 1024 * 1024 * 1024,
+            EffectiveAvailableMemoryBytes = 18UL * 1024 * 1024 * 1024,
+            RamAdmissionAllowed = true,
+            BootThrottled = false
+        };
+
+        var scaleResult = new ScaleResult
+        {
+            Success = true,
+            ExitCode = 0,
+            PreviousCap = 8,
+            ActiveCap = 16,
+            Status = status
+        };
+
+        var scaleObj = JObject.Parse(JsonConvert.SerializeObject(scaleResult, Formatting.None));
+        Assert.That(scaleObj["previousCap"]!.Value<int>(), Is.EqualTo(8));
+        Assert.That(scaleObj["activeCap"]!.Value<int>(), Is.EqualTo(16));
+        Assert.That(scaleObj["status"]!["activeCap"]!.Value<int>(), Is.EqualTo(16));
+        Assert.That(scaleObj["status"]!["admissionFloor"]!.Value<int>(), Is.EqualTo(4));
+        Assert.That(scaleObj["status"]!["maxConcurrentBoots"]!.Value<int>(), Is.EqualTo(4));
+        Assert.That(scaleObj["status"]!["availableMemoryBytes"]!.Value<ulong>(), Is.EqualTo(20UL * 1024 * 1024 * 1024));
+        Assert.That(scaleObj["status"]!["effectiveAvailableMemoryBytes"]!.Value<ulong>(), Is.EqualTo(18UL * 1024 * 1024 * 1024));
+        Assert.That(scaleObj["status"]!["ramAdmissionAllowed"]!.Value<bool>(), Is.True);
+        Assert.That(scaleObj["status"]!["bootThrottled"]!.Value<bool>(), Is.False);
+    }
+
     [SupportedOSPlatform("windows")]
     private static string[] ParseWindowsCommandLine(string commandLine)
     {
