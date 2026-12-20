@@ -270,14 +270,25 @@ public class ExcludedSheetIndexTests {}
         self.assertEqual(expr, "")
 
     def test_cli_zero_match_category_exits_zero_with_message(self):
-        res = subprocess.run(
+        res_fail = subprocess.run(
             [sys.executable, SCRIPT_PATH, "--version", "2026", "--category", "__NoSuchCategory__"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
         )
-        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
-        self.assertIn("0 matching tests", res.stdout)
+        self.assertEqual(res_fail.returncode, 1, msg=res_fail.stdout + res_fail.stderr)
+        self.assertIn("0 matching tests", res_fail.stdout)
+        self.assertIn("--allow-empty", res_fail.stdout)
+
+        res_allow = subprocess.run(
+            [sys.executable, SCRIPT_PATH, "--version", "2026", "--category", "__NoSuchCategory__", "--allow-empty"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_allow.returncode, 0, msg=res_allow.stdout + res_allow.stderr)
+        self.assertIn("0 matching tests", res_allow.stdout)
+        self.assertIn("[WARN]", res_allow.stdout)
 
     def test_discover_test_projects_discovers_projects_dir_only_and_selects_targets_without_double_run(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2272,7 +2283,8 @@ namespace SyntheticTests.Platform.Host
         temp_build_root = os.path.join(self.root, "temp_root")
         os.makedirs(temp_build_root, exist_ok=True)
 
-        # Part A: zeroMatches == True on single Revit target exits 0 with "0 matching tests"
+        # Part A: zeroMatches == True on single Revit target fails 1 without --allow-empty
+        # and exits 0 with warning when allow_empty=True (skipping journal gate when workerIds == [])
         gated_a = []
 
         def run_zero(cmd, **kwargs):
@@ -2297,6 +2309,23 @@ namespace SyntheticTests.Platform.Host
                 return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
             return subprocess.CompletedProcess(cmd, 0)
 
+        out_zero_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: gated_a.append(w)), \
+             mock.patch.object(te.subprocess, "run", side_effect=run_zero), \
+             contextlib.redirect_stdout(out_zero_fail):
+            with self.assertRaises(SystemExit) as ctx_zero_fail:
+                te.run_test_suite(target_class="NoSuchTest", target_version="2026")
+
+        self.assertEqual(ctx_zero_fail.exception.code, 1)
+        self.assertIn("0 matching tests", out_zero_fail.getvalue())
+        self.assertIn("--allow-empty", out_zero_fail.getvalue())
+        self.assertEqual(gated_a, [])
+
         out_zero = io.StringIO()
         with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
              mock.patch("os.getcwd", return_value=self.root), \
@@ -2307,10 +2336,11 @@ namespace SyntheticTests.Platform.Host
              mock.patch.object(te.subprocess, "run", side_effect=run_zero), \
              contextlib.redirect_stdout(out_zero):
             with self.assertRaises(SystemExit) as ctx_zero:
-                te.run_test_suite(target_class="NoSuchTest", target_version="2026")
+                te.run_test_suite(target_class="NoSuchTest", target_version="2026", allow_empty=True)
 
         self.assertEqual(ctx_zero.exception.code, 0)
         self.assertIn("0 matching tests", out_zero.getvalue())
+        self.assertIn("[WARN]", out_zero.getvalue())
         self.assertEqual(gated_a, [])
 
         # Part B: fail-closed shim error (exitCode == 2) fails immediately with zero retry/downgrade
@@ -2545,7 +2575,7 @@ namespace SyntheticTests.Platform.Host
              mock.patch.object(te.subprocess, "run", side_effect=run_custom_cat), \
              contextlib.redirect_stdout(out_buf):
             with self.assertRaises(SystemExit) as exit_ctx:
-                te.run_test_suite(target_version="2026", category="CustomMetadataOnlyCategory")
+                te.run_test_suite(target_version="2026", category="CustomMetadataOnlyCategory", allow_empty=True)
 
         self.assertEqual(exit_ctx.exception.code, 0)
         self.assertEqual(len(pool_cmds), 1)
@@ -2728,7 +2758,30 @@ namespace SyntheticTests.Platform.Host
         self.assertEqual(checked_shim, ["w_zero_noshim"])
         self.assertIn("shimEnabled=false", out_shim.getvalue())
 
-        # 3. zeroMatches=True with non-empty workerIds + clean journal + shimEnabled=True -> succeeds (SystemExit(0)).
+        # 3. zeroMatches=True with non-empty workerIds + clean journal + shimEnabled=True
+        #    -> still enforces journal gate; fails 1 without --allow-empty, succeeds 0 with allow_empty=True.
+        out_strict = io.StringIO()
+        checked_strict = []
+
+        def clean_gate_strict(ver, wid, **kwargs):
+            checked_strict.append(wid)
+            return True, f"Worker {wid}: CLEAN"
+
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=clean_gate_strict), \
+             mock.patch.object(te.subprocess, "run", side_effect=make_zero_match_runner(["w_zero_clean"], shim_enabled=True)), \
+             contextlib.redirect_stdout(out_strict):
+            with self.assertRaises(SystemExit) as ctx_strict:
+                te.run_test_suite(target_version="2026", no_shim=False)
+
+        self.assertEqual(ctx_strict.exception.code, 1)
+        self.assertEqual(checked_strict, ["w_zero_clean"])
+        self.assertIn("--allow-empty", out_strict.getvalue())
+
         out_ok = io.StringIO()
         checked_ok = []
 
@@ -2745,7 +2798,7 @@ namespace SyntheticTests.Platform.Host
              mock.patch.object(te.subprocess, "run", side_effect=make_zero_match_runner(["w_zero_clean"], shim_enabled=True)), \
              contextlib.redirect_stdout(out_ok):
             with self.assertRaises(SystemExit) as ctx_ok:
-                te.run_test_suite(target_version="2026", no_shim=False)
+                te.run_test_suite(target_version="2026", no_shim=False, allow_empty=True)
 
         self.assertEqual(ctx_ok.exception.code, 0)
         self.assertEqual(checked_ok, ["w_zero_clean"])
@@ -3931,6 +3984,478 @@ namespace SyntheticTests.Platform.Host
                     te.ensure_test_template_ready("2027", workspace_path=self.root)
         self.assertIn("nested", str(ctx.exception).lower())
 
+
+
+class TestZeroMatchedAndAllowEmpty(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = self.tmp.name
+        self.tests_dir = os.path.join(self.root, "tests")
+        self.temp_build_root = os.path.join(self.root, "temp_root")
+        os.makedirs(self.temp_build_root, exist_ok=True)
+        for proj_name, tfm in (
+            ("Synthetic.LogicTests", "net10.0-windows8.0"),
+            ("Synthetic.RevitTests.2025", "net8.0-windows8.0"),
+            ("Synthetic.RevitTests.2026", "net8.0-windows8.0"),
+        ):
+            pdir = os.path.join(self.tests_dir, "Projects", proj_name)
+            os.makedirs(pdir, exist_ok=True)
+            with open(os.path.join(pdir, f"{proj_name}.csproj"), "w", encoding="utf-8") as f:
+                f.write(
+                    f'<Project Sdk="Microsoft.NET.Sdk">'
+                    f'<PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup>'
+                    f'</Project>'
+                )
+        self.pool_exe = os.path.join(self.root, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+        os.makedirs(os.path.dirname(self.pool_exe), exist_ok=True)
+        with open(self.pool_exe, "wb") as f:
+            f.write(b"fake-pool")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_trx(self, trx_path, passed_names=()):
+        os.makedirs(os.path.dirname(trx_path), exist_ok=True)
+        total = len(passed_names)
+        results_xml = "".join(
+            f'<UnitTestResult testName="{n}" outcome="Passed" />' for n in passed_names
+        )
+        with open(trx_path, "w", encoding="utf-8") as tf:
+            tf.write(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
+                f'<ResultSummary><Counters total="{total}" executed="{total}" passed="{total}" failed="0" /></ResultSummary>'
+                f'<Results>{results_xml}</Results>'
+                '</TestRun>'
+            )
+
+    def test_parse_cli_args_allow_empty_flag(self):
+        args_default = te.parse_cli_args(["--version", "2026"])
+        self.assertFalse(args_default.allow_empty)
+        args_enabled = te.parse_cli_args(["--version", "2026", "--allow-empty"])
+        self.assertTrue(args_enabled.allow_empty)
+
+    def test_cold_matched_zero_preskip_wired_into_allow_empty_and_skips_revit_boot(self):
+        import contextlib
+        from unittest import mock
+
+        upgrade_calls = []
+        subproc_calls = []
+
+        out_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", side_effect=lambda v, **kw: upgrade_calls.append(v)), \
+             mock.patch.object(te.subprocess, "run", side_effect=lambda cmd, **kw: subproc_calls.append(cmd)), \
+             contextlib.redirect_stdout(out_fail):
+            with self.assertRaises(SystemExit) as ctx_fail:
+                te.run_test_suite(
+                    target_version="2025,2026",
+                    category="DoesNotExistAnywhere",
+                    no_pool=True,
+                )
+
+        self.assertEqual(ctx_fail.exception.code, 1, msg=out_fail.getvalue())
+        self.assertEqual(upgrade_calls, [])
+        self.assertEqual(subproc_calls, [])
+        self.assertIn("2025", out_fail.getvalue())
+        self.assertIn("2026", out_fail.getvalue())
+        self.assertIn("filter", out_fail.getvalue().lower())
+        self.assertIn("--allow-empty", out_fail.getvalue())
+
+        out_allow = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", side_effect=lambda v, **kw: upgrade_calls.append(v)), \
+             mock.patch.object(te.subprocess, "run", side_effect=lambda cmd, **kw: subproc_calls.append(cmd)), \
+             contextlib.redirect_stdout(out_allow):
+            with self.assertRaises(SystemExit) as ctx_allow:
+                te.run_test_suite(
+                    target_version="2025,2026",
+                    category="DoesNotExistAnywhere",
+                    no_pool=True,
+                    allow_empty=True,
+                )
+
+        self.assertEqual(ctx_allow.exception.code, 0, msg=out_allow.getvalue())
+        self.assertEqual(upgrade_calls, [])
+        self.assertEqual(subproc_calls, [])
+        self.assertIn("[WARN]", out_allow.getvalue())
+        self.assertIn("0 matching tests", out_allow.getvalue())
+
+    def test_pool_mode_zero_matches_with_positive_total_tests_and_empty_worker_ids_fails_closed(self):
+        import contextlib
+        from unittest import mock
+
+        gated = []
+
+        def run_inconsistent_zero(cmd, **kwargs):
+            if cmd[0] == self.pool_exe:
+                trx_path = cmd[cmd.index("--trx") + 1]
+                self._write_trx(trx_path, passed_names=())
+                payload = {
+                    "success": True,
+                    "exitCode": 0,
+                    "version": 2026,
+                    "trxPath": trx_path,
+                    "workerIds": [],
+                    "shardCount": 0,
+                    "totalTests": 2,
+                    "passedTests": 0,
+                    "failedTests": 0,
+                    "skippedTests": 0,
+                    "zeroMatches": True,
+                    "shimEnabled": True,
+                    "error": None,
+                }
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        out_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: (gated.append((v, w)) or (True, "CLEAN"))), \
+             mock.patch.object(te.subprocess, "run", side_effect=run_inconsistent_zero), \
+             contextlib.redirect_stdout(out_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                te.run_test_suite(target_version="2026", allow_empty=True)
+
+        self.assertEqual(ctx.exception.code, 1, msg=out_buf.getvalue())
+        self.assertEqual(gated, [])
+        self.assertIn("[ERROR]", out_buf.getvalue())
+        self.assertIn("workerIds", out_buf.getvalue())
+
+    def test_pool_mode_multi_version_one_target_zero_matches_respects_allow_empty(self):
+        import contextlib
+        from unittest import mock
+
+        def make_runner():
+            def _run(cmd, **kwargs):
+                if cmd[0] == self.pool_exe:
+                    ver = cmd[cmd.index("--version") + 1]
+                    trx_path = cmd[cmd.index("--trx") + 1]
+                    if ver == "2025":
+                        self._write_trx(trx_path, passed_names=())
+                        payload = {
+                            "success": True,
+                            "exitCode": 0,
+                            "version": 2025,
+                            "trxPath": trx_path,
+                            "workerIds": [],
+                            "shardCount": 0,
+                            "totalTests": 0,
+                            "passedTests": 0,
+                            "failedTests": 0,
+                            "skippedTests": 0,
+                            "zeroMatches": True,
+                            "shimEnabled": False,
+                            "error": None,
+                        }
+                    else:
+                        self._write_trx(trx_path, passed_names=["TestA", "TestB"])
+                        payload = {
+                            "success": True,
+                            "exitCode": 0,
+                            "version": 2026,
+                            "trxPath": trx_path,
+                            "workerIds": ["w_2026_1"],
+                            "shardCount": 1,
+                            "totalTests": 2,
+                            "passedTests": 2,
+                            "failedTests": 0,
+                            "skippedTests": 0,
+                            "zeroMatches": False,
+                            "shimEnabled": True,
+                            "error": None,
+                        }
+                    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            return _run
+
+        # Without --allow-empty -> fails exit 1 naming 2025, while still gating 2026
+        gated_fail = []
+        out_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: (gated_fail.append((v, w)), (True, "CLEAN"))[1]), \
+             mock.patch.object(te.subprocess, "run", side_effect=make_runner()), \
+             contextlib.redirect_stdout(out_fail):
+            with self.assertRaises(SystemExit) as ctx_fail:
+                te.run_test_suite(target_version="2025,2026", target_class="OnlyIn2026")
+
+        self.assertEqual(ctx_fail.exception.code, 1, msg=out_fail.getvalue())
+        self.assertEqual(gated_fail, [("2026", "w_2026_1")])
+        self.assertIn("2025", out_fail.getvalue())
+        self.assertIn("Filter Mismatch", out_fail.getvalue())
+        self.assertIn("--allow-empty", out_fail.getvalue())
+
+        # With --allow-empty -> warns for 2025, passes 2026, exits 0
+        gated_ok = []
+        out_ok = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: (gated_ok.append((v, w)), (True, "CLEAN"))[1]), \
+             mock.patch.object(te.subprocess, "run", side_effect=make_runner()), \
+             contextlib.redirect_stdout(out_ok):
+            with self.assertRaises(SystemExit) as ctx_ok:
+                te.run_test_suite(target_version="2025,2026", target_class="OnlyIn2026", allow_empty=True)
+
+        self.assertEqual(ctx_ok.exception.code, 0, msg=out_ok.getvalue())
+        self.assertEqual(gated_ok, [("2026", "w_2026_1")])
+        self.assertIn("[WARN]", out_ok.getvalue())
+        self.assertIn("2025", out_ok.getvalue())
+        self.assertIn("Total: 2", out_ok.getvalue())
+
+    def test_has_new_journal_since_snapshot_behaviors(self):
+        journals_dir = os.path.join(self.root, "Journals")
+        snap_path = os.path.join(self.root, "snap.json")
+
+        # Missing journals dir -> False
+        self.assertFalse(te.has_new_journal_since_snapshot("2026", snap_path, journals_dir=journals_dir))
+
+        os.makedirs(journals_dir, exist_ok=True)
+        j1 = os.path.join(journals_dir, "journal.0001.txt")
+        with open(j1, "w", encoding="utf-8") as f:
+            f.write("pre-existing")
+
+        # Missing snapshot when journals exist -> True (fail closed)
+        self.assertTrue(te.has_new_journal_since_snapshot("2026", snap_path, journals_dir=journals_dir))
+
+        te.snapshot_known_journals("2026", snap_path, journals_dir=journals_dir)
+        # Only known journals -> False
+        self.assertFalse(te.has_new_journal_since_snapshot("2026", snap_path, journals_dir=journals_dir))
+
+        # New journal added -> True
+        j2 = os.path.join(journals_dir, "journal.0002.txt")
+        with open(j2, "w", encoding="utf-8") as f:
+            f.write("new worker")
+        self.assertTrue(te.has_new_journal_since_snapshot("2026", snap_path, journals_dir=journals_dir))
+
+    def _run_cold_case(self, stdout_text, proc_rc=1, create_new_journal=False, timed_out=False, modal_aborted=False, gate_result=(True, "CLEAN"), allow_empty=False):
+        import contextlib
+        from unittest import mock
+
+        local_appdata = os.path.join(self.root, "localappdata")
+        journals_dir = te.get_default_journals_dir("2026", env={"LOCALAPPDATA": local_appdata})
+        os.makedirs(journals_dir, exist_ok=True)
+        with open(os.path.join(journals_dir, "journal.0001.txt"), "w", encoding="utf-8") as f:
+            f.write("old journal")
+
+        gate_calls = []
+
+        def fake_cold_gate_exec(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+            out_f.write(stdout_text)
+            out_f.flush()
+            if create_new_journal:
+                with open(os.path.join(journals_dir, "journal.0002.txt"), "w", encoding="utf-8") as jf:
+                    jf.write(f"SYNTHETIC_TEST_RUN:{run_id}\n")
+            return proc_rc, timed_out, run_id, modal_aborted
+
+        class FakeLease:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        out_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root, "LOCALAPPDATA": local_appdata}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te, "build_test_filter", return_value=("FullyQualifiedName~NonExistent", False)), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "check_legacy_programdata_manifest"), \
+             mock.patch.object(te, "RicaunBundleLease", FakeLease), \
+             mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_gate_exec), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=lambda v, r, s: (gate_calls.append((v, r)), gate_result)[1]), \
+             mock.patch.object(te.subprocess, "run", return_value=subprocess.CompletedProcess(["dotnet", "build"], 0)), \
+             contextlib.redirect_stdout(out_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                te.run_test_suite(
+                    target_version="2026",
+                    target_class="NonExistent",
+                    no_pool=True,
+                    allow_empty=allow_empty,
+                )
+
+        return ctx.exception.code, out_buf.getvalue(), gate_calls
+
+    def test_cold_mode_no_test_available_without_new_journal_skips_gate_and_missing_trx(self):
+        vstest_out = "No test is available in Synthetic.RevitTests.2026.dll. Make sure that test discoverer & executors are registered.\n"
+
+        code_fail, out_fail, gates_fail = self._run_cold_case(vstest_out, proc_rc=1, create_new_journal=False, allow_empty=False)
+        self.assertEqual(code_fail, 1, msg=out_fail)
+        self.assertEqual(gates_fail, [])
+        self.assertNotIn("without generating", out_fail)
+        self.assertIn("Filter Mismatch", out_fail)
+        self.assertIn("--allow-empty", out_fail)
+
+        code_allow, out_allow, gates_allow = self._run_cold_case(vstest_out, proc_rc=1, create_new_journal=False, allow_empty=True)
+        self.assertEqual(code_allow, 0, msg=out_allow)
+        self.assertEqual(gates_allow, [])
+        self.assertNotIn("without generating", out_allow)
+        self.assertIn("[WARN]", out_allow)
+
+    def test_cold_mode_no_test_available_with_new_journal_enforces_gate(self):
+        vstest_out = "No test is available in Synthetic.RevitTests.2026.dll.\n"
+        code, out, gates = self._run_cold_case(
+            vstest_out,
+            proc_rc=0,
+            create_new_journal=True,
+            gate_result=(False, "DIRTY journal"),
+            allow_empty=True,
+        )
+        self.assertEqual(code, 1, msg=out)
+        self.assertEqual(len(gates), 1)
+        self.assertIn("DIRTY journal", out)
+
+    def test_cold_mode_missing_trx_without_marker_is_crash_not_zero_match(self):
+        code, out, gates = self._run_cold_case(
+            "Unhandled exception: worker crashed\n",
+            proc_rc=1,
+            create_new_journal=False,
+            allow_empty=True,
+        )
+        self.assertEqual(code, 1, msg=out)
+        self.assertEqual(len(gates), 1)
+        self.assertIn("without generating", out)
+
+    def test_cold_mode_timeout_or_modal_abort_always_enforces_gate(self):
+        vstest_out = "No test is available in Synthetic.RevitTests.2026.dll.\n"
+        for kw in ({"timed_out": True}, {"modal_aborted": True}):
+            with self.subTest(**kw):
+                code, out, gates = self._run_cold_case(vstest_out, proc_rc=1, create_new_journal=False, allow_empty=True, **kw)
+                self.assertEqual(code, 1, msg=out)
+                self.assertEqual(len(gates), 1)
+
+    def test_logic_explicit_filter_zero_matches_respects_allow_empty_without_journal_gate(self):
+        import contextlib
+        from unittest import mock
+
+        # Part A: matched_zero pre-skip on filtered Logic
+        out_pre_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "build_test_filter", return_value=("", True)), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te.subprocess, "run", side_effect=AssertionError("Should not build/run on pre-skip!")), \
+             contextlib.redirect_stdout(out_pre_fail):
+            with self.assertRaises(SystemExit) as ctx_pre_fail:
+                te.run_test_suite(target_version="Logic", category="NoSuchLogicCat")
+
+        self.assertEqual(ctx_pre_fail.exception.code, 1, msg=out_pre_fail.getvalue())
+        self.assertIn("Filter Mismatch", out_pre_fail.getvalue())
+        self.assertIn("--allow-empty", out_pre_fail.getvalue())
+
+        out_pre_allow = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "build_test_filter", return_value=("", True)), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te.subprocess, "run", side_effect=AssertionError("Should not build/run on pre-skip!")), \
+             contextlib.redirect_stdout(out_pre_allow):
+            with self.assertRaises(SystemExit) as ctx_pre_allow:
+                te.run_test_suite(target_version="Logic", category="NoSuchLogicCat", allow_empty=True)
+
+        self.assertEqual(ctx_pre_allow.exception.code, 0, msg=out_pre_allow.getvalue())
+        self.assertIn("[WARN]", out_pre_allow.getvalue())
+
+        # Part B: filtered Logic run where dotnet test emits 0-test TRX
+        def fake_logic_run(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == "test":
+                res_dir = cmd[cmd.index("--results-directory") + 1]
+                trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+                self._write_trx(os.path.join(res_dir, trx_name), passed_names=())
+            return subprocess.CompletedProcess(cmd, 0)
+
+        out_trx_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_logic_run), \
+             contextlib.redirect_stdout(out_trx_fail):
+            with self.assertRaises(SystemExit) as ctx_trx_fail:
+                te.run_test_suite(target_version="Logic", target_class="Typo")
+
+        self.assertEqual(ctx_trx_fail.exception.code, 1, msg=out_trx_fail.getvalue())
+        self.assertIn("Filter Mismatch", out_trx_fail.getvalue())
+
+        out_trx_allow = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_logic_run), \
+             contextlib.redirect_stdout(out_trx_allow):
+            with self.assertRaises(SystemExit) as ctx_trx_allow:
+                te.run_test_suite(target_version="Logic", target_class="Typo", allow_empty=True)
+
+        self.assertEqual(ctx_trx_allow.exception.code, 0, msg=out_trx_allow.getvalue())
+        self.assertIn("[WARN]", out_trx_allow.getvalue())
+
+    def test_logic_explicit_filter_zero_matches_fails_fast_before_revit_boot(self):
+        import contextlib
+        from unittest import mock
+
+        revit_calls = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == self.pool_exe:
+                revit_calls.append(("pool", cmd))
+            elif len(cmd) > 2 and "RevitTests" in cmd[2]:
+                revit_calls.append(("revit_build", cmd))
+            elif len(cmd) > 1 and cmd[1] == "test":
+                res_dir = cmd[cmd.index("--results-directory") + 1]
+                trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+                self._write_trx(os.path.join(res_dir, trx_name), passed_names=())
+            return subprocess.CompletedProcess(cmd, 0)
+
+        out_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", side_effect=lambda v, **kw: revit_calls.append(("upgrade", v))), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_run), \
+             contextlib.redirect_stdout(out_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                te.run_test_suite(target_version="Logic,2026", category="NoSuchLogicCat")
+
+        self.assertEqual(ctx.exception.code, 1, msg=out_buf.getvalue())
+        self.assertEqual(revit_calls, [])
+        self.assertIn("Logic", out_buf.getvalue())
+        self.assertIn("Filter Mismatch", out_buf.getvalue())
 
 
 if __name__ == "__main__":
