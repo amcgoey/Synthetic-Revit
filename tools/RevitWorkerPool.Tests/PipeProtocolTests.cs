@@ -155,6 +155,71 @@ public class PipeProtocolTests
         Assert.That(messages, Has.Some.Contains("IsBusy=False"));
     }
 
+    [Test]
+    public async Task ConnectAndWaitForReady_WorkerExitsBeforePipeOpens_ThrowsPrePipeWorkerExitException()
+    {
+        const int crashExitCode = -1073740791; // 0xC0000409
+        using var launcher = new StubWorkerProcessLauncher(
+            prePipeExitCodeProvider: _ => crashExitCode);
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2027,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_prepipe_crash"
+        });
+
+        using var client = new RevitPipeTestClient(worker.PipeName);
+
+        PrePipeWorkerExitException? ex = Assert.ThrowsAsync<PrePipeWorkerExitException>(async () =>
+            await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(2)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex!.ProcessId, Is.EqualTo(worker.ProcessId));
+        Assert.That(ex.ExitCode, Is.EqualTo(crashExitCode));
+        Assert.That(ex.PipeName, Is.EqualTo(worker.PipeName));
+        Assert.That(ex.WorkerId, Is.EqualTo("w_prepipe_crash"));
+        Assert.That(ex.Message, Does.Contain("-1073740791"));
+        Assert.That(ex.Message, Does.Contain(worker.PipeName));
+    }
+
+    [Test]
+    public async Task ConnectAndWaitForReady_WorkerExitsAfterPipeOpens_DoesNotThrowPrePipeWorkerExitException()
+    {
+        InProcessPipeTestServer? activeServer = null;
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            activeServer = server;
+            server.InitialIsBusy = true;
+        });
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2027,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_postpipe_exit"
+        });
+
+        using var client = new RevitPipeTestClient(worker.PipeName);
+
+        // Terminate the worker shortly after the pipe opens and handshake starts.
+        _ = Task.Run(async () =>
+        {
+            while (!activeServer!.ClientEverConnected)
+            {
+                await Task.Delay(5);
+            }
+
+            await worker.TerminateAsync();
+        });
+
+        Exception? ex = Assert.CatchAsync<Exception>(async () =>
+            await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(3)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex, Is.Not.InstanceOf<PrePipeWorkerExitException>());
+    }
+
     [TestCase("", "\"\"")]
     [TestCase(@"C:\repo\", @"C:\repo\")]
     [TestCase(@"C:\my repo\", "\"C:\\my repo\\\\\"")]
