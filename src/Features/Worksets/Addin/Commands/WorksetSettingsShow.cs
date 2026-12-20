@@ -33,8 +33,12 @@ namespace Synthetic.Features.Worksets.Commands
             Document doc = uidoc.Document;
 
             WorksetSettings settings = SettingsManager.Get<WorksetSettings>(doc);
+            WorksetSettings? firmwideDefaults = settings != null && string.IsNullOrWhiteSpace(settings.WorksetPath)
+                ? SettingsManager.GetFirmwideDefault<WorksetSettings>()
+                : null;
+            string? fullPath = settings?.FullPath(firmwideDefaults);
 
-            if (settings == null || settings.IsSettingsEmpty() || string.IsNullOrWhiteSpace(settings.FullPath()))
+            if (settings == null || settings.IsSettingsEmpty() || string.IsNullOrWhiteSpace(fullPath))
             {
                 ShowDialog("Path to Workset File not set.", "Run the Set Workset File command.");
                 return Result.Succeeded;
@@ -47,7 +51,7 @@ namespace Synthetic.Features.Worksets.Commands
             }
 
             IWorksetWorkbookReader reader = new ExcelWorksetWorkbookReader();
-            WorksetWorkbookReadResult readResult = reader.ReadWorksheet(settings.FullPath()!, settings.WorksetGroup);
+            WorksetWorkbookReadResult readResult = reader.ReadWorksheet(fullPath!, settings.WorksetGroup);
             if (!readResult.IsSuccess)
             {
                 switch (readResult.Status)
@@ -67,7 +71,7 @@ namespace Synthetic.Features.Worksets.Commands
             }
 
             WorksetCatalogParseResult parsed = WorksetCatalogEngine.Parse(readResult.Cells);
-            string instructions = $"WorksetPath: {settings.FullPath()}\n\nWorksetGroup: {settings.WorksetGroup}";
+            string instructions = $"WorksetPath: {fullPath}\n\nWorksetGroup: {settings.WorksetGroup}";
             string content = WorksetCatalogEngine.FormatNames(parsed.Worksets);
             if (parsed.Warnings.Count > 0)
             {
