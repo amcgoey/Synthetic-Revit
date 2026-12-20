@@ -1189,15 +1189,146 @@ def build_test_filter(is_logic, target_class="", category="", tests_dir="", vers
     return "", False
 
 
-def probe_worker_pool(workspace_path, env=None):
-    """Probe for optional RevitWorkerPool command via env var, tools/bin/RevitWorkerPool, or tools/RevitWorkerPool."""
-    env = os.environ if env is None else env
-    env_cmd = env.get("SYNTHETIC_WORKER_POOL_CMD", "").strip()
-    if env_cmd:
-        return env_cmd
+REQUIRED_WORKER_POOL_ARTIFACTS = (
+    "RevitWorkerPool.exe",
+    "RevitCleanShim.dll",
+    "RevitCleanLauncher.dll",
+)
+EXPECTED_WORKER_POOL_JSON_FIELDS = (
+    "success",
+    "exitCode",
+    "version",
+    "workerIds",
+    "totalTests",
+    "zeroMatches",
+    "shimEnabled",
+)
+_UNKNOWN_POOL_OPTION_RE = re.compile(
+    r"\b(?:unknown|unrecognized)\s+(?:option|argument|flag)\b",
+    re.IGNORECASE,
+)
 
-    tools_dir = os.path.join(workspace_path, "tools")
-    candidates = [
+
+def detect_worker_pool_skew(
+    stderr_text="",
+    stdout_text="",
+    parsed_json=None,
+    expected_fields=EXPECTED_WORKER_POOL_JSON_FIELDS,
+):
+    """Detect CLI flag or JSON protocol skew from a Worker Pool invocation."""
+    reasons = []
+    combined_lines = f"{stderr_text or ''}\n{stdout_text or ''}".splitlines()
+    for line in combined_lines:
+        stripped = line.strip()
+        if stripped and _UNKNOWN_POOL_OPTION_RE.search(stripped):
+            reasons.append(stripped)
+            break
+
+    if isinstance(parsed_json, dict):
+        missing = [field_name for field_name in expected_fields if field_name not in parsed_json]
+        if missing:
+            reasons.append(f"Missing expected JSON field(s): {', '.join(missing)}")
+
+    return reasons
+
+
+def _build_worker_pool_skew_fields(workspace_path, pool_cmd, reasons, main_worktree_path=None):
+    wt_binary = os.path.join(workspace_path or "", "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+    main_binary = pool_cmd or (
+        os.path.join(main_worktree_path, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+        if main_worktree_path
+        else ""
+    )
+    refresh_root = main_worktree_path or (
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(pool_cmd))))
+        if pool_cmd
+        and os.path.basename(os.path.dirname(pool_cmd)).lower() == "revitworkerpool"
+        and os.path.basename(os.path.dirname(os.path.dirname(pool_cmd))).lower() == "bin"
+        else ""
+    )
+    refresh_cmd = (
+        f'powershell -ExecutionPolicy Bypass -File "{os.path.join(refresh_root, "tools", "build.ps1")}"'
+        if refresh_root
+        else "powershell -ExecutionPolicy Bypass -File tools/build.ps1"
+    )
+    reason_summary = "; ".join(reasons) if reasons else "Binary/protocol mismatch detected."
+    reason = (
+        f"{reason_summary} "
+        f"(worktree binary: {wt_binary}; invoked/main-checkout binary: {main_binary})"
+    )
+    action = f"Rebuild Worker Pool binaries with: {refresh_cmd}"
+    return "WORKER POOL BINARY/PROTOCOL SKEW", reason, action
+
+
+def format_worker_pool_skew_banner(workspace_path, pool_cmd, reasons, main_worktree_path=None):
+    """Format a bordered warning banner describing Worker Pool binary/protocol skew."""
+    title, reason, action = _build_worker_pool_skew_fields(
+        workspace_path=workspace_path,
+        pool_cmd=pool_cmd,
+        reasons=reasons,
+        main_worktree_path=main_worktree_path,
+    )
+    return format_warning_banner(title=title, reason=reason, action=action)
+
+
+def emit_worker_pool_skew_warning(workspace_path, pool_cmd, reasons, main_worktree_path=None, print_fn=None):
+    """Emit an atomic UTF-8 warning banner describing Worker Pool binary/protocol skew."""
+    title, reason, action = _build_worker_pool_skew_fields(
+        workspace_path=workspace_path,
+        pool_cmd=pool_cmd,
+        reasons=reasons,
+        main_worktree_path=main_worktree_path,
+    )
+    return emit_warning_banner(title=title, reason=reason, action=action, print_fn=print_fn)
+
+
+def get_missing_worker_pool_artifacts(pool_dir):
+    """Return missing filenames among the required Worker Pool binary artifacts."""
+    if not pool_dir:
+        return list(REQUIRED_WORKER_POOL_ARTIFACTS)
+    return [
+        name
+        for name in REQUIRED_WORKER_POOL_ARTIFACTS
+        if not os.path.isfile(os.path.join(pool_dir, name))
+    ]
+
+
+def has_complete_worker_pool_artifacts(pool_dir):
+    """Return True iff all three required Worker Pool artifacts exist (no staleness checks)."""
+    return not get_missing_worker_pool_artifacts(pool_dir)
+
+
+def resolve_main_worktree_path(workspace_path, runner=None):
+    """Resolve the main git worktree root via `git rev-parse --git-common-dir`, or None if unavailable."""
+    if not workspace_path:
+        return None
+    run_fn = subprocess.run if runner is None else runner
+    try:
+        res = run_fn(
+            ["git", "-C", workspace_path, "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    raw = (res.stdout or "").strip()
+    if not raw:
+        return None
+    if os.path.isabs(raw):
+        common_dir = os.path.normpath(os.path.abspath(raw))
+    else:
+        common_dir = os.path.abspath(os.path.join(workspace_path, raw))
+    return os.path.dirname(common_dir)
+
+
+def _worker_pool_candidates(root_path):
+    """Return ordered RevitWorkerPool binary candidate paths under a repo root."""
+    tools_dir = os.path.join(root_path, "tools")
+    return [
         os.path.join(tools_dir, "bin", "RevitWorkerPool", "RevitWorkerPool.exe"),
         os.path.join(tools_dir, "RevitWorkerPool", "RevitWorkerPool.exe"),
         os.path.join(tools_dir, "RevitWorkerPool", "RevitWorkerPool.py"),
@@ -1207,13 +1338,38 @@ def probe_worker_pool(workspace_path, env=None):
         os.path.join(tools_dir, "RevitWorkerPool.cmd"),
         os.path.join(tools_dir, "RevitWorkerPool"),
     ]
-    for candidate in candidates:
+
+
+def probe_worker_pool_with_source(workspace_path, env=None, runner=None):
+    """Probe for RevitWorkerPool in priority order: env override, local cwd, main git worktree."""
+    env = os.environ if env is None else env
+    env_cmd = env.get("SYNTHETIC_WORKER_POOL_CMD", "").strip()
+    if env_cmd:
+        return env_cmd, "env"
+
+    for candidate in _worker_pool_candidates(workspace_path):
         if os.path.isfile(candidate):
-            return candidate
-    return None
+            return candidate, "local"
+
+    main_worktree = resolve_main_worktree_path(workspace_path, runner=runner)
+    if main_worktree:
+        norm_workspace = os.path.normcase(os.path.normpath(os.path.abspath(workspace_path)))
+        norm_main = os.path.normcase(os.path.normpath(os.path.abspath(main_worktree)))
+        if norm_main != norm_workspace:
+            for candidate in _worker_pool_candidates(main_worktree):
+                if os.path.isfile(candidate):
+                    return candidate, "main_worktree"
+
+    return None, None
 
 
-def resolve_worker_mode(no_pool, workspace_path, env=None):
+def probe_worker_pool(workspace_path, env=None, runner=None):
+    """Probe for RevitWorkerPool command via env var, local workspace, or main git worktree."""
+    pool_cmd, _ = probe_worker_pool_with_source(workspace_path, env=env, runner=runner)
+    return pool_cmd
+
+
+def resolve_worker_mode(no_pool, workspace_path, env=None, runner=None):
     """Decide worker execution mode ('pool' vs 'cold') with clear diagnostic message."""
     if no_pool:
         banner = format_warning_banner(
@@ -1222,8 +1378,10 @@ def resolve_worker_mode(no_pool, workspace_path, env=None):
             action="Remove --no-pool to use the shimmed Worker Pool; automatic fallback is already handled deterministically.",
         )
         return "cold", None, banner
-    pool_cmd = probe_worker_pool(workspace_path, env=env)
+    pool_cmd, source = probe_worker_pool_with_source(workspace_path, env=env, runner=runner)
     if pool_cmd:
+        if source == "main_worktree":
+            return "pool", pool_cmd, f"[TESTS] Detected RevitWorkerPool at: {pool_cmd} (main git worktree)"
         return "pool", pool_cmd, f"[TESTS] Detected RevitWorkerPool at: {pool_cmd}"
     return (
         "cold",
@@ -2518,6 +2676,8 @@ def execute_revit_tests_via_pool(
     details.setdefault("journal_error", "")
     details.setdefault("worker_ids", [])
     details.setdefault("zero_matches", False)
+    details.setdefault("skew_detected", False)
+    details.setdefault("skew_reasons", [])
 
     pool_args = build_worker_pool_run_command(
         pool_cmd=pool_cmd,
@@ -2545,6 +2705,22 @@ def execute_revit_tests_via_pool(
     stdout_text = res.stdout or ""
     parsed_json = parse_worker_pool_json_output(stdout_text)
     _write_pool_log(out_file_path, pool_args, stderr_text, stdout_text, parsed_json)
+
+    skew_reasons = detect_worker_pool_skew(
+        stderr_text=stderr_text,
+        stdout_text=stdout_text,
+        parsed_json=parsed_json,
+    )
+    if skew_reasons:
+        details["skew_detected"] = True
+        details["skew_reasons"] = skew_reasons
+        emit_worker_pool_skew_warning(
+            workspace_path=workspace_path,
+            pool_cmd=pool_cmd,
+            reasons=skew_reasons,
+            main_worktree_path=resolve_main_worktree_path(workspace_path),
+            print_fn=print_fn,
+        )
 
     if parsed_json is None:
         detail = stderr_text.strip() or stdout_text.strip() or "empty stdout"

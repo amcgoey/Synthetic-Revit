@@ -4222,5 +4222,304 @@ class TestWarningBannerAndBypassGuardrails(unittest.TestCase):
             self.assertEqual(output.count("\U0001f6a8 WARNING:"), 2)
 
 
+class TestCrossWorktreeWorkerPoolDiscoveryAndSkew(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_resolve_main_worktree_path_handles_relative_and_absolute_common_dir(self):
+        worktree = os.path.join(self.root, "wt")
+        main_repo = os.path.join(self.root, "main_repo")
+        os.makedirs(worktree, exist_ok=True)
+        os.makedirs(main_repo, exist_ok=True)
+
+        # Relative ".git" (standard main checkout)
+        def _rel_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=".git\n", stderr="")
+
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.resolve_main_worktree_path(main_repo, runner=_rel_runner))),
+            os.path.normcase(os.path.normpath(main_repo)),
+        )
+
+        # Relative "../main_repo/.git"
+        def _rel_parent_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout="../main_repo/.git\n", stderr="")
+
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.resolve_main_worktree_path(worktree, runner=_rel_parent_runner))),
+            os.path.normcase(os.path.normpath(main_repo)),
+        )
+
+        # Absolute path with forward slashes (as git outputs on Windows)
+        abs_common_dir = os.path.join(main_repo, ".git").replace("\\", "/") + "/"
+
+        def _abs_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_dir}\n", stderr="")
+
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.resolve_main_worktree_path(worktree, runner=_abs_runner))),
+            os.path.normcase(os.path.normpath(main_repo)),
+        )
+
+        # Non-git directory / non-zero exit returns None
+        def _fail_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: not a git repository")
+
+        self.assertIsNone(te.resolve_main_worktree_path(worktree, runner=_fail_runner))
+
+        # OSError (e.g. git missing) returns None
+        def _os_err_runner(cmd, **kwargs):
+            raise OSError("git not found")
+
+        self.assertIsNone(te.resolve_main_worktree_path(worktree, runner=_os_err_runner))
+
+    def test_probe_worker_pool_priority_env_then_local_then_main_worktree(self):
+        worktree = os.path.join(self.root, "wt")
+        main_repo = os.path.join(self.root, "main_repo")
+        os.makedirs(worktree, exist_ok=True)
+        main_pool_dir = os.path.join(main_repo, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(main_pool_dir, exist_ok=True)
+        main_pool_exe = os.path.join(main_pool_dir, "RevitWorkerPool.exe")
+        for name in ("RevitWorkerPool.exe", "RevitCleanShim.dll", "RevitCleanLauncher.dll"):
+            with open(os.path.join(main_pool_dir, name), "wb") as f:
+                f.write(b"ok")
+
+        abs_common_dir = os.path.join(main_repo, ".git").replace("\\", "/")
+
+        def _git_abs_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_dir}\n", stderr="")
+
+        def _git_rel_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout="../main_repo/.git\n", stderr="")
+
+        # Priority 3: worktree has no pool binary -> finds main checkout's pool binary (abs & rel)
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.probe_worker_pool(worktree, env={}, runner=_git_abs_runner))),
+            os.path.normcase(os.path.normpath(main_pool_exe)),
+        )
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.probe_worker_pool(worktree, env={}, runner=_git_rel_runner))),
+            os.path.normcase(os.path.normpath(main_pool_exe)),
+        )
+
+        # resolve_worker_mode returns pool mode pointing at main checkout binary
+        mode, cmd, msg = te.resolve_worker_mode(no_pool=False, workspace_path=worktree, env={}, runner=_git_abs_runner)
+        self.assertEqual(mode, "pool")
+        self.assertEqual(os.path.normcase(os.path.normpath(cmd)), os.path.normcase(os.path.normpath(main_pool_exe)))
+        self.assertIn("main git worktree", msg.lower())
+
+        # Priority 2: local worktree binary beats main checkout binary
+        local_pool_dir = os.path.join(worktree, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(local_pool_dir, exist_ok=True)
+        local_pool_exe = os.path.join(local_pool_dir, "RevitWorkerPool.exe")
+        with open(local_pool_exe, "wb") as f:
+            f.write(b"local")
+
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.probe_worker_pool(worktree, env={}, runner=_git_abs_runner))),
+            os.path.normcase(os.path.normpath(local_pool_exe)),
+        )
+
+        # Priority 1: SYNTHETIC_WORKER_POOL_CMD passes through even when file does not exist
+        nonexistent_override = os.path.join(self.root, "does-not-exist", "custom-pool.exe")
+        self.assertEqual(
+            te.probe_worker_pool(
+                worktree,
+                env={"SYNTHETIC_WORKER_POOL_CMD": nonexistent_override},
+                runner=_git_abs_runner,
+            ),
+            nonexistent_override,
+        )
+
+    def test_required_worker_pool_artifacts_ignore_staleness_and_detect_missing(self):
+        pool_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(pool_dir, exist_ok=True)
+        expected = ("RevitWorkerPool.exe", "RevitCleanShim.dll", "RevitCleanLauncher.dll")
+        self.assertEqual(te.REQUIRED_WORKER_POOL_ARTIFACTS, expected)
+
+        # Missing directory -> incomplete with all 3 missing
+        self.assertFalse(te.has_complete_worker_pool_artifacts(os.path.join(self.root, "missing")))
+        self.assertEqual(
+            te.get_missing_worker_pool_artifacts(os.path.join(self.root, "missing")),
+            list(expected),
+        )
+
+        # Create all 3 artifacts with very old mtimes (simulating stale binaries)
+        old_ts = time.time() - 86400 * 365
+        for name in expected:
+            artifact = os.path.join(pool_dir, name)
+            with open(artifact, "wb") as f:
+                f.write(b"ok")
+            os.utime(artifact, (old_ts, old_ts))
+
+        # Newer source file must NOT cause rebuild / incomplete status
+        src_dir = os.path.join(self.root, "tools", "RevitWorkerPool")
+        os.makedirs(src_dir, exist_ok=True)
+        with open(os.path.join(src_dir, "Program.cs"), "w", encoding="utf-8") as f:
+            f.write("// newer source")
+
+        self.assertTrue(te.has_complete_worker_pool_artifacts(pool_dir))
+        self.assertEqual(te.get_missing_worker_pool_artifacts(pool_dir), [])
+
+        # Removing any single required artifact marks it incomplete
+        for missing_name in expected:
+            removed_path = os.path.join(pool_dir, missing_name)
+            os.remove(removed_path)
+            self.assertFalse(te.has_complete_worker_pool_artifacts(pool_dir))
+            self.assertEqual(te.get_missing_worker_pool_artifacts(pool_dir), [missing_name])
+            with open(removed_path, "wb") as f:
+                f.write(b"ok")
+
+    def test_detect_and_emit_worker_pool_skew_banner(self):
+        worktree = os.path.join(self.root, "wt")
+        main_repo = os.path.join(self.root, "main_repo")
+        main_pool_exe = os.path.join(main_repo, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+        wt_pool_exe = os.path.join(worktree, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+
+        # Unknown option on --max-workers
+        unknown_reasons = te.detect_worker_pool_skew(
+            stderr_text="Unknown option: --max-workers",
+            stdout_text="",
+            parsed_json=None,
+        )
+        self.assertTrue(unknown_reasons)
+        self.assertTrue(any("--max-workers" in r for r in unknown_reasons))
+
+        # Missing expected JSON fields
+        incomplete_payload = {
+            "success": True,
+            "exitCode": 0,
+            "totalTests": 1,
+            "workerIds": ["w_1"],
+        }
+        missing_reasons = te.detect_worker_pool_skew(
+            stderr_text="",
+            stdout_text=json.dumps(incomplete_payload),
+            parsed_json=incomplete_payload,
+        )
+        self.assertTrue(missing_reasons)
+        combined_reasons = "\n".join(missing_reasons)
+        self.assertIn("zeroMatches", combined_reasons)
+        self.assertIn("shimEnabled", combined_reasons)
+        self.assertIn("version", combined_reasons)
+
+        # Complete payload with no unknown option -> no skew
+        complete_payload = {
+            "success": True,
+            "exitCode": 0,
+            "version": 2026,
+            "workerIds": ["w_1"],
+            "totalTests": 1,
+            "zeroMatches": False,
+            "shimEnabled": True,
+        }
+        self.assertEqual(
+            te.detect_worker_pool_skew(
+                stderr_text="",
+                stdout_text=json.dumps(complete_payload),
+                parsed_json=complete_payload,
+            ),
+            [],
+        )
+
+        # Emitted banner reuses #424 format and names both worktree & main binary + tools/build.ps1
+        emitted = []
+        banner = te.emit_worker_pool_skew_warning(
+            workspace_path=worktree,
+            pool_cmd=main_pool_exe,
+            reasons=unknown_reasons,
+            main_worktree_path=main_repo,
+            print_fn=emitted.append,
+        )
+        self.assertEqual(emitted, [banner])
+        self.assertIn("\U0001f6a8 WARNING:", banner)
+        self.assertIn("Reason:", banner)
+        self.assertIn("Action:", banner)
+        self.assertIn(wt_pool_exe, banner)
+        self.assertIn(main_pool_exe, banner)
+        self.assertIn("tools/build.ps1", banner.replace("\\", "/"))
+
+    def test_execute_revit_tests_via_pool_emits_skew_banner_on_unknown_option_and_missing_fields(self):
+        worktree = os.path.join(self.root, "wt")
+        main_repo = os.path.join(self.root, "main_repo")
+        os.makedirs(worktree, exist_ok=True)
+        main_pool_exe = os.path.join(main_repo, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+        wt_pool_exe = os.path.join(worktree, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+        out_log = os.path.join(self.root, "output_2026.log")
+        trx_path = os.path.join(self.root, "results_2026.trx")
+        dll_path = os.path.join(self.root, "fake.dll")
+
+        # Case A: Unknown option (non-JSON failure)
+        lines_a = []
+        details_a = {}
+
+        def _unknown_opt_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="Unknown option: --max-workers\n")
+
+        ran_a, had_err_a, rc_a = te.execute_revit_tests_via_pool(
+            pool_cmd=main_pool_exe,
+            version="2026",
+            dll_path=dll_path,
+            trx_path=trx_path,
+            workspace_path=worktree,
+            out_file_path=out_log,
+            runner=_unknown_opt_runner,
+            journal_gate_fn=lambda *a, **kw: (True, "CLEAN"),
+            details_out=details_a,
+            print_fn=lines_a.append,
+        )
+        self.assertFalse(ran_a)
+        self.assertTrue(had_err_a)
+        self.assertEqual(rc_a, 2)
+        self.assertTrue(details_a.get("skew_detected"))
+        self.assertTrue(any("--max-workers" in r for r in details_a.get("skew_reasons", [])))
+        joined_a = "\n".join(lines_a)
+        self.assertIn("\U0001f6a8 WARNING:", joined_a)
+        self.assertIn(wt_pool_exe, joined_a)
+        self.assertIn(main_pool_exe, joined_a)
+        self.assertIn("tools/build.ps1", joined_a.replace("\\", "/"))
+
+        # Case B: Missing expected JSON fields
+        lines_b = []
+        details_b = {}
+        incomplete_payload = {
+            "success": True,
+            "exitCode": 0,
+            "totalTests": 1,
+            "workerIds": ["w_old_1"],
+        }
+
+        def _missing_fields_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(incomplete_payload), stderr="")
+
+        ran_b, had_err_b, rc_b = te.execute_revit_tests_via_pool(
+            pool_cmd=main_pool_exe,
+            version="2026",
+            dll_path=dll_path,
+            trx_path=trx_path,
+            workspace_path=worktree,
+            out_file_path=out_log,
+            runner=_missing_fields_runner,
+            journal_gate_fn=lambda *a, **kw: (True, "CLEAN"),
+            details_out=details_b,
+            print_fn=lines_b.append,
+        )
+        self.assertTrue(ran_b)
+        self.assertFalse(had_err_b)
+        self.assertEqual(rc_b, 0)
+        self.assertTrue(details_b.get("skew_detected"))
+        joined_b = "\n".join(lines_b)
+        self.assertIn("\U0001f6a8 WARNING:", joined_b)
+        self.assertIn("zeroMatches", joined_b)
+        self.assertIn("shimEnabled", joined_b)
+        self.assertIn(wt_pool_exe, joined_b)
+        self.assertIn(main_pool_exe, joined_b)
+        self.assertIn("tools/build.ps1", joined_b.replace("\\", "/"))
+
+
 if __name__ == "__main__":
     unittest.main()
