@@ -78,8 +78,11 @@ public sealed class RevitPipeTestClient : IPipeTestClient
 
             if (worker.HasExited)
             {
-                throw new InvalidOperationException(
-                    $"Worker PID {worker.ProcessId} exited (code {worker.ExitCode?.ToString() ?? "unknown"}) before named pipe '{PipeName}' opened.");
+                throw new PrePipeWorkerExitException(
+                    worker.ProcessId,
+                    worker.ExitCode,
+                    PipeName,
+                    worker.WorkerId);
             }
 
             if (DateTime.UtcNow >= deadlineUtc)

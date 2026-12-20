@@ -48,6 +48,49 @@ TEST_TEMPLATE_FILE_RE = re.compile(r"^TestTemplate(20\d{2})?\.rvt$", re.IGNORECA
 TRAILING_YEAR_RE = re.compile(r"(20\d{2})$")
 BASIC_FILE_INFO_FORMAT_MARKER = "Format:".encode("utf-16-le")
 BASIC_FILE_INFO_FORMAT_RE = re.compile(r"Format:\s*(20\d{2})")
+WARNING_BANNER_MARKER = "\U0001f6a8"
+WARNING_BANNER_WIDTH = 72
+_PRINT_LOCK = threading.Lock()
+
+
+def format_warning_banner(title, reason, action, width=WARNING_BANNER_WIDTH):
+    """Format a standardized bordered warning banner with Reason and Action lines."""
+    outer = "=" * width
+    inner = "-" * width
+    return "\n".join(
+        [
+            outer,
+            f"{WARNING_BANNER_MARKER} WARNING: {str(title).strip()}",
+            inner,
+            f"Reason: {str(reason).strip()}",
+            f"Action: {str(action).strip()}",
+            outer,
+        ]
+    )
+
+
+def configure_utf8_streams(stdout=None, stderr=None):
+    """Reconfigure stdout/stderr to UTF-8 with errors='replace' when supported."""
+    for stream in (sys.stdout if stdout is None else stdout, sys.stderr if stderr is None else stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+            pass
+
+
+def emit_warning_banner(title, reason, action, print_fn=None, width=WARNING_BANNER_WIDTH):
+    """Emit a bordered warning banner atomically so concurrent threads never interleave lines."""
+    banner = format_warning_banner(title=title, reason=reason, action=action, width=width)
+    if print_fn is not None:
+        print_fn(banner)
+    else:
+        configure_utf8_streams()
+        with _PRINT_LOCK:
+            print(banner, flush=True)
+    return banner
 
 
 def _parse_revit_major_version(version):
@@ -1173,7 +1216,12 @@ def probe_worker_pool(workspace_path, env=None):
 def resolve_worker_mode(no_pool, workspace_path, env=None):
     """Decide worker execution mode ('pool' vs 'cold') with clear diagnostic message."""
     if no_pool:
-        return "cold", None, "[TESTS] --no-pool specified; using isolated cold Revit workers."
+        banner = format_warning_banner(
+            title="MANUAL --no-pool COLD EXECUTION (VISIBLE REVIT)",
+            reason="--no-pool bypasses RevitWorkerPool and launches visible, unshimmed Revit windows under Startup Gate.",
+            action="Remove --no-pool to use the shimmed Worker Pool; automatic fallback is already handled deterministically.",
+        )
+        return "cold", None, banner
     pool_cmd = probe_worker_pool(workspace_path, env=env)
     if pool_cmd:
         return "pool", pool_cmd, f"[TESTS] Detected RevitWorkerPool at: {pool_cmd}"
@@ -1231,6 +1279,9 @@ def get_default_journals_dir(version, env=None):
     return os.path.join(local_appdata, "Autodesk", "Revit", f"Autodesk Revit {version}", "Journals")
 
 
+VSTEST_NO_TESTS_MARKER = "No test is available"
+
+
 def snapshot_known_journals(version, snapshot_path, journals_dir=None, env=None):
     """Snapshot pre-launch journal*.txt files into a JSON list before starting Revit."""
     target_dir = journals_dir or get_default_journals_dir(version, env=env)
@@ -1246,6 +1297,47 @@ def snapshot_known_journals(version, snapshot_path, journals_dir=None, env=None)
     with open(snapshot_path, "w", encoding="utf-8") as f:
         json.dump(known, f, indent=2)
     return snapshot_path
+
+
+def has_new_journal_since_snapshot(version, snapshot_path, journals_dir=None, env=None):
+    """Return True if any journal*.txt exists in journals_dir that was not in the pre-launch snapshot."""
+    target_dir = journals_dir or get_default_journals_dir(version, env=env)
+    if not os.path.isdir(target_dir):
+        return False
+    current_journals = []
+    for entry in os.listdir(target_dir):
+        if entry.startswith("journal") and entry.endswith(".txt"):
+            full_path = os.path.join(target_dir, entry)
+            if os.path.isfile(full_path):
+                current_journals.append(os.path.normcase(os.path.abspath(full_path)))
+    if not current_journals:
+        return False
+    if not snapshot_path or not os.path.isfile(snapshot_path):
+        return True
+    try:
+        with open(snapshot_path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(data, list):
+        return True
+    known = {
+        os.path.normcase(os.path.abspath(item if os.path.isabs(item) else os.path.join(target_dir, item)))
+        for item in data
+        if isinstance(item, str)
+    }
+    return any(path not in known for path in current_journals)
+
+
+def _output_indicates_no_tests(out_file_path):
+    """Return True if the VSTest output log contains the 'No test is available' marker."""
+    if not out_file_path or not os.path.isfile(out_file_path):
+        return False
+    try:
+        with open(out_file_path, "r", encoding="utf-8", errors="replace") as f:
+            return VSTEST_NO_TESTS_MARKER in f.read()
+    except OSError:
+        return False
 
 
 def kill_process_tree(pid, runner=subprocess.run):
@@ -1633,7 +1725,7 @@ def run_journal_cleanliness_gate(
         snapshot_path,
         "--assert-clean",
     ]
-    res = runner(cmd, capture_output=True, text=True)
+    res = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     parts = [p.strip() for p in (res.stdout, res.stderr) if p and p.strip()]
     return res.returncode == 0, "\n".join(parts)
 
@@ -1658,7 +1750,7 @@ def run_worker_journal_cleanliness_gate(
         str(worker_id).strip(),
         "--assert-clean",
     ]
-    res = runner(cmd, capture_output=True, text=True)
+    res = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     parts = [p.strip() for p in (res.stdout, res.stderr) if p and p.strip()]
     return res.returncode == 0, "\n".join(parts)
 
@@ -2470,6 +2562,7 @@ def execute_revit_tests_via_pool(
     details.setdefault("journal_error", "")
     details.setdefault("worker_ids", [])
     details.setdefault("zero_matches", False)
+    details.setdefault("total_tests", 0)
 
     pool_args = build_worker_pool_run_command(
         pool_cmd=pool_cmd,
@@ -2484,7 +2577,7 @@ def execute_revit_tests_via_pool(
     )
 
     try:
-        res = run_fn(pool_args, capture_output=True, text=True)
+        res = run_fn(pool_args, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError as exc:
         _write_pool_log(out_file_path, pool_args, str(exc), "", None)
         msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
@@ -2521,6 +2614,7 @@ def execute_revit_tests_via_pool(
     )
     details["worker_ids"] = worker_ids
     details["zero_matches"] = zero_matches
+    details["total_tests"] = total_tests
 
     effective_rc = json_exit_code if json_exit_code is not None else pool_returncode
     is_fail_closed = (
@@ -2553,6 +2647,8 @@ def execute_revit_tests_via_pool(
                 details["journal_error"] = "\n".join(journal_errors)
         return False, True, effective_rc
 
+    should_skip_journal_gate = total_tests == 0 and not worker_ids
+
     if zero_matches:
         if worker_ids:
             if resolved_expect_shim and parsed_json.get("shimEnabled") is False:
@@ -2571,6 +2667,14 @@ def execute_revit_tests_via_pool(
                 details["journal_clean"] = False
                 details["journal_error"] = "\n".join(journal_errors)
                 return False, True, pool_returncode or 1
+        elif not should_skip_journal_gate:
+            msg = (
+                f"[ERROR] Revit {version} worker pool run reported zeroMatches=true with "
+                f"totalTests={total_tests} without returning any workerIds for journal cleanliness gating."
+            )
+            emit(msg)
+            details["pool_error"] = msg
+            return False, True, pool_returncode if pool_returncode != 0 else 2
 
         emit(
             f"[TESTS] 0 matching tests for {version} "
@@ -2633,6 +2737,8 @@ class VersionExecutionResult:
     passed_count: int = 0
     failed_count: int = 0
     total_count: int = 0
+    total_tests: int = 0
+    zero_matches: bool = False
     journal_clean: bool = True
     duration_seconds: float = 0.0
     build_error: str = ""
@@ -2723,7 +2829,7 @@ def _build_isolated_project(
     output_text = ""
     returncode = 0
     try:
-        res = subprocess.run(build_cmd, capture_output=True, text=True)
+        res = subprocess.run(build_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         returncode = res.returncode
         parts = [p for p in (getattr(res, "stdout", None), getattr(res, "stderr", None)) if p]
         output_text = "\n".join(parts).strip()
@@ -2768,6 +2874,7 @@ def _collect_target_trx_results(result):
             continue
         total, passed, failed, failing, parse_err = _parse_trx_file(trx_path)
         result.total_count += total
+        result.total_tests += total
         result.passed_count += passed
         result.failed_count += failed
         result.failing_tests.extend(failing)
@@ -2826,6 +2933,7 @@ def _execute_headless_target(
             version=None,
         )
         if matched_zero:
+            result.zero_matches = True
             print_fn(f"[TESTS] 0 matching tests for {ver} (category: {category}).")
             continue
 
@@ -2885,12 +2993,19 @@ def _execute_headless_target(
 
             result.trx_paths.append(trx_path)
             if proc_returncode != 0 and not os.path.exists(trx_path):
-                err_msg = (
-                    f"Test runner exited with code {proc_returncode} without generating {log_name}. "
-                    f"See {out_file_path}"
-                )
-                print_fn(f"[ERROR] {err_msg}")
-                result.execution_errors.append(err_msg)
+                if _output_indicates_no_tests(out_file_path):
+                    result.zero_matches = True
+                    print_fn(
+                        f"[TESTS] 0 matching tests for {ver} "
+                        f"(filter: {target_class or '-'}, category: {category or '-'})."
+                    )
+                else:
+                    err_msg = (
+                        f"Test runner exited with code {proc_returncode} without generating {log_name}. "
+                        f"See {out_file_path}"
+                    )
+                    print_fn(f"[ERROR] {err_msg}")
+                    result.execution_errors.append(err_msg)
 
     _collect_target_trx_results(result)
     result.duration_seconds = time.monotonic() - start
@@ -3008,6 +3123,8 @@ def _execute_revit_target_pool(
                 print_fn=print_fn,
             )
             result.trx_paths.append(trx_path)
+            if pool_details.get("zero_matches"):
+                result.zero_matches = True
             if ran_pool:
                 result.executed = True
                 result.pool_exit_code = pool_rc
@@ -3081,6 +3198,7 @@ def _execute_revit_target_cold(
     start = time.monotonic()
     result = VersionExecutionResult(version=ver, is_headless=False, succeeded=True)
     target_build_root = os.path.join(run_build_root, ver)
+    any_tfm_executed = False
 
     for csproj_path in csproj_list:
         selected_tfms, is_multi_tfm = _select_project_tfms(csproj_path, target_framework)
@@ -3095,6 +3213,7 @@ def _execute_revit_target_cold(
             version=ver,
         )
         if matched_zero:
+            result.zero_matches = True
             print_fn(f"[TESTS] 0 matching tests for {ver} (category: {category}).")
             continue
 
@@ -3174,25 +3293,51 @@ def _execute_revit_target_cold(
                             f"Cold Revit {ver} test execution {err_kind}. See {out_file_path}"
                         )
 
-            is_clean, gate_output = run_journal_cleanliness_gate(ver, effective_run_id, snapshot_path)
-            if gate_output:
-                print_fn(gate_output)
-            if not is_clean:
-                result.journal_clean = False
-                err_msg = f"[ERROR] Revit {ver} failed post-run journal cleanliness gate (--assert-clean)."
-                print_fn(err_msg)
-                result.journal_error = "\n".join(p for p in (gate_output, err_msg) if p)
+            no_tests_marker = _output_indicates_no_tests(out_file_path)
+            new_journal_present = has_new_journal_since_snapshot(ver, snapshot_path)
+            trx_has_tests = False
+            if os.path.exists(trx_path):
+                trx_total, _, _, _, _ = _parse_trx_file(trx_path)
+                trx_has_tests = trx_total > 0
 
-            result.trx_paths.append(trx_path)
-            if proc_returncode != 0 and not os.path.exists(trx_path):
-                err_msg = (
-                    f"Test runner exited with code {proc_returncode} without generating {log_name}. "
-                    f"See {out_file_path}"
+            skip_journal_gate = (
+                no_tests_marker
+                and not new_journal_present
+                and not timed_out
+                and not modal_aborted
+                and not trx_has_tests
+            )
+
+            if skip_journal_gate:
+                result.zero_matches = True
+                print_fn(
+                    f"[TESTS] 0 matching tests for {ver} "
+                    f"(filter: {target_class or '-'}, category: {category or '-'}) — "
+                    "no Revit worker journal launched; skipping journal cleanliness gate."
                 )
-                print_fn(f"[ERROR] {err_msg}")
-                result.execution_errors.append(err_msg)
+            else:
+                any_tfm_executed = True
+                is_clean, gate_output = run_journal_cleanliness_gate(ver, effective_run_id, snapshot_path)
+                if gate_output:
+                    print_fn(gate_output)
+                if not is_clean:
+                    result.journal_clean = False
+                    err_msg = f"[ERROR] Revit {ver} failed post-run journal cleanliness gate (--assert-clean)."
+                    print_fn(err_msg)
+                    result.journal_error = "\n".join(p for p in (gate_output, err_msg) if p)
+
+                result.trx_paths.append(trx_path)
+                if proc_returncode != 0 and not os.path.exists(trx_path):
+                    err_msg = (
+                        f"Test runner exited with code {proc_returncode} without generating {log_name}. "
+                        f"See {out_file_path}"
+                    )
+                    print_fn(f"[ERROR] {err_msg}")
+                    result.execution_errors.append(err_msg)
 
     _collect_target_trx_results(result)
+    if not any_tfm_executed:
+        result.executed = False
     result.duration_seconds = time.monotonic() - start
     if (
         result.build_error
@@ -3207,24 +3352,38 @@ def _execute_revit_target_cold(
     return result
 
 
-def _emit_combined_summary_and_exit(results, run_build_root, run_id, results_root):
+def _emit_combined_summary_and_exit(
+    results,
+    run_build_root,
+    run_id,
+    results_root,
+    allow_empty=False,
+    target_class="",
+    category="",
+):
     """Emit one combined Markdown summary across all executed targets and exit cleanly."""
     active_results = [r for r in results if not r.cancelled]
     executed_any = any(r.executed for r in active_results)
+    is_filtered = bool((target_class or "").strip() or (category or "").strip())
     failing_tests = []
     build_failures = []
     pool_failures = []
     journal_failures = []
     other_errors = []
+    empty_targets = []
     total_run = 0
     total_passed = 0
     total_failed = 0
 
     for r in active_results:
-        total_run += r.total_count
+        target_total = max(r.total_tests, r.total_count)
+        total_run += target_total
         total_passed += r.passed_count
         total_failed += r.failed_count
         failing_tests.extend(r.failing_tests)
+        has_target_err = bool(
+            r.build_error or r.pool_error or not r.journal_clean or r.journal_error or r.execution_errors
+        )
         if r.build_error:
             build_failures.append(r)
         if r.pool_error:
@@ -3233,10 +3392,27 @@ def _emit_combined_summary_and_exit(results, run_build_root, run_id, results_roo
             journal_failures.append(r)
         if r.execution_errors:
             other_errors.append(r)
+        if (
+            not has_target_err
+            and r.failed_count == 0
+            and not r.failing_tests
+            and target_total == 0
+            and (not r.is_headless or is_filtered)
+        ):
+            empty_targets.append(r)
 
     had_any_error = bool(build_failures or pool_failures or journal_failures or other_errors)
+    filter_mismatch_failure = bool(empty_targets and not allow_empty)
 
-    if not executed_any and not had_any_error:
+    if empty_targets and allow_empty:
+        for r in empty_targets:
+            print(
+                f"[WARN] 0 matching tests for {r.version} "
+                f"(filter: {target_class or '-'}, category: {category or '-'}) "
+                "— allowed by --allow-empty."
+            )
+
+    if not executed_any and not had_any_error and not filter_mismatch_failure:
         shutil.rmtree(run_build_root, ignore_errors=True)
         cleanup_revit_test_temp(run_id)
         rotate_test_results(results_root)
@@ -3246,7 +3422,7 @@ def _emit_combined_summary_and_exit(results, run_build_root, run_id, results_roo
     rotate_test_results(results_root)
 
     print("\n# Test Execution Summary\n")
-    if failing_tests or total_failed > 0 or had_any_error:
+    if failing_tests or total_failed > 0 or had_any_error or filter_mismatch_failure:
         if failing_tests or total_failed > 0:
             print(f"## [FAIL] Failing Tests ({len(failing_tests)} / {total_run})\n")
             for idx, t in enumerate(failing_tests, 1):
@@ -3292,6 +3468,15 @@ def _emit_combined_summary_and_exit(results, run_build_root, run_id, results_roo
                 print(r.journal_error or "Journal cleanliness gate failed (--assert-clean).")
                 print("```")
 
+        if filter_mismatch_failure:
+            print(f"## [FAIL] Filter Mismatch / 0 Matching Tests ({len(empty_targets)})\n")
+            for r in empty_targets:
+                print(
+                    f"- **Target `{r.version}`**: 0 matching tests "
+                    f"(filter: `{target_class or '-'}`, category: `{category or '-'}`). "
+                    "Fix the filter/category or pass `--allow-empty` to exit 0 with a warning."
+                )
+
         print(f"[TESTS] Preserving failed isolated build root for inspection: {run_build_root}")
         sys.exit(1)
 
@@ -3314,7 +3499,10 @@ def run_test_suite(
     shards=None,
     no_auto_upgrade=False,
     fail_fast=False,
+    allow_empty=False,
+    allow_visible_revit=False,
 ):
+    configure_utf8_streams()
     if shards is not None and shards < 1:
         print(f"[ERROR] --shards must be >= 1 (got {shards}).")
         sys.exit(2)
@@ -3367,19 +3555,25 @@ def run_test_suite(
 
     worker_mode = "cold"
     pool_cmd = None
-    if revit_targets:
-        worker_mode, pool_cmd, pool_msg = resolve_worker_mode(no_pool, workspace_path)
-        print(pool_msg)
-        if worker_mode == "cold" and shards is not None:
-            print("[TESTS] Note: --shards is only used in RevitWorkerPool mode; running single cold worker.")
-
     dotnet_exe = resolve_dotnet_exe(sdk_info)
     target_framework = (target_framework or "").strip()
-    print_lock = threading.Lock()
 
     def _safe_print(msg):
-        with print_lock:
+        with _PRINT_LOCK:
             print(msg, flush=True)
+
+    if revit_targets:
+        worker_mode, pool_cmd, pool_msg = resolve_worker_mode(no_pool, workspace_path)
+        _safe_print(pool_msg)
+        if no_shim:
+            emit_warning_banner(
+                title="CLEAN-LAUNCH SHIM DISABLED (--no-shim)",
+                reason="--no-shim disables the Clean-Launch Shim and runs unshimmed Revit workers under Startup Gate.",
+                action="Remove --no-shim unless intentionally debugging unshimmed add-in loading behavior.",
+                print_fn=_safe_print,
+            )
+        if worker_mode == "cold" and shards is not None:
+            _safe_print("[TESTS] Note: --shards is only used in RevitWorkerPool mode; running single cold worker.")
 
     all_results = []
 
@@ -3402,12 +3596,32 @@ def run_test_suite(
         if fail_fast and not res.succeeded:
             break
 
-    # Fail fast before booting Revit if any headless target failed
-    if revit_targets and any(not r.succeeded for r in all_results):
-        _emit_combined_summary_and_exit(all_results, run_build_root, run_id, results_root)
+    is_explicitly_filtered = bool((target_class or "").strip() or (category or "").strip())
+    # Fail fast before booting Revit if any headless target failed or matched 0 tests when filtered
+    if revit_targets and any(
+        not r.succeeded
+        or (
+            not allow_empty
+            and is_explicitly_filtered
+            and r.is_headless
+            and max(r.total_tests, r.total_count) == 0
+            and not r.cancelled
+        )
+        for r in all_results
+    ):
+        _emit_combined_summary_and_exit(
+            all_results,
+            run_build_root,
+            run_id,
+            results_root,
+            allow_empty=allow_empty,
+            target_class=target_class,
+            category=category,
+        )
 
     # Phase 2: Filter eligible Revit targets and run sequential ascending TestTemplate upgrade preflight
     eligible_revit_targets = []
+    preskipped_zero_targets = []
     for ver, csproj_list in revit_targets:
         has_matching_tfm = any(_select_project_tfms(p, target_framework)[0] for p in csproj_list)
         if not has_matching_tfm:
@@ -3422,8 +3636,30 @@ def run_test_suite(
             )
             if matched_zero:
                 print(f"[TESTS] 0 matching tests for {ver} (category: {category}).")
+                zero_res = VersionExecutionResult(
+                    version=ver,
+                    is_headless=False,
+                    executed=False,
+                    succeeded=True,
+                    total_count=0,
+                    total_tests=0,
+                    zero_matches=True,
+                )
+                all_results.append(zero_res)
+                preskipped_zero_targets.append(zero_res)
                 continue
         eligible_revit_targets.append((ver, csproj_list))
+
+    if preskipped_zero_targets and not allow_empty:
+        _emit_combined_summary_and_exit(
+            all_results,
+            run_build_root,
+            run_id,
+            results_root,
+            allow_empty=allow_empty,
+            target_class=target_class,
+            category=category,
+        )
 
     ascending_revit_targets = sorted(
         eligible_revit_targets,
@@ -3500,7 +3736,15 @@ def run_test_suite(
                 if fail_fast and not res.succeeded:
                     break
 
-    _emit_combined_summary_and_exit(all_results, run_build_root, run_id, results_root)
+    _emit_combined_summary_and_exit(
+        all_results,
+        run_build_root,
+        run_id,
+        results_root,
+        allow_empty=allow_empty,
+        target_class=target_class,
+        category=category,
+    )
 
 
 def parse_cli_args(argv=None):
@@ -3537,7 +3781,14 @@ def parse_cli_args(argv=None):
         dest="no_pool",
         action="store_true",
         default=False,
-        help="Bypass optional RevitWorkerPool and use isolated cold Revit workers",
+        help="Bypass RevitWorkerPool and use visible cold Revit workers (requires --allow-visible-revit)",
+    )
+    parser.add_argument(
+        "--allow-visible-revit",
+        dest="allow_visible_revit",
+        action="store_true",
+        default=False,
+        help="Explicit confirmation required when passing --no-pool (launches visible unshimmed Revit windows)",
     )
     parser.add_argument(
         "--no-shim",
@@ -3567,11 +3818,23 @@ def parse_cli_args(argv=None):
         default=False,
         help="Cancel unstarted builds and dispatches on first failure while letting in-flight workers finish",
     )
+    parser.add_argument(
+        "--allow-empty",
+        dest="allow_empty",
+        action="store_true",
+        default=False,
+        help="Exit 0 with a warning instead of failing when a target executes 0 matching tests",
+    )
     # Legacy positional support: test_executor.py [class] [version]
     parser.add_argument("pos_class", nargs="?", default="")
     parser.add_argument("pos_version", nargs="?", default="")
 
     args = parser.parse_args(argv)
+    if args.no_pool and not args.allow_visible_revit:
+        parser.error(
+            "--no-pool launches visible, unshimmed Revit windows and requires --allow-visible-revit. "
+            "Automatic fallback from RevitWorkerPool to cold execution is already handled deterministically by test_executor.py."
+        )
     if args.shards is not None and args.shards < 1:
         parser.error("--shards must be >= 1.")
 
@@ -3592,6 +3855,7 @@ def parse_cli_args(argv=None):
 
 
 if __name__ == "__main__":
+    configure_utf8_streams()
     _args = parse_cli_args()
     run_test_suite(
         _args.target_class,
@@ -3603,5 +3867,7 @@ if __name__ == "__main__":
         shards=_args.shards,
         no_auto_upgrade=_args.no_auto_upgrade,
         fail_fast=_args.fail_fast,
+        allow_empty=_args.allow_empty,
+        allow_visible_revit=_args.allow_visible_revit,
     )
 
