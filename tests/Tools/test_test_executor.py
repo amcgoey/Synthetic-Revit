@@ -4088,9 +4088,10 @@ class TestScopedExecutorEnvExport(unittest.TestCase):
 
         pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
         os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
         self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
-        with open(self.pool_exe, "w", encoding="utf-8") as f:
-            f.write("")
 
         self.temp_build_root = os.path.join(self.root, "temp_root")
         os.makedirs(self.temp_build_root, exist_ok=True)
