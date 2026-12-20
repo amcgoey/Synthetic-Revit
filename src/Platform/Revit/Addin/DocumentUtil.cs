@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using Autodesk.Revit.DB;
@@ -94,9 +95,27 @@ namespace Synthetic.Platform.Revit
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PurgeCore(Application app, Document doc)
         {
-            eTransmitUpgradeOMatic eTransmitUpgradeOMatic = new eTransmitUpgradeOMatic(app);
-            UpgradeFailureType result = eTransmitUpgradeOMatic.purgeUnused(doc);
-            return result == UpgradeFailureType.UpgradeSucceeded;
+            if (app == null) throw new ArgumentNullException(nameof(app));
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+
+            eTransmitUpgradeOMatic? upgrader = null;
+            try
+            {
+                upgrader = new eTransmitUpgradeOMatic(app);
+                UpgradeFailureType result = upgrader.purgeUnused(doc);
+                return result == UpgradeFailureType.UpgradeSucceeded;
+            }
+            finally
+            {
+                try
+                {
+                    upgrader?.stopProcessingErrors();
+                }
+                catch (Exception cleanupEx)
+                {
+                    Debug.WriteLine($"[DocumentUtil.Purge] Failed to stop eTransmit error processing: {cleanupEx.Message}");
+                }
+            }
         }
     }
 }

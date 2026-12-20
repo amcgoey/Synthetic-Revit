@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
@@ -443,6 +445,131 @@ namespace SyntheticTests.Features.FamilyManagement
             Assert.Less(outcome.Results.Count, editableFamilyCount, "Mid-run cancellation must stop before processing all families.");
             Assert.IsFalse(doc.IsModified, "Mid-run cancellation must roll back the host TransactionGroup so host document is not modified.");
             Assert.AreEqual(docsBefore, App.Documents.Size, "Mid-run cancellation must close all opened family documents.");
+        }
+
+        [Test]
+        public void DocumentUtilPurge_NullArguments_ThrowsArgumentNullException()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            Assert.Throws<ArgumentNullException>(() => DocumentUtil.Purge(null!, doc));
+            Assert.Throws<ArgumentNullException>(() => DocumentUtil.Purge(App, null!));
+        }
+
+        [Test]
+        public void DocumentUtilPurge_RepeatedCalls_DoNotLeakFailuresProcessingHandlers()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            Level? level = new FilteredElementCollector(doc)
+                .OfClass(typeof(Level))
+                .Cast<Level>()
+                .FirstOrDefault();
+            Assert.IsNotNull(level, "Precondition: test template must contain at least one Level.");
+
+            Family? targetFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(targetFamily, "Precondition: test template must contain at least one editable non-in-place family.");
+
+            const int purgeIterations = 3;
+            Document familyDoc = TrackDocument(doc.EditFamily(targetFamily!));
+            try
+            {
+                for (int i = 0; i < purgeIterations; i++)
+                {
+                    DocumentUtil.Purge(App, familyDoc);
+                }
+            }
+            finally
+            {
+                if (familyDoc.IsValidObject)
+                {
+                    familyDoc.Close(false);
+                }
+            }
+
+            string journalPath = App.RecordingJournalFilename;
+            Assert.IsFalse(string.IsNullOrWhiteSpace(journalPath), "Precondition: App.RecordingJournalFilename must be available.");
+            Assert.IsTrue(File.Exists(journalPath), $"Precondition: recording journal must exist at '{journalPath}'.");
+
+            string probeMarker = $"SYNTHETIC_ETRANSMIT_LEAK_PROBE_{Guid.NewGuid():N}";
+            long offsetBeforeFailure = GetFileLength(journalPath);
+            App.WriteJournalComment(probeMarker, timeStamp: false);
+
+            bool sawRoomNotEnclosed = false;
+            CreateUnenclosedRoom(doc, level!, () => sawRoomNotEnclosed = true);
+
+            Assert.IsTrue(sawRoomNotEnclosed, "Precondition: controlled RoomNotEnclosed failure must fire during probe transaction.");
+
+            string journalDelta = ReadFileFromOffset(journalPath, offsetBeforeFailure);
+            Assert.That(
+                journalDelta,
+                Does.Contain(probeMarker),
+                "Precondition: recording journal delta must include the probe marker.");
+
+            int eTransmitErrorCount = journalDelta
+                .Split(new[] { "\r\n", "\n" }, StringSplitOptions.None)
+                .Count(line => line.IndexOf("eTransmit - can't handle a warning or error", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            Assert.AreEqual(
+                0,
+                eTransmitErrorCount,
+                $"Expected zero leaked eTransmit FailuresProcessing error lines after {purgeIterations} DocumentUtil.Purge calls, but found {eTransmitErrorCount}.");
+        }
+
+        private void CreateUnenclosedRoom(Document doc, Level level, Action? onRoomNotEnclosedObserved)
+        {
+            EventHandler<FailuresProcessingEventArgs> testFailuresHandler = (_, args) =>
+            {
+                FailuresAccessor fa = args.GetFailuresAccessor();
+                bool deleted = false;
+                foreach (FailureMessageAccessor failure in fa.GetFailureMessages())
+                {
+                    if (failure.GetFailureDefinitionId() == BuiltInFailures.RoomFailures.RoomNotEnclosed)
+                    {
+                        onRoomNotEnclosedObserved?.Invoke();
+                        fa.DeleteWarning(failure);
+                        deleted = true;
+                    }
+                }
+
+                args.SetProcessingResult(deleted
+                    ? FailureProcessingResult.ProceedWithCommit
+                    : FailureProcessingResult.Continue);
+            };
+
+            App.FailuresProcessing += testFailuresHandler;
+            try
+            {
+                doc.ExecuteTransaction("Create Unenclosed Room", FailurePipelines.ObserveOnly(), () =>
+                {
+                    doc.Create.NewRoom(level, new UV(5, 5));
+                });
+            }
+            finally
+            {
+                App.FailuresProcessing -= testFailuresHandler;
+            }
+        }
+
+        private static long GetFileLength(string path)
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return stream.Length;
+        }
+
+        private static string ReadFileFromOffset(string path, long offset)
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (offset > 0 && offset <= stream.Length)
+            {
+                stream.Seek(offset, SeekOrigin.Begin);
+            }
+
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            return reader.ReadToEnd();
         }
     }
 }
