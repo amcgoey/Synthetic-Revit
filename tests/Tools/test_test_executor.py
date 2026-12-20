@@ -2107,6 +2107,8 @@ namespace SyntheticTests.Platform.Host
             self.assertEqual(explicit_pipe_cmd[-2:], ["--pipe-name", "ExplicitPipe"])
 
     def test_max_workers_cli_validation_and_forwarding_excludes_ambient_env(self):
+        from unittest import mock
+
         # 1. CLI accepts 1..16 and defaults to None.
         self.assertIsNone(te.parse_cli_args([]).max_workers)
         self.assertEqual(te.parse_cli_args(["--max-workers", "1"]).max_workers, 1)
@@ -2118,7 +2120,7 @@ namespace SyntheticTests.Platform.Host
             self.assertEqual(ctx.exception.code, 2)
 
         # 2. Explicit max_workers forwards to RevitWorkerPool run; ambient env var does NOT.
-        with unittest.mock.patch.dict(os.environ, {"SYNTHETIC_WORKER_POOL_MAX_WORKERS": "12"}, clear=False):
+        with mock.patch.dict(os.environ, {"SYNTHETIC_WORKER_POOL_MAX_WORKERS": "12"}, clear=False):
             env_only_cmd = te.build_worker_pool_run_command(
                 pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
                 version="2026",
