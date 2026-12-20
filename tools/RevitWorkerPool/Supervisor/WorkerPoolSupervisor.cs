@@ -45,6 +45,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly StartupBootProtector? _startupProtector;
     private readonly FixtureTimingCache _timingCache;
     private readonly IMemoryProbe _memoryProbe;
+    private readonly IDesktopLockProbe _desktopLockProbe;
 
     private readonly object _sync = new();
     private readonly List<ManagedWorker> _workers = new();
@@ -84,7 +85,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         Action<string>? diagnosticLogger = null,
         StartupBootProtector? startupProtector = null,
         FixtureTimingCache? timingCache = null,
-        IMemoryProbe? memoryProbe = null)
+        IMemoryProbe? memoryProbe = null,
+        IDesktopLockProbe? desktopLockProbe = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         if (_options.MaxActiveWorkers < SupervisorOptions.MinMaxActiveWorkers ||
@@ -107,6 +109,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             _options.TimingCacheDirectory,
             diagnosticLogger: diagnosticLogger);
         _memoryProbe = memoryProbe ?? _options.MemoryProbe ?? new Win32MemoryProbe();
+        _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
         _lastActivityUtc = _timeProvider.GetUtcNow();
     }
 
@@ -395,6 +398,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
+            Exception effective = BootTimeoutHelper.AnnotateIfTimeout(ex, _desktopLockProbe, _diagnosticLogger);
             PoolStatusSnapshot failureStatus;
             lock (_sync)
             {
@@ -409,7 +413,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 Version = resolvedVersion,
                 TargetCount = cappedTarget,
                 ReadyCount = 0,
-                Error = ex.Message,
+                LockedDesktop = BootTimeoutHelper.IsLockedDesktop(effective),
+                Error = effective.Message,
                 Status = failureStatus
             };
         }
@@ -633,7 +638,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     workerIds,
                     EffectiveShimEnabled,
                     primaryError.Message,
-                    shards.Count);
+                    shards.Count,
+                    lockedDesktop: BootTimeoutHelper.IsLockedDesktop(primaryError));
             }
 
             var trxInputs = new TrxShardResult[shards.Count];
@@ -689,7 +695,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 workerIds,
                 EffectiveShimEnabled,
                 ex.Message,
-                shardStates?.Length ?? 0);
+                shardStates?.Length ?? 0,
+                lockedDesktop: BootTimeoutHelper.IsLockedDesktop(ex));
         }
         finally
         {
@@ -1577,7 +1584,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             StartupBootProtector? protector = TestExecutionHelper.ResolveStartupBootProtector(
                 _launcher,
                 _startupProtector,
-                _diagnosticLogger);
+                _diagnosticLogger,
+                _desktopLockProbe);
 
             if (protector is not null && OperatingSystem.IsWindows())
             {
@@ -1668,8 +1676,10 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 }
                 catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !IsBootCancellationRequestedSafe(worker))
                 {
-                    throw new TimeoutException(
-                        $"Worker PID {process.ProcessId} pipe '{process.PipeName}' did not report ServerMessage.IsBusy == false within {worker.BootTimeout.TotalSeconds:F1}s.");
+                    throw BootTimeoutHelper.CreateTimeout(
+                        $"Worker PID {process.ProcessId} pipe '{process.PipeName}' did not report ServerMessage.IsBusy == false within {worker.BootTimeout.TotalSeconds:F1}s.",
+                        _desktopLockProbe,
+                        _diagnosticLogger);
                 }
             }
 
@@ -1744,7 +1754,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
-            await CleanupFailedBootAsync(worker, ex).ConfigureAwait(false);
+            Exception effective = BootTimeoutHelper.AnnotateIfTimeout(ex, _desktopLockProbe, _diagnosticLogger);
+            await CleanupFailedBootAsync(worker, effective).ConfigureAwait(false);
         }
     }
 

@@ -224,6 +224,9 @@ public sealed class WarmResult
     [JsonProperty("readyCount")]
     public int ReadyCount { get; init; }
 
+    [JsonProperty("lockedDesktop")]
+    public bool LockedDesktop { get; init; }
+
     [JsonProperty("error")]
     public string? Error { get; init; }
 

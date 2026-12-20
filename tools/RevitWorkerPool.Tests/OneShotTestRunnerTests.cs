@@ -8,6 +8,7 @@ using RevitWorkerPool.Discovery;
 using RevitWorkerPool.Execution;
 using RevitWorkerPool.Launching;
 using RevitWorkerPool.Pipe;
+using RevitWorkerPool.Startup;
 using ricaun.NUnit.Models;
 
 namespace RevitWorkerPool.Tests;
@@ -342,6 +343,93 @@ public class OneShotTestRunnerTests
         Assert.That(failResult.ExitCode, Is.EqualTo(2));
         Assert.That(failResult.ShimEnabled, Is.True);
         Assert.That(failResult.Error, Does.Contain("MissingShim.dll"));
+    }
+
+    [Test]
+    public async Task RunAsync_BootTimeoutWithLockedDesktop_SetsLockedDesktopTrueAndProbesOnce()
+    {
+        var probe = new CountingDesktopLockProbe(DesktopLockProbeResult.Locked("RDP session is disconnected."));
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = true;
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new NoOpDisposable(),
+            desktopLockProbe: probe);
+
+        OneShotRunResult result = await runner.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = _fakeAssemblyPath,
+            TrxPath = Path.Combine(_tempRoot, "out", "oneshot_locked.trx"),
+            BootTimeout = TimeSpan.FromMilliseconds(200),
+            ExecutionTimeout = TimeSpan.FromSeconds(1)
+        });
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        Assert.That(result.LockedDesktop, Is.True);
+        Assert.That(result.Error, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(result.Error, Does.Contain("RDP session is disconnected"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+        Assert.That(launcher.Workers.Single().IsTerminated, Is.True);
+    }
+
+    [Test]
+    public async Task RunAsync_ExecutionTimeoutAfterBoot_DoesNotProbeDesktopLock()
+    {
+        var probe = new CountingDesktopLockProbe(DesktopLockProbeResult.Locked("Should not be probed."));
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (_, _, ct) =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                return new TestAssemblyModel();
+            };
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new NoOpDisposable(),
+            desktopLockProbe: probe);
+
+        OneShotRunResult result = await runner.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = _fakeAssemblyPath,
+            TrxPath = Path.Combine(_tempRoot, "out", "oneshot_exec_timeout.trx"),
+            BootTimeout = TimeSpan.FromSeconds(3),
+            ExecutionTimeout = TimeSpan.FromMilliseconds(200)
+        });
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        Assert.That(result.LockedDesktop, Is.False);
+        Assert.That(probe.CallCount, Is.EqualTo(0));
+    }
+
+    private sealed class CountingDesktopLockProbe : IDesktopLockProbe
+    {
+        private readonly DesktopLockProbeResult _result;
+        public int CallCount;
+
+        public CountingDesktopLockProbe(DesktopLockProbeResult result)
+        {
+            _result = result;
+        }
+
+        public DesktopLockProbeResult Probe()
+        {
+            System.Threading.Interlocked.Increment(ref CallCount);
+            return _result;
+        }
     }
 
     private sealed class NoOpDisposable : IDisposable
