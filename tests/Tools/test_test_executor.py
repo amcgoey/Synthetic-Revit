@@ -4061,6 +4061,293 @@ namespace SyntheticTests.Platform.Host
         self.assertIn("nested", str(ctx.exception).lower())
 
 
+class TestScopedExecutorEnvExport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = self.tmp.name
+        self.tests_dir = os.path.join(self.root, "tests")
+        for rel_dir, proj_name, tfm in (
+            ("Synthetic.LogicTests", "Synthetic.LogicTests", "net10.0-windows8.0"),
+            ("Synthetic.RevitTests.2026", "Synthetic.RevitTests.2026", "net8.0-windows8.0"),
+        ):
+            pdir = os.path.join(self.tests_dir, "Projects", rel_dir)
+            os.makedirs(pdir, exist_ok=True)
+            with open(os.path.join(pdir, f"{proj_name}.csproj"), "w", encoding="utf-8") as f:
+                f.write(
+                    f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                    f"<TargetFramework>{tfm}</TargetFramework></PropertyGroup></Project>"
+                )
+
+        smoke_dir = os.path.join(self.tests_dir, "Platform", "Host", "Revit")
+        os.makedirs(smoke_dir, exist_ok=True)
+        with open(os.path.join(smoke_dir, "SmokeRevitTests.cs"), "w", encoding="utf-8") as f:
+            f.write("namespace SyntheticTests { public class SmokeRevitTests {} }\n")
+
+        pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(pool_bin_dir, exist_ok=True)
+        self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
+        with open(self.pool_exe, "w", encoding="utf-8") as f:
+            f.write("")
+
+        self.temp_build_root = os.path.join(self.root, "temp_root")
+        os.makedirs(self.temp_build_root, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_build_worker_env_exports_executor_without_mutating_inputs(self):
+        from unittest import mock
+
+        base = {"PATH": "X"}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SYNTHETIC_TEST_EXECUTOR", None)
+            env = te.build_worker_env(r"C:\repo", "run_scoped", base_env=base)
+            self.assertEqual(env.get("SYNTHETIC_TEST_EXECUTOR"), "1")
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", base)
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", os.environ)
+
+    def test_run_test_suite_logic_and_pool_export_executor_env_without_mutating_os_environ(self):
+        import contextlib
+        from unittest import mock
+
+        captured_envs = []
+        call_lock = threading.Lock()
+
+        def fake_subproc_run(cmd, **kwargs):
+            with call_lock:
+                captured_envs.append((list(cmd), kwargs.get("env")))
+            if cmd[0] == self.pool_exe:
+                trx_path = cmd[cmd.index("--trx") + 1]
+                TestWorkerPoolRoutingAndShardedJournalGating._write_trx(trx_path, passed_names=["Smoke_2026"])
+                payload = {
+                    "success": True,
+                    "exitCode": 0,
+                    "version": 2026,
+                    "trxPath": trx_path,
+                    "workerIds": ["w_2026_1"],
+                    "shardCount": 1,
+                    "totalTests": 1,
+                    "passedTests": 1,
+                    "failedTests": 0,
+                    "skippedTests": 0,
+                    "zeroMatches": False,
+                    "shimEnabled": True,
+                    "error": None,
+                }
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+            if len(cmd) > 1 and cmd[1] == "test":
+                res_dir = cmd[cmd.index("--results-directory") + 1]
+                trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+                TestWorkerPoolRoutingAndShardedJournalGating._write_trx(
+                    os.path.join(res_dir, trx_name), passed_names=["LogicTest"]
+                )
+                return subprocess.CompletedProcess(cmd, 0)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False):
+            os.environ.pop("SYNTHETIC_TEST_EXECUTOR", None)
+            with mock.patch("os.getcwd", return_value=self.root), \
+                 mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+                 mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                 mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                 mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "run_worker_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+                 mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_run), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    te.run_test_suite(target_version="Logic,2026")
+
+            self.assertEqual(exit_ctx.exception.code, 0)
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", os.environ)
+
+        # Expect: dotnet build (Logic), dotnet test (Logic), dotnet build (2026), RevitWorkerPool run (2026)
+        self.assertEqual(len(captured_envs), 4)
+        for cmd, child_env in captured_envs:
+            self.assertIsNotNone(child_env, msg=f"Missing child env= dict for {cmd}")
+            self.assertEqual(child_env.get("SYNTHETIC_TEST_EXECUTOR"), "1", msg=f"Missing SYNTHETIC_TEST_EXECUTOR=1 for {cmd}")
+
+    def test_cold_and_direct_worker_launchers_export_executor_env_without_mutating_os_environ(self):
+        import contextlib
+        from unittest import mock
+
+        build_envs = []
+        cold_envs = []
+
+        def fake_subproc_run(cmd, **kwargs):
+            build_envs.append((list(cmd), kwargs.get("env")))
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        def fake_cold_gate_exec(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+            cold_envs.append((list(cmd), dict(worker_env) if worker_env is not None else None))
+            trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+            results_dir = cmd[cmd.index("--results-directory") + 1]
+            TestWorkerPoolRoutingAndShardedJournalGating._write_trx(
+                os.path.join(results_dir, trx_name), passed_names=[f"Cold_{version}"]
+            )
+            return 0, False, run_id, False
+
+        class FakeLease:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False):
+            os.environ.pop("SYNTHETIC_TEST_EXECUTOR", None)
+            with mock.patch("os.getcwd", return_value=self.root), \
+                 mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+                 mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                 mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                 mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "check_legacy_programdata_manifest"), \
+                 mock.patch.object(te, "snapshot_known_journals"), \
+                 mock.patch.object(te, "RicaunBundleLease", FakeLease), \
+                 mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_gate_exec), \
+                 mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+                 mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_run), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    te.run_test_suite(target_version="2026", no_pool=True)
+
+            self.assertEqual(exit_ctx.exception.code, 0)
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", os.environ)
+
+        self.assertEqual(len(build_envs), 1)
+        self.assertIsNotNone(build_envs[0][1])
+        self.assertEqual(build_envs[0][1].get("SYNTHETIC_TEST_EXECUTOR"), "1")
+        self.assertEqual(len(cold_envs), 1)
+        self.assertIsNotNone(cold_envs[0][1])
+        self.assertEqual(cold_envs[0][1].get("SYNTHETIC_TEST_EXECUTOR"), "1")
+
+        # Also verify execute_revit_test_process injects SYNTHETIC_TEST_EXECUTOR=1 without mutating caller dict
+        popen_envs = []
+
+        class _DoneProc:
+            pid = 1234
+            returncode = 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_popen(cmd, stdout=None, stderr=None, env=None):
+            popen_envs.append(env)
+            return _DoneProc()
+
+        caller_env = {"PATH": "X"}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SYNTHETIC_TEST_EXECUTOR", None)
+            rc, timed_out = te.execute_revit_test_process(
+                ["dotnet", "test"],
+                subprocess.DEVNULL,
+                caller_env,
+                popen_fn=fake_popen,
+            )
+            self.assertEqual((rc, timed_out), (0, False))
+            self.assertEqual(popen_envs[0].get("SYNTHETIC_TEST_EXECUTOR"), "1")
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", caller_env)
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", os.environ)
+
+
+class TestRevitVstestGuard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base_env = os.environ.copy()
+        cls.base_env.pop("SYNTHETIC_TEST_EXECUTOR", None)
+        sdk_info = te.configure_dotnet_environment(env=cls.base_env)
+        cls.dotnet = te.resolve_dotnet_exe(sdk_info)
+
+    def test_revit_vstest_guard_blocks_direct_test_and_allows_opted_in_headless_fixture(self):
+        targets_path = os.path.join(REPO_ROOT, "tests", "Directory.Build.targets")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            csproj_path = os.path.join(tmp_dir, "GuardFixture.csproj")
+            cs_path = os.path.join(tmp_dir, "SmokeFixtureTests.cs")
+            with open(cs_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "using NUnit.Framework;\n"
+                    "namespace GuardFixture {\n"
+                    "  public class SmokeFixtureTests {\n"
+                    "    [Test] public void FixturePasses() { Assert.Pass(); }\n"
+                    "  }\n"
+                    "}\n"
+                )
+            with open(csproj_path, "w", encoding="utf-8") as f:
+                f.write(
+                    f"""<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows8.0</TargetFramework>
+    <IsTestProject>true</IsTestProject>
+    <IsRevitTestProject>true</IsRevitTestProject>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
+  </ItemGroup>
+  <Import Project="{targets_path}" />
+  <ItemGroup>
+    <Compile Remove="@(Compile)" />
+    <Compile Include="SmokeFixtureTests.cs" />
+  </ItemGroup>
+</Project>
+"""
+                )
+
+            # 1. dotnet build must remain unaffected even without SYNTHETIC_TEST_EXECUTOR
+            build_res = subprocess.run(
+                [self.dotnet, "build", csproj_path, "-v:minimal"],
+                env=self.base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build_res.returncode, 0, msg=build_res.stdout + build_res.stderr)
+
+            # 2. Direct dotnet test (and --no-build) without SYNTHETIC_TEST_EXECUTOR must fail fast at VSTest
+            for extra in ([], ["--no-build"]):
+                blocked_res = subprocess.run(
+                    [self.dotnet, "test", csproj_path, *extra],
+                    env=self.base_env,
+                    capture_output=True,
+                    text=True,
+                )
+                combined = blocked_res.stdout + blocked_res.stderr
+                self.assertNotEqual(blocked_res.returncode, 0, msg=f"Expected block for {extra}: {combined}")
+                self.assertIn("test_executor.py", combined)
+                self.assertIn("AllowDirectRevitTest", combined)
+
+            # 3. SYNTHETIC_TEST_EXECUTOR=1 passes through
+            env_exec = dict(self.base_env)
+            env_exec["SYNTHETIC_TEST_EXECUTOR"] = "1"
+            res_exec = subprocess.run(
+                [self.dotnet, "test", csproj_path, "--no-build"],
+                env=env_exec,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_exec.returncode, 0, msg=res_exec.stdout + res_exec.stderr)
+
+            # 4. -p:AllowDirectRevitTest=true passes through
+            res_allow = subprocess.run(
+                [self.dotnet, "test", csproj_path, "--no-build", "-p:AllowDirectRevitTest=true"],
+                env=self.base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_allow.returncode, 0, msg=res_allow.stdout + res_allow.stderr)
+
+            # 5. -p:BuildingInsideVisualStudio=true passes through
+            res_vs = subprocess.run(
+                [self.dotnet, "test", csproj_path, "--no-build", "-p:BuildingInsideVisualStudio=true"],
+                env=self.base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_vs.returncode, 0, msg=res_vs.stdout + res_vs.stderr)
+
 
 class TestZeroMatchedAndAllowEmpty(unittest.TestCase):
     def setUp(self):

@@ -81,4 +81,11 @@
                       Encoding="utf-8"
                       Condition="'$(IsRevitTestProject)' == 'true' And '$(_SyntheticBootstrapYear)' != ''" />
   </Target>
+
+  <Target Name="SyntheticRequireTestExecutor"
+          BeforeTargets="VSTest"
+          Condition="'$(IsRevitTestProject)' == 'true' And '$(SYNTHETIC_TEST_EXECUTOR)' != '1' And '$(AllowDirectRevitTest)' != 'true' And '$(BuildingInsideVisualStudio)' != 'true'">
+    <Error Code="SYN003"
+           Text="Direct 'dotnet test' on live Revit test project '$(MSBuildProjectName)' is blocked to prevent unshimmed visible Revit launches. Run via 'python .agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py' (or pass '-p:AllowDirectRevitTest=true' to opt in)." />
+  </Target>
 </Project>
