@@ -518,7 +518,10 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             }
 
             var handledIdModels = new List<ElementIdModel>();
-            string? hostViewType = (el as ViewModel)?.ViewType?.Value;
+            string? hostViewType = (el as ViewModel)?.ViewType?.Value
+                ?? (el is ElementTypeModel vftModel
+                    ? ViewTemplateParameterClassifier.MapViewFamilyToViewType(vftModel.ViewFamily)
+                    : null);
 
             if (el is ElementModel elModel && elModel.Parameters != null)
             {
@@ -531,9 +534,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
                     if (param.ParameterId?.StorageType != "ElementId") continue;
 
-                    bool isTemplateParam = param.ParameterId.Id == -1006905 ||
-                                           string.Equals(param.ParameterId.Name, "View Template", StringComparison.OrdinalIgnoreCase) ||
-                                           string.Equals(param.ParameterId.Name, "Default Template applied to new views", StringComparison.OrdinalIgnoreCase);
+                    bool isTemplateParam = ViewTemplateParameterClassifier.IsViewTemplateParameter(param.ParameterId);
 
                     if (isTemplateParam && (!isSourceView || !isSourceViewTemplate))
                     {

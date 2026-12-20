@@ -58,7 +58,10 @@ namespace Synthetic.Features.Worksets.Commands
                     return Result.Cancelled;
                 }
 
-                string? fullPath = settings.FullPath();
+                WorksetSettings? firmwideDefaults = string.IsNullOrWhiteSpace(settings.WorksetPath)
+                    ? SettingsManager.GetFirmwideDefault<WorksetSettings>()
+                    : null;
+                string? fullPath = settings.FullPath(firmwideDefaults);
                 if (string.IsNullOrWhiteSpace(fullPath))
                 {
                     ShowMissingFileDialog();
