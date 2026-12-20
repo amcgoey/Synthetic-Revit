@@ -1650,9 +1650,16 @@ def rotate_test_results(results_root, keep=MAX_TEST_RESULT_RUNS):
     return removed
 
 
+def build_executor_env(base_env=None):
+    """Return a child environment copy exporting SYNTHETIC_TEST_EXECUTOR=1 without mutating os.environ."""
+    env = dict(os.environ if base_env is None else base_env)
+    env["SYNTHETIC_TEST_EXECUTOR"] = "1"
+    return env
+
+
 def build_worker_env(workspace_path, run_id, base_env=None):
     """Build isolated child environment variables for Revit test worker processes."""
-    env = dict(os.environ if base_env is None else base_env)
+    env = build_executor_env(base_env=base_env)
     env["SYNTHETIC_PROJECT_ROOT"] = workspace_path
     env["SYNTHETIC_TEST_WORKER"] = "1"
     env["SYNTHETIC_TEST_RUN_ID"] = str(run_id)
@@ -2681,7 +2688,7 @@ def execute_revit_test_with_startup_gate(
     for attempt in range(total_attempts):
         attempt_run_id = run_id if attempt == 0 else (f"{run_id}_retry{attempt}" if run_id else None)
         effective_run_id = attempt_run_id
-        attempt_env = dict(worker_env)
+        attempt_env = build_executor_env(base_env=worker_env)
         if attempt_run_id:
             attempt_env["SYNTHETIC_TEST_RUN_ID"] = str(attempt_run_id)
 
@@ -2752,7 +2759,7 @@ def execute_revit_test_process(
         rc, timed_out, _ = _execute_revit_test_attempt(
             cmd,
             out_f,
-            dict(worker_env),
+            build_executor_env(base_env=worker_env),
             version=version,
             run_id=run_id,
             journals_dir=journals_dir,
@@ -2765,7 +2772,7 @@ def execute_revit_test_process(
         )
         return rc, timed_out
 
-    proc = popen_fn(cmd, stdout=out_f, stderr=out_f, env=worker_env)
+    proc = popen_fn(cmd, stdout=out_f, stderr=out_f, env=build_executor_env(base_env=worker_env))
     timed_out = False
     try:
         proc.wait(timeout=timeout)
@@ -2972,7 +2979,7 @@ def execute_revit_tests_via_pool(
     )
 
     try:
-        res = run_fn(pool_args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        res = run_fn(pool_args, capture_output=True, text=True, encoding="utf-8", errors="replace", env=build_executor_env())
     except OSError as exc:
         _write_pool_log(out_file_path, pool_args, str(exc), "", None)
         msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
@@ -3240,7 +3247,7 @@ def _build_isolated_project(
     output_text = ""
     returncode = 0
     try:
-        res = subprocess.run(build_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        res = subprocess.run(build_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=build_executor_env())
         returncode = res.returncode
         parts = [p for p in (getattr(res, "stdout", None), getattr(res, "stderr", None)) if p]
         output_text = "\n".join(parts).strip()
@@ -3399,7 +3406,7 @@ def _execute_headless_target(
                 cmd.extend(["--filter", filter_expr])
 
             with open(out_file_path, "w", encoding="utf-8") as out_f:
-                res = subprocess.run(cmd, stdout=out_f, stderr=out_f)
+                res = subprocess.run(cmd, stdout=out_f, stderr=out_f, env=build_executor_env())
                 proc_returncode = res.returncode
 
             result.trx_paths.append(trx_path)
