@@ -194,5 +194,53 @@ namespace SyntheticTests.Features.Worksets
             StringAssert.Contains("ProjectWorksets.xlsx", unsuppressedVm.SummaryText);
             StringAssert.Contains(@"C:\Project\ProjectWorksets.xlsx", unsuppressedVm.SummaryText);
         }
+
+        [Test]
+        public void OverriddenNullWorksetPath_ResolvesValidityAndSummaryAgainstFirmwideDefaults_WhileExplicitOverrideStaysVerbatim()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "SyntheticWorksetFirmwide_" + Guid.NewGuid().ToString("N"));
+            string firmDir = Path.Combine(tempRoot, "Firm");
+            string projectDir = Path.Combine(tempRoot, "Project");
+            Directory.CreateDirectory(firmDir);
+            Directory.CreateDirectory(projectDir);
+
+            string firmWorkbook = Path.Combine(firmDir, "FirmWorksets.xlsx");
+            string projectWorkbook = Path.Combine(projectDir, "ProjectWorksets.xlsx");
+            File.WriteAllText(firmWorkbook, "stub");
+            File.WriteAllText(projectWorkbook, "stub");
+
+            try
+            {
+                var store = new FakeSettingModuleStore();
+                store.SeedFirmwideDefault(new WorksetSettings("FirmWorksets.xlsx", firmDir, "Worksets"));
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = false;
+
+                // Saved Firmwide Standard override keeps WorksetPath == null so it tracks Firmwide Settings dynamically.
+                store.Save(new WorksetSettings("FirmWorksets.xlsx", null, "CustomGroup"));
+                var vm = new WorksetSettingsViewModel(store);
+
+                Assert.IsTrue(vm.IsOverridden);
+                Assert.IsTrue(vm.IsValid);
+                StringAssert.Contains($"Path: {firmDir}", vm.SummaryText);
+                StringAssert.Contains($"Full Path: {firmWorkbook}", vm.SummaryText);
+
+                // Explicit non-null project override resolves verbatim without using firmwide directory.
+                store.Save(new WorksetSettings("ProjectWorksets.xlsx", projectDir, "ProjectGroup"));
+                vm.Reload();
+
+                Assert.IsTrue(vm.IsOverridden);
+                Assert.IsTrue(vm.IsValid);
+                StringAssert.Contains($"Path: {projectDir}", vm.SummaryText);
+                StringAssert.Contains($"Full Path: {projectWorkbook}", vm.SummaryText);
+                StringAssert.DoesNotContain(firmDir, vm.SummaryText);
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot))
+                {
+                    Directory.Delete(tempRoot, recursive: true);
+                }
+            }
+        }
     }
 }

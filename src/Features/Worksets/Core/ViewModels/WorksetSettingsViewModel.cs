@@ -83,7 +83,7 @@ namespace Synthetic.Features.Worksets.ViewModels
                     return true;
                 }
 
-                return _settings != null && _settings.IsValid();
+                return _settings != null && _settings.IsValid(_firmwideDefaults);
             }
         }
 
@@ -97,7 +97,7 @@ namespace Synthetic.Features.Worksets.ViewModels
                     return $"Using Firmwide Defaults:\nFile: {_firmwideDefaults.WorksetFile}\nGroup: {_firmwideDefaults.WorksetGroup}";
                 }
 
-                return $"Overridden for Project:\nFile: {_settings.WorksetFile}\nGroup: {_settings.WorksetGroup}\nPath: {_settings.PathOrDefault()}\nFull Path: {_settings.FullPath()}";
+                return $"Overridden for Project:\nFile: {_settings.WorksetFile}\nGroup: {_settings.WorksetGroup}\nPath: {_settings.PathOrDefault(_firmwideDefaults)}\nFull Path: {_settings.FullPath(_firmwideDefaults)}";
             }
         }
 

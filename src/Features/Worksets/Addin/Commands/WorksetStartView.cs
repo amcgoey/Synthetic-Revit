@@ -88,8 +88,12 @@ namespace Synthetic.Features.Worksets.Commands
             Document doc = uidoc.Document;
 
             WorksetSettings settings = SettingsManager.Get<WorksetSettings>(doc);
+            WorksetSettings? firmwideDefaults = settings != null && string.IsNullOrWhiteSpace(settings.WorksetPath)
+                ? SettingsManager.GetFirmwideDefault<WorksetSettings>()
+                : null;
+            string? fullPath = settings?.FullPath(firmwideDefaults);
 
-            if (settings == null || settings.IsSettingsEmpty() || string.IsNullOrWhiteSpace(settings.FullPath()))
+            if (settings == null || settings.IsSettingsEmpty() || string.IsNullOrWhiteSpace(fullPath))
             {
                 ShowDialog("Synthetic Workset Settings", "Path to Workset File not set.", "Run the Set Workset File command.");
                 return Result.Succeeded;
@@ -102,7 +106,7 @@ namespace Synthetic.Features.Worksets.Commands
             }
 
             IWorksetWorkbookReader reader = new ExcelWorksetWorkbookReader();
-            WorksetWorkbookReadResult readResult = reader.ReadWorksheet(settings.FullPath()!, settings.WorksetGroup);
+            WorksetWorkbookReadResult readResult = reader.ReadWorksheet(fullPath!, settings.WorksetGroup);
             if (!readResult.IsSuccess)
             {
                 switch (readResult.Status)

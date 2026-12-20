@@ -76,8 +76,28 @@ namespace Synthetic.Features.Worksets.Settings
         /// <returns>Path as a string</returns>
         public string PathOrDefault()
         {
-            string? path = this.WorksetPath;
-            return !string.IsNullOrEmpty(path) ? path! : Config.addinPath;
+            return this.PathOrDefault(null);
+        }
+
+        /// <summary>
+        /// If the WorksetPath setting is a path, return the path verbatim; otherwise return the firmwide default
+        /// directory when provided, falling back to the add-in's path.
+        /// </summary>
+        /// <param name="firmwideDefaults">Optional active firmwide default workset settings.</param>
+        /// <returns>Resolved directory path as a string.</returns>
+        public string PathOrDefault(WorksetSettings? firmwideDefaults)
+        {
+            if (!string.IsNullOrWhiteSpace(this.WorksetPath))
+            {
+                return this.WorksetPath!;
+            }
+
+            if (!string.IsNullOrWhiteSpace(firmwideDefaults?.WorksetPath))
+            {
+                return firmwideDefaults!.WorksetPath!.Trim();
+            }
+
+            return Config.addinPath;
         }
 
         /// <summary>
@@ -86,7 +106,20 @@ namespace Synthetic.Features.Worksets.Settings
         /// <returns>Full path to the file as a string</returns>
         public string? FullPath()
         {
-            return !string.IsNullOrEmpty(this.WorksetFile) ? Path.Combine(this.PathOrDefault(), this.WorksetFile) : null;
+            return this.FullPath(null);
+        }
+
+        /// <summary>
+        /// Takes the WorksetPath and WorksetFile to create a path to the file. If the WorksetPath is empty,
+        /// uses the firmwide default directory when provided, otherwise the add-in's path.
+        /// </summary>
+        /// <param name="firmwideDefaults">Optional active firmwide default workset settings.</param>
+        /// <returns>Full path to the file as a string, or <c>null</c> when <see cref="WorksetFile"/> is empty.</returns>
+        public string? FullPath(WorksetSettings? firmwideDefaults)
+        {
+            return !string.IsNullOrEmpty(this.WorksetFile)
+                ? Path.Combine(this.PathOrDefault(firmwideDefaults), this.WorksetFile)
+                : null;
         }
 
         /// <summary>
@@ -95,7 +128,18 @@ namespace Synthetic.Features.Worksets.Settings
         /// <returns>True if settings are valid; otherwise, false.</returns>
         public bool IsValid()
         {
-            return this.FileExists() && !string.IsNullOrEmpty(this.WorksetGroup);
+            return this.IsValid(null);
+        }
+
+        /// <summary>
+        /// Validates the settings module using the optional firmwide default directory when
+        /// <see cref="WorksetPath"/> is empty.
+        /// </summary>
+        /// <param name="firmwideDefaults">Optional active firmwide default workset settings.</param>
+        /// <returns>True if settings are valid; otherwise, false.</returns>
+        public bool IsValid(WorksetSettings? firmwideDefaults)
+        {
+            return this.FileExists(firmwideDefaults) && !string.IsNullOrEmpty(this.WorksetGroup);
         }
 
         /// <summary>
@@ -113,7 +157,18 @@ namespace Synthetic.Features.Worksets.Settings
         /// <returns>True if the Workset File exists at the path, false if the Settings aren't valid or the file doesn't exist at the path.</returns>
         public bool FileExists()
         {
-            string? path = this.FullPath();
+            return this.FileExists(null);
+        }
+
+        /// <summary>
+        /// Checks if the Workset File exists at the resolved path using the optional firmwide default directory
+        /// when <see cref="WorksetPath"/> is empty.
+        /// </summary>
+        /// <param name="firmwideDefaults">Optional active firmwide default workset settings.</param>
+        /// <returns>True if the Workset File exists at the resolved path; otherwise, false.</returns>
+        public bool FileExists(WorksetSettings? firmwideDefaults)
+        {
+            string? path = this.FullPath(firmwideDefaults);
             return path != null && File.Exists(path);
         }
     }

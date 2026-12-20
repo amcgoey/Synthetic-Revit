@@ -201,11 +201,99 @@ namespace SyntheticTests.Features.Worksets
                 Document doc = NewTrackedProjectDocument();
                 WorksetWizardSourceContext context = WorksetWizardSourceResolver.Resolve(doc, new WorksetSettings().Defaults());
                 Assert.IsTrue(context.FirmwideStandard.IsAvailable);
+                Assert.AreEqual(WorksetSourceStatus.Ready, context.FirmwideStandard.Status);
                 Assert.AreEqual("FirmWorksets.xlsx", context.FirmwideStandard.WorksetFile);
-                Assert.AreEqual(customWorkbook, context.FirmwideStandard.WorksetPath);
+                Assert.AreEqual(customWorkbook, context.FirmwideStandard.ResolvedFullPath);
+                Assert.IsNull(context.FirmwideStandard.WorksetPath);
             }
             finally
             {
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = true;
+                Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", originalFirmwidePath);
+                if (Directory.Exists(tempRoot))
+                {
+                    Directory.Delete(tempRoot, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public void SavedFirmwideStandardOverride_AfterClearCache_ResolvesCustomFirmwideWorkbookAndTracksDirectoryChanges()
+        {
+            string? originalFirmwidePath = Environment.GetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH");
+            string tempRoot = Path.Combine(Path.GetTempPath(), "WorksetRoundTripFirmwideTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+            try
+            {
+                string customWorksetsDir = Path.Combine(tempRoot, "FirmWorksets");
+                string movedWorksetsDir = Path.Combine(tempRoot, "MovedFirmWorksets");
+                string projectWorksetsDir = Path.Combine(tempRoot, "ProjectWorksets");
+                Directory.CreateDirectory(customWorksetsDir);
+                Directory.CreateDirectory(movedWorksetsDir);
+                Directory.CreateDirectory(projectWorksetsDir);
+
+                string customWorkbook = Path.Combine(customWorksetsDir, "FirmWorksets.xlsx");
+                string movedWorkbook = Path.Combine(movedWorksetsDir, "FirmWorksets.xlsx");
+                string projectWorkbook = Path.Combine(projectWorksetsDir, "ProjectWorksets.xlsx");
+                File.WriteAllText(customWorkbook, "placeholder");
+                File.WriteAllText(movedWorkbook, "placeholder");
+                File.WriteAllText(projectWorkbook, "placeholder");
+
+                string firmwideFile = Path.Combine(tempRoot, "FirmwideSettings.json");
+                Config.WriteToFile(
+                    firmwideFile,
+                    new Config(WorksetSettings.Name, new WorksetSettings("FirmWorksets.xlsx", customWorksetsDir, "Worksets")));
+
+                Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", firmwideFile);
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = false;
+
+                Document doc = OpenIsolatedTestTemplateCopy(detachFromCentral: true);
+                var firmwideSelection = new WorksetSettings("FirmWorksets.xlsx", null, "Worksets");
+                Assert.AreEqual(Result.Succeeded, WorksetSetFile.ExecuteSave(doc, firmwideSelection));
+
+                SettingsManager.ClearCache(doc);
+                WorksetSettings persisted = SettingsManager.Get<WorksetSettings>(doc);
+                Assert.AreEqual("FirmWorksets.xlsx", persisted.WorksetFile);
+                Assert.IsNull(persisted.WorksetPath);
+                Assert.AreEqual("Worksets", persisted.WorksetGroup);
+
+                WorksetSettings firmwideDefaults = SettingsManager.GetFirmwideDefault<WorksetSettings>();
+                Assert.AreEqual(customWorksetsDir, persisted.PathOrDefault(firmwideDefaults));
+                Assert.AreEqual(customWorkbook, persisted.FullPath(firmwideDefaults));
+                Assert.IsTrue(persisted.IsValid(firmwideDefaults));
+
+                // Moving the Firmwide Settings directory resolves dynamically without re-saving the document.
+                Config.WriteToFile(
+                    firmwideFile,
+                    new Config(WorksetSettings.Name, new WorksetSettings("FirmWorksets.xlsx", movedWorksetsDir, "Worksets")));
+
+                SettingsManager.ClearCache(doc);
+                WorksetSettings afterMove = SettingsManager.Get<WorksetSettings>(doc);
+                WorksetSettings movedDefaults = SettingsManager.GetFirmwideDefault<WorksetSettings>();
+                Assert.IsNull(afterMove.WorksetPath);
+                Assert.AreEqual(movedWorksetsDir, afterMove.PathOrDefault(movedDefaults));
+                Assert.AreEqual(movedWorkbook, afterMove.FullPath(movedDefaults));
+                Assert.IsTrue(afterMove.IsValid(movedDefaults));
+
+                WorksetWizardSourceContext contextAfterMove = WorksetWizardSourceResolver.Resolve(doc, afterMove);
+                Assert.AreEqual(WorksetSourceStatus.Ready, contextAfterMove.FirmwideStandard.Status);
+                Assert.AreEqual(movedWorkbook, contextAfterMove.FirmwideStandard.ResolvedFullPath);
+                Assert.IsNull(contextAfterMove.FirmwideStandard.WorksetPath);
+
+                // Explicit non-null project override continues to resolve verbatim.
+                var explicitOverride = new WorksetSettings("ProjectWorksets.xlsx", projectWorksetsDir, "Project");
+                Assert.AreEqual(Result.Succeeded, WorksetSetFile.ExecuteSave(doc, explicitOverride));
+
+                SettingsManager.ClearCache(doc);
+                WorksetSettings persistedExplicit = SettingsManager.Get<WorksetSettings>(doc);
+                Assert.AreEqual(projectWorksetsDir, persistedExplicit.WorksetPath);
+                Assert.AreEqual(projectWorksetsDir, persistedExplicit.PathOrDefault(movedDefaults));
+                Assert.AreEqual(projectWorkbook, persistedExplicit.FullPath(movedDefaults));
+                Assert.IsTrue(persistedExplicit.IsValid(movedDefaults));
+            }
+            finally
+            {
+                SettingsManager.ClearCache();
                 SettingsRuntimeOptions.SuppressFirmwideDiskFallback = true;
                 Environment.SetEnvironmentVariable("SYNTHETIC_FIRMWIDE_SETTINGS_PATH", originalFirmwidePath);
                 if (Directory.Exists(tempRoot))
