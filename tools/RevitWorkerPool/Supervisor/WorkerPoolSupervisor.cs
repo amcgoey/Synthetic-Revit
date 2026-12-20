@@ -50,6 +50,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly List<ManagedWorker> _workers = new();
     private readonly FairRoundRobinScheduler<PendingWorkItem> _scheduler = new();
     private readonly Dictionary<int, int> _standbyTargets = new();
+    private readonly List<ActiveWarmRequest> _activeWarmRequests = new();
     private readonly ConcurrentDictionary<Task, byte> _backgroundTasks = new();
     private readonly ConcurrentDictionary<Guid, ActiveRunTracking> _activeRunTasks = new();
     private readonly CancellationTokenSource _supervisorCts = new();
@@ -62,6 +63,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private ITimer? _idleTimer;
     private SupervisorIpcServer? _ipcServer;
     private DateTimeOffset _lastActivityUtc;
+    private int _maxActiveWorkers;
     private int _preparingRuns;
     private int _inFlightRuns;
     private int _activeWarmCalls;
@@ -95,6 +97,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 $"MaxActiveWorkers must be between {SupervisorOptions.MinMaxActiveWorkers} and {SupervisorOptions.MaxMaxActiveWorkers} (got {_options.MaxActiveWorkers}).");
         }
 
+        _maxActiveWorkers = _options.MaxActiveWorkers;
+
         _discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
         _pipeClientFactory = pipeClientFactory ?? throw new ArgumentNullException(nameof(pipeClientFactory));
@@ -108,6 +112,17 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             diagnosticLogger: diagnosticLogger);
         _memoryProbe = memoryProbe ?? _options.MemoryProbe ?? new Win32MemoryProbe();
         _lastActivityUtc = _timeProvider.GetUtcNow();
+    }
+
+    private int ActiveCap
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _maxActiveWorkers;
+            }
+        }
     }
 
     public bool IsDraining
@@ -239,7 +254,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
 
         TimeSpan effectiveBootTimeout = bootTimeout ?? _options.DefaultBootTimeout;
-        int cappedTarget = Math.Min(requestedCount, _options.MaxActiveWorkers);
+        int cappedTarget = Math.Min(requestedCount, ActiveCap);
+        var warmRequest = new ActiveWarmRequest(resolvedVersion, requestedCount);
 
         lock (_sync)
         {
@@ -290,6 +306,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
 
             _activeWarmCalls++;
+            _activeWarmRequests.Add(warmRequest);
             TouchActivityLocked();
 
             _standbyTargets[resolvedVersion] = cappedTarget;
@@ -323,6 +340,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         break;
                     }
 
+                    cappedTarget = Math.Min(requestedCount, ActiveCap);
                     ScheduleLocked(effectiveBootTimeout);
 
                     string defaultProjectRoot = ResolveSupervisorProjectRoot(resolvedVersion);
@@ -351,7 +369,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     {
                         bool canWaitForGlobalBootSlot =
                             CountBootingLocked() > 0 &&
-                            CountTotalSlotsLocked() < _options.MaxActiveWorkers &&
+                            CountTotalSlotsLocked() < ActiveCap &&
                             IsRamAdmissionAllowedLocked();
 
                         if (!canWaitForGlobalBootSlot)
@@ -417,6 +435,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         {
             lock (_sync)
             {
+                _activeWarmRequests.Remove(warmRequest);
                 _activeWarmCalls--;
                 TouchActivityLocked();
                 MaybeTriggerDrainWhenIdleLocked();
@@ -526,7 +545,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 options.Category,
                 options.Categories,
                 options.Shards,
-                _options.MaxActiveWorkers,
+                ActiveCap,
                 _timingCache,
                 EffectiveShimEnabled,
                 _diagnosticLogger);
@@ -729,6 +748,102 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     }
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Live-resizes the active worker ceiling (<c>1..16</c>) without draining active runs
+    /// or already-ready Standby Workers. Rejected with exit code <c>2</c> while draining
+    /// or <c>DrainingWhenIdle</c>.
+    /// </summary>
+    public ScaleResult SetMaxWorkers(int newMaxWorkers)
+    {
+        if (newMaxWorkers < SupervisorOptions.MinMaxActiveWorkers ||
+            newMaxWorkers > SupervisorOptions.MaxMaxActiveWorkers)
+        {
+            return new ScaleResult
+            {
+                Success = false,
+                ExitCode = 2,
+                PreviousCap = ActiveCap,
+                ActiveCap = ActiveCap,
+                Error = $"maxWorkers must be between {SupervisorOptions.MinMaxActiveWorkers} and {SupervisorOptions.MaxMaxActiveWorkers} (got {newMaxWorkers}).",
+                Status = GetStatus()
+            };
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _draining)
+            {
+                return new ScaleResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousCap = _maxActiveWorkers,
+                    ActiveCap = _maxActiveWorkers,
+                    Error = "Worker pool supervisor is draining.",
+                    Status = GetStatusLocked()
+                };
+            }
+
+            if (_drainingWhenIdle)
+            {
+                return new ScaleResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousCap = _maxActiveWorkers,
+                    ActiveCap = _maxActiveWorkers,
+                    Error = DrainingWhenIdleErrorMessage,
+                    Status = GetStatusLocked()
+                };
+            }
+
+            int previousCap = _maxActiveWorkers;
+            _maxActiveWorkers = newMaxWorkers;
+            TouchActivityLocked();
+
+            if (newMaxWorkers > previousCap)
+            {
+                foreach (ActiveWarmRequest warmReq in _activeWarmRequests)
+                {
+                    int expanded = Math.Min(warmReq.RequestedCount, newMaxWorkers);
+                    if (expanded > _standbyTargets.GetValueOrDefault(warmReq.Version))
+                    {
+                        _standbyTargets[warmReq.Version] = expanded;
+                    }
+                }
+            }
+            else if (newMaxWorkers < previousCap)
+            {
+                foreach (int version in _standbyTargets.Keys.ToList())
+                {
+                    if (_standbyTargets[version] > newMaxWorkers)
+                    {
+                        _standbyTargets[version] = newMaxWorkers;
+                    }
+                }
+
+                TrimSurplusLookaheadWorkersLocked(allowSingleLookahead: true);
+            }
+
+            ScheduleLocked();
+
+            PoolStatusSnapshot status = GetStatusLocked();
+            Log(
+                $"[supervisor] Scaled activeCap {previousCap} -> {newMaxWorkers} " +
+                $"(active={status.Active}, booting={status.Booting}, readyStandby={status.ReadyStandby}, " +
+                $"queued={status.QueuedRuns}, ramAdmissionAllowed={status.RamAdmissionAllowed}, bootThrottled={status.BootThrottled}).");
+
+            return new ScaleResult
+            {
+                Success = true,
+                ExitCode = 0,
+                PreviousCap = previousCap,
+                ActiveCap = newMaxWorkers,
+                Status = status
+            };
         }
     }
 
@@ -950,6 +1065,47 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 };
             }
 
+            case var cmd when string.Equals(cmd, SupervisorIpcCommands.SetMaxWorkers, StringComparison.OrdinalIgnoreCase):
+            {
+                if (request.MaxWorkers is not int requestedMaxWorkers)
+                {
+                    PoolStatusSnapshot status = GetStatus();
+                    var missingErr = new ScaleResult
+                    {
+                        Success = false,
+                        ExitCode = 2,
+                        PreviousCap = status.ActiveCap,
+                        ActiveCap = status.ActiveCap,
+                        Error = $"maxWorkers ({SupervisorOptions.MinMaxActiveWorkers}..{SupervisorOptions.MaxMaxActiveWorkers}) is required.",
+                        Status = status
+                    };
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = missingErr.Error,
+                        IsDraining = status.Draining,
+                        IsDrainingWhenIdle = status.DrainingWhenIdle,
+                        Status = status,
+                        ScaleResult = missingErr
+                    };
+                }
+
+                ScaleResult scale = SetMaxWorkers(requestedMaxWorkers);
+                return new SupervisorIpcResponse
+                {
+                    RequestId = request.RequestId,
+                    Success = scale.Success,
+                    ExitCode = scale.ExitCode,
+                    Error = scale.Error,
+                    IsDraining = scale.Status?.Draining ?? IsDraining,
+                    IsDrainingWhenIdle = scale.Status?.DrainingWhenIdle ?? IsDrainingWhenIdle,
+                    Status = scale.Status,
+                    ScaleResult = scale
+                };
+            }
+
             case SupervisorIpcCommands.Warm:
             {
                 TimeSpan? bootTimeout = request.BootTimeoutSeconds is > 0
@@ -1144,7 +1300,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             PruneDeadStandbyLocked();
 
-            if (CountActiveLocked() < _options.MaxActiveWorkers &&
+            if (CountActiveLocked() < ActiveCap &&
                 !_scheduler.HasPendingMatching((v, item) =>
                     !item.Cancelled &&
                     v == version &&
@@ -1256,7 +1412,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         // 1. Dispatch any ready standby workers to matching queued items in fair round-robin order,
         //    strictly keeping Active <= MaxActiveWorkers.
-        while (CountActiveLocked() < _options.MaxActiveWorkers &&
+        while (CountActiveLocked() < ActiveCap &&
                _scheduler.TryDequeueMatching(
                    (version, item) => item.Cancelled || FindHealthyStandbyLocked(version, item.ProjectRoot) is not null,
                    out Guid matchedRunId,
@@ -1280,7 +1436,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         if (_scheduler.PendingCount == 0)
         {
-            TrimSurplusLookaheadWorkersLocked();
+            TrimSurplusLookaheadWorkersLocked(allowSingleLookahead: true);
         }
 
         // 2. Ensure queued items have booting workers within baseline cap MaxActiveWorkers
@@ -1318,7 +1474,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 break;
             }
 
-            if (CountTotalSlotsLocked() < _options.MaxActiveWorkers)
+            if (CountTotalSlotsLocked() < ActiveCap)
             {
                 if (IsRamAdmissionAllowedLocked())
                 {
@@ -1333,7 +1489,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 {
                     // RAM admission blocked scaling above the floor; evict an idle mismatched standby
                     // so active demand can reach the guaranteed floor (or free RAM/slots).
-                    if (CountActiveLocked() < _options.MaxActiveWorkers &&
+                    if (CountActiveLocked() < ActiveCap &&
                         TryEvictIdleStandbyForOtherWorkLocked(orderedPending))
                     {
                         break;
@@ -1342,7 +1498,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     break;
                 }
             }
-            else if (CountActiveLocked() < _options.MaxActiveWorkers)
+            else if (CountActiveLocked() < ActiveCap)
             {
                 // Reclaim one idle standby worker from another version or project root so active execution can use all cap slots.
                 if (TryEvictIdleStandbyForOtherWorkLocked(orderedPending))
@@ -1357,8 +1513,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         //    Permitted only when all four guards hold simultaneously, TotalResident <= MaxActiveWorkers + 1,
         //    and the global MaxConcurrentBoots throttle allows another boot.
         if (!_drainingWhenIdle &&
-            CountActiveLocked() == _options.MaxActiveWorkers &&
-            CountTotalSlotsLocked() < _options.MaxActiveWorkers + 1 &&
+            CountActiveLocked() == ActiveCap &&
+            CountTotalSlotsLocked() < ActiveCap + 1 &&
             CountBootingLocked() < SupervisorOptions.MaxConcurrentBoots &&
             _launcher.UsesCleanShim &&
             _scheduler.TryPeekNextBootCandidate(out int lookaheadVersion, out PendingWorkItem? lookaheadItem) &&
@@ -1397,7 +1553,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     w.State is WorkerState.Booting or WorkerState.ReadyStandby);
 
                 while (currentStandbyAndBooting < targetCount &&
-                       CountTotalSlotsLocked() < _options.MaxActiveWorkers &&
+                       CountTotalSlotsLocked() < ActiveCap &&
                        CountBootingLocked() < SupervisorOptions.MaxConcurrentBoots &&
                        IsRamAdmissionAllowedLocked())
                 {
@@ -1413,14 +1569,25 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
     }
 
-    private void TrimSurplusLookaheadWorkersLocked()
+    private void TrimSurplusLookaheadWorkersLocked(bool allowSingleLookahead)
     {
-        while (CountNonTerminatingWorkersLocked() > _options.MaxActiveWorkers)
+        int maxAllowed = allowSingleLookahead &&
+                         !_drainingWhenIdle &&
+                         _launcher.UsesCleanShim &&
+                         CountActiveLocked() == ActiveCap &&
+                         _scheduler.PendingCount > 0
+            ? ActiveCap + 1
+            : ActiveCap;
+
+        while (CountNonTerminatingWorkersLocked() > maxAllowed)
         {
             ManagedWorker? victim = _workers
-                .Where(w => w.State is WorkerState.ReadyStandby or WorkerState.Booting)
+                .Where(w =>
+                    (w.Purpose == WorkerBootPurpose.Lookahead && w.State is WorkerState.Booting or WorkerState.ReadyStandby) ||
+                    w.State == WorkerState.Booting)
                 .OrderByDescending(w => w.Purpose == WorkerBootPurpose.Lookahead)
-                .ThenBy(w => w.State == WorkerState.ReadyStandby ? 0 : 1)
+                .ThenBy(w => w.State == WorkerState.Booting ? 0 : 1)
+                .ThenBy(w => w.Purpose == WorkerBootPurpose.StandbyTarget ? 0 : 1)
                 .FirstOrDefault();
 
             if (victim is null)
@@ -1683,7 +1850,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 }
                 else
                 {
-                    if (CountActiveLocked() < _options.MaxActiveWorkers)
+                    if (CountActiveLocked() < ActiveCap)
                     {
                         PendingWorkItem? matched = DequeuePendingForWorkerLocked(worker.Version, worker.ProjectRoot);
                         if (matched is not null)
@@ -1709,7 +1876,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         !_drainingWhenIdle &&
                         ProjectRootsEqual(worker.ProjectRoot, defaultProjectRoot) &&
                         existingReady < standbyTarget &&
-                        CountNonTerminatingWorkersLocked() <= _options.MaxActiveWorkers;
+                        CountNonTerminatingWorkersLocked() <= ActiveCap;
 
                     bool keepAsLookaheadStandby =
                         !_drainingWhenIdle &&
@@ -1717,8 +1884,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                             !item.Cancelled &&
                             v == worker.Version &&
                             ProjectRootsEqual(item.ProjectRoot, worker.ProjectRoot)) &&
-                        CountActiveLocked() == _options.MaxActiveWorkers &&
-                        CountNonTerminatingWorkersLocked() <= _options.MaxActiveWorkers + (_launcher.UsesCleanShim ? 1 : 0) &&
+                        CountActiveLocked() == ActiveCap &&
+                        CountNonTerminatingWorkersLocked() <= ActiveCap + (_launcher.UsesCleanShim ? 1 : 0) &&
                         _workers.Count(w => w != worker && w.State is WorkerState.Booting or WorkerState.ReadyStandby) == 0;
 
                     if (keepAsStandbyTarget || keepAsLookaheadStandby)
@@ -2111,20 +2278,26 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
     private bool IsRamAdmissionAllowedLocked()
     {
+        return EvaluateRamAdmissionLocked().Allowed;
+    }
+
+    private (int Floor, ulong AvailableBytes, ulong EffectiveAvailableBytes, bool Allowed) EvaluateRamAdmissionLocked()
+    {
         int nonTerminating = CountNonTerminatingWorkersLocked();
-        int floor = Math.Min(_options.AdmissionFloor, _options.MaxActiveWorkers);
+        int floor = Math.Min(_options.AdmissionFloor, ActiveCap);
+        ulong availableBytes = _memoryProbe.GetAvailablePhysicalBytes();
         if (nonTerminating < floor)
         {
-            return true;
+            return (floor, availableBytes, availableBytes, true);
         }
 
         int bootingAboveFloor = Math.Min(CountBootingLocked(), nonTerminating - floor);
-        ulong availableBytes = _memoryProbe.GetAvailablePhysicalBytes();
         ulong reservedBytes = (ulong)bootingAboveFloor * _options.BootMemoryReservationBytes;
         ulong effectiveAvailableBytes = availableBytes > reservedBytes
             ? availableBytes - reservedBytes
             : 0UL;
-        return effectiveAvailableBytes >= _options.AdmissionMinAvailableMemoryBytes;
+        bool allowed = effectiveAvailableBytes >= _options.AdmissionMinAvailableMemoryBytes;
+        return (floor, availableBytes, effectiveAvailableBytes, allowed);
     }
 
     private void EnsureStartedLocked(string? initialAssemblyDir)
@@ -2276,6 +2449,9 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             };
         }
 
+        (int admissionFloor, ulong availableBytes, ulong effectiveAvailableBytes, bool ramAdmissionAllowed) =
+            EvaluateRamAdmissionLocked();
+
         return new PoolStatusSnapshot
         {
             Running = !_draining && !_disposed,
@@ -2288,7 +2464,13 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             ReadyStandby = readyStandby,
             Active = active,
             TotalResident = booting + readyStandby + active,
-            ActiveCap = _options.MaxActiveWorkers,
+            ActiveCap = ActiveCap,
+            AdmissionFloor = admissionFloor,
+            MaxConcurrentBoots = SupervisorOptions.MaxConcurrentBoots,
+            AvailableMemoryBytes = availableBytes,
+            EffectiveAvailableMemoryBytes = effectiveAvailableBytes,
+            RamAdmissionAllowed = ramAdmissionAllowed,
+            BootThrottled = booting >= SupervisorOptions.MaxConcurrentBoots,
             QueuedRuns = _scheduler.PendingCount,
             ActiveRuns = _inFlightRuns + _preparingRuns,
             ActiveWarmCalls = _activeWarmCalls,
@@ -2616,6 +2798,19 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 obj.Version,
                 StringComparer.OrdinalIgnoreCase.GetHashCode(obj.NormalizedProjectRoot));
         }
+    }
+
+    private sealed class ActiveWarmRequest
+    {
+        public ActiveWarmRequest(int version, int requestedCount)
+        {
+            Version = version;
+            RequestedCount = requestedCount;
+        }
+
+        public int Version { get; }
+
+        public int RequestedCount { get; }
     }
 
     private sealed class ActiveRunTracking

@@ -37,6 +37,8 @@ public sealed class OneShotRunOptions
 
     public int? MaxWorkers { get; init; }
 
+    public int? ExplicitMaxWorkers { get; init; }
+
     public bool NoShim { get; init; }
 
     public bool Diagnostics { get; init; }

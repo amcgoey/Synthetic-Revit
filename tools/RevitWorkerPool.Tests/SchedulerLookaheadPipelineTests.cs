@@ -1102,6 +1102,211 @@ public class SchedulerLookaheadPipelineTests
         Assert.That(warm.Status!.TotalResident, Is.EqualTo(4));
     }
 
+    [Test]
+    public async Task SetMaxWorkers_RaiseFrom8To16_WakesQueuedRunsImmediately_RespectingMaxConcurrentBootsAndRamGuard()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        int currentBooting = 0;
+        int peakBooting = 0;
+        int currentActive = 0;
+        int peakActive = 0;
+        var releaseAllRuns = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            int bootingNow = Interlocked.Increment(ref currentBooting);
+            UpdateMax(ref peakBooting, bootingNow);
+            server.InitialIsBusy = true;
+            _ = Task.Run(async () =>
+            {
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                Interlocked.Decrement(ref currentBooting);
+                server.PushStatus(isBusy: false);
+            });
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                int activeNow = Interlocked.Increment(ref currentActive);
+                UpdateMax(ref peakActive, activeNow);
+                try
+                {
+                    await releaseAllRuns.Task.WaitAsync(ct).ConfigureAwait(false);
+                    return BuildSuccessResult(req, emitTest);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref currentActive);
+                }
+            };
+        }, usesCleanShim: false);
+
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8);
+
+        // Queue 12 single-shard runs against cap=8 -> 8 active, 4 queued.
+        var runTasks = Enumerable.Range(0, 12)
+            .Select(i => supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = CopyAssemblyToSubdir(_singleFixtureDll, $"raise_{i}"),
+                TrxPath = Path.Combine(_tempRoot, "out", $"raise_{i}.trx"),
+                BootTimeout = TimeSpan.FromSeconds(10),
+                ExecutionTimeout = TimeSpan.FromSeconds(15),
+                Shards = 1
+            }))
+            .ToArray();
+
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 8, QueuedRuns: 4 });
+        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(SupervisorOptions.MaxConcurrentBoots));
+
+        // Live-raise 8 -> 16: the 4 queued runs must wake and dispatch immediately without releasing the first 8.
+        ScaleResult raised = supervisor.SetMaxWorkers(16);
+        Assert.That(raised.Success, Is.True, raised.Error);
+        Assert.That(raised.PreviousCap, Is.EqualTo(8));
+        Assert.That(raised.ActiveCap, Is.EqualTo(16));
+
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 12, QueuedRuns: 0 });
+        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(SupervisorOptions.MaxConcurrentBoots));
+        Assert.That(Volatile.Read(ref peakActive), Is.EqualTo(12));
+
+        releaseAllRuns.TrySetResult(true);
+        OneShotRunResult[] results = await Task.WhenAll(runTasks).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(results.All(r => r.Success), Is.True);
+    }
+
+    [Test]
+    public async Task SetMaxWorkers_RaiseFrom8To16_UpdatesInFlightWarmTargetTracking()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var releaseFirstWave = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wave1Booting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int launched = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            int idx = Interlocked.Increment(ref launched);
+            if (idx == 4)
+            {
+                wave1Booting.TrySetResult(true);
+            }
+
+            server.InitialIsBusy = true;
+            _ = Task.Run(async () =>
+            {
+                if (idx <= 4)
+                {
+                    await releaseFirstWave.Task.ConfigureAwait(false);
+                }
+
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                server.PushStatus(isBusy: false);
+            });
+        }, usesCleanShim: true);
+
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8);
+
+        // Start warm count=10 while cap=8 -> initially capped to 8.
+        Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 10, bootTimeout: TimeSpan.FromSeconds(10));
+        await wave1Booting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Booting: 4, ReadyStandby: 0 });
+
+        // Raise cap 8 -> 16 while warm(count=10) is in flight -> target must expand to 10!
+        ScaleResult raised = supervisor.SetMaxWorkers(16);
+        Assert.That(raised.Success, Is.True, raised.Error);
+        Assert.That(raised.Status!.Versions[2026].StandbyTarget, Is.EqualTo(10));
+
+        releaseFirstWave.TrySetResult(true);
+        WarmResult warm = await warmTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(warm.Success, Is.True, warm.Error);
+        Assert.That(warm.TargetCount, Is.EqualTo(10));
+        Assert.That(warm.ReadyCount, Is.EqualTo(10));
+        Assert.That(warm.Status!.TotalResident, Is.EqualTo(10));
+    }
+
+    [Test]
+    public async Task SetMaxWorkers_LowerFrom16To8_FinishesActiveRuns_PreservesReadyStandby_TrimsOnlySurplusBootsAndLookahead_AndGatesDispatch()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var releaseAllRuns = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdLateBoots = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int launched = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            int idx = Interlocked.Increment(ref launched);
+            server.InitialIsBusy = true;
+            // First 10 workers (2 ready standby + 8 active) finish booting quickly.
+            // Workers 11..12 stay booting so we can verify cap drop trims surplus unassigned booting workers.
+            bool holdBoot = idx > 10;
+            _ = Task.Run(async () =>
+            {
+                if (holdBoot)
+                {
+                    await holdLateBoots.Task.ConfigureAwait(false);
+                }
+
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                server.PushStatus(isBusy: false);
+            });
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                await releaseAllRuns.Task.WaitAsync(ct).ConfigureAwait(false);
+                return BuildSuccessResult(req, emitTest);
+            };
+        }, usesCleanShim: true);
+
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 16);
+
+        // Warm 2 ready Standby Workers for Revit 2024 (separate version so Revit 2026 runs won't consume them).
+        WarmResult warm2024 = await supervisor.WarmAsync(2024, count: 2, bootTimeout: TimeSpan.FromSeconds(10));
+        Assert.That(warm2024.Success, Is.True, warm2024.Error);
+        Assert.That(supervisor.GetStatus().ReadyStandby, Is.EqualTo(2));
+
+        // Start 10 single-shard Revit 2026 runs: 8 become Active (workers 3..10), 2 stay Booting (workers 11..12).
+        var runTasks = Enumerable.Range(0, 10)
+            .Select(i => supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = CopyAssemblyToSubdir(_singleFixtureDll, $"lower_{i}"),
+                TrxPath = Path.Combine(_tempRoot, "out", $"lower_{i}.trx"),
+                BootTimeout = TimeSpan.FromSeconds(10),
+                ExecutionTimeout = TimeSpan.FromSeconds(15),
+                Shards = 1
+            }))
+            .ToArray();
+
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { ReadyStandby: 2, Active: 8, Booting: 2, TotalResident: 12 });
+
+        // Lower 16 -> 6:
+        // - 8 Active runs MUST keep running and finish naturally.
+        // - 2 ReadyStandby (Revit 2024) MUST be preserved.
+        // - 2 unassigned Booting workers (Revit 2026) MUST be trimmed immediately.
+        ScaleResult lowered = supervisor.SetMaxWorkers(6);
+        Assert.That(lowered.Success, Is.True, lowered.Error);
+        Assert.That(lowered.PreviousCap, Is.EqualTo(16));
+        Assert.That(lowered.ActiveCap, Is.EqualTo(6));
+
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 8, ReadyStandby: 2, Booting: 0, QueuedRuns: 2 });
+        Assert.That(supervisor.GetStatus().Versions[2024].ReadyStandby, Is.EqualTo(2), "Ready Standby Workers must be preserved on cap drop.");
+
+        // Release active runs; the 2 queued runs complete cleanly without exceeding cap 6 once settled.
+        holdLateBoots.TrySetResult(true);
+        releaseAllRuns.TrySetResult(true);
+        OneShotRunResult[] results = await Task.WhenAll(runTasks).WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.That(results.All(r => r.Success), Is.True);
+        Assert.That(supervisor.GetStatus().Versions[2024].ReadyStandby, Is.EqualTo(2));
+    }
+
     private WorkerPoolSupervisor CreateSupervisor(
         IWorkerProcessLauncher launcher,
         IMemoryProbe memoryProbe,

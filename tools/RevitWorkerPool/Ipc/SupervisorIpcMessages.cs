@@ -15,6 +15,7 @@ public static class SupervisorIpcCommands
     public const string Run = "run";
     public const string Status = "status";
     public const string Drain = "drain";
+    public const string SetMaxWorkers = "setMaxWorkers";
 }
 
 /// <summary>
@@ -42,6 +43,9 @@ public sealed class SupervisorIpcRequest
 
     [JsonProperty("force")]
     public bool Force { get; init; }
+
+    [JsonProperty("maxWorkers")]
+    public int? MaxWorkers { get; init; }
 
     [JsonProperty("run")]
     public SupervisorRunPayload? Run { get; init; }
@@ -123,6 +127,9 @@ public sealed class SupervisorIpcResponse
 
     [JsonProperty("drainResult")]
     public DrainResult? DrainResult { get; init; }
+
+    [JsonProperty("scaleResult")]
+    public ScaleResult? ScaleResult { get; init; }
 }
 
 /// <summary>
@@ -162,6 +169,24 @@ public sealed class PoolStatusSnapshot
 
     [JsonProperty("activeCap")]
     public int ActiveCap { get; init; }
+
+    [JsonProperty("admissionFloor")]
+    public int AdmissionFloor { get; init; }
+
+    [JsonProperty("maxConcurrentBoots")]
+    public int MaxConcurrentBoots { get; init; }
+
+    [JsonProperty("availableMemoryBytes")]
+    public ulong AvailableMemoryBytes { get; init; }
+
+    [JsonProperty("effectiveAvailableMemoryBytes")]
+    public ulong EffectiveAvailableMemoryBytes { get; init; }
+
+    [JsonProperty("ramAdmissionAllowed")]
+    public bool RamAdmissionAllowed { get; init; }
+
+    [JsonProperty("bootThrottled")]
+    public bool BootThrottled { get; init; }
 
     [JsonProperty("queuedRuns")]
     public int QueuedRuns { get; init; }
@@ -256,6 +281,30 @@ public sealed class DrainResult
 
     [JsonProperty("drainingWhenIdle")]
     public bool DrainingWhenIdle { get; init; }
+
+    [JsonProperty("error")]
+    public string? Error { get; init; }
+
+    [JsonProperty("status")]
+    public PoolStatusSnapshot? Status { get; init; }
+}
+
+/// <summary>
+/// Result returned from a supervisor <c>setMaxWorkers</c> / <c>scale</c> request.
+/// </summary>
+public sealed class ScaleResult
+{
+    [JsonProperty("success")]
+    public bool Success { get; init; }
+
+    [JsonProperty("exitCode")]
+    public int ExitCode { get; init; }
+
+    [JsonProperty("previousCap")]
+    public int PreviousCap { get; init; }
+
+    [JsonProperty("activeCap")]
+    public int ActiveCap { get; init; }
 
     [JsonProperty("error")]
     public string? Error { get; init; }

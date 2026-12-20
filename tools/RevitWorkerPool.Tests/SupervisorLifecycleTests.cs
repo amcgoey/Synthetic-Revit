@@ -1852,6 +1852,107 @@ public class SupervisorLifecycleTests
         Assert.That(launchB.ProjectRoot, Is.EqualTo(Path.GetFullPath(worktreeB)));
     }
 
+    [Test]
+    public async Task SetMaxWorkers_OverIpc_ValidatesRange_ReturnsDiagnostics_AndRejectsWhileDrainingWhenIdle()
+    {
+        string pipeName = CreateUniquePipeName();
+        var runStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRun = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                runStarted.TrySetResult(true);
+                await releaseRun.Task.WaitAsync(ct).ConfigureAwait(false);
+                var test = new TestModel
+                {
+                    Name = "SmokeTest",
+                    FullName = "Ns.Fixture.SmokeTest",
+                    Success = true,
+                    Time = 5.0
+                };
+                emitTest(test);
+                return BuildAssemblyModel(req, test);
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = pipeName,
+                MaxActiveWorkers = 8,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache"),
+                MemoryProbe = new MutableMemoryProbe(16UL * 1024 * 1024 * 1024)
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+        await using var ipcServer = StartServer(pipeName, supervisor);
+
+        // Missing maxWorkers -> exit 2
+        SupervisorIpcResponse missingResp = await SupervisorIpcClient.SendAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.SetMaxWorkers },
+            TimeSpan.FromSeconds(5));
+        Assert.That(missingResp.Success, Is.False);
+        Assert.That(missingResp.ExitCode, Is.EqualTo(2));
+
+        // Out of range (0 and 17) -> exit 2
+        foreach (int bad in new[] { 0, 17 })
+        {
+            SupervisorIpcResponse badResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, bad, TimeSpan.FromSeconds(5));
+            Assert.That(badResp.Success, Is.False);
+            Assert.That(badResp.ExitCode, Is.EqualTo(2));
+        }
+
+        // Valid resize 8 -> 16 returns ScaleResult + PoolStatusSnapshot with RAM/boot diagnostics
+        SupervisorIpcResponse upResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 16, TimeSpan.FromSeconds(5));
+        Assert.That(upResp.Success, Is.True, upResp.Error);
+        Assert.That(upResp.ExitCode, Is.EqualTo(0));
+        Assert.That(upResp.ScaleResult!.PreviousCap, Is.EqualTo(8));
+        Assert.That(upResp.ScaleResult.ActiveCap, Is.EqualTo(16));
+        Assert.That(upResp.Status!.ActiveCap, Is.EqualTo(16));
+        Assert.That(upResp.Status.AdmissionFloor, Is.EqualTo(4));
+        Assert.That(upResp.Status.MaxConcurrentBoots, Is.EqualTo(4));
+        Assert.That(upResp.Status.AvailableMemoryBytes, Is.EqualTo(16UL * 1024 * 1024 * 1024));
+        Assert.That(upResp.Status.RamAdmissionAllowed, Is.True);
+        Assert.That(upResp.Status.BootThrottled, Is.False);
+
+        // Start one run and enter DrainingWhenIdle -> setMaxWorkers must reject with exit 2
+        Task<SupervisorIpcResponse> activeRun = SendRunAsync(
+            pipeName,
+            2026,
+            Path.Combine(_tempRoot, "out", "scale_drain.trx"),
+            shards: 1);
+        await runStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Task<SupervisorIpcResponse> drainTask = SupervisorIpcClient.SendAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.Drain, WhenIdle = true },
+            TimeSpan.FromSeconds(5));
+        await WaitForStatusAsync(pipeName, s => s.DrainingWhenIdle);
+
+        SupervisorIpcResponse rejectedDuringDrain = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 8, TimeSpan.FromSeconds(5));
+        Assert.That(rejectedDuringDrain.Success, Is.False);
+        Assert.That(rejectedDuringDrain.ExitCode, Is.EqualTo(2));
+        Assert.That(rejectedDuringDrain.Error, Does.Contain("draining when idle"));
+        Assert.That(supervisor.GetStatus().ActiveCap, Is.EqualTo(16));
+
+        releaseRun.TrySetResult(true);
+        await activeRun.WaitAsync(TimeSpan.FromSeconds(5));
+        await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Direct call on terminal drained supervisor also rejects with exit 2
+        ScaleResult afterDrain = supervisor.SetMaxWorkers(8);
+        Assert.That(afterDrain.Success, Is.False);
+        Assert.That(afterDrain.ExitCode, Is.EqualTo(2));
+    }
+
     private WorkerPoolSupervisor CreateSupervisor(
         string pipeName,
         IWorkerProcessLauncher launcher,

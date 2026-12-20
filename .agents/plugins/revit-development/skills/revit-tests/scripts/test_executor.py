@@ -2333,6 +2333,7 @@ def build_worker_pool_run_command(
     shards=None,
     no_shim=False,
     pipe_name=None,
+    max_workers=None,
     python_exe=sys.executable,
 ):
     """Build the RevitWorkerPool run CLI command passing raw filter/category for ECMA-335 discovery."""
@@ -2367,6 +2368,9 @@ def build_worker_pool_run_command(
 
     if shards is not None:
         cmd.extend(["--shards", str(shards)])
+
+    if max_workers is not None:
+        cmd.extend(["--max-workers", str(max_workers)])
 
     if no_shim:
         cmd.append("--no-shim")
@@ -2450,6 +2454,7 @@ def execute_revit_tests_via_pool(
     category="",
     shards=None,
     no_shim=False,
+    max_workers=None,
     runner=None,
     journal_gate_fn=None,
     expect_shim=None,
@@ -2481,6 +2486,7 @@ def execute_revit_tests_via_pool(
         category=category,
         shards=shards,
         no_shim=no_shim,
+        max_workers=max_workers,
     )
 
     try:
@@ -2917,6 +2923,7 @@ def _execute_revit_target_pool(
     fail_fast,
     fail_fast_event,
     print_fn,
+    max_workers=None,
 ):
     """Build one Revit target under build_semaphore and immediately dispatch to RevitWorkerPool."""
     start = time.monotonic()
@@ -3003,6 +3010,7 @@ def _execute_revit_target_pool(
                 category=category,
                 shards=shards,
                 no_shim=no_shim,
+                max_workers=max_workers,
                 expect_shim=not is_unshimmed,
                 details_out=pool_details,
                 print_fn=print_fn,
@@ -3314,9 +3322,13 @@ def run_test_suite(
     shards=None,
     no_auto_upgrade=False,
     fail_fast=False,
+    max_workers=None,
 ):
     if shards is not None and shards < 1:
         print(f"[ERROR] --shards must be >= 1 (got {shards}).")
+        sys.exit(2)
+    if max_workers is not None and not (1 <= max_workers <= 16):
+        print(f"[ERROR] --max-workers must be between 1 and 16 (got {max_workers}).")
         sys.exit(2)
 
     workspace_path = os.getcwd()
@@ -3372,6 +3384,8 @@ def run_test_suite(
         print(pool_msg)
         if worker_mode == "cold" and shards is not None:
             print("[TESTS] Note: --shards is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and max_workers is not None:
+            print("[TESTS] Note: --max-workers is only used in RevitWorkerPool mode; running single cold worker.")
 
     dotnet_exe = resolve_dotnet_exe(sdk_info)
     target_framework = (target_framework or "").strip()
@@ -3471,6 +3485,7 @@ def run_test_suite(
                         fail_fast,
                         fail_fast_event,
                         _safe_print,
+                        max_workers,
                     ): ver
                     for ver, csproj_list in eligible_revit_targets
                 }
@@ -3554,6 +3569,13 @@ def parse_cli_args(argv=None):
         help="Override Test Shard worker count for RevitWorkerPool (>= 1)",
     )
     parser.add_argument(
+        "--max-workers",
+        dest="max_workers",
+        type=int,
+        default=None,
+        help="Override Worker Pool max active workers (1-16); triggers live resize on a running supervisor",
+    )
+    parser.add_argument(
         "--no-auto-upgrade",
         dest="no_auto_upgrade",
         action="store_true",
@@ -3574,6 +3596,8 @@ def parse_cli_args(argv=None):
     args = parser.parse_args(argv)
     if args.shards is not None and args.shards < 1:
         parser.error("--shards must be >= 1.")
+    if args.max_workers is not None and not (1 <= args.max_workers <= 16):
+        parser.error("--max-workers must be between 1 and 16.")
 
     if args.target_version is not None:
         raw_ver = args.target_version
@@ -3603,5 +3627,6 @@ if __name__ == "__main__":
         shards=_args.shards,
         no_auto_upgrade=_args.no_auto_upgrade,
         fail_fast=_args.fail_fast,
+        max_workers=_args.max_workers,
     )
 

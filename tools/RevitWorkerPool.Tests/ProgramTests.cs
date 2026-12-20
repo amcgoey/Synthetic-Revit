@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using RevitWorkerPool.Discovery;
 using RevitWorkerPool.Execution;
@@ -262,22 +263,22 @@ public class ProgramTests
     }
 
     [Test]
-    public void MaxWorkersOption_ValidatesRange1To10_ReadsEnvFallback_AndCliOverridesEnv()
+    public void MaxWorkersOption_ValidatesRange1To16_ReadsEnvFallback_AndCliOverridesEnv()
     {
         Assert.That(SupervisorOptions.DefaultMaxActiveWorkers, Is.EqualTo(8));
         Assert.That(SupervisorOptions.MinMaxActiveWorkers, Is.EqualTo(1));
-        Assert.That(SupervisorOptions.MaxMaxActiveWorkers, Is.EqualTo(10));
+        Assert.That(SupervisorOptions.MaxMaxActiveWorkers, Is.EqualTo(16));
 
-        // 1. Accepted on --supervisor, warm, and run (values 1..10).
+        // 1. Accepted on --supervisor, warm, and run (values 1..16).
         Assert.That(
             Program.TryParseSupervisorArguments(
-                new[] { "--max-workers", "10" },
-                out Program.SupervisorCliOptions? sup10,
+                new[] { "--max-workers", "16" },
+                out Program.SupervisorCliOptions? sup16,
                 out string? supErr,
                 _ => null),
             Is.True,
             supErr);
-        Assert.That(sup10!.MaxWorkers, Is.EqualTo(10));
+        Assert.That(sup16!.MaxWorkers, Is.EqualTo(16));
 
         Assert.That(
             Program.TryParseWarmArguments(
@@ -325,7 +326,7 @@ public class ProgramTests
         Assert.That(runOverride!.MaxWorkers, Is.EqualTo(5));
 
         // 4. Out-of-range and non-numeric values rejected on CLI and env var.
-        foreach (string bad in new[] { "0", "-1", "11", "abc" })
+        foreach (string bad in new[] { "0", "-1", "17", "abc" })
         {
             Assert.That(
                 Program.TryParseSupervisorArguments(new[] { "--max-workers", bad }, out _, out string? e1, _ => null),
@@ -426,11 +427,11 @@ public class ProgramTests
         foreach (string[] args in new[]
         {
             new[] { "--supervisor", "--max-workers", "0" },
-            new[] { "--supervisor", "--max-workers", "11" },
+            new[] { "--supervisor", "--max-workers", "17" },
             new[] { "warm", "--max-workers", "0" },
-            new[] { "warm", "--max-workers", "11", "--json" },
+            new[] { "warm", "--max-workers", "17", "--json" },
             new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", "--max-workers", "0" },
-            new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", "--max-workers", "11", "--json" }
+            new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", "--max-workers", "17", "--json" }
         })
         {
             using var outWriter = new StringWriter();
@@ -441,10 +442,11 @@ public class ProgramTests
     }
 
     [Test]
-    public async Task RunCliAsync_WhenRunningSupervisorHasDifferentCap_EmitsWarningAndProceedsWithoutDisrupting()
+    public async Task RunCliAsync_WhenRunningSupervisorHasDifferentCap_ExplicitCliLiveResizes_WhileEnvOnlyWarns()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), "RevitWorkerPool_CapWarn_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
+        string? prevEnvMax = Environment.GetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_WORKERS");
         try
         {
             string revitDir = Path.Combine(tempRoot, "Autodesk", "Revit 2026");
@@ -525,7 +527,22 @@ public class ProgramTests
             supervisor.Start();
             ipcServer.Start();
 
-            // warm --max-workers 10 against running cap=4 supervisor -> warns on stderr, proceeds with cap=4.
+            // 1. Ambient SYNTHETIC_WORKER_POOL_MAX_WORKERS=10 without CLI --max-workers warns only and does NOT mutate cap=4.
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_WORKERS", "10");
+            using var envWarmOut = new StringWriter();
+            using var envWarmErr = new StringWriter();
+            int envWarmExit = await Program.RunCliAsync(
+                new[] { "warm", "--version", "2026", "--count", "1", "--pipe-name", pipeName, "--no-shim", "--json" },
+                stdout: envWarmOut,
+                stderr: envWarmErr);
+            Assert.That(envWarmExit, Is.EqualTo(0), envWarmErr.ToString());
+            Assert.That(envWarmErr.ToString(), Does.Contain("activeCap=4"));
+            Assert.That(envWarmErr.ToString(), Does.Contain("10"));
+            WarmResult? envWarmRes = JsonConvert.DeserializeObject<WarmResult>(envWarmOut.ToString().Trim());
+            Assert.That(envWarmRes!.Status!.ActiveCap, Is.EqualTo(4));
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_WORKERS", null);
+
+            // 2. Explicit CLI warm --max-workers 10 against running cap=4 supervisor -> live-resizes to 10.
             using var warmOut = new StringWriter();
             using var warmErr = new StringWriter();
             int warmExit = await Program.RunCliAsync(
@@ -533,13 +550,11 @@ public class ProgramTests
                 stdout: warmOut,
                 stderr: warmErr);
             Assert.That(warmExit, Is.EqualTo(0), warmErr.ToString());
-            Assert.That(warmErr.ToString(), Does.Contain("activeCap=4"));
-            Assert.That(warmErr.ToString(), Does.Contain("10"));
             WarmResult? warmRes = JsonConvert.DeserializeObject<WarmResult>(warmOut.ToString().Trim());
             Assert.That(warmRes!.Success, Is.True);
-            Assert.That(warmRes.Status!.ActiveCap, Is.EqualTo(4));
+            Assert.That(warmRes.Status!.ActiveCap, Is.EqualTo(10));
 
-            // run --max-workers 8 against running cap=4 supervisor -> warns on stderr, succeeds without disrupting cap=4.
+            // 3. Explicit CLI run --max-workers 16 against running cap=10 supervisor -> live-resizes to 16.
             using var runOut = new StringWriter();
             using var runErr = new StringWriter();
             int runExit = await Program.RunCliAsync(
@@ -547,19 +562,32 @@ public class ProgramTests
                 {
                     "run", "--version", "2026", "--assembly", assemblyPath,
                     "--trx", Path.Combine(tempRoot, "out", "capwarn.trx"),
-                    "--max-workers", "8", "--pipe-name", pipeName, "--no-shim", "--json"
+                    "--max-workers", "16", "--pipe-name", pipeName, "--no-shim", "--json"
                 },
                 stdout: runOut,
                 stderr: runErr);
             Assert.That(runExit, Is.EqualTo(0), runErr.ToString());
-            Assert.That(runErr.ToString(), Does.Contain("activeCap=4"));
-            Assert.That(runErr.ToString(), Does.Contain("8"));
             OneShotRunResult? runRes = JsonConvert.DeserializeObject<OneShotRunResult>(runOut.ToString().Trim());
             Assert.That(runRes!.Success, Is.True);
-            Assert.That(supervisor.GetStatus().ActiveCap, Is.EqualTo(4));
+            Assert.That(supervisor.GetStatus().ActiveCap, Is.EqualTo(16));
+
+            // 4. scale --max-workers 8 --json resizes live and emits { previousCap, activeCap, status }.
+            using var scaleOut = new StringWriter();
+            using var scaleErr = new StringWriter();
+            int scaleExit = await Program.RunCliAsync(
+                new[] { "scale", "--max-workers", "8", "--pipe-name", pipeName, "--json" },
+                stdout: scaleOut,
+                stderr: scaleErr);
+            Assert.That(scaleExit, Is.EqualTo(0), scaleErr.ToString());
+            var scaleJson = JObject.Parse(scaleOut.ToString().Trim());
+            Assert.That(scaleJson["previousCap"]!.Value<int>(), Is.EqualTo(16));
+            Assert.That(scaleJson["activeCap"]!.Value<int>(), Is.EqualTo(8));
+            Assert.That(scaleJson["status"]!["activeCap"]!.Value<int>(), Is.EqualTo(8));
+            Assert.That(supervisor.GetStatus().ActiveCap, Is.EqualTo(8));
         }
         finally
         {
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_WORKERS", prevEnvMax);
             if (Directory.Exists(tempRoot))
             {
                 Directory.Delete(tempRoot, recursive: true);
@@ -568,7 +596,104 @@ public class ProgramTests
     }
 
     [Test]
-    public void WorkerPoolSupervisor_RejectsMaxActiveWorkersOutside1To10()
+    public async Task ScaleCommand_ParsesOptions_RejectsInvalid_AndExits2WhenSupervisorStopped()
+    {
+        // Valid scale args (honors --pipe-name and env pipe fallback).
+        Assert.That(
+            Program.TryParseScaleArguments(
+                new[] { "--max-workers", "12", "--pipe-name", "MyPipe", "--json", "--diagnostics" },
+                out Program.ScaleCliOptions? parsed,
+                out string? parseErr,
+                _ => null),
+            Is.True,
+            parseErr);
+        Assert.That(parsed!.MaxWorkers, Is.EqualTo(12));
+        Assert.That(parsed.PipeName, Is.EqualTo("MyPipe"));
+        Assert.That(parsed.JsonOutput, Is.True);
+        Assert.That(parsed.Diagnostics, Is.True);
+
+        // Rejects missing or out-of-range --max-workers (and ignores env SYNTHETIC_WORKER_POOL_MAX_WORKERS).
+        string? EnvTwelve(string name) => name == "SYNTHETIC_WORKER_POOL_MAX_WORKERS" ? "12" : null;
+        Assert.That(Program.TryParseScaleArguments(Array.Empty<string>(), out _, out string? missErr, EnvTwelve), Is.False);
+        Assert.That(missErr, Does.Contain("--max-workers"));
+        Assert.That(Program.TryParseScaleArguments(new[] { "--max-workers", "0" }, out _, out _, _ => null), Is.False);
+        Assert.That(Program.TryParseScaleArguments(new[] { "--max-workers", "17" }, out _, out _, _ => null), Is.False);
+        Assert.That(Program.TryParseScaleArguments(new[] { "--max-workers", "8", "--unknown" }, out _, out _, _ => null), Is.False);
+
+        // Stopped supervisor: never auto-starts and exits 2 in both text and JSON modes.
+        string stoppedPipe = $"Synthetic_StoppedScale_{Guid.NewGuid():N}";
+        int launchCount = 0;
+        var fakeLauncher = new DelegateSupervisorLauncher(_ =>
+        {
+            launchCount++;
+            return new SupervisorLaunchResult(SupervisorLaunchMethod.BreakawayProcess, 1234, "should not run");
+        });
+
+        using var jsonOut = new StringWriter();
+        using var jsonErr = new StringWriter();
+        int jsonExit = await Program.RunCliAsync(
+            new[] { "scale", "--max-workers", "12", "--pipe-name", stoppedPipe, "--json" },
+            stdout: jsonOut,
+            stderr: jsonErr,
+            supervisorLauncher: fakeLauncher);
+        Assert.That(jsonExit, Is.EqualTo(2));
+        Assert.That(launchCount, Is.EqualTo(0));
+        var errJson = JsonConvert.DeserializeObject<ScaleResult>(jsonOut.ToString().Trim());
+        Assert.That(errJson!.Success, Is.False);
+        Assert.That(errJson.ExitCode, Is.EqualTo(2));
+
+        using var textOut = new StringWriter();
+        using var textErr = new StringWriter();
+        int textExit = await Program.RunCliAsync(
+            new[] { "scale", "--max-workers", "12", "--pipe-name", stoppedPipe },
+            stdout: textOut,
+            stderr: textErr,
+            supervisorLauncher: fakeLauncher);
+        Assert.That(textExit, Is.EqualTo(2));
+        Assert.That(launchCount, Is.EqualTo(0));
+        Assert.That(textErr.ToString(), Does.Contain("not running"));
+    }
+
+    [Test]
+    public void ExplicitMaxWorkers_TracksCliFlagSeparatelyFromEnvFallback()
+    {
+        string? EnvNine(string name) => name == "SYNTHETIC_WORKER_POOL_MAX_WORKERS" ? "9" : null;
+
+        Assert.That(
+            Program.TryParseWarmArguments(Array.Empty<string>(), out Program.WarmCliOptions? warmEnvOnly, out _, EnvNine),
+            Is.True);
+        Assert.That(warmEnvOnly!.MaxWorkers, Is.EqualTo(9));
+        Assert.That(warmEnvOnly.ExplicitMaxWorkers, Is.Null);
+
+        Assert.That(
+            Program.TryParseWarmArguments(new[] { "--max-workers", "12" }, out Program.WarmCliOptions? warmExplicit, out _, EnvNine),
+            Is.True);
+        Assert.That(warmExplicit!.MaxWorkers, Is.EqualTo(12));
+        Assert.That(warmExplicit.ExplicitMaxWorkers, Is.EqualTo(12));
+
+        Assert.That(
+            Program.TryParseRunArguments(
+                new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx" },
+                out OneShotRunOptions? runEnvOnly,
+                out _,
+                EnvNine),
+            Is.True);
+        Assert.That(runEnvOnly!.MaxWorkers, Is.EqualTo(9));
+        Assert.That(runEnvOnly.ExplicitMaxWorkers, Is.Null);
+
+        Assert.That(
+            Program.TryParseRunArguments(
+                new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", "--max-workers", "16" },
+                out OneShotRunOptions? runExplicit,
+                out _,
+                EnvNine),
+            Is.True);
+        Assert.That(runExplicit!.MaxWorkers, Is.EqualTo(16));
+        Assert.That(runExplicit.ExplicitMaxWorkers, Is.EqualTo(16));
+    }
+
+    [Test]
+    public void WorkerPoolSupervisor_RejectsMaxActiveWorkersOutside1To16()
     {
         var emptyDiscovery = new RevitInstallationDiscovery(
             () => Array.Empty<string>(),
@@ -585,7 +710,7 @@ public class ProgramTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new WorkerPoolSupervisor(
-                new SupervisorOptions { MaxActiveWorkers = 11 },
+                new SupervisorOptions { MaxActiveWorkers = 17 },
                 emptyDiscovery,
                 launcher,
                 clientFactory));
@@ -1496,6 +1621,20 @@ public class ProgramTests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    private sealed class DelegateSupervisorLauncher : ISupervisorLauncher
+    {
+        private readonly Func<SupervisorClientLaunchOptions, SupervisorLaunchResult> _launch;
+
+        public DelegateSupervisorLauncher(Func<SupervisorClientLaunchOptions, SupervisorLaunchResult> launch)
+        {
+            _launch = launch;
+        }
+
+        public SupervisorLaunchResult Launch(
+            SupervisorClientLaunchOptions options,
+            Action<string>? diagnosticLogger = null) => _launch(options);
     }
 
     private sealed class NoOpDisposable : IDisposable
