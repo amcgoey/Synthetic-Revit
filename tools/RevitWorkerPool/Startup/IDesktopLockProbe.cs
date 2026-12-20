@@ -123,7 +123,9 @@ public static class BootTimeoutHelper
         IDesktopLockProbe effectiveProbe = probe ?? Win32DesktopLockProbe.Instance;
         try
         {
-            return effectiveProbe.Probe();
+            return effectiveProbe is Win32DesktopLockProbe win32
+                ? win32.Probe(logger)
+                : effectiveProbe.Probe();
         }
         catch (Exception ex)
         {
@@ -157,17 +159,19 @@ public sealed class Win32DesktopLockProbe : IDesktopLockProbe
 
     public static IDesktopLockProbe Instance { get; } = new Win32DesktopLockProbe();
 
-    public DesktopLockProbeResult Probe()
+    public DesktopLockProbeResult Probe() => Probe(diagnosticLogger: null);
+
+    internal DesktopLockProbeResult Probe(Action<string>? diagnosticLogger)
     {
         if (!OperatingSystem.IsWindows())
         {
             return DesktopLockProbeResult.Unlocked;
         }
 
-        uint sessionId = GetCurrentSessionId();
-        string? windowStationName = GetCurrentWindowStationName();
-        bool rdpDisconnected = IsCurrentSessionDisconnectedRdp();
-        bool screensaverRunning = IsScreensaverRunning();
+        uint sessionId = GetCurrentSessionId(diagnosticLogger);
+        string? windowStationName = GetCurrentWindowStationName(diagnosticLogger);
+        bool rdpDisconnected = IsCurrentSessionDisconnectedRdp(diagnosticLogger);
+        bool screensaverRunning = IsScreensaverRunning(diagnosticLogger);
 
         DesktopLockProbeResult envResult = EvaluateEnvironment(
             sessionId,
@@ -279,7 +283,7 @@ public sealed class Win32DesktopLockProbe : IDesktopLockProbe
         return DesktopLockProbeResult.Unlocked;
     }
 
-    private static uint GetCurrentSessionId()
+    private static uint GetCurrentSessionId(Action<string>? diagnosticLogger)
     {
         try
         {
@@ -288,13 +292,14 @@ public sealed class Win32DesktopLockProbe : IDesktopLockProbe
                 ? sessionId
                 : uint.MaxValue;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            LogProbeFailure(diagnosticLogger, nameof(GetCurrentSessionId), ex);
             return uint.MaxValue;
         }
     }
 
-    private static string? GetCurrentWindowStationName()
+    private static string? GetCurrentWindowStationName(Action<string>? diagnosticLogger)
     {
         try
         {
@@ -306,13 +311,14 @@ public sealed class Win32DesktopLockProbe : IDesktopLockProbe
 
             return TryGetUserObjectName(hWinSta, out string? name, out _) ? name : null;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            LogProbeFailure(diagnosticLogger, nameof(GetCurrentWindowStationName), ex);
             return null;
         }
     }
 
-    private static bool IsCurrentSessionDisconnectedRdp()
+    private static bool IsCurrentSessionDisconnectedRdp(Action<string>? diagnosticLogger)
     {
         IntPtr buffer = IntPtr.Zero;
         try
@@ -332,8 +338,9 @@ public sealed class Win32DesktopLockProbe : IDesktopLockProbe
             int connectState = Marshal.ReadInt32(buffer);
             return connectState == WtsDisconnected;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            LogProbeFailure(diagnosticLogger, nameof(IsCurrentSessionDisconnectedRdp), ex);
             return false;
         }
         finally
@@ -345,7 +352,7 @@ public sealed class Win32DesktopLockProbe : IDesktopLockProbe
         }
     }
 
-    private static bool IsScreensaverRunning()
+    private static bool IsScreensaverRunning(Action<string>? diagnosticLogger)
     {
         try
         {
@@ -355,9 +362,23 @@ public sealed class Win32DesktopLockProbe : IDesktopLockProbe
                 out int isRunning,
                 0) && isRunning != 0;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            LogProbeFailure(diagnosticLogger, nameof(IsScreensaverRunning), ex);
             return false;
+        }
+    }
+
+    private static void LogProbeFailure(Action<string>? diagnosticLogger, string helperName, Exception ex)
+    {
+        string message = $"[desktop-lock] Warning: {helperName} failed: {ex.GetType().Name}: {ex.Message}";
+        if (diagnosticLogger != null)
+        {
+            diagnosticLogger(message);
+        }
+        else
+        {
+            System.Diagnostics.Trace.WriteLine(message);
         }
     }
 

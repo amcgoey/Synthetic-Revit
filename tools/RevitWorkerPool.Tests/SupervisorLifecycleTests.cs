@@ -1457,7 +1457,7 @@ public class SupervisorLifecycleTests
             Path.Combine(_tempRoot, "out", "rejected_while_draining.trx"));
         Assert.That(rejectedRun.Success, Is.False);
         Assert.That(rejectedRun.ExitCode, Is.EqualTo(2));
-        Assert.That(rejectedRun.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool"));
+        Assert.That(rejectedRun.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit"));
 
         SupervisorIpcResponse rejectedWarm = await SupervisorIpcClient.SendAsync(
             pipeName,
@@ -1465,7 +1465,7 @@ public class SupervisorLifecycleTests
             TimeSpan.FromSeconds(5));
         Assert.That(rejectedWarm.Success, Is.False);
         Assert.That(rejectedWarm.ExitCode, Is.EqualTo(2));
-        Assert.That(rejectedWarm.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool"));
+        Assert.That(rejectedWarm.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit"));
 
         // EnsureSupervisorRunningAsync must NOT spawn a competing second supervisor while DrainingWhenIdle is active.
         int spawnCalls = 0;

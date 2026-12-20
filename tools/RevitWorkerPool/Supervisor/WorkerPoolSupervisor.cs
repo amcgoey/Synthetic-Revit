@@ -62,7 +62,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     internal static readonly TimeSpan PrePipeRetryBackoff = TimeSpan.FromSeconds(2);
 
     internal const string DrainingWhenIdleErrorMessage =
-        "Supervisor is draining when idle; retry after drain completes or run --no-pool.";
+        "Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit.";
 
     private IDisposable? _bundleLease;
     private ITimer? _idleTimer;

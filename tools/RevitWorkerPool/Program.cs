@@ -652,7 +652,7 @@ public static class Program
             $"Worker Pool supervisor PID={status.SupervisorPid} on pipe '{pipeName}' has " +
             $"shimEnabled={status.ShimEnabled.ToString().ToLowerInvariant()} ({activeMode}), " +
             $"which does not match requested expectedShim={expectedShim.ToString().ToLowerInvariant()} ({requestedMode}). " +
-            $"Wait for it to drain via: RevitWorkerPool drain --when-idle --pipe-name \"{pipeName}\", or run with --no-pool.");
+            $"Wait for it to drain via: RevitWorkerPool drain --when-idle --pipe-name \"{pipeName}\", or run with --no-pool --allow-visible-revit.");
     }
 
     private static async Task<int> ExecuteStatusCommandAsync(

@@ -1499,7 +1499,7 @@ public class ProgramTests
                 stderr: rejectedErr);
             Assert.That(rejectedExit, Is.EqualTo(2));
             OneShotRunResult? rejectedRun = JsonConvert.DeserializeObject<OneShotRunResult>(rejectedOut.ToString().Trim());
-            Assert.That(rejectedRun!.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool"));
+            Assert.That(rejectedRun!.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit"));
 
             releaseExec.TrySetResult(true);
             Assert.That(await activeRunCliTask.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(0));

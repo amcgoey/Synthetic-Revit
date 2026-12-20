@@ -5887,7 +5887,7 @@ class TestDeterministicColdFallbackAndLockedDesktop(unittest.TestCase):
             ("clean_shim_error", dict(json_error="Detours injection failed for 'Revit.exe' (Win32 error 5).")),
             ("clean_shim_error", dict(json_error="Clean-Launch Launcher DLL does not export 'SyntheticLaunchSuspendedWithShimOnDesktopW'.")),
             ("clean_shim_error", dict(json_error="RevitCleanShim.dll signature invalid while waiting for worker PID 42 pipe")),
-            ("draining_when_idle", dict(json_error="Supervisor is draining when idle; retry after drain completes or run --no-pool.")),
+            ("draining_when_idle", dict(json_error="Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit.")),
             ("draining_when_idle", dict(json_error="Worker pool supervisor is draining.")),
             ("draining_when_idle", dict(json_error="Rejected in DrainingWhenIdle state while waiting for worker PID 42 pipe")),
             ("non_fallbackable_error", dict(json_error="Assembly not found: Foo.dll")),
@@ -6026,7 +6026,7 @@ class TestDeterministicColdFallbackAndLockedDesktop(unittest.TestCase):
         drain_payload = self._pool_payload(
             2027,
             trx_path,
-            error="Supervisor is draining when idle; retry after drain completes or run --no-pool.",
+            error="Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit.",
         )
         te.execute_revit_tests_via_pool(
             pool_cmd=self.pool_exe,
@@ -6308,7 +6308,7 @@ namespace SyntheticTests.Features.Sample
             ),
             (
                 "draining_when_idle",
-                dict(error="Supervisor is draining when idle; retry after drain completes or run --no-pool."),
+                dict(error="Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit."),
                 lambda v, w: (True, "CLEAN"),
                 "draining when idle",
             ),
