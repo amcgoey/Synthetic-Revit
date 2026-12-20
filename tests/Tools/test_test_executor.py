@@ -1982,16 +1982,26 @@ namespace SyntheticTests.Platform.Host
     def test_cli_parses_no_pool_no_shim_shards_and_rejects_invalid_shards(self):
         parsed_default = te.parse_cli_args([])
         self.assertFalse(parsed_default.no_pool)
+        self.assertFalse(parsed_default.allow_visible_revit)
         self.assertFalse(parsed_default.no_shim)
         self.assertIsNone(parsed_default.shards)
 
         parsed_flags = te.parse_cli_args(
-            ["--version", "2026", "--filter", "Smoke", "--category", "RevitSmoke", "--no-pool", "--no-shim", "--shards", "3"]
+            [
+                "--version", "2026",
+                "--filter", "Smoke",
+                "--category", "RevitSmoke",
+                "--no-pool",
+                "--allow-visible-revit",
+                "--no-shim",
+                "--shards", "3",
+            ]
         )
         self.assertEqual(parsed_flags.target_version, "2026")
         self.assertEqual(parsed_flags.target_class, "Smoke")
         self.assertEqual(parsed_flags.category, "RevitSmoke")
         self.assertTrue(parsed_flags.no_pool)
+        self.assertTrue(parsed_flags.allow_visible_revit)
         self.assertTrue(parsed_flags.no_shim)
         self.assertEqual(parsed_flags.shards, 3)
 
@@ -2503,6 +2513,11 @@ namespace SyntheticTests.Platform.Host
         self.assertEqual(exit_ctx.exception.code, 0)
         self.assertEqual(legacy_checked, ["2026"])
         self.assertIn("--no-shim", pool_cmds[0])
+        output = out_buf.getvalue()
+        self.assertIn("\U0001f6a8 WARNING:", output)
+        self.assertIn("--no-shim", output)
+        self.assertIn("Reason:", output)
+        self.assertIn("Action:", output)
 
     def test_pool_mode_delegates_custom_category_without_regex_preskip(self):
         import contextlib
@@ -4218,6 +4233,280 @@ class TestRevitVstestGuard(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(res_vs.returncode, 0, msg=res_vs.stdout + res_vs.stderr)
+
+
+class TestWarningBannerAndBypassGuardrails(unittest.TestCase):
+    def test_emit_warning_banner_formats_bordered_sections_atomically_across_threads(self):
+        import concurrent.futures
+        import contextlib
+
+        banner = te.format_warning_banner(
+            title="TEST BANNER",
+            reason="Pool unavailable in test",
+            action="Inspect logs and retry",
+        )
+        lines = banner.splitlines()
+        self.assertGreaterEqual(len(lines), 6)
+        self.assertTrue(all(ch == "=" for ch in lines[0]))
+        self.assertIn("\U0001f6a8", lines[1])
+        self.assertIn("TEST BANNER", lines[1])
+        self.assertIn("Reason: Pool unavailable in test", lines)
+        self.assertIn("Action: Inspect logs and retry", lines)
+        self.assertEqual(lines[-1], lines[0])
+
+        class _ChunkedWriter:
+            def __init__(self):
+                self.chunks = []
+
+            def write(self, data):
+                self.chunks.append(data)
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def getvalue(self):
+                return "".join(self.chunks)
+
+        writer = _ChunkedWriter()
+        worker_count = 12
+        with contextlib.redirect_stdout(writer):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+                futures = [
+                    pool.submit(
+                        te.emit_warning_banner,
+                        f"CONCURRENT-{i}",
+                        f"Reason-{i}",
+                        f"Action-{i}",
+                    )
+                    for i in range(worker_count)
+                ]
+                for fut in futures:
+                    fut.result()
+
+        output_lines = writer.getvalue().splitlines()
+        border = "=" * len(lines[0])
+        # Every banner must appear as an intact 6-line block without interleaved lines
+        self.assertEqual(len(output_lines), worker_count * 6)
+        seen_indices = set()
+        for idx in range(0, len(output_lines), 6):
+            block = output_lines[idx : idx + 6]
+            self.assertEqual(block[0], border, msg=f"Block {idx // 6} top border broken: {block}")
+            self.assertIn("\U0001f6a8", block[1], msg=f"Block {idx // 6} header broken: {block}")
+            tag = block[1].split("CONCURRENT-", 1)[1].strip()
+            self.assertIn(f"Reason: Reason-{tag}", block, msg=f"Interleaved block: {block}")
+            self.assertIn(f"Action: Action-{tag}", block, msg=f"Interleaved block: {block}")
+            self.assertEqual(block[5], border, msg=f"Block {idx // 6} bottom border broken: {block}")
+            seen_indices.add(int(tag))
+        self.assertEqual(seen_indices, set(range(worker_count)))
+
+    def test_configure_utf8_streams_and_cp1252_banner_subprocess(self):
+        class _ReconfigurableStream:
+            def __init__(self):
+                self.calls = []
+
+            def reconfigure(self, **kwargs):
+                self.calls.append(kwargs)
+
+        fake_out = _ReconfigurableStream()
+        fake_err = _ReconfigurableStream()
+        te.configure_utf8_streams(stdout=fake_out, stderr=fake_err)
+        self.assertEqual(fake_out.calls, [{"encoding": "utf-8", "errors": "replace"}])
+        self.assertEqual(fake_err.calls, [{"encoding": "utf-8", "errors": "replace"}])
+
+        # Must be a safe no-op on streams lacking reconfigure (e.g. StringIO)
+        te.configure_utf8_streams(stdout=io.StringIO(), stderr=io.StringIO())
+
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "cp1252"
+        snippet = (
+            "import importlib.util, sys; "
+            f"spec = importlib.util.spec_from_file_location('te', {SCRIPT_PATH!r}); "
+            "te = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(te); "
+            "te.configure_utf8_streams(); "
+            "te.emit_warning_banner('CP1252 TEST', 'Unicode \U0001f6a8 reason', 'Unicode \U0001f6a8 action'); "
+            "sys.stderr.write('stderr \U0001f6a8 ok\\n'); sys.stderr.flush()"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertNotIn("UnicodeEncodeError", res.stderr)
+        self.assertNotIn("UnicodeDecodeError", res.stderr)
+        self.assertIn("\U0001f6a8 WARNING: CP1252 TEST", res.stdout)
+        self.assertIn("stderr \U0001f6a8 ok", res.stderr)
+
+    def test_subprocess_run_text_calls_specify_utf8_replace(self):
+        from unittest import mock
+
+        recorded = []
+
+        def _spy_run(cmd, **kwargs):
+            recorded.append((cmd, kwargs))
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"success": true, "exitCode": 0, "totalTests": 1, "workerIds": []}', stderr="")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ok, _ = te.run_journal_cleanliness_gate(
+                "2026",
+                "run_utf8",
+                os.path.join(tmpdir, "snap.json"),
+                runner=_spy_run,
+            )
+            self.assertTrue(ok)
+
+            ok_w, _ = te.run_worker_journal_cleanliness_gate(
+                "2026",
+                "w_utf8",
+                runner=_spy_run,
+            )
+            self.assertTrue(ok_w)
+
+            out_log = os.path.join(tmpdir, "output_2026.log")
+            trx_path = os.path.join(tmpdir, "results_2026.trx")
+            te.execute_revit_tests_via_pool(
+                pool_cmd="fake_pool.exe",
+                version="2026",
+                dll_path=os.path.join(tmpdir, "fake.dll"),
+                trx_path=trx_path,
+                workspace_path=tmpdir,
+                out_file_path=out_log,
+                runner=_spy_run,
+                journal_gate_fn=lambda *a, **kw: (True, "CLEAN"),
+                expect_shim=False,
+                print_fn=lambda *_: None,
+            )
+
+            with mock.patch.object(te.subprocess, "run", side_effect=_spy_run):
+                ok_build, _ = te._build_isolated_project(
+                    dotnet_exe="dotnet",
+                    csproj_path=os.path.join(tmpdir, "fake.csproj"),
+                    proj_name="Fake",
+                    target_key="2026",
+                    target_build_root=tmpdir,
+                    run_id="run_utf8",
+                    build_log_path=os.path.join(tmpdir, "build.log"),
+                    is_headless=False,
+                    print_fn=lambda *_: None,
+                )
+            self.assertTrue(ok_build)
+
+        self.assertEqual(len(recorded), 4)
+        for cmd, kwargs in recorded:
+            self.assertTrue(kwargs.get("text"), msg=f"Expected text=True for {cmd}")
+            self.assertEqual(kwargs.get("encoding"), "utf-8", msg=f"Missing utf-8 encoding for {cmd}")
+            self.assertEqual(kwargs.get("errors"), "replace", msg=f"Missing errors='replace' for {cmd}")
+
+    def test_cli_no_pool_without_allow_visible_revit_exits_2(self):
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "cp1252"
+        with tempfile.TemporaryDirectory() as empty_cwd:
+            res = subprocess.run(
+                [sys.executable, SCRIPT_PATH, "--version", "2026", "--no-pool"],
+                cwd=empty_cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+        self.assertEqual(res.returncode, 2, msg=f"stdout={res.stdout}\nstderr={res.stderr}")
+        combined = res.stdout + "\n" + res.stderr
+        self.assertIn("--allow-visible-revit", combined)
+        self.assertIn("deterministic", combined.lower())
+        self.assertIn("fallback", combined.lower())
+        self.assertNotIn("UnicodeEncodeError", combined)
+
+    def test_resolve_worker_mode_and_run_test_suite_no_pool_emit_warning_banner(self):
+        import contextlib
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mode, cmd, msg = te.resolve_worker_mode(no_pool=True, workspace_path=tmpdir, env={})
+            self.assertEqual(mode, "cold")
+            self.assertIsNone(cmd)
+            self.assertIn("\U0001f6a8 WARNING:", msg)
+            self.assertIn("Reason:", msg)
+            self.assertIn("Action:", msg)
+            self.assertIn("--no-pool", msg)
+
+            # Minimal Revit 2026 test project fixture
+            proj_dir = os.path.join(tmpdir, "tests", "Projects", "Synthetic.RevitTests.2026")
+            os.makedirs(proj_dir, exist_ok=True)
+            with open(os.path.join(proj_dir, "Synthetic.RevitTests.2026.csproj"), "w", encoding="utf-8") as f:
+                f.write("<Project><PropertyGroup><TargetFramework>net8.0-windows8.0</TargetFramework></PropertyGroup></Project>")
+            with open(os.path.join(proj_dir, "SmokeTests.cs"), "w", encoding="utf-8") as f:
+                f.write("public class SmokeTests {}")
+            temp_build_root = os.path.join(tmpdir, "builds")
+            os.makedirs(temp_build_root, exist_ok=True)
+
+            out_buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": tmpdir}, clear=False), \
+                 mock.patch("os.getcwd", return_value=tmpdir), \
+                 mock.patch.object(te.tempfile, "gettempdir", return_value=temp_build_root), \
+                 mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                 mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                 mock.patch.object(te.subprocess, "run", return_value=subprocess.CompletedProcess(["dotnet"], 0, stdout="", stderr="")), \
+                 mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "check_legacy_programdata_manifest"), \
+                 mock.patch.object(te, "snapshot_known_journals"), \
+                 mock.patch.object(te, "RicaunBundleLease", return_value=contextlib.nullcontext()), \
+                 mock.patch.object(te, "execute_revit_test_with_startup_gate", return_value=(0, False, "r1", False)), \
+                 mock.patch.object(te, "_parse_trx_file", return_value=(1, 1, 0, [], "")), \
+                 mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+                 contextlib.redirect_stdout(out_buf):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    te.run_test_suite(target_version="2026", no_pool=True, allow_visible_revit=True)
+
+            self.assertEqual(exit_ctx.exception.code, 0)
+            output = out_buf.getvalue()
+            self.assertIn("\U0001f6a8 WARNING:", output)
+            self.assertIn("Reason:", output)
+            self.assertIn("Action:", output)
+            self.assertIn("visible", output.lower())
+            self.assertIn("--no-pool", output)
+
+    def test_run_test_suite_no_shim_with_no_pool_still_emits_no_shim_banner(self):
+        import contextlib
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proj_dir = os.path.join(tmpdir, "tests", "Projects", "Synthetic.RevitTests.2026")
+            os.makedirs(proj_dir, exist_ok=True)
+            with open(os.path.join(proj_dir, "Synthetic.RevitTests.2026.csproj"), "w", encoding="utf-8") as f:
+                f.write("<Project><PropertyGroup><TargetFramework>net8.0-windows8.0</TargetFramework></PropertyGroup></Project>")
+            with open(os.path.join(proj_dir, "SmokeTests.cs"), "w", encoding="utf-8") as f:
+                f.write("public class SmokeTests {}")
+            temp_build_root = os.path.join(tmpdir, "builds")
+            os.makedirs(temp_build_root, exist_ok=True)
+
+            out_buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": tmpdir}, clear=False), \
+                 mock.patch("os.getcwd", return_value=tmpdir), \
+                 mock.patch.object(te.tempfile, "gettempdir", return_value=temp_build_root), \
+                 mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                 mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                 mock.patch.object(te.subprocess, "run", return_value=subprocess.CompletedProcess(["dotnet"], 0, stdout="", stderr="")), \
+                 mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "check_legacy_programdata_manifest"), \
+                 mock.patch.object(te, "snapshot_known_journals"), \
+                 mock.patch.object(te, "RicaunBundleLease", return_value=contextlib.nullcontext()), \
+                 mock.patch.object(te, "execute_revit_test_with_startup_gate", return_value=(0, False, "r1", False)), \
+                 mock.patch.object(te, "_parse_trx_file", return_value=(1, 1, 0, [], "")), \
+                 mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+                 contextlib.redirect_stdout(out_buf):
+                with self.assertRaises(SystemExit):
+                    te.run_test_suite(target_version="2026", no_pool=True, allow_visible_revit=True, no_shim=True)
+
+            output = out_buf.getvalue()
+            self.assertIn("--no-shim", output)
+            self.assertEqual(output.count("\U0001f6a8 WARNING:"), 2)
 
 
 if __name__ == "__main__":
