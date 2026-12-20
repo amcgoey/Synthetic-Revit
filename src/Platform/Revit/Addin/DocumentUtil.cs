@@ -113,8 +113,26 @@ namespace Synthetic.Platform.Revit
                 }
                 catch (Exception cleanupEx)
                 {
-                    Debug.WriteLine($"[DocumentUtil.Purge] Failed to stop eTransmit error processing: {cleanupEx.Message}");
+                    LogPurgeCleanupWarning(app, cleanupEx);
                 }
+            }
+        }
+
+        private static void LogPurgeCleanupWarning(Application app, Exception cleanupEx)
+        {
+            string sanitizedMessage = (cleanupEx.Message ?? string.Empty)
+                .Replace('\r', ' ')
+                .Replace('\n', ' ')
+                .Trim();
+
+            string line = $"[PURGE_WARNING] Failed to stop eTransmit error processing ({cleanupEx.GetType().FullName}): {sanitizedMessage}";
+            try
+            {
+                app.WriteJournalComment(line, false);
+            }
+            catch (Exception journalEx)
+            {
+                Trace.WriteLine($"{line} (journal write failed: {journalEx.Message})");
             }
         }
     }
