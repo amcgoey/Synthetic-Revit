@@ -5803,5 +5803,558 @@ class TestWorkerPoolAutoBuildAndAtomicSwap(unittest.TestCase):
         self.assertIn("auto-built", msg3.lower())
 
 
+class TestDeterministicColdFallbackAndLockedDesktop(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        self.temp_build_root = os.path.join(self.root, "temp_root")
+        os.makedirs(self.temp_build_root, exist_ok=True)
+        self.pool_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(self.pool_dir, exist_ok=True)
+        for name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(self.pool_dir, name), "wb") as f:
+                f.write(b"stub")
+        self.pool_exe = os.path.join(self.pool_dir, "RevitWorkerPool.exe")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _create_revit_project(self, ver):
+        proj_dir = os.path.join(self.root, "tests", "Projects", f"Synthetic.RevitTests.{ver}")
+        os.makedirs(proj_dir, exist_ok=True)
+        csproj = os.path.join(proj_dir, f"Synthetic.RevitTests.{ver}.csproj")
+        tfm = "net48" if int(ver) <= 2024 else ("net8.0-windows8.0" if int(ver) <= 2026 else "net10.0-windows8.0")
+        with open(csproj, "w", encoding="utf-8") as f:
+            f.write(f"<Project><PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup></Project>")
+        return csproj
+
+    def _write_trx(self, trx_path, passed_names=(), failed_tests=()):
+        os.makedirs(os.path.dirname(trx_path), exist_ok=True)
+        total = len(passed_names) + len(failed_tests)
+        passed = len(passed_names)
+        failed = len(failed_tests)
+        lines = [
+            '<?xml version="1.0" encoding="utf-8"?>',
+            '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">',
+            "  <Results>",
+        ]
+        for name in passed_names:
+            lines.append(f'    <UnitTestResult testName="{name}" outcome="Passed" />')
+        for name, msg, trace in failed_tests:
+            lines.extend([
+                f'    <UnitTestResult testName="{name}" outcome="Failed">',
+                f"      <Output><ErrorInfo><Message>{msg}</Message><StackTrace>{trace}</StackTrace></ErrorInfo></Output>",
+                "    </UnitTestResult>",
+            ])
+        lines.extend([
+            "  </Results>",
+            "  <ResultSummary>",
+            f'    <Counters total="{total}" executed="{total}" passed="{passed}" failed="{failed}" />',
+            "  </ResultSummary>",
+            "</TestRun>",
+        ])
+        with open(trx_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+
+    def _pool_payload(self, ver, trx_path, **overrides):
+        payload = {
+            "success": False,
+            "exitCode": 2,
+            "version": int(ver),
+            "trxPath": trx_path,
+            "workerIds": [],
+            "shardCount": 1,
+            "totalTests": 0,
+            "passedTests": 0,
+            "failedTests": 0,
+            "skippedTests": 0,
+            "zeroMatches": False,
+            "shimEnabled": True,
+            "lockedDesktop": False,
+            "error": None,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_classify_worker_pool_fallback_eligibility_enforces_narrow_allowlist_and_precedence(self):
+        # Non-fallbackable signals always fail closed (even when combined with boot/pipe exhaustion text)
+        non_fallback_cases = [
+            ("locked_desktop", dict(json_error="Timed out waiting for worker PID 12 pipe", locked_desktop=True)),
+            ("locked_desktop", dict(json_error="Timed out waiting for worker PID 12 pipe [LOCKED_DESKTOP]", locked_desktop=None)),
+            ("dirty_partial_journal", dict(json_error="PrePipeWorkerExitException: Exhausted 3 boot attempt(s)", journal_clean=False)),
+            ("shim_disabled_mismatch", dict(json_error="PrePipeWorkerExitException: Exhausted 3 boot attempt(s)", expect_shim=True, shim_enabled=False)),
+            ("clean_shim_error", dict(json_error="CleanShimLaunchException: RevitCleanShim.dll failed Authenticode verification")),
+            ("clean_shim_error", dict(json_error="Detours injection failed for 'Revit.exe' (Win32 error 5).")),
+            ("clean_shim_error", dict(json_error="Clean-Launch Launcher DLL does not export 'SyntheticLaunchSuspendedWithShimOnDesktopW'.")),
+            ("clean_shim_error", dict(json_error="RevitCleanShim.dll signature invalid while waiting for worker PID 42 pipe")),
+            ("draining_when_idle", dict(json_error="Supervisor is draining when idle; retry after drain completes or run --no-pool.")),
+            ("draining_when_idle", dict(json_error="Worker pool supervisor is draining.")),
+            ("draining_when_idle", dict(json_error="Rejected in DrainingWhenIdle state while waiting for worker PID 42 pipe")),
+            ("non_fallbackable_error", dict(json_error="Assembly not found: Foo.dll")),
+            ("non_fallbackable_error", dict(json_error="Unknown option: --max-workers")),
+            ("non_fallbackable_error", dict(json_error="NullReferenceException in supervisor")),
+        ]
+        for expected_cat, kwargs in non_fallback_cases:
+            with self.subTest(expected_cat=expected_cat, kwargs=kwargs):
+                eligible, cat, _ = te.classify_worker_pool_fallback_eligibility(**kwargs)
+                self.assertFalse(eligible)
+                self.assertEqual(cat, expected_cat)
+
+        # Eligible boot/pipe exhaustion errors fall back cleanly
+        eligible_cases = [
+            "PrePipeWorkerExitException: Worker PID 123 exited (code -1073740791) before named pipe 'ricaun.Revit.123' opened. Exhausted 3 boot attempt(s).",
+            "Timed out after 120.0s waiting for worker PID 99 pipe 'ricaun.Revit.99'.",
+            "Worker PID 99 pipe 'ricaun.Revit.99' did not report ServerMessage.IsBusy == false within 120.0s.",
+            "Worker PID 99 exited (code 1) during readiness handshake.",
+            "Revit 2027 worker boot failed unexpectedly across 3 attempt(s).",
+            "Revit 2027 worker startup aborted by TaskDialog_External_Tools_External_Tool_Failure after 2 attempt(s).",
+            "Supervisor pipe 'SyntheticWorkerPool' closed before returning a response.",
+            "Failed to launch detached Worker Pool supervisor on pipe 'SyntheticWorkerPool'.",
+            "Timed out waiting for supervisor readiness.",
+        ]
+        for err_msg in eligible_cases:
+            with self.subTest(err_msg=err_msg):
+                eligible, cat, reason = te.classify_worker_pool_fallback_eligibility(
+                    json_error=err_msg,
+                    locked_desktop=False,
+                    journal_clean=True,
+                    expect_shim=True,
+                    shim_enabled=True,
+                )
+                self.assertTrue(eligible)
+                self.assertEqual(cat, "boot_pipe_exhaustion")
+                self.assertTrue(reason)
+
+    def test_execute_revit_tests_via_pool_locked_desktop_and_partial_shard_gating(self):
+        trx_path = os.path.join(self.root, "results_2027.trx")
+        out_log = os.path.join(self.root, "output_2027.log")
+
+        # 1. lockedDesktop=True emits 🚨 locked-desktop banner and never marks fallback_eligible
+        locked_lines = []
+        locked_gated = []
+        locked_details = {}
+        locked_payload = self._pool_payload(
+            2027,
+            trx_path,
+            workerIds=["w_locked_1"],
+            lockedDesktop=True,
+            error="Timed out after 120.0s waiting for worker PID 123 pipe 'ricaun.Revit.123'. [LOCKED_DESKTOP]",
+        )
+        ran, had_err, rc = te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(locked_payload), stderr=""),
+            journal_gate_fn=lambda v, w: (locked_gated.append((v, w)), (True, f"Worker {w}: CLEAN"))[1],
+            details_out=locked_details,
+            print_fn=locked_lines.append,
+        )
+        self.assertFalse(ran)
+        self.assertTrue(had_err)
+        self.assertEqual(rc, 2)
+        self.assertTrue(locked_details["locked_desktop"])
+        self.assertFalse(locked_details["fallback_eligible"])
+        self.assertEqual(locked_details["fallback_category"], "locked_desktop")
+        self.assertEqual(locked_gated, [("2027", "w_locked_1")])
+        locked_out = "\n".join(locked_lines)
+        self.assertIn(te.WARNING_BANNER_MARKER, locked_out)
+        self.assertIn("LOCKED DESKTOP", locked_out.upper())
+        self.assertIn("Reason:", locked_out)
+        self.assertIn("Action:", locked_out)
+
+        # 2. Boot/pipe exhaustion with dirty partial workerId -> gates first and fails closed
+        dirty_gated = []
+        dirty_details = {}
+        exhaust_payload = self._pool_payload(
+            2027,
+            trx_path,
+            workerIds=["w_part_1", "w_part_2"],
+            totalTests=0,
+            error="PrePipeWorkerExitException: Worker PID 55 exited (code -1073740791) before named pipe 'ricaun.Revit.55' opened. Exhausted 3 boot attempt(s).",
+        )
+        ran_d, had_err_d, rc_d = te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(exhaust_payload), stderr=""),
+            journal_gate_fn=lambda v, w: (
+                dirty_gated.append((v, w)),
+                (False, f"Worker {w}: DIRTY") if w == "w_part_2" else (True, f"Worker {w}: CLEAN"),
+            )[1],
+            details_out=dirty_details,
+            print_fn=lambda *_: None,
+        )
+        self.assertFalse(ran_d)
+        self.assertTrue(had_err_d)
+        self.assertEqual(rc_d, 2)
+        self.assertEqual(dirty_gated, [("2027", "w_part_1"), ("2027", "w_part_2")])
+        self.assertFalse(dirty_details["journal_clean"])
+        self.assertFalse(dirty_details["fallback_eligible"])
+        self.assertEqual(dirty_details["fallback_category"], "dirty_partial_journal")
+
+        # 3. Boot/pipe exhaustion with clean partial workerIds -> marks fallback_eligible=True
+        clean_gated = []
+        clean_details = {}
+        ran_c, had_err_c, rc_c = te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(exhaust_payload), stderr=""),
+            journal_gate_fn=lambda v, w: (clean_gated.append((v, w)), (True, f"Worker {w}: CLEAN"))[1],
+            details_out=clean_details,
+            print_fn=lambda *_: None,
+        )
+        self.assertFalse(ran_c)
+        self.assertTrue(had_err_c)
+        self.assertEqual(rc_c, 2)
+        self.assertEqual(clean_gated, [("2027", "w_part_1"), ("2027", "w_part_2")])
+        self.assertTrue(clean_details["journal_clean"])
+        self.assertTrue(clean_details["fallback_eligible"])
+        self.assertEqual(clean_details["fallback_category"], "boot_pipe_exhaustion")
+
+        # 4. DrainingWhenIdle fails closed without fallback
+        drain_details = {}
+        drain_payload = self._pool_payload(
+            2027,
+            trx_path,
+            error="Supervisor is draining when idle; retry after drain completes or run --no-pool.",
+        )
+        te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(drain_payload), stderr=""),
+            details_out=drain_details,
+            print_fn=lambda *_: None,
+        )
+        self.assertFalse(drain_details["fallback_eligible"])
+        self.assertEqual(drain_details["fallback_category"], "draining_when_idle")
+
+        # 5. Unexpected shimEnabled=false on failed run fails closed without fallback
+        shim_details = {}
+        shim_payload = self._pool_payload(
+            2027,
+            trx_path,
+            shimEnabled=False,
+            error="PrePipeWorkerExitException: Exhausted 3 boot attempt(s).",
+        )
+        te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(shim_payload), stderr=""),
+            expect_shim=True,
+            details_out=shim_details,
+            print_fn=lambda *_: None,
+        )
+        self.assertFalse(shim_details["fallback_eligible"])
+        self.assertEqual(shim_details["fallback_category"], "shim_disabled_mismatch")
+
+    def test_run_test_suite_boot_exhaustion_falls_back_no_build_expanded_filter_and_exits_zero(self):
+        import contextlib
+        from unittest import mock
+
+        self._create_revit_project("2026")
+        sample_test_dir = os.path.join(self.root, "tests", "Features", "Sample", "Revit")
+        os.makedirs(sample_test_dir, exist_ok=True)
+        with open(os.path.join(sample_test_dir, "SmokeSampleTests.cs"), "w", encoding="utf-8") as f:
+            f.write(
+                """using NUnit.Framework;
+namespace SyntheticTests.Features.Sample
+{
+    [TestFixture]
+    [Category("RevitSmoke")]
+    public class SmokeSampleTests
+    {
+        [Test]
+        public void PassesInFallback() {}
+    }
+}
+"""
+            )
+
+        build_calls = []
+        pool_calls = []
+        cold_cmds = []
+        cold_envs = []
+        gated = []
+        recorded_log_files = []
+
+        def fake_subproc_run(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == "build":
+                build_calls.append(list(cmd))
+                iso_root = next(a.split("=", 1)[1] for a in cmd if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+                os.makedirs(iso_root, exist_ok=True)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[0] == self.pool_exe:
+                pool_calls.append(list(cmd))
+                trx_path = cmd[cmd.index("--trx") + 1]
+                payload = self._pool_payload(
+                    2026,
+                    trx_path,
+                    workerIds=["w_partial_clean"],
+                    totalTests=0,
+                    error="PrePipeWorkerExitException: Worker PID 77 exited (code -1073740791) before named pipe 'ricaun.Revit.77' opened. Exhausted 3 boot attempt(s).",
+                )
+                return subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(payload), stderr="[supervisor] exhausted retries\n")
+            raise AssertionError(f"Unexpected subprocess.run call: {cmd}")
+
+        def fake_cold_gate(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+            cold_cmds.append(list(cmd))
+            cold_envs.append(dict(worker_env))
+            recorded_log_files.append(getattr(out_f, "name", ""))
+            results_dir = cmd[cmd.index("--results-directory") + 1]
+            logger_arg = cmd[cmd.index("--logger") + 1]
+            log_name = logger_arg.split("LogFileName=", 1)[1]
+            self._write_trx(os.path.join(results_dir, log_name), passed_names=["PassesInFallback"])
+            return 0, False, run_id, False
+
+        out_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "check_legacy_programdata_manifest"), \
+             mock.patch.object(te, "snapshot_known_journals"), \
+             mock.patch.object(te, "has_new_journal_since_snapshot", return_value=True), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: (gated.append((v, w)), (True, f"Worker {w}: CLEAN"))[1]), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+             mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_gate), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_run), \
+             contextlib.redirect_stdout(out_buf):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                te.run_test_suite(target_version="2026", category="RevitSmoke")
+
+        out_text = out_buf.getvalue()
+        self.assertEqual(exit_ctx.exception.code, 0, msg=out_text)
+        # Pool built once; cold fallback reused target_build_root with --no-build (no second build!)
+        self.assertEqual(len(build_calls), 1)
+        self.assertEqual(len(pool_calls), 1)
+        self.assertEqual(len(cold_cmds), 1)
+        self.assertEqual(gated, [("2026", "w_partial_clean")])
+
+        build_iso = next(a.split("=", 1)[1] for a in build_calls[0] if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+        cold_iso = next(a.split("=", 1)[1] for a in cold_cmds[0] if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+        build_run_id = next(a.split("=", 1)[1] for a in build_calls[0] if a.startswith("-p:SyntheticRunId="))
+        cold_run_id = next(a.split("=", 1)[1] for a in cold_cmds[0] if a.startswith("-p:SyntheticRunId="))
+        self.assertIn("--no-build", cold_cmds[0])
+        self.assertEqual(cold_iso, build_iso)
+        self.assertEqual(cold_run_id, build_run_id)
+
+        # Expanded filter from tests_dir (not raw category name) passed to cold dotnet test
+        self.assertIn("--filter", cold_cmds[0])
+        cold_filter = cold_cmds[0][cold_cmds[0].index("--filter") + 1]
+        self.assertIn("FullyQualifiedName~SyntheticTests.Features.Sample.SmokeSampleTests", cold_filter)
+        self.assertEqual(cold_envs[0].get("SYNTHETIC_TEST_EXECUTOR"), "1")
+
+        # 🚨 warning banner emitted and cold fallback log does not clobber pool output_2026.log
+        self.assertIn(te.WARNING_BANNER_MARKER, out_text)
+        self.assertIn("COLD FALLBACK", out_text.upper())
+        self.assertIn("Reason:", out_text)
+        self.assertIn("Action:", out_text)
+        self.assertNotIn("Worker Pool / Execution Errors", out_text)
+        self.assertTrue(any("cold_fallback" in p for p in recorded_log_files))
+
+    def test_run_test_suite_serializes_cold_fallbacks_outside_pool_executor_and_honors_fail_fast(self):
+        import contextlib
+        from unittest import mock
+
+        self._create_revit_project("2025")
+        self._create_revit_project("2026")
+
+        # Part A: Both 2025 and 2026 hit eligible boot exhaustion -> both finish pool phase BEFORE
+        # any cold fallback starts, cold fallbacks run strictly sequentially, and combined exit is 0.
+        pool_lock = threading.Lock()
+        pool_finished = []
+        cold_lock = threading.Lock()
+        cold_active = 0
+        max_cold_active = 0
+        cold_events = []
+
+        def fake_subproc_both(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == "build":
+                iso_root = next(a.split("=", 1)[1] for a in cmd if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+                os.makedirs(iso_root, exist_ok=True)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[0] == self.pool_exe:
+                ver = cmd[cmd.index("--version") + 1]
+                trx_path = cmd[cmd.index("--trx") + 1]
+                if ver == "2026":
+                    time.sleep(0.05)
+                payload = self._pool_payload(
+                    ver,
+                    trx_path,
+                    workerIds=[],
+                    error=f"PrePipeWorkerExitException: Worker PID 1 exited before named pipe opened. Exhausted 3 boot attempt(s).",
+                )
+                with pool_lock:
+                    pool_finished.append(ver)
+                return subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(payload), stderr="")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        def fake_cold_both(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+            nonlocal cold_active, max_cold_active
+            with pool_lock:
+                self.assertEqual(set(pool_finished), {"2025", "2026"}, "Cold fallback started before ThreadPoolExecutor finished!")
+            with cold_lock:
+                cold_active += 1
+                max_cold_active = max(max_cold_active, cold_active)
+                cold_events.append(("start", str(version)))
+            time.sleep(0.05)
+            results_dir = cmd[cmd.index("--results-directory") + 1]
+            log_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+            self._write_trx(os.path.join(results_dir, log_name), passed_names=[f"Pass{version}"])
+            with cold_lock:
+                cold_events.append(("end", str(version)))
+                cold_active -= 1
+            return 0, False, run_id, False
+
+        out_a = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "check_legacy_programdata_manifest"), \
+             mock.patch.object(te, "snapshot_known_journals"), \
+             mock.patch.object(te, "has_new_journal_since_snapshot", return_value=True), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+             mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_both), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_both), \
+             contextlib.redirect_stdout(out_a):
+            with self.assertRaises(SystemExit) as ctx_a:
+                te.run_test_suite(target_version="2025,2026")
+
+        self.assertEqual(ctx_a.exception.code, 0, msg=out_a.getvalue())
+        self.assertEqual(max_cold_active, 1)
+        self.assertEqual(cold_events, [("start", "2025"), ("end", "2025"), ("start", "2026"), ("end", "2026")])
+        self.assertEqual(out_a.getvalue().count(te.WARNING_BANNER_MARKER), 2)
+
+        # Part B: fail_fast=True with 2025 lockedDesktop=true and 2026 eligible boot exhaustion ->
+        # 2025 fails closed with 🚨 locked-desktop banner and 2026 cold fallback is skipped (0 cold launches!).
+        cold_calls_b = []
+
+        def fake_subproc_ff(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == "build":
+                iso_root = next(a.split("=", 1)[1] for a in cmd if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+                os.makedirs(iso_root, exist_ok=True)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[0] == self.pool_exe:
+                ver = cmd[cmd.index("--version") + 1]
+                trx_path = cmd[cmd.index("--trx") + 1]
+                if ver == "2025":
+                    payload = self._pool_payload(
+                        ver,
+                        trx_path,
+                        lockedDesktop=True,
+                        error="Timed out waiting for worker PID 12 pipe [LOCKED_DESKTOP]",
+                    )
+                else:
+                    payload = self._pool_payload(
+                        ver,
+                        trx_path,
+                        error="PrePipeWorkerExitException: Exhausted 3 boot attempt(s).",
+                    )
+                return subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(payload), stderr="")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        out_b = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=lambda *a, **kw: cold_calls_b.append(a)), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_ff), \
+             contextlib.redirect_stdout(out_b):
+            with self.assertRaises(SystemExit) as ctx_b:
+                te.run_test_suite(target_version="2025,2026", fail_fast=True)
+
+        self.assertEqual(ctx_b.exception.code, 1, msg=out_b.getvalue())
+        self.assertEqual(cold_calls_b, [])
+        self.assertIn("LOCKED DESKTOP", out_b.getvalue().upper())
+        self.assertIn("Skipping cold fallback for Revit 2026 due to --fail-fast", out_b.getvalue())
+
+    def test_run_test_suite_fails_closed_without_cold_fallback_on_locked_draining_and_dirty_partial(self):
+        import contextlib
+        from unittest import mock
+
+        self._create_revit_project("2026")
+        cases = [
+            (
+                "locked_desktop",
+                dict(lockedDesktop=True, error="Timed out waiting for worker PID 12 pipe."),
+                lambda v, w: (True, "CLEAN"),
+                "LOCKED DESKTOP",
+            ),
+            (
+                "draining_when_idle",
+                dict(error="Supervisor is draining when idle; retry after drain completes or run --no-pool."),
+                lambda v, w: (True, "CLEAN"),
+                "draining when idle",
+            ),
+            (
+                "dirty_partial_worker_ids",
+                dict(
+                    workerIds=["w_dirty_partial"],
+                    error="PrePipeWorkerExitException: Worker PID 12 exited before named pipe opened. Exhausted 3 boot attempt(s).",
+                ),
+                lambda v, w: (False, f"Worker {w}: Cleanliness Gate Result: DIRTY"),
+                "DIRTY",
+            ),
+        ]
+        for name, payload_overrides, gate_fn, expected_marker in cases:
+            with self.subTest(case=name):
+                cold_calls = []
+
+                def fake_subproc(cmd, **kwargs):
+                    if len(cmd) > 1 and cmd[1] == "build":
+                        iso_root = next(a.split("=", 1)[1] for a in cmd if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+                        os.makedirs(iso_root, exist_ok=True)
+                        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                    if cmd[0] == self.pool_exe:
+                        trx_path = cmd[cmd.index("--trx") + 1]
+                        payload = self._pool_payload(2026, trx_path, **payload_overrides)
+                        return subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(payload), stderr="")
+                    raise AssertionError(f"Unexpected command: {cmd}")
+
+                out_buf = io.StringIO()
+                with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+                     mock.patch("os.getcwd", return_value=self.root), \
+                     mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+                     mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                     mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                     mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                     mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=gate_fn), \
+                     mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=lambda *a, **kw: cold_calls.append(a)), \
+                     mock.patch.object(te.subprocess, "run", side_effect=fake_subproc), \
+                     contextlib.redirect_stdout(out_buf):
+                    with self.assertRaises(SystemExit) as exit_ctx:
+                        te.run_test_suite(target_version="2026")
+
+                self.assertEqual(exit_ctx.exception.code, 1, msg=out_buf.getvalue())
+                self.assertEqual(cold_calls, [])
+                self.assertIn(expected_marker, out_buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

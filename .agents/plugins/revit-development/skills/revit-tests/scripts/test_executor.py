@@ -2929,6 +2929,100 @@ def _run_worker_journal_gates(gate_fn, version, worker_ids, print_fn=None, error
     return all_clean
 
 
+_NON_FALLBACKABLE_SHIM_MARKERS = (
+    "cleanshimlaunchexception",
+    "clean-launch shim",
+    "clean launch shim",
+    "clean-launch launcher",
+    "revitcleanshim",
+    "revitcleanlauncher",
+    "authenticode",
+    "winverifytrust",
+    "signature invalid",
+    "invalid signature",
+    "detours injection",
+    "syntheticlaunchsuspendedwithshim",
+    "resumethread failed for shimmed",
+    "failed to finalize shimmed worker",
+    "shimenabled=false",
+    "shim mode mismatch",
+    "expected shim",
+    "required for isolated desktop launch",
+    "expected cn=",
+)
+
+_NON_FALLBACKABLE_DRAINING_MARKERS = (
+    "drainingwhenidle",
+    "draining when idle",
+    "supervisor is draining",
+    "worker pool supervisor is draining",
+)
+
+_FALLBACK_ELIGIBLE_BOOT_PIPE_MARKERS = (
+    "prepipeworkerexitexception",
+    "pre-pipe",
+    "before named pipe",
+    "waiting for worker pid",
+    "did not report servermessage.isbusy == false",
+    "during readiness handshake",
+    "worker boot failed unexpectedly across",
+    "worker startup aborted by",
+    "boot attempts exhausted",
+    "boot exhaustion",
+    "pipe exhaustion",
+    "boot timeout",
+    "pipe timeout",
+    "timed out waiting for supervisor",
+    "failed to launch detached worker pool supervisor",
+)
+
+_BOOT_ATTEMPTS_EXHAUSTED_RE = re.compile(r"exhausted\s+\d+\s+boot\s+attempt", re.IGNORECASE)
+
+
+def classify_worker_pool_fallback_eligibility(
+    json_error="",
+    stderr_text="",
+    locked_desktop=False,
+    journal_clean=True,
+    expect_shim=True,
+    shim_enabled=None,
+):
+    """
+    Classify a failed RevitWorkerPool run for narrow deterministic cold fallback.
+
+    Returns (fallback_eligible, category, reason).
+    Fail-closed precedence: lockedDesktop -> dirty partial journal -> unexpected
+    shimEnabled=false -> Clean-Launch Shim error -> DrainingWhenIdle ->
+    eligible boot/pipe exhaustion allowlist -> fail closed on unknown errors.
+    """
+    combined = "\n".join(part for part in (json_error or "", stderr_text or "") if part).strip()
+    err_lc = combined.lower()
+
+    if locked_desktop is True or (locked_desktop is None and "[locked_desktop]" in err_lc):
+        return False, "locked_desktop", combined or "Interactive Windows desktop is locked or unavailable."
+
+    if not journal_clean:
+        return False, "dirty_partial_journal", "One or more partial Worker Pool shard journals failed --assert-clean."
+
+    if expect_shim and shim_enabled is False:
+        return False, "shim_disabled_mismatch", "RevitWorkerPool reported shimEnabled=false while Clean-Launch Shim was required."
+
+    if any(marker in err_lc for marker in _NON_FALLBACKABLE_SHIM_MARKERS):
+        return False, "clean_shim_error", combined or "Clean-Launch Shim launch/injection/signature error."
+
+    if any(marker in err_lc for marker in _NON_FALLBACKABLE_DRAINING_MARKERS):
+        return False, "draining_when_idle", combined or "Worker Pool supervisor is draining when idle."
+
+    if (
+        any(marker in err_lc for marker in _FALLBACK_ELIGIBLE_BOOT_PIPE_MARKERS)
+        or _BOOT_ATTEMPTS_EXHAUSTED_RE.search(err_lc) is not None
+        or ("supervisor pipe" in err_lc and "closed" in err_lc)
+    ):
+        return True, "boot_pipe_exhaustion", combined or "Worker Pool boot/pipe exhaustion."
+
+    return False, "non_fallbackable_error", combined or "Pool failure did not match eligible boot/pipe exhaustion."
+
+
 def execute_revit_tests_via_pool(
     pool_cmd,
     version,
@@ -2964,6 +3058,10 @@ def execute_revit_tests_via_pool(
     details.setdefault("total_tests", 0)
     details.setdefault("skew_detected", False)
     details.setdefault("skew_reasons", [])
+    details.setdefault("locked_desktop", False)
+    details.setdefault("fallback_eligible", False)
+    details.setdefault("fallback_category", "")
+    details.setdefault("fallback_reason", "")
 
     pool_args = build_worker_pool_run_command(
         pool_cmd=pool_cmd,
@@ -3049,20 +3147,74 @@ def execute_revit_tests_via_pool(
         else bool(expect_shim)
     )
 
+    locked_desktop_raw = parsed_json.get("lockedDesktop")
+    combined_err_lc = f"{json_error}\n{stderr_text}".lower()
+    is_locked_desktop = bool(locked_desktop_raw) or (
+        locked_desktop_raw is None and "[locked_desktop]" in combined_err_lc
+    )
+    details["locked_desktop"] = is_locked_desktop
+
     journal_errors = []
 
-    if is_fail_closed:
+    if is_locked_desktop:
         err_detail = json_error or stderr_text.strip() or f"exitCode={effective_rc}"
-        msg = (
-            f"[ERROR] RevitWorkerPool run for Revit {version} failed closed "
-            f"(exitCode={effective_rc}): {err_detail}. See {out_file_path}"
+        emit_warning_banner(
+            title=f"LOCKED DESKTOP DETECTED — REVIT {version} BOOT STALLED",
+            reason=(
+                f"RevitWorkerPool reported lockedDesktop=true for Revit {version} ({err_detail}). "
+                "Cold Revit fallback is disabled because an interactive locked desktop stalls on the same DirectX/WARP modal."
+            ),
+            action=(
+                "Unlock the interactive Windows desktop (or reconnect the RDP session / dismiss UAC/screensaver) "
+                "and re-run."
+            ),
+            print_fn=emit,
         )
-        emit(msg)
+        msg = (
+            f"[ERROR] RevitWorkerPool run for Revit {version} failed closed due to locked desktop "
+            f"(lockedDesktop=true, exitCode={effective_rc}): {err_detail}. See {out_file_path}"
+        )
         details["pool_error"] = msg
+        details["fallback_eligible"] = False
+        details["fallback_category"] = "locked_desktop"
+        details["fallback_reason"] = err_detail
         if worker_ids:
             if not _run_worker_journal_gates(gate_fn, version, worker_ids, print_fn=emit, error_collector=journal_errors):
                 details["journal_clean"] = False
                 details["journal_error"] = "\n".join(journal_errors)
+        return False, True, effective_rc if effective_rc != 0 else 2
+
+    if is_fail_closed:
+        err_detail = json_error or stderr_text.strip() or f"exitCode={effective_rc}"
+        if worker_ids:
+            if not _run_worker_journal_gates(gate_fn, version, worker_ids, print_fn=emit, error_collector=journal_errors):
+                details["journal_clean"] = False
+                details["journal_error"] = "\n".join(journal_errors)
+
+        fallback_eligible, fallback_category, fallback_reason = classify_worker_pool_fallback_eligibility(
+            json_error=json_error,
+            stderr_text=stderr_text,
+            locked_desktop=is_locked_desktop,
+            journal_clean=details["journal_clean"],
+            expect_shim=resolved_expect_shim,
+            shim_enabled=parsed_json.get("shimEnabled"),
+        )
+        details["fallback_eligible"] = fallback_eligible
+        details["fallback_category"] = fallback_category
+        details["fallback_reason"] = fallback_reason
+
+        if fallback_eligible:
+            msg = (
+                f"[WARN] RevitWorkerPool run for Revit {version} failed with eligible boot/pipe exhaustion "
+                f"(exitCode={effective_rc}): {err_detail}. See {out_file_path}"
+            )
+        else:
+            msg = (
+                f"[ERROR] RevitWorkerPool run for Revit {version} failed closed "
+                f"(exitCode={effective_rc}): {err_detail}. See {out_file_path}"
+            )
+        emit(msg)
+        details["pool_error"] = msg
         return False, True, effective_rc
 
     should_skip_journal_gate = total_tests == 0 and not worker_ids
@@ -3076,6 +3228,8 @@ def execute_revit_tests_via_pool(
                 )
                 emit(msg)
                 details["pool_error"] = msg
+                details["fallback_eligible"] = False
+                details["fallback_category"] = "shim_disabled_mismatch"
                 if not _run_worker_journal_gates(gate_fn, version, worker_ids, print_fn=emit, error_collector=journal_errors):
                     details["journal_clean"] = False
                     details["journal_error"] = "\n".join(journal_errors)
@@ -3084,6 +3238,8 @@ def execute_revit_tests_via_pool(
             if not _run_worker_journal_gates(gate_fn, version, worker_ids, print_fn=emit, error_collector=journal_errors):
                 details["journal_clean"] = False
                 details["journal_error"] = "\n".join(journal_errors)
+                details["fallback_eligible"] = False
+                details["fallback_category"] = "dirty_partial_journal"
                 return False, True, pool_returncode or 1
         elif not should_skip_journal_gate:
             msg = (
@@ -3107,6 +3263,8 @@ def execute_revit_tests_via_pool(
         )
         emit(msg)
         details["pool_error"] = msg
+        details["fallback_eligible"] = False
+        details["fallback_category"] = "shim_disabled_mismatch"
         if worker_ids:
             if not _run_worker_journal_gates(gate_fn, version, worker_ids, print_fn=emit, error_collector=journal_errors):
                 details["journal_clean"] = False
@@ -3164,6 +3322,9 @@ class VersionExecutionResult:
     pool_error: str = ""
     pool_exit_code: int = 0
     journal_error: str = ""
+    fallback_pending: bool = False
+    fallback_banner: str = ""
+    fallback_items: list = field(default_factory=list)
     execution_errors: list = field(default_factory=list)
     failing_tests: list = field(default_factory=list)
     trx_paths: list = field(default_factory=list)
@@ -3451,11 +3612,14 @@ def _execute_revit_target_pool(
     fail_fast_event,
     print_fn,
     max_workers=None,
+    tests_dir="",
+    defer_fallback=False,
 ):
     """Build one Revit target under build_semaphore and immediately dispatch to RevitWorkerPool."""
     start = time.monotonic()
     result = VersionExecutionResult(version=ver, is_headless=False, succeeded=True)
     target_build_root = os.path.join(run_build_root, ver)
+    resolved_tests_dir = tests_dir or os.path.join(workspace_path, "tests")
 
     if fail_fast and fail_fast_event.is_set():
         result.cancelled = True
@@ -3494,6 +3658,8 @@ def _execute_revit_target_pool(
         if not ok_build:
             result.build_error = build_err
             result.succeeded = False
+            result.fallback_pending = False
+            result.fallback_items.clear()
             if fail_fast:
                 fail_fast_event.set()
             result.duration_seconds = time.monotonic() - start
@@ -3542,6 +3708,35 @@ def _execute_revit_target_pool(
                 details_out=pool_details,
                 print_fn=print_fn,
             )
+
+            if not pool_details.get("journal_clean", True):
+                result.journal_clean = False
+                if pool_details.get("journal_error"):
+                    result.journal_error = (
+                        f"{result.journal_error}\n{pool_details['journal_error']}".strip()
+                    )
+
+            can_fallback = bool(
+                pool_err
+                and not ran_pool
+                and pool_details.get("fallback_eligible", False)
+                and pool_details.get("journal_clean", True)
+                and not result.pool_error
+            )
+            if can_fallback:
+                result.fallback_pending = True
+                result.fallback_items.append(
+                    {
+                        "csproj_path": csproj_path,
+                        "proj_name": proj_name,
+                        "tfm": tfm,
+                        "is_multi_tfm": is_multi_tfm,
+                        "reason": pool_details.get("fallback_reason") or f"exitCode={pool_rc}",
+                        "pool_log_path": out_file_path,
+                    }
+                )
+                continue
+
             result.trx_paths.append(trx_path)
             if pool_details.get("zero_matches"):
                 result.zero_matches = True
@@ -3551,19 +3746,62 @@ def _execute_revit_target_pool(
             elif pool_err:
                 result.pool_exit_code = pool_rc
 
-            if not pool_details.get("journal_clean", True):
-                result.journal_clean = False
-                if pool_details.get("journal_error"):
-                    result.journal_error = (
-                        f"{result.journal_error}\n{pool_details['journal_error']}".strip()
-                    )
-
             if pool_details.get("pool_error"):
                 result.pool_error = (
                     f"{result.pool_error}\n{pool_details['pool_error']}".strip()
                 )
+                result.fallback_pending = False
+                result.fallback_items.clear()
             elif pool_err and pool_details.get("journal_clean", True):
                 result.pool_error = f"RevitWorkerPool failed for Revit {ver} (exitCode={pool_rc})."
+                result.fallback_pending = False
+                result.fallback_items.clear()
+
+    if (
+        result.fallback_pending
+        and not result.build_error
+        and not result.pool_error
+        and result.journal_clean
+    ):
+        result.duration_seconds = time.monotonic() - start
+        if defer_fallback:
+            return result
+        if fail_fast and fail_fast_event.is_set():
+            result.cancelled = True
+            result.fallback_pending = False
+            return result
+        banner_reason = " ".join(str(result.fallback_items[0]["reason"]).split())
+        result.fallback_banner = emit_warning_banner(
+            title=f"WORKER POOL COLD FALLBACK — REVIT {ver} (VISIBLE REVIT)",
+            reason=(
+                f"RevitWorkerPool exhausted boot/pipe retries for Revit {ver} ({banner_reason}). "
+                "Falling back sequentially to cold --no-build execution under Startup Gate "
+                "(launches visible, unshimmed Revit windows)."
+            ),
+            action=(
+                "Inspect the Worker Pool log (output_*.log) if boot failures persist; "
+                "subsequent runs will retry the shimmed Worker Pool automatically."
+            ),
+            print_fn=print_fn,
+        )
+        return _execute_revit_target_cold(
+            ver=ver,
+            csproj_list=csproj_list,
+            target_class=target_class,
+            category=category,
+            target_framework=target_framework,
+            test_dir=resolved_tests_dir,
+            workspace_path=workspace_path,
+            run_build_root=run_build_root,
+            run_results_dir=run_results_dir,
+            run_id=run_id,
+            dotnet_exe=dotnet_exe,
+            print_fn=print_fn,
+            skip_build=True,
+            only_items=result.fallback_items,
+            existing_result=result,
+            artifact_suffix="_cold_fallback",
+        )
 
     _collect_target_trx_results(result)
     if (
@@ -3600,6 +3838,13 @@ def _execute_revit_target_pool(
     return result
 
 
+def _with_filename_suffix(filename, suffix):
+    if not suffix:
+        return filename
+    stem, ext = os.path.splitext(filename)
+    return f"{stem}{suffix}{ext}"
+
+
 def _execute_revit_target_cold(
     ver,
     csproj_list,
@@ -3613,18 +3858,44 @@ def _execute_revit_target_cold(
     run_id,
     dotnet_exe,
     print_fn,
+    skip_build=False,
+    only_items=None,
+    existing_result=None,
+    artifact_suffix="",
 ):
     """Build and execute one Revit target sequentially using an isolated cold dotnet test worker."""
     start = time.monotonic()
-    result = VersionExecutionResult(version=ver, is_headless=False, succeeded=True)
+    result = existing_result if existing_result is not None else VersionExecutionResult(version=ver, is_headless=False, succeeded=True)
+    prior_duration = result.duration_seconds if existing_result is not None else 0.0
+    if existing_result is not None:
+        result.fallback_pending = False
+        result.pool_exit_code = 0
+        result.total_count = 0
+        result.total_tests = 0
+        result.passed_count = 0
+        result.failed_count = 0
+        result.failing_tests = []
     target_build_root = os.path.join(run_build_root, ver)
-    any_tfm_executed = False
+    any_tfm_executed = result.executed if existing_result is not None else False
 
-    for csproj_path in csproj_list:
-        selected_tfms, is_multi_tfm = _select_project_tfms(csproj_path, target_framework)
-        if not selected_tfms:
-            continue
+    if only_items is not None:
+        grouped_work = []
+        by_csproj = {}
+        for item in only_items:
+            cp = item["csproj_path"]
+            if cp not in by_csproj:
+                entry = (cp, [], bool(item.get("is_multi_tfm")))
+                by_csproj[cp] = entry
+                grouped_work.append(entry)
+            by_csproj[cp][1].append(item.get("tfm", ""))
+    else:
+        grouped_work = []
+        for csproj_path in csproj_list:
+            selected_tfms, is_multi_tfm = _select_project_tfms(csproj_path, target_framework)
+            if selected_tfms:
+                grouped_work.append((csproj_path, selected_tfms, is_multi_tfm))
 
+    for csproj_path, selected_tfms, is_multi_tfm in grouped_work:
         filter_expr, matched_zero = build_test_filter(
             is_logic=False,
             target_class=target_class,
@@ -3642,30 +3913,41 @@ def _execute_revit_target_cold(
         os.makedirs(run_results_dir, exist_ok=True)
         proj_name = os.path.splitext(os.path.basename(csproj_path))[0]
         build_log_path = os.path.join(run_results_dir, f"build_{ver}.log")
-        result.build_log_path = build_log_path
+        if not result.build_log_path:
+            result.build_log_path = build_log_path
 
-        ok_build, build_err = _build_isolated_project(
-            dotnet_exe,
-            csproj_path,
-            proj_name,
-            ver,
-            target_build_root,
-            run_id,
-            build_log_path,
-            is_headless=False,
-            print_fn=print_fn,
-        )
-        if not ok_build:
-            result.build_error = build_err
-            result.succeeded = False
-            result.duration_seconds = time.monotonic() - start
-            print_fn(_format_revit_completion_line(result))
-            return result
+        if not skip_build:
+            ok_build, build_err = _build_isolated_project(
+                dotnet_exe,
+                csproj_path,
+                proj_name,
+                ver,
+                target_build_root,
+                run_id,
+                build_log_path,
+                is_headless=False,
+                print_fn=print_fn,
+            )
+            if not ok_build:
+                result.build_error = build_err
+                result.succeeded = False
+                result.duration_seconds = prior_duration + (time.monotonic() - start)
+                print_fn(_format_revit_completion_line(result))
+                return result
 
         for tfm in selected_tfms:
-            log_name = build_trx_filename(ver, tfm=tfm, is_multi_tfm=is_multi_tfm)
+            log_name = _with_filename_suffix(
+                build_trx_filename(ver, tfm=tfm, is_multi_tfm=is_multi_tfm),
+                artifact_suffix,
+            )
             trx_path = os.path.join(run_results_dir, log_name)
-            out_file_path = os.path.join(run_results_dir, build_log_filename(ver, tfm=tfm, is_multi_tfm=is_multi_tfm))
+            out_file_path = os.path.join(
+                run_results_dir,
+                _with_filename_suffix(
+                    build_log_filename(ver, tfm=tfm, is_multi_tfm=is_multi_tfm),
+                    artifact_suffix,
+                ),
+            )
             print_fn(f"[TESTS] Executing dotnet test for Revit {ver}...")
 
             cmd = [
@@ -3689,7 +3971,8 @@ def _execute_revit_target_cold(
 
             guid_whitelister.whitelist_existing_addins(ver)
             check_legacy_programdata_manifest(ver)
-            snapshot_path = os.path.join(run_results_dir, f"known_journals_{ver}.json")
+            snapshot_name = _with_filename_suffix(f"known_journals_{ver}.json", artifact_suffix)
+            snapshot_path = os.path.join(run_results_dir, snapshot_name)
             snapshot_known_journals(ver, snapshot_path)
             worker_env = build_worker_env(workspace_path, run_id)
             isolated_test_outdir = os.path.join(target_build_root, "bin", f"{proj_name}_{run_id}")
@@ -3744,7 +4027,7 @@ def _execute_revit_target_cold(
                     result.journal_clean = False
                     err_msg = f"[ERROR] Revit {ver} failed post-run journal cleanliness gate (--assert-clean)."
                     print_fn(err_msg)
-                    result.journal_error = "\n".join(p for p in (gate_output, err_msg) if p)
+                    result.journal_error = "\n".join(p for p in (result.journal_error, gate_output, err_msg) if p)
 
                 result.trx_paths.append(trx_path)
                 if proc_returncode != 0 and not os.path.exists(trx_path):
@@ -3758,9 +4041,10 @@ def _execute_revit_target_cold(
     _collect_target_trx_results(result)
     if not any_tfm_executed:
         result.executed = False
-    result.duration_seconds = time.monotonic() - start
+    result.duration_seconds = prior_duration + (time.monotonic() - start)
     if (
         result.build_error
+        or result.pool_error
         or not result.journal_clean
         or result.execution_errors
         or result.failed_count > 0
@@ -4134,6 +4418,8 @@ def run_test_suite(
                         fail_fast_event,
                         _safe_print,
                         max_workers,
+                        test_dir,
+                        True,
                     ): ver
                     for ver, csproj_list in eligible_revit_targets
                 }
@@ -4141,8 +4427,50 @@ def run_test_suite(
                     ver_key = future_to_ver[future]
                     revit_results_by_ver[ver_key] = future.result()
 
-            for ver, _ in eligible_revit_targets:
-                all_results.append(revit_results_by_ver[ver])
+            # Phase 3b: Serialize eligible cold fallbacks outside ThreadPoolExecutor, honoring fail_fast_event.
+            for ver, csproj_list in eligible_revit_targets:
+                res = revit_results_by_ver[ver]
+                if res.fallback_pending:
+                    if fail_fast and fail_fast_event.is_set():
+                        res.cancelled = True
+                        res.fallback_pending = False
+                        _safe_print(f"[TESTS] Skipping cold fallback for Revit {ver} due to --fail-fast.")
+                    else:
+                        banner_reason = " ".join(str(res.fallback_items[0]["reason"]).split())
+                        res.fallback_banner = emit_warning_banner(
+                            title=f"WORKER POOL COLD FALLBACK — REVIT {ver} (VISIBLE REVIT)",
+                            reason=(
+                                f"RevitWorkerPool exhausted boot/pipe retries for Revit {ver} ({banner_reason}). "
+                                "Falling back sequentially to cold --no-build execution under Startup Gate "
+                                "(launches visible, unshimmed Revit windows)."
+                            ),
+                            action=(
+                                "Inspect the Worker Pool log (output_*.log) if boot failures persist; "
+                                "subsequent runs will retry the shimmed Worker Pool automatically."
+                            ),
+                            print_fn=_safe_print,
+                        )
+                        res = _execute_revit_target_cold(
+                            ver=ver,
+                            csproj_list=csproj_list,
+                            target_class=target_class,
+                            category=category,
+                            target_framework=target_framework,
+                            test_dir=test_dir,
+                            workspace_path=workspace_path,
+                            run_build_root=run_build_root,
+                            run_results_dir=run_results_dir,
+                            run_id=run_id,
+                            dotnet_exe=dotnet_exe,
+                            print_fn=_safe_print,
+                            skip_build=True,
+                            only_items=res.fallback_items,
+                            existing_result=res,
+                            artifact_suffix="_cold_fallback",
+                        )
+                        if fail_fast and not res.succeeded:
+                            fail_fast_event.set()
+                all_results.append(res)
         else:
             for ver, csproj_list in eligible_revit_targets:
                 res = _execute_revit_target_cold(
