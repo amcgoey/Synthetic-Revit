@@ -1,4 +1,5 @@
 using RevitWorkerPool.Launching;
+using RevitWorkerPool.Startup;
 
 namespace RevitWorkerPool.Pipe;
 
@@ -16,15 +17,19 @@ public interface IPipeTestClientFactory
 public sealed class RevitPipeTestClientFactory : IPipeTestClientFactory
 {
     private readonly Action<string>? _diagnosticLogger;
+    private readonly IDesktopLockProbe? _desktopLockProbe;
 
-    public RevitPipeTestClientFactory(Action<string>? diagnosticLogger = null)
+    public RevitPipeTestClientFactory(
+        Action<string>? diagnosticLogger = null,
+        IDesktopLockProbe? desktopLockProbe = null)
     {
         _diagnosticLogger = diagnosticLogger;
+        _desktopLockProbe = desktopLockProbe;
     }
 
     public IPipeTestClient CreateClient(LaunchedWorkerProcess worker)
     {
         ArgumentNullException.ThrowIfNull(worker);
-        return new RevitPipeTestClient(worker.PipeName, _diagnosticLogger);
+        return new RevitPipeTestClient(worker.PipeName, _diagnosticLogger, _desktopLockProbe);
     }
 }

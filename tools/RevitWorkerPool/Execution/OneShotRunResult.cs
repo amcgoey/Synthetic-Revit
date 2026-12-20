@@ -44,6 +44,9 @@ public sealed class OneShotRunResult
     [JsonProperty("shimEnabled")]
     public bool ShimEnabled { get; init; }
 
+    [JsonProperty("lockedDesktop")]
+    public bool LockedDesktop { get; init; }
+
     [JsonProperty("error")]
     public string? Error { get; init; }
 }

@@ -274,7 +274,8 @@ internal static class TestExecutionHelper
         IReadOnlyList<string> workerIds,
         bool shimEnabled,
         string error,
-        int shardCount = 1)
+        int shardCount = 1,
+        bool lockedDesktop = false)
     {
         return new OneShotRunResult
         {
@@ -290,6 +291,7 @@ internal static class TestExecutionHelper
             SkippedTests = 0,
             ZeroMatches = false,
             ShimEnabled = shimEnabled,
+            LockedDesktop = lockedDesktop,
             Error = error
         };
     }
@@ -669,7 +671,8 @@ internal static class TestExecutionHelper
     public static StartupBootProtector? ResolveStartupBootProtector(
         IWorkerProcessLauncher launcher,
         StartupBootProtector? explicitProtector,
-        Action<string>? logger)
+        Action<string>? logger,
+        IDesktopLockProbe? desktopLockProbe = null)
     {
         if (explicitProtector is not null)
         {
@@ -688,7 +691,7 @@ internal static class TestExecutionHelper
         }
 
         return current is StandardProcessLauncher
-            ? new StartupBootProtector(diagnosticLogger: logger)
+            ? new StartupBootProtector(diagnosticLogger: logger, desktopLockProbe: desktopLockProbe)
             : null;
     }
 }
