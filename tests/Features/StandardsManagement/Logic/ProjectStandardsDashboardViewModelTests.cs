@@ -206,7 +206,7 @@ namespace SyntheticTests.Features.StandardsManagement
                 Parameters = new List<ParameterModel>
                 {
                     new ParameterModel(
-                        new ParameterIdModel { Name = "View Template", StorageType = "ElementId", Id = -1006905 },
+                        new ParameterIdModel { Name = "View Template", StorageType = "ElementId", Id = -1005176 },
                         "Standard",
                         new ElementIdModel { Name = "Standard", Class = "Autodesk.Revit.DB.View", Id = 10, UniqueId = "tpl-uid" },
                         false)
@@ -245,6 +245,255 @@ namespace SyntheticTests.Features.StandardsManagement
 
             var ceilingPlanAfterRename = (ViewModel)dependentCeilingPlan.TargetModel;
             Assert.AreEqual("Standard", ceilingPlanAfterRename.ViewTemplateId!.Name);
+        }
+
+        [TestCase(-1005176L, "")]
+        [TestCase(-1005176L, "Gabarit de vue")]
+        [TestCase(-1008210L, "")]
+        [TestCase(-1008210L, "Modèle par défaut appliqué aux nouvelles vues")]
+        [TestCase(-1005199L, "")]
+        [TestCase(-1005199L, "Gabarit de vue de nomenclature")]
+        public void ReplaceQueueReferences_MatchesViewTemplateParameterByBuiltInIdOnly(long builtInId, string localizedName)
+        {
+            using var vm = CreateDashboard();
+
+            var template = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            }, true, true);
+
+            var dependentView = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Level 1",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "FloorPlan"),
+                Parameters = new List<ParameterModel>
+                {
+                    new ParameterModel(
+                        new ParameterIdModel { Name = localizedName, StorageType = "ElementId", Id = builtInId },
+                        "Standard",
+                        new ElementIdModel { Name = "Standard", Class = "Autodesk.Revit.DB.View", Id = 10, UniqueId = "tpl-uid" },
+                        false)
+                }
+            }, true, true);
+
+            vm.StagingQueue.Add(template);
+            vm.StagingQueue.Add(dependentView);
+
+            vm.ReplaceQueueReferences(new List<QueueItemModel> { template }, "TemplateRenamed");
+
+            var updatedParam = ((ViewModel)dependentView.TargetModel).Parameters![0];
+            Assert.AreEqual("TemplateRenamed", updatedParam.Value);
+            Assert.AreEqual("TemplateRenamed", updatedParam.ValueElemId!.Name);
+            Assert.AreEqual(0, updatedParam.ValueElemId.Id);
+            Assert.IsNull(updatedParam.ValueElemId.UniqueId);
+        }
+
+        [TestCase(" view_template ", "")]
+        [TestCase("VIEW_TEMPLATE", "Localized Name")]
+        [TestCase(" default_view_template ", "")]
+        [TestCase("view_template_for_schedule", "Localized Schedule")]
+        public void ReplaceQueueReferences_MatchesViewTemplateParameterByBuiltInNameOnly(string builtInName, string name)
+        {
+            using var vm = CreateDashboard();
+
+            var template = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            }, true, true);
+
+            var dependentView = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Level 1",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "FloorPlan"),
+                Parameters = new List<ParameterModel>
+                {
+                    new ParameterModel(
+                        new ParameterIdModel { Name = name, BuiltInParameterName = builtInName, StorageType = "ElementId", Id = 0 },
+                        "Standard",
+                        new ElementIdModel { Name = "Standard", Class = "Autodesk.Revit.DB.View", Id = 10, UniqueId = "tpl-uid" },
+                        false)
+                }
+            }, true, true);
+
+            vm.StagingQueue.Add(template);
+            vm.StagingQueue.Add(dependentView);
+
+            vm.ReplaceQueueReferences(new List<QueueItemModel> { template }, "TemplateRenamed");
+
+            var updatedParam = ((ViewModel)dependentView.TargetModel).Parameters![0];
+            Assert.AreEqual("TemplateRenamed", updatedParam.Value);
+            Assert.AreEqual("TemplateRenamed", updatedParam.ValueElemId!.Name);
+            Assert.AreEqual(0, updatedParam.ValueElemId.Id);
+            Assert.IsNull(updatedParam.ValueElemId.UniqueId);
+        }
+
+        [TestCase(0L, "View Template", true)]
+        [TestCase(-1L, " view template ", true)]
+        [TestCase(0L, "Default Template applied to new views", true)]
+        [TestCase(0L, " default template applied to new views ", true)]
+        [TestCase(0L, "View Template for Schedule", false)]
+        public void ReplaceQueueReferences_LegacyDisplayNameFallbackOnlyWhenIdentifiersAbsent(long id, string name, bool shouldRewrite)
+        {
+            using var vm = CreateDashboard();
+
+            var template = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            }, true, true);
+
+            var dependentView = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Level 1",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "FloorPlan"),
+                Parameters = new List<ParameterModel>
+                {
+                    new ParameterModel(
+                        new ParameterIdModel { Name = name, BuiltInParameterName = null, SharedGuid = null, StorageType = "ElementId", Id = id },
+                        "Standard",
+                        new ElementIdModel { Name = "Standard", Class = "Autodesk.Revit.DB.View", Id = 10, UniqueId = "tpl-uid" },
+                        false)
+                }
+            }, true, true);
+
+            vm.StagingQueue.Add(template);
+            vm.StagingQueue.Add(dependentView);
+
+            vm.ReplaceQueueReferences(new List<QueueItemModel> { template }, "TemplateRenamed");
+
+            var updatedParam = ((ViewModel)dependentView.TargetModel).Parameters![0];
+            string expected = shouldRewrite ? "TemplateRenamed" : "Standard";
+            Assert.AreEqual(expected, updatedParam.Value);
+            Assert.AreEqual(expected, updatedParam.ValueElemId!.Name);
+        }
+
+        [TestCase(-1006905L, null, null, "View Template")]
+        [TestCase(123456L, null, null, "View Template")]
+        [TestCase(0L, "ROOM_FINISH_CEILING", null, "View Template")]
+        [TestCase(-1005176L, "ROOM_FINISH_CEILING", null, "")]
+        [TestCase(0L, null, "12345678-1234-1234-1234-123456789abc", "View Template")]
+        public void ReplaceQueueReferences_RejectsMaskedNameAndViolatedPrecedence(long id, string? builtInName, string? sharedGuid, string name)
+        {
+            using var vm = CreateDashboard();
+
+            var template = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            }, true, true);
+
+            var dependentView = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Level 1",
+                IsViewTemplate = false,
+                ViewType = new EnumModel("ViewType", "FloorPlan"),
+                Parameters = new List<ParameterModel>
+                {
+                    new ParameterModel(
+                        new ParameterIdModel
+                        {
+                            Id = id,
+                            BuiltInParameterName = builtInName,
+                            SharedGuid = sharedGuid,
+                            Name = name,
+                            StorageType = "ElementId"
+                        },
+                        "Standard",
+                        new ElementIdModel { Name = "Standard", Class = "Autodesk.Revit.DB.View", Id = 10, UniqueId = "tpl-uid" },
+                        false)
+                }
+            }, true, true);
+
+            vm.StagingQueue.Add(template);
+            vm.StagingQueue.Add(dependentView);
+
+            vm.ReplaceQueueReferences(new List<QueueItemModel> { template }, "TemplateRenamed");
+
+            var updatedParam = ((ViewModel)dependentView.TargetModel).Parameters![0];
+            Assert.AreEqual("Standard", updatedParam.Value);
+            Assert.AreEqual("Standard", updatedParam.ValueElemId!.Name);
+            Assert.AreEqual(10, updatedParam.ValueElemId.Id);
+            Assert.AreEqual("tpl-uid", updatedParam.ValueElemId.UniqueId);
+        }
+
+        [Test]
+        public void ReplaceQueueReferences_CeilingPlanTemplateRename_DoesNotRewriteFloorPlanViewFamilyTypeDefaultTemplate()
+        {
+            using var vm = CreateDashboard();
+
+            var ceilingTemplate = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "CeilingPlan")
+            }, true, true);
+
+            var floorTemplate = new QueueItemModel(new ViewModel
+            {
+                Class = "Autodesk.Revit.DB.View",
+                Name = "Standard",
+                IsViewTemplate = true,
+                ViewType = new EnumModel("ViewType", "FloorPlan")
+            }, true, true);
+
+            var floorPlanVft = new QueueItemModel(new ElementTypeModel
+            {
+                Class = "Autodesk.Revit.DB.ViewFamilyType",
+                Name = "Floor Plan",
+                ViewFamily = "FloorPlan",
+                Parameters = new List<ParameterModel>
+                {
+                    new ParameterModel(
+                        new ParameterIdModel
+                        {
+                            Id = -1008210,
+                            BuiltInParameterName = "DEFAULT_VIEW_TEMPLATE",
+                            Name = "View Template applied to new views",
+                            StorageType = "ElementId"
+                        },
+                        "Standard",
+                        new ElementIdModel { Name = "Standard", Class = "Autodesk.Revit.DB.View", Id = 10, UniqueId = "floor-tpl-uid" },
+                        false)
+                }
+            }, true, true);
+
+            vm.StagingQueue.Add(ceilingTemplate);
+            vm.StagingQueue.Add(floorTemplate);
+            vm.StagingQueue.Add(floorPlanVft);
+
+            // 1. Renaming a CeilingPlan View Template must NOT rewrite a FloorPlan ViewFamilyType's DEFAULT_VIEW_TEMPLATE.
+            vm.ReplaceQueueReferences(new List<QueueItemModel> { ceilingTemplate }, "CeilingRenamed");
+            var vftParamAfterCeilingRename = ((ElementTypeModel)floorPlanVft.TargetModel).Parameters![0];
+            Assert.AreEqual("Standard", vftParamAfterCeilingRename.Value);
+            Assert.AreEqual("Standard", vftParamAfterCeilingRename.ValueElemId!.Name);
+            Assert.AreEqual(10, vftParamAfterCeilingRename.ValueElemId.Id);
+            Assert.AreEqual("floor-tpl-uid", vftParamAfterCeilingRename.ValueElemId.UniqueId);
+
+            // 2. Renaming the matching FloorPlan View Template MUST rewrite it.
+            vm.ReplaceQueueReferences(new List<QueueItemModel> { floorTemplate }, "FloorRenamed");
+            var vftParamAfterFloorRename = ((ElementTypeModel)floorPlanVft.TargetModel).Parameters![0];
+            Assert.AreEqual("FloorRenamed", vftParamAfterFloorRename.Value);
+            Assert.AreEqual("FloorRenamed", vftParamAfterFloorRename.ValueElemId!.Name);
+            Assert.AreEqual(0, vftParamAfterFloorRename.ValueElemId.Id);
+            Assert.IsNull(vftParamAfterFloorRename.ValueElemId.UniqueId);
         }
 
         [Test]

@@ -371,14 +371,7 @@ namespace Synthetic.RevitDOM.Operations
 
         private static bool IsViewTemplateParameter(Parameter param)
         {
-#if REVIT2023
-            long paramId = param.Id.IntegerValue;
-#else
-            long paramId = param.Id.Value;
-#endif
-            return paramId == (long)BuiltInParameter.VIEW_TEMPLATE ||
-                   paramId == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE ||
-                   paramId == (long)BuiltInParameter.VIEW_TEMPLATE_FOR_SCHEDULE;
+            return ViewTemplateParameterClassifier.IsViewTemplateParameterId(BuiltInIdHelper.GetIdValue(param.Id));
         }
 
         private static bool ModifyElementIdParameter(Parameter param, ElementIdModel? valModel, Document doc)

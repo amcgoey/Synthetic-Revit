@@ -178,10 +178,7 @@ namespace Synthetic.Features.StandardsManagement
 
         private static bool IsViewTemplateParameter(ParameterModel param)
         {
-            long id = param.ParameterId?.Id ?? 0;
-            return id == (long)BuiltInParameter.VIEW_TEMPLATE ||
-                   id == (long)BuiltInParameter.DEFAULT_VIEW_TEMPLATE ||
-                   id == (long)BuiltInParameter.VIEW_TEMPLATE_FOR_SCHEDULE;
+            return ViewTemplateParameterClassifier.IsViewTemplateParameter(param.ParameterId);
         }
 
         private static string GetTemplateDependencyKey(ElementIdModel templateRef, Element resolvedElement, string? expectedViewTypeName)
