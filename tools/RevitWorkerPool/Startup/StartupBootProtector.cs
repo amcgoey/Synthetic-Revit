@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
@@ -68,15 +69,18 @@ public sealed class StartupBootProtector
     private readonly StartupModalWatchdog _watchdog;
     private readonly ProtectedWorkerBootOptions _defaultOptions;
     private readonly Action<string>? _diagnosticLogger;
+    private readonly IDesktopLockProbe _desktopLockProbe;
 
     public StartupBootProtector(
         StartupModalWatchdog? watchdog = null,
         ProtectedWorkerBootOptions? defaultOptions = null,
-        Action<string>? diagnosticLogger = null)
+        Action<string>? diagnosticLogger = null,
+        IDesktopLockProbe? desktopLockProbe = null)
     {
         _watchdog = watchdog ?? new StartupModalWatchdog();
         _defaultOptions = defaultOptions ?? new ProtectedWorkerBootOptions();
         _diagnosticLogger = diagnosticLogger;
+        _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
     }
 
     public ProtectedWorkerBootOptions DefaultOptions => _defaultOptions;
@@ -200,7 +204,7 @@ public sealed class StartupBootProtector
                         {
                             await connectTask.ConfigureAwait(false);
                         }
-                        catch when (!cancellationToken.IsCancellationRequested)
+                        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                         {
                             modalDetection = _watchdog.CheckOnce(
                                 worker.ProcessId,
@@ -210,7 +214,16 @@ public sealed class StartupBootProtector
                                 worker.DesktopHandle);
                             if (modalDetection is null)
                             {
-                                throw;
+                                Exception annotated = BootTimeoutHelper.AnnotateIfTimeout(
+                                    ex,
+                                    _desktopLockProbe,
+                                    _diagnosticLogger);
+                                if (!ReferenceEquals(annotated, ex))
+                                {
+                                    throw annotated;
+                                }
+
+                                ExceptionDispatchInfo.Capture(ex).Throw();
                             }
                         }
                     }
@@ -227,7 +240,7 @@ public sealed class StartupBootProtector
                             modalDetection = lateModal;
                         }
                     }
-                    catch when (!cancellationToken.IsCancellationRequested)
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {
                         watchdogCts.Cancel();
                         StartupModalDetection? watchedModal = await ObserveWatchdogTaskAsync(watchdogTask).ConfigureAwait(false);
@@ -240,7 +253,16 @@ public sealed class StartupBootProtector
 
                         if (modalDetection is null)
                         {
-                            throw;
+                            Exception annotated = BootTimeoutHelper.AnnotateIfTimeout(
+                                ex,
+                                _desktopLockProbe,
+                                _diagnosticLogger);
+                            if (!ReferenceEquals(annotated, ex))
+                            {
+                                throw annotated;
+                            }
+
+                            ExceptionDispatchInfo.Capture(ex).Throw();
                         }
                     }
                 }

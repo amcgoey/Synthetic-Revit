@@ -270,14 +270,25 @@ public class ExcludedSheetIndexTests {}
         self.assertEqual(expr, "")
 
     def test_cli_zero_match_category_exits_zero_with_message(self):
-        res = subprocess.run(
+        res_fail = subprocess.run(
             [sys.executable, SCRIPT_PATH, "--version", "2026", "--category", "__NoSuchCategory__"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
         )
-        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
-        self.assertIn("0 matching tests", res.stdout)
+        self.assertEqual(res_fail.returncode, 1, msg=res_fail.stdout + res_fail.stderr)
+        self.assertIn("0 matching tests", res_fail.stdout)
+        self.assertIn("--allow-empty", res_fail.stdout)
+
+        res_allow = subprocess.run(
+            [sys.executable, SCRIPT_PATH, "--version", "2026", "--category", "__NoSuchCategory__", "--allow-empty"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_allow.returncode, 0, msg=res_allow.stdout + res_allow.stderr)
+        self.assertIn("0 matching tests", res_allow.stdout)
+        self.assertIn("[WARN]", res_allow.stdout)
 
     def test_discover_test_projects_discovers_projects_dir_only_and_selects_targets_without_double_run(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1935,12 +1946,13 @@ namespace SyntheticTests.Platform.Host
 """
             )
 
-        # Built RevitWorkerPool.exe at standard tools/bin/RevitWorkerPool/RevitWorkerPool.exe
+        # Built RevitWorkerPool.exe + native shim DLLs at standard tools/bin/RevitWorkerPool/
         pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
         os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
         self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
-        with open(self.pool_exe, "w", encoding="utf-8") as f:
-            f.write("")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1982,16 +1994,26 @@ namespace SyntheticTests.Platform.Host
     def test_cli_parses_no_pool_no_shim_shards_and_rejects_invalid_shards(self):
         parsed_default = te.parse_cli_args([])
         self.assertFalse(parsed_default.no_pool)
+        self.assertFalse(parsed_default.allow_visible_revit)
         self.assertFalse(parsed_default.no_shim)
         self.assertIsNone(parsed_default.shards)
 
         parsed_flags = te.parse_cli_args(
-            ["--version", "2026", "--filter", "Smoke", "--category", "RevitSmoke", "--no-pool", "--no-shim", "--shards", "3"]
+            [
+                "--version", "2026",
+                "--filter", "Smoke",
+                "--category", "RevitSmoke",
+                "--no-pool",
+                "--allow-visible-revit",
+                "--no-shim",
+                "--shards", "3",
+            ]
         )
         self.assertEqual(parsed_flags.target_version, "2026")
         self.assertEqual(parsed_flags.target_class, "Smoke")
         self.assertEqual(parsed_flags.category, "RevitSmoke")
         self.assertTrue(parsed_flags.no_pool)
+        self.assertTrue(parsed_flags.allow_visible_revit)
         self.assertTrue(parsed_flags.no_shim)
         self.assertEqual(parsed_flags.shards, 3)
 
@@ -2084,6 +2106,67 @@ namespace SyntheticTests.Platform.Host
                 pipe_name="ExplicitPipe",
             )
             self.assertEqual(explicit_pipe_cmd[-2:], ["--pipe-name", "ExplicitPipe"])
+
+    def test_max_workers_cli_validation_and_forwarding_excludes_ambient_env(self):
+        from unittest import mock
+
+        # 1. CLI accepts 1..16 and defaults to None.
+        self.assertIsNone(te.parse_cli_args([]).max_workers)
+        self.assertEqual(te.parse_cli_args(["--max-workers", "1"]).max_workers, 1)
+        self.assertEqual(te.parse_cli_args(["--max-workers", "16"]).max_workers, 16)
+
+        for bad in ("0", "17", "-1"):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(["--max-workers", bad])
+            self.assertEqual(ctx.exception.code, 2)
+
+        # 2. Explicit max_workers forwards to RevitWorkerPool run; ambient env var does NOT.
+        with mock.patch.dict(os.environ, {"SYNTHETIC_WORKER_POOL_MAX_WORKERS": "12"}, clear=False):
+            env_only_cmd = te.build_worker_pool_run_command(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                assembly_path=r"C:\tmp\Synthetic.RevitTests.2026.dll",
+                trx_path=r"C:\tmp\results_2026.trx",
+                project_root=r"C:\repo",
+            )
+            self.assertNotIn("--max-workers", env_only_cmd)
+
+            explicit_cmd = te.build_worker_pool_run_command(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                assembly_path=r"C:\tmp\Synthetic.RevitTests.2026.dll",
+                trx_path=r"C:\tmp\results_2026.trx",
+                project_root=r"C:\repo",
+                max_workers=16,
+            )
+            idx = explicit_cmd.index("--max-workers")
+            self.assertEqual(explicit_cmd[idx : idx + 2], ["--max-workers", "16"])
+
+        # 3. execute_revit_tests_via_pool forwards max_workers.
+        captured_cmds = []
+
+        def fake_runner(cmd, **kwargs):
+            captured_cmds.append(cmd)
+            payload = '{"success":true,"exitCode":0,"version":2026,"trxPath":"a.trx","workerIds":[],"shardCount":1,"totalTests":1,"passedTests":1,"failedTests":0,"skippedTests":0,"zeroMatches":false,"shimEnabled":true}'
+            return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            te.execute_revit_tests_via_pool(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "out.log"),
+                max_workers=12,
+                runner=fake_runner,
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=lambda _: None,
+            )
+        self.assertEqual(len(captured_cmds), 1)
+        idx = captured_cmds[0].index("--max-workers")
+        self.assertEqual(captured_cmds[0][idx : idx + 2], ["--max-workers", "12"])
 
     def test_worker_journal_cleanliness_gate_invocation_and_real_worker_id_gating(self):
         captured_cmds = []
@@ -2272,7 +2355,8 @@ namespace SyntheticTests.Platform.Host
         temp_build_root = os.path.join(self.root, "temp_root")
         os.makedirs(temp_build_root, exist_ok=True)
 
-        # Part A: zeroMatches == True on single Revit target exits 0 with "0 matching tests"
+        # Part A: zeroMatches == True on single Revit target fails 1 without --allow-empty
+        # and exits 0 with warning when allow_empty=True (skipping journal gate when workerIds == [])
         gated_a = []
 
         def run_zero(cmd, **kwargs):
@@ -2297,6 +2381,23 @@ namespace SyntheticTests.Platform.Host
                 return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
             return subprocess.CompletedProcess(cmd, 0)
 
+        out_zero_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: gated_a.append(w)), \
+             mock.patch.object(te.subprocess, "run", side_effect=run_zero), \
+             contextlib.redirect_stdout(out_zero_fail):
+            with self.assertRaises(SystemExit) as ctx_zero_fail:
+                te.run_test_suite(target_class="NoSuchTest", target_version="2026")
+
+        self.assertEqual(ctx_zero_fail.exception.code, 1)
+        self.assertIn("0 matching tests", out_zero_fail.getvalue())
+        self.assertIn("--allow-empty", out_zero_fail.getvalue())
+        self.assertEqual(gated_a, [])
+
         out_zero = io.StringIO()
         with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
              mock.patch("os.getcwd", return_value=self.root), \
@@ -2307,10 +2408,11 @@ namespace SyntheticTests.Platform.Host
              mock.patch.object(te.subprocess, "run", side_effect=run_zero), \
              contextlib.redirect_stdout(out_zero):
             with self.assertRaises(SystemExit) as ctx_zero:
-                te.run_test_suite(target_class="NoSuchTest", target_version="2026")
+                te.run_test_suite(target_class="NoSuchTest", target_version="2026", allow_empty=True)
 
         self.assertEqual(ctx_zero.exception.code, 0)
         self.assertIn("0 matching tests", out_zero.getvalue())
+        self.assertIn("[WARN]", out_zero.getvalue())
         self.assertEqual(gated_a, [])
 
         # Part B: fail-closed shim error (exitCode == 2) fails immediately with zero retry/downgrade
@@ -2503,6 +2605,11 @@ namespace SyntheticTests.Platform.Host
         self.assertEqual(exit_ctx.exception.code, 0)
         self.assertEqual(legacy_checked, ["2026"])
         self.assertIn("--no-shim", pool_cmds[0])
+        output = out_buf.getvalue()
+        self.assertIn("\U0001f6a8 WARNING:", output)
+        self.assertIn("--no-shim", output)
+        self.assertIn("Reason:", output)
+        self.assertIn("Action:", output)
 
     def test_pool_mode_delegates_custom_category_without_regex_preskip(self):
         import contextlib
@@ -2545,7 +2652,7 @@ namespace SyntheticTests.Platform.Host
              mock.patch.object(te.subprocess, "run", side_effect=run_custom_cat), \
              contextlib.redirect_stdout(out_buf):
             with self.assertRaises(SystemExit) as exit_ctx:
-                te.run_test_suite(target_version="2026", category="CustomMetadataOnlyCategory")
+                te.run_test_suite(target_version="2026", category="CustomMetadataOnlyCategory", allow_empty=True)
 
         self.assertEqual(exit_ctx.exception.code, 0)
         self.assertEqual(len(pool_cmds), 1)
@@ -2728,7 +2835,30 @@ namespace SyntheticTests.Platform.Host
         self.assertEqual(checked_shim, ["w_zero_noshim"])
         self.assertIn("shimEnabled=false", out_shim.getvalue())
 
-        # 3. zeroMatches=True with non-empty workerIds + clean journal + shimEnabled=True -> succeeds (SystemExit(0)).
+        # 3. zeroMatches=True with non-empty workerIds + clean journal + shimEnabled=True
+        #    -> still enforces journal gate; fails 1 without --allow-empty, succeeds 0 with allow_empty=True.
+        out_strict = io.StringIO()
+        checked_strict = []
+
+        def clean_gate_strict(ver, wid, **kwargs):
+            checked_strict.append(wid)
+            return True, f"Worker {wid}: CLEAN"
+
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=clean_gate_strict), \
+             mock.patch.object(te.subprocess, "run", side_effect=make_zero_match_runner(["w_zero_clean"], shim_enabled=True)), \
+             contextlib.redirect_stdout(out_strict):
+            with self.assertRaises(SystemExit) as ctx_strict:
+                te.run_test_suite(target_version="2026", no_shim=False)
+
+        self.assertEqual(ctx_strict.exception.code, 1)
+        self.assertEqual(checked_strict, ["w_zero_clean"])
+        self.assertIn("--allow-empty", out_strict.getvalue())
+
         out_ok = io.StringIO()
         checked_ok = []
 
@@ -2745,7 +2875,7 @@ namespace SyntheticTests.Platform.Host
              mock.patch.object(te.subprocess, "run", side_effect=make_zero_match_runner(["w_zero_clean"], shim_enabled=True)), \
              contextlib.redirect_stdout(out_ok):
             with self.assertRaises(SystemExit) as ctx_ok:
-                te.run_test_suite(target_version="2026", no_shim=False)
+                te.run_test_suite(target_version="2026", no_shim=False, allow_empty=True)
 
         self.assertEqual(ctx_ok.exception.code, 0)
         self.assertEqual(checked_ok, ["w_zero_clean"])
@@ -2794,9 +2924,10 @@ namespace SyntheticTests.Platform.Host
 
         pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
         os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
         self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
-        with open(self.pool_exe, "w", encoding="utf-8") as f:
-            f.write("")
 
         self.temp_build_root = os.path.join(self.root, "temp_root")
         os.makedirs(self.temp_build_root, exist_ok=True)
@@ -3394,9 +3525,10 @@ namespace SyntheticTests.Platform.Host
 
         pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
         os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
         self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
-        with open(self.pool_exe, "w", encoding="utf-8") as f:
-            f.write("")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -3931,6 +4063,2297 @@ namespace SyntheticTests.Platform.Host
                     te.ensure_test_template_ready("2027", workspace_path=self.root)
         self.assertIn("nested", str(ctx.exception).lower())
 
+
+class TestScopedExecutorEnvExport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = self.tmp.name
+        self.tests_dir = os.path.join(self.root, "tests")
+        for rel_dir, proj_name, tfm in (
+            ("Synthetic.LogicTests", "Synthetic.LogicTests", "net10.0-windows8.0"),
+            ("Synthetic.RevitTests.2026", "Synthetic.RevitTests.2026", "net8.0-windows8.0"),
+        ):
+            pdir = os.path.join(self.tests_dir, "Projects", rel_dir)
+            os.makedirs(pdir, exist_ok=True)
+            with open(os.path.join(pdir, f"{proj_name}.csproj"), "w", encoding="utf-8") as f:
+                f.write(
+                    f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                    f"<TargetFramework>{tfm}</TargetFramework></PropertyGroup></Project>"
+                )
+
+        smoke_dir = os.path.join(self.tests_dir, "Platform", "Host", "Revit")
+        os.makedirs(smoke_dir, exist_ok=True)
+        with open(os.path.join(smoke_dir, "SmokeRevitTests.cs"), "w", encoding="utf-8") as f:
+            f.write("namespace SyntheticTests { public class SmokeRevitTests {} }\n")
+
+        pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
+        self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
+
+        self.temp_build_root = os.path.join(self.root, "temp_root")
+        os.makedirs(self.temp_build_root, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_build_worker_env_exports_executor_without_mutating_inputs(self):
+        from unittest import mock
+
+        base = {"PATH": "X"}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SYNTHETIC_TEST_EXECUTOR", None)
+            env = te.build_worker_env(r"C:\repo", "run_scoped", base_env=base)
+            self.assertEqual(env.get("SYNTHETIC_TEST_EXECUTOR"), "1")
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", base)
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", os.environ)
+
+    def test_run_test_suite_logic_and_pool_export_executor_env_without_mutating_os_environ(self):
+        import contextlib
+        from unittest import mock
+
+        captured_envs = []
+        call_lock = threading.Lock()
+
+        def fake_subproc_run(cmd, **kwargs):
+            with call_lock:
+                captured_envs.append((list(cmd), kwargs.get("env")))
+            if cmd[0] == self.pool_exe:
+                trx_path = cmd[cmd.index("--trx") + 1]
+                TestWorkerPoolRoutingAndShardedJournalGating._write_trx(trx_path, passed_names=["Smoke_2026"])
+                payload = {
+                    "success": True,
+                    "exitCode": 0,
+                    "version": 2026,
+                    "trxPath": trx_path,
+                    "workerIds": ["w_2026_1"],
+                    "shardCount": 1,
+                    "totalTests": 1,
+                    "passedTests": 1,
+                    "failedTests": 0,
+                    "skippedTests": 0,
+                    "zeroMatches": False,
+                    "shimEnabled": True,
+                    "error": None,
+                }
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+            if len(cmd) > 1 and cmd[1] == "test":
+                res_dir = cmd[cmd.index("--results-directory") + 1]
+                trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+                TestWorkerPoolRoutingAndShardedJournalGating._write_trx(
+                    os.path.join(res_dir, trx_name), passed_names=["LogicTest"]
+                )
+                return subprocess.CompletedProcess(cmd, 0)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False):
+            os.environ.pop("SYNTHETIC_TEST_EXECUTOR", None)
+            with mock.patch("os.getcwd", return_value=self.root), \
+                 mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+                 mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                 mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                 mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "run_worker_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+                 mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_run), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    te.run_test_suite(target_version="Logic,2026")
+
+            self.assertEqual(exit_ctx.exception.code, 0)
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", os.environ)
+
+        # Expect: dotnet build (Logic), dotnet test (Logic), dotnet build (2026), RevitWorkerPool run (2026)
+        self.assertEqual(len(captured_envs), 4)
+        for cmd, child_env in captured_envs:
+            self.assertIsNotNone(child_env, msg=f"Missing child env= dict for {cmd}")
+            self.assertEqual(child_env.get("SYNTHETIC_TEST_EXECUTOR"), "1", msg=f"Missing SYNTHETIC_TEST_EXECUTOR=1 for {cmd}")
+
+    def test_cold_and_direct_worker_launchers_export_executor_env_without_mutating_os_environ(self):
+        import contextlib
+        from unittest import mock
+
+        build_envs = []
+        cold_envs = []
+
+        def fake_subproc_run(cmd, **kwargs):
+            build_envs.append((list(cmd), kwargs.get("env")))
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        def fake_cold_gate_exec(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+            cold_envs.append((list(cmd), dict(worker_env) if worker_env is not None else None))
+            trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+            results_dir = cmd[cmd.index("--results-directory") + 1]
+            TestWorkerPoolRoutingAndShardedJournalGating._write_trx(
+                os.path.join(results_dir, trx_name), passed_names=[f"Cold_{version}"]
+            )
+            return 0, False, run_id, False
+
+        class FakeLease:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False):
+            os.environ.pop("SYNTHETIC_TEST_EXECUTOR", None)
+            with mock.patch("os.getcwd", return_value=self.root), \
+                 mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+                 mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                 mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                 mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "check_legacy_programdata_manifest"), \
+                 mock.patch.object(te, "snapshot_known_journals"), \
+                 mock.patch.object(te, "RicaunBundleLease", FakeLease), \
+                 mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_gate_exec), \
+                 mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+                 mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_run), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    te.run_test_suite(target_version="2026", no_pool=True)
+
+            self.assertEqual(exit_ctx.exception.code, 0)
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", os.environ)
+
+        self.assertEqual(len(build_envs), 1)
+        self.assertIsNotNone(build_envs[0][1])
+        self.assertEqual(build_envs[0][1].get("SYNTHETIC_TEST_EXECUTOR"), "1")
+        self.assertEqual(len(cold_envs), 1)
+        self.assertIsNotNone(cold_envs[0][1])
+        self.assertEqual(cold_envs[0][1].get("SYNTHETIC_TEST_EXECUTOR"), "1")
+
+        # Also verify execute_revit_test_process injects SYNTHETIC_TEST_EXECUTOR=1 without mutating caller dict
+        popen_envs = []
+
+        class _DoneProc:
+            pid = 1234
+            returncode = 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_popen(cmd, stdout=None, stderr=None, env=None):
+            popen_envs.append(env)
+            return _DoneProc()
+
+        caller_env = {"PATH": "X"}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SYNTHETIC_TEST_EXECUTOR", None)
+            rc, timed_out = te.execute_revit_test_process(
+                ["dotnet", "test"],
+                subprocess.DEVNULL,
+                caller_env,
+                popen_fn=fake_popen,
+            )
+            self.assertEqual((rc, timed_out), (0, False))
+            self.assertEqual(popen_envs[0].get("SYNTHETIC_TEST_EXECUTOR"), "1")
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", caller_env)
+            self.assertNotIn("SYNTHETIC_TEST_EXECUTOR", os.environ)
+
+
+class TestRevitVstestGuard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base_env = os.environ.copy()
+        cls.base_env.pop("SYNTHETIC_TEST_EXECUTOR", None)
+        sdk_info = te.configure_dotnet_environment(env=cls.base_env)
+        cls.dotnet = te.resolve_dotnet_exe(sdk_info)
+
+    def test_revit_vstest_guard_blocks_direct_test_and_allows_opted_in_headless_fixture(self):
+        targets_path = os.path.join(REPO_ROOT, "tests", "Directory.Build.targets")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            csproj_path = os.path.join(tmp_dir, "GuardFixture.csproj")
+            cs_path = os.path.join(tmp_dir, "SmokeFixtureTests.cs")
+            with open(cs_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "using NUnit.Framework;\n"
+                    "namespace GuardFixture {\n"
+                    "  public class SmokeFixtureTests {\n"
+                    "    [Test] public void FixturePasses() { Assert.Pass(); }\n"
+                    "  }\n"
+                    "}\n"
+                )
+            with open(csproj_path, "w", encoding="utf-8") as f:
+                f.write(
+                    f"""<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows8.0</TargetFramework>
+    <IsTestProject>true</IsTestProject>
+    <IsRevitTestProject>true</IsRevitTestProject>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
+  </ItemGroup>
+  <Import Project="{targets_path}" />
+  <ItemGroup>
+    <Compile Remove="@(Compile)" />
+    <Compile Include="SmokeFixtureTests.cs" />
+  </ItemGroup>
+</Project>
+"""
+                )
+
+            # 1. dotnet build must remain unaffected even without SYNTHETIC_TEST_EXECUTOR
+            build_res = subprocess.run(
+                [self.dotnet, "build", csproj_path, "-v:minimal"],
+                env=self.base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build_res.returncode, 0, msg=build_res.stdout + build_res.stderr)
+
+            # 2. Direct dotnet test (and --no-build) without SYNTHETIC_TEST_EXECUTOR must fail fast at VSTest
+            for extra in ([], ["--no-build"]):
+                blocked_res = subprocess.run(
+                    [self.dotnet, "test", csproj_path, *extra],
+                    env=self.base_env,
+                    capture_output=True,
+                    text=True,
+                )
+                combined = blocked_res.stdout + blocked_res.stderr
+                self.assertNotEqual(blocked_res.returncode, 0, msg=f"Expected block for {extra}: {combined}")
+                self.assertIn("test_executor.py", combined)
+                self.assertIn("AllowDirectRevitTest", combined)
+
+            # 3. SYNTHETIC_TEST_EXECUTOR=1 passes through
+            env_exec = dict(self.base_env)
+            env_exec["SYNTHETIC_TEST_EXECUTOR"] = "1"
+            res_exec = subprocess.run(
+                [self.dotnet, "test", csproj_path, "--no-build"],
+                env=env_exec,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_exec.returncode, 0, msg=res_exec.stdout + res_exec.stderr)
+
+            # 4. -p:AllowDirectRevitTest=true passes through
+            res_allow = subprocess.run(
+                [self.dotnet, "test", csproj_path, "--no-build", "-p:AllowDirectRevitTest=true"],
+                env=self.base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_allow.returncode, 0, msg=res_allow.stdout + res_allow.stderr)
+
+            # 5. -p:BuildingInsideVisualStudio=true passes through
+            res_vs = subprocess.run(
+                [self.dotnet, "test", csproj_path, "--no-build", "-p:BuildingInsideVisualStudio=true"],
+                env=self.base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_vs.returncode, 0, msg=res_vs.stdout + res_vs.stderr)
+
+
+class TestZeroMatchedAndAllowEmpty(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = self.tmp.name
+        self.tests_dir = os.path.join(self.root, "tests")
+        self.temp_build_root = os.path.join(self.root, "temp_root")
+        os.makedirs(self.temp_build_root, exist_ok=True)
+        for proj_name, tfm in (
+            ("Synthetic.LogicTests", "net10.0-windows8.0"),
+            ("Synthetic.RevitTests.2025", "net8.0-windows8.0"),
+            ("Synthetic.RevitTests.2026", "net8.0-windows8.0"),
+        ):
+            pdir = os.path.join(self.tests_dir, "Projects", proj_name)
+            os.makedirs(pdir, exist_ok=True)
+            with open(os.path.join(pdir, f"{proj_name}.csproj"), "w", encoding="utf-8") as f:
+                f.write(
+                    f'<Project Sdk="Microsoft.NET.Sdk">'
+                    f'<PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup>'
+                    f'</Project>'
+                )
+        pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "wb") as f:
+                f.write(b"fake-pool")
+        self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_trx(self, trx_path, passed_names=()):
+        os.makedirs(os.path.dirname(trx_path), exist_ok=True)
+        total = len(passed_names)
+        results_xml = "".join(
+            f'<UnitTestResult testName="{n}" outcome="Passed" />' for n in passed_names
+        )
+        with open(trx_path, "w", encoding="utf-8") as tf:
+            tf.write(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
+                f'<ResultSummary><Counters total="{total}" executed="{total}" passed="{total}" failed="0" /></ResultSummary>'
+                f'<Results>{results_xml}</Results>'
+                '</TestRun>'
+            )
+
+    def test_parse_cli_args_allow_empty_flag(self):
+        args_default = te.parse_cli_args(["--version", "2026"])
+        self.assertFalse(args_default.allow_empty)
+        args_enabled = te.parse_cli_args(["--version", "2026", "--allow-empty"])
+        self.assertTrue(args_enabled.allow_empty)
+
+    def test_cold_matched_zero_preskip_wired_into_allow_empty_and_skips_revit_boot(self):
+        import contextlib
+        from unittest import mock
+
+        upgrade_calls = []
+        subproc_calls = []
+
+        out_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", side_effect=lambda v, **kw: upgrade_calls.append(v)), \
+             mock.patch.object(te.subprocess, "run", side_effect=lambda cmd, **kw: subproc_calls.append(cmd)), \
+             contextlib.redirect_stdout(out_fail):
+            with self.assertRaises(SystemExit) as ctx_fail:
+                te.run_test_suite(
+                    target_version="2025,2026",
+                    category="DoesNotExistAnywhere",
+                    no_pool=True,
+                )
+
+        self.assertEqual(ctx_fail.exception.code, 1, msg=out_fail.getvalue())
+        self.assertEqual(upgrade_calls, [])
+        self.assertEqual(subproc_calls, [])
+        self.assertIn("2025", out_fail.getvalue())
+        self.assertIn("2026", out_fail.getvalue())
+        self.assertIn("filter", out_fail.getvalue().lower())
+        self.assertIn("--allow-empty", out_fail.getvalue())
+
+        out_allow = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", side_effect=lambda v, **kw: upgrade_calls.append(v)), \
+             mock.patch.object(te.subprocess, "run", side_effect=lambda cmd, **kw: subproc_calls.append(cmd)), \
+             contextlib.redirect_stdout(out_allow):
+            with self.assertRaises(SystemExit) as ctx_allow:
+                te.run_test_suite(
+                    target_version="2025,2026",
+                    category="DoesNotExistAnywhere",
+                    no_pool=True,
+                    allow_empty=True,
+                )
+
+        self.assertEqual(ctx_allow.exception.code, 0, msg=out_allow.getvalue())
+        self.assertEqual(upgrade_calls, [])
+        self.assertEqual(subproc_calls, [])
+        self.assertIn("[WARN]", out_allow.getvalue())
+        self.assertIn("0 matching tests", out_allow.getvalue())
+
+    def test_pool_mode_zero_matches_with_positive_total_tests_and_empty_worker_ids_fails_closed(self):
+        import contextlib
+        from unittest import mock
+
+        gated = []
+
+        def run_inconsistent_zero(cmd, **kwargs):
+            if cmd[0] == self.pool_exe:
+                trx_path = cmd[cmd.index("--trx") + 1]
+                self._write_trx(trx_path, passed_names=())
+                payload = {
+                    "success": True,
+                    "exitCode": 0,
+                    "version": 2026,
+                    "trxPath": trx_path,
+                    "workerIds": [],
+                    "shardCount": 0,
+                    "totalTests": 2,
+                    "passedTests": 0,
+                    "failedTests": 0,
+                    "skippedTests": 0,
+                    "zeroMatches": True,
+                    "shimEnabled": True,
+                    "error": None,
+                }
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        out_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: (gated.append((v, w)) or (True, "CLEAN"))), \
+             mock.patch.object(te.subprocess, "run", side_effect=run_inconsistent_zero), \
+             contextlib.redirect_stdout(out_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                te.run_test_suite(target_version="2026", allow_empty=True)
+
+        self.assertEqual(ctx.exception.code, 1, msg=out_buf.getvalue())
+        self.assertEqual(gated, [])
+        self.assertIn("[ERROR]", out_buf.getvalue())
+        self.assertIn("workerIds", out_buf.getvalue())
+
+    def test_pool_mode_multi_version_one_target_zero_matches_respects_allow_empty(self):
+        import contextlib
+        from unittest import mock
+
+        def make_runner():
+            def _run(cmd, **kwargs):
+                if cmd[0] == self.pool_exe:
+                    ver = cmd[cmd.index("--version") + 1]
+                    trx_path = cmd[cmd.index("--trx") + 1]
+                    if ver == "2025":
+                        self._write_trx(trx_path, passed_names=())
+                        payload = {
+                            "success": True,
+                            "exitCode": 0,
+                            "version": 2025,
+                            "trxPath": trx_path,
+                            "workerIds": [],
+                            "shardCount": 0,
+                            "totalTests": 0,
+                            "passedTests": 0,
+                            "failedTests": 0,
+                            "skippedTests": 0,
+                            "zeroMatches": True,
+                            "shimEnabled": False,
+                            "error": None,
+                        }
+                    else:
+                        self._write_trx(trx_path, passed_names=["TestA", "TestB"])
+                        payload = {
+                            "success": True,
+                            "exitCode": 0,
+                            "version": 2026,
+                            "trxPath": trx_path,
+                            "workerIds": ["w_2026_1"],
+                            "shardCount": 1,
+                            "totalTests": 2,
+                            "passedTests": 2,
+                            "failedTests": 0,
+                            "skippedTests": 0,
+                            "zeroMatches": False,
+                            "shimEnabled": True,
+                            "error": None,
+                        }
+                    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            return _run
+
+        # Without --allow-empty -> fails exit 1 naming 2025, while still gating 2026
+        gated_fail = []
+        out_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: (gated_fail.append((v, w)), (True, "CLEAN"))[1]), \
+             mock.patch.object(te.subprocess, "run", side_effect=make_runner()), \
+             contextlib.redirect_stdout(out_fail):
+            with self.assertRaises(SystemExit) as ctx_fail:
+                te.run_test_suite(target_version="2025,2026", target_class="OnlyIn2026")
+
+        self.assertEqual(ctx_fail.exception.code, 1, msg=out_fail.getvalue())
+        self.assertEqual(gated_fail, [("2026", "w_2026_1")])
+        self.assertIn("2025", out_fail.getvalue())
+        self.assertIn("Filter Mismatch", out_fail.getvalue())
+        self.assertIn("--allow-empty", out_fail.getvalue())
+
+        # With --allow-empty -> warns for 2025, passes 2026, exits 0
+        gated_ok = []
+        out_ok = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: (gated_ok.append((v, w)), (True, "CLEAN"))[1]), \
+             mock.patch.object(te.subprocess, "run", side_effect=make_runner()), \
+             contextlib.redirect_stdout(out_ok):
+            with self.assertRaises(SystemExit) as ctx_ok:
+                te.run_test_suite(target_version="2025,2026", target_class="OnlyIn2026", allow_empty=True)
+
+        self.assertEqual(ctx_ok.exception.code, 0, msg=out_ok.getvalue())
+        self.assertEqual(gated_ok, [("2026", "w_2026_1")])
+        self.assertIn("[WARN]", out_ok.getvalue())
+        self.assertIn("2025", out_ok.getvalue())
+        self.assertIn("Total: 2", out_ok.getvalue())
+
+    def test_has_new_journal_since_snapshot_behaviors(self):
+        journals_dir = os.path.join(self.root, "Journals")
+        snap_path = os.path.join(self.root, "snap.json")
+
+        # Missing journals dir -> False
+        self.assertFalse(te.has_new_journal_since_snapshot("2026", snap_path, journals_dir=journals_dir))
+
+        os.makedirs(journals_dir, exist_ok=True)
+        j1 = os.path.join(journals_dir, "journal.0001.txt")
+        with open(j1, "w", encoding="utf-8") as f:
+            f.write("pre-existing")
+
+        # Missing snapshot when journals exist -> True (fail closed)
+        self.assertTrue(te.has_new_journal_since_snapshot("2026", snap_path, journals_dir=journals_dir))
+
+        te.snapshot_known_journals("2026", snap_path, journals_dir=journals_dir)
+        # Only known journals -> False
+        self.assertFalse(te.has_new_journal_since_snapshot("2026", snap_path, journals_dir=journals_dir))
+
+        # New journal added -> True
+        j2 = os.path.join(journals_dir, "journal.0002.txt")
+        with open(j2, "w", encoding="utf-8") as f:
+            f.write("new worker")
+        self.assertTrue(te.has_new_journal_since_snapshot("2026", snap_path, journals_dir=journals_dir))
+
+    def _run_cold_case(self, stdout_text, proc_rc=1, create_new_journal=False, timed_out=False, modal_aborted=False, gate_result=(True, "CLEAN"), allow_empty=False):
+        import contextlib
+        from unittest import mock
+
+        local_appdata = os.path.join(self.root, "localappdata")
+        journals_dir = te.get_default_journals_dir("2026", env={"LOCALAPPDATA": local_appdata})
+        os.makedirs(journals_dir, exist_ok=True)
+        with open(os.path.join(journals_dir, "journal.0001.txt"), "w", encoding="utf-8") as f:
+            f.write("old journal")
+
+        gate_calls = []
+
+        def fake_cold_gate_exec(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+            out_f.write(stdout_text)
+            out_f.flush()
+            if create_new_journal:
+                with open(os.path.join(journals_dir, "journal.0002.txt"), "w", encoding="utf-8") as jf:
+                    jf.write(f"SYNTHETIC_TEST_RUN:{run_id}\n")
+            return proc_rc, timed_out, run_id, modal_aborted
+
+        class FakeLease:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        out_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root, "LOCALAPPDATA": local_appdata}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te, "build_test_filter", return_value=("FullyQualifiedName~NonExistent", False)), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "check_legacy_programdata_manifest"), \
+             mock.patch.object(te, "RicaunBundleLease", FakeLease), \
+             mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_gate_exec), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=lambda v, r, s: (gate_calls.append((v, r)), gate_result)[1]), \
+             mock.patch.object(te.subprocess, "run", return_value=subprocess.CompletedProcess(["dotnet", "build"], 0)), \
+             contextlib.redirect_stdout(out_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                te.run_test_suite(
+                    target_version="2026",
+                    target_class="NonExistent",
+                    no_pool=True,
+                    allow_empty=allow_empty,
+                )
+
+        return ctx.exception.code, out_buf.getvalue(), gate_calls
+
+    def test_cold_mode_no_test_available_without_new_journal_skips_gate_and_missing_trx(self):
+        vstest_out = "No test is available in Synthetic.RevitTests.2026.dll. Make sure that test discoverer & executors are registered.\n"
+
+        code_fail, out_fail, gates_fail = self._run_cold_case(vstest_out, proc_rc=1, create_new_journal=False, allow_empty=False)
+        self.assertEqual(code_fail, 1, msg=out_fail)
+        self.assertEqual(gates_fail, [])
+        self.assertNotIn("without generating", out_fail)
+        self.assertIn("Filter Mismatch", out_fail)
+        self.assertIn("--allow-empty", out_fail)
+
+        code_allow, out_allow, gates_allow = self._run_cold_case(vstest_out, proc_rc=1, create_new_journal=False, allow_empty=True)
+        self.assertEqual(code_allow, 0, msg=out_allow)
+        self.assertEqual(gates_allow, [])
+        self.assertNotIn("without generating", out_allow)
+        self.assertIn("[WARN]", out_allow)
+
+    def test_cold_mode_no_test_available_with_new_journal_enforces_gate(self):
+        vstest_out = "No test is available in Synthetic.RevitTests.2026.dll.\n"
+        code, out, gates = self._run_cold_case(
+            vstest_out,
+            proc_rc=0,
+            create_new_journal=True,
+            gate_result=(False, "DIRTY journal"),
+            allow_empty=True,
+        )
+        self.assertEqual(code, 1, msg=out)
+        self.assertEqual(len(gates), 1)
+        self.assertIn("DIRTY journal", out)
+
+    def test_cold_mode_missing_trx_without_marker_is_crash_not_zero_match(self):
+        code, out, gates = self._run_cold_case(
+            "Unhandled exception: worker crashed\n",
+            proc_rc=1,
+            create_new_journal=False,
+            allow_empty=True,
+        )
+        self.assertEqual(code, 1, msg=out)
+        self.assertEqual(len(gates), 1)
+        self.assertIn("without generating", out)
+
+    def test_cold_mode_timeout_or_modal_abort_always_enforces_gate(self):
+        vstest_out = "No test is available in Synthetic.RevitTests.2026.dll.\n"
+        for kw in ({"timed_out": True}, {"modal_aborted": True}):
+            with self.subTest(**kw):
+                code, out, gates = self._run_cold_case(vstest_out, proc_rc=1, create_new_journal=False, allow_empty=True, **kw)
+                self.assertEqual(code, 1, msg=out)
+                self.assertEqual(len(gates), 1)
+
+    def test_logic_explicit_filter_zero_matches_respects_allow_empty_without_journal_gate(self):
+        import contextlib
+        from unittest import mock
+
+        # Part A: matched_zero pre-skip on filtered Logic
+        out_pre_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "build_test_filter", return_value=("", True)), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te.subprocess, "run", side_effect=AssertionError("Should not build/run on pre-skip!")), \
+             contextlib.redirect_stdout(out_pre_fail):
+            with self.assertRaises(SystemExit) as ctx_pre_fail:
+                te.run_test_suite(target_version="Logic", category="NoSuchLogicCat")
+
+        self.assertEqual(ctx_pre_fail.exception.code, 1, msg=out_pre_fail.getvalue())
+        self.assertIn("Filter Mismatch", out_pre_fail.getvalue())
+        self.assertIn("--allow-empty", out_pre_fail.getvalue())
+
+        out_pre_allow = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "build_test_filter", return_value=("", True)), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te.subprocess, "run", side_effect=AssertionError("Should not build/run on pre-skip!")), \
+             contextlib.redirect_stdout(out_pre_allow):
+            with self.assertRaises(SystemExit) as ctx_pre_allow:
+                te.run_test_suite(target_version="Logic", category="NoSuchLogicCat", allow_empty=True)
+
+        self.assertEqual(ctx_pre_allow.exception.code, 0, msg=out_pre_allow.getvalue())
+        self.assertIn("[WARN]", out_pre_allow.getvalue())
+
+        # Part B: filtered Logic run where dotnet test emits 0-test TRX
+        def fake_logic_run(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == "test":
+                res_dir = cmd[cmd.index("--results-directory") + 1]
+                trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+                self._write_trx(os.path.join(res_dir, trx_name), passed_names=())
+            return subprocess.CompletedProcess(cmd, 0)
+
+        out_trx_fail = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_logic_run), \
+             contextlib.redirect_stdout(out_trx_fail):
+            with self.assertRaises(SystemExit) as ctx_trx_fail:
+                te.run_test_suite(target_version="Logic", target_class="Typo")
+
+        self.assertEqual(ctx_trx_fail.exception.code, 1, msg=out_trx_fail.getvalue())
+        self.assertIn("Filter Mismatch", out_trx_fail.getvalue())
+
+        out_trx_allow = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", side_effect=AssertionError("Logic must never run Revit journal gate!")), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_logic_run), \
+             contextlib.redirect_stdout(out_trx_allow):
+            with self.assertRaises(SystemExit) as ctx_trx_allow:
+                te.run_test_suite(target_version="Logic", target_class="Typo", allow_empty=True)
+
+        self.assertEqual(ctx_trx_allow.exception.code, 0, msg=out_trx_allow.getvalue())
+        self.assertIn("[WARN]", out_trx_allow.getvalue())
+
+    def test_logic_explicit_filter_zero_matches_fails_fast_before_revit_boot(self):
+        import contextlib
+        from unittest import mock
+
+        revit_calls = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == self.pool_exe:
+                revit_calls.append(("pool", cmd))
+            elif len(cmd) > 2 and "RevitTests" in cmd[2]:
+                revit_calls.append(("revit_build", cmd))
+            elif len(cmd) > 1 and cmd[1] == "test":
+                res_dir = cmd[cmd.index("--results-directory") + 1]
+                trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+                self._write_trx(os.path.join(res_dir, trx_name), passed_names=())
+            return subprocess.CompletedProcess(cmd, 0)
+
+        out_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", side_effect=lambda v, **kw: revit_calls.append(("upgrade", v))), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_run), \
+             contextlib.redirect_stdout(out_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                te.run_test_suite(target_version="Logic,2026", category="NoSuchLogicCat")
+
+        self.assertEqual(ctx.exception.code, 1, msg=out_buf.getvalue())
+        self.assertEqual(revit_calls, [])
+        self.assertIn("Logic", out_buf.getvalue())
+        self.assertIn("Filter Mismatch", out_buf.getvalue())
+
+
+class TestWarningBannerAndBypassGuardrails(unittest.TestCase):
+    def test_emit_warning_banner_formats_bordered_sections_atomically_across_threads(self):
+        import concurrent.futures
+        import contextlib
+
+        banner = te.format_warning_banner(
+            title="TEST BANNER",
+            reason="Pool unavailable in test",
+            action="Inspect logs and retry",
+        )
+        lines = banner.splitlines()
+        self.assertGreaterEqual(len(lines), 6)
+        self.assertTrue(all(ch == "=" for ch in lines[0]))
+        self.assertIn("\U0001f6a8", lines[1])
+        self.assertIn("TEST BANNER", lines[1])
+        self.assertIn("Reason: Pool unavailable in test", lines)
+        self.assertIn("Action: Inspect logs and retry", lines)
+        self.assertEqual(lines[-1], lines[0])
+
+        class _ChunkedWriter:
+            def __init__(self):
+                self.chunks = []
+
+            def write(self, data):
+                self.chunks.append(data)
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def getvalue(self):
+                return "".join(self.chunks)
+
+        writer = _ChunkedWriter()
+        worker_count = 12
+        with contextlib.redirect_stdout(writer):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+                futures = [
+                    pool.submit(
+                        te.emit_warning_banner,
+                        f"CONCURRENT-{i}",
+                        f"Reason-{i}",
+                        f"Action-{i}",
+                    )
+                    for i in range(worker_count)
+                ]
+                for fut in futures:
+                    fut.result()
+
+        output_lines = writer.getvalue().splitlines()
+        border = "=" * len(lines[0])
+        # Every banner must appear as an intact 6-line block without interleaved lines
+        self.assertEqual(len(output_lines), worker_count * 6)
+        seen_indices = set()
+        for idx in range(0, len(output_lines), 6):
+            block = output_lines[idx : idx + 6]
+            self.assertEqual(block[0], border, msg=f"Block {idx // 6} top border broken: {block}")
+            self.assertIn("\U0001f6a8", block[1], msg=f"Block {idx // 6} header broken: {block}")
+            tag = block[1].split("CONCURRENT-", 1)[1].strip()
+            self.assertIn(f"Reason: Reason-{tag}", block, msg=f"Interleaved block: {block}")
+            self.assertIn(f"Action: Action-{tag}", block, msg=f"Interleaved block: {block}")
+            self.assertEqual(block[5], border, msg=f"Block {idx // 6} bottom border broken: {block}")
+            seen_indices.add(int(tag))
+        self.assertEqual(seen_indices, set(range(worker_count)))
+
+    def test_configure_utf8_streams_and_cp1252_banner_subprocess(self):
+        class _ReconfigurableStream:
+            def __init__(self):
+                self.calls = []
+
+            def reconfigure(self, **kwargs):
+                self.calls.append(kwargs)
+
+        fake_out = _ReconfigurableStream()
+        fake_err = _ReconfigurableStream()
+        te.configure_utf8_streams(stdout=fake_out, stderr=fake_err)
+        self.assertEqual(fake_out.calls, [{"encoding": "utf-8", "errors": "replace"}])
+        self.assertEqual(fake_err.calls, [{"encoding": "utf-8", "errors": "replace"}])
+
+        # Must be a safe no-op on streams lacking reconfigure (e.g. StringIO)
+        te.configure_utf8_streams(stdout=io.StringIO(), stderr=io.StringIO())
+
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "cp1252"
+        snippet = (
+            "import importlib.util, sys; "
+            f"spec = importlib.util.spec_from_file_location('te', {SCRIPT_PATH!r}); "
+            "te = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(te); "
+            "te.configure_utf8_streams(); "
+            "te.emit_warning_banner('CP1252 TEST', 'Unicode \U0001f6a8 reason', 'Unicode \U0001f6a8 action'); "
+            "sys.stderr.write('stderr \U0001f6a8 ok\\n'); sys.stderr.flush()"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertNotIn("UnicodeEncodeError", res.stderr)
+        self.assertNotIn("UnicodeDecodeError", res.stderr)
+        self.assertIn("\U0001f6a8 WARNING: CP1252 TEST", res.stdout)
+        self.assertIn("stderr \U0001f6a8 ok", res.stderr)
+
+    def test_subprocess_run_text_calls_specify_utf8_replace(self):
+        from unittest import mock
+
+        recorded = []
+
+        def _spy_run(cmd, **kwargs):
+            recorded.append((cmd, kwargs))
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"success": true, "exitCode": 0, "totalTests": 1, "workerIds": []}', stderr="")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ok, _ = te.run_journal_cleanliness_gate(
+                "2026",
+                "run_utf8",
+                os.path.join(tmpdir, "snap.json"),
+                runner=_spy_run,
+            )
+            self.assertTrue(ok)
+
+            ok_w, _ = te.run_worker_journal_cleanliness_gate(
+                "2026",
+                "w_utf8",
+                runner=_spy_run,
+            )
+            self.assertTrue(ok_w)
+
+            out_log = os.path.join(tmpdir, "output_2026.log")
+            trx_path = os.path.join(tmpdir, "results_2026.trx")
+            te.execute_revit_tests_via_pool(
+                pool_cmd="fake_pool.exe",
+                version="2026",
+                dll_path=os.path.join(tmpdir, "fake.dll"),
+                trx_path=trx_path,
+                workspace_path=tmpdir,
+                out_file_path=out_log,
+                runner=_spy_run,
+                journal_gate_fn=lambda *a, **kw: (True, "CLEAN"),
+                expect_shim=False,
+                print_fn=lambda *_: None,
+            )
+
+            with mock.patch.object(te.subprocess, "run", side_effect=_spy_run):
+                ok_build, _ = te._build_isolated_project(
+                    dotnet_exe="dotnet",
+                    csproj_path=os.path.join(tmpdir, "fake.csproj"),
+                    proj_name="Fake",
+                    target_key="2026",
+                    target_build_root=tmpdir,
+                    run_id="run_utf8",
+                    build_log_path=os.path.join(tmpdir, "build.log"),
+                    is_headless=False,
+                    print_fn=lambda *_: None,
+                )
+            self.assertTrue(ok_build)
+
+        self.assertEqual(len(recorded), 4)
+        for cmd, kwargs in recorded:
+            self.assertTrue(kwargs.get("text"), msg=f"Expected text=True for {cmd}")
+            self.assertEqual(kwargs.get("encoding"), "utf-8", msg=f"Missing utf-8 encoding for {cmd}")
+            self.assertEqual(kwargs.get("errors"), "replace", msg=f"Missing errors='replace' for {cmd}")
+
+    def test_cli_no_pool_without_allow_visible_revit_exits_2(self):
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "cp1252"
+        with tempfile.TemporaryDirectory() as empty_cwd:
+            res = subprocess.run(
+                [sys.executable, SCRIPT_PATH, "--version", "2026", "--no-pool"],
+                cwd=empty_cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+        self.assertEqual(res.returncode, 2, msg=f"stdout={res.stdout}\nstderr={res.stderr}")
+        combined = res.stdout + "\n" + res.stderr
+        self.assertIn("--allow-visible-revit", combined)
+        self.assertIn("deterministic", combined.lower())
+        self.assertIn("fallback", combined.lower())
+        self.assertNotIn("UnicodeEncodeError", combined)
+
+    def test_resolve_worker_mode_and_run_test_suite_no_pool_emit_warning_banner(self):
+        import contextlib
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mode, cmd, msg = te.resolve_worker_mode(no_pool=True, workspace_path=tmpdir, env={})
+            self.assertEqual(mode, "cold")
+            self.assertIsNone(cmd)
+            self.assertIn("\U0001f6a8 WARNING:", msg)
+            self.assertIn("Reason:", msg)
+            self.assertIn("Action:", msg)
+            self.assertIn("--no-pool", msg)
+
+            # Minimal Revit 2026 test project fixture
+            proj_dir = os.path.join(tmpdir, "tests", "Projects", "Synthetic.RevitTests.2026")
+            os.makedirs(proj_dir, exist_ok=True)
+            with open(os.path.join(proj_dir, "Synthetic.RevitTests.2026.csproj"), "w", encoding="utf-8") as f:
+                f.write("<Project><PropertyGroup><TargetFramework>net8.0-windows8.0</TargetFramework></PropertyGroup></Project>")
+            with open(os.path.join(proj_dir, "SmokeTests.cs"), "w", encoding="utf-8") as f:
+                f.write("public class SmokeTests {}")
+            temp_build_root = os.path.join(tmpdir, "builds")
+            os.makedirs(temp_build_root, exist_ok=True)
+
+            def fake_cold_exec(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+                res_dir = cmd[cmd.index("--results-directory") + 1]
+                trx_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+                os.makedirs(res_dir, exist_ok=True)
+                with open(os.path.join(res_dir, trx_name), "w", encoding="utf-8") as tf:
+                    tf.write(
+                        '<?xml version="1.0" encoding="utf-8"?>'
+                        '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
+                        '<ResultSummary><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>'
+                        '</TestRun>'
+                    )
+                return 0, False, "r1", False
+
+            out_buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": tmpdir}, clear=False), \
+                 mock.patch("os.getcwd", return_value=tmpdir), \
+                 mock.patch.object(te.tempfile, "gettempdir", return_value=temp_build_root), \
+                 mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                 mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                 mock.patch.object(te.subprocess, "run", return_value=subprocess.CompletedProcess(["dotnet"], 0, stdout="", stderr="")), \
+                 mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "check_legacy_programdata_manifest"), \
+                 mock.patch.object(te, "snapshot_known_journals"), \
+                 mock.patch.object(te, "RicaunBundleLease", return_value=contextlib.nullcontext()), \
+                 mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_exec), \
+                 mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+                 contextlib.redirect_stdout(out_buf):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    te.run_test_suite(target_version="2026", no_pool=True, allow_visible_revit=True)
+
+            self.assertEqual(exit_ctx.exception.code, 0)
+            output = out_buf.getvalue()
+            self.assertIn("\U0001f6a8 WARNING:", output)
+            self.assertIn("Reason:", output)
+            self.assertIn("Action:", output)
+            self.assertIn("visible", output.lower())
+            self.assertIn("--no-pool", output)
+
+    def test_run_test_suite_no_shim_with_no_pool_still_emits_no_shim_banner(self):
+        import contextlib
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proj_dir = os.path.join(tmpdir, "tests", "Projects", "Synthetic.RevitTests.2026")
+            os.makedirs(proj_dir, exist_ok=True)
+            with open(os.path.join(proj_dir, "Synthetic.RevitTests.2026.csproj"), "w", encoding="utf-8") as f:
+                f.write("<Project><PropertyGroup><TargetFramework>net8.0-windows8.0</TargetFramework></PropertyGroup></Project>")
+            with open(os.path.join(proj_dir, "SmokeTests.cs"), "w", encoding="utf-8") as f:
+                f.write("public class SmokeTests {}")
+            temp_build_root = os.path.join(tmpdir, "builds")
+            os.makedirs(temp_build_root, exist_ok=True)
+
+            out_buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": tmpdir}, clear=False), \
+                 mock.patch("os.getcwd", return_value=tmpdir), \
+                 mock.patch.object(te.tempfile, "gettempdir", return_value=temp_build_root), \
+                 mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                 mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                 mock.patch.object(te.subprocess, "run", return_value=subprocess.CompletedProcess(["dotnet"], 0, stdout="", stderr="")), \
+                 mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "check_legacy_programdata_manifest"), \
+                 mock.patch.object(te, "snapshot_known_journals"), \
+                 mock.patch.object(te, "RicaunBundleLease", return_value=contextlib.nullcontext()), \
+                 mock.patch.object(te, "execute_revit_test_with_startup_gate", return_value=(0, False, "r1", False)), \
+                 mock.patch.object(te, "_parse_trx_file", return_value=(1, 1, 0, [], "")), \
+                 mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+                 contextlib.redirect_stdout(out_buf):
+                with self.assertRaises(SystemExit):
+                    te.run_test_suite(target_version="2026", no_pool=True, allow_visible_revit=True, no_shim=True)
+
+            output = out_buf.getvalue()
+            self.assertIn("--no-shim", output)
+            self.assertEqual(output.count("\U0001f6a8 WARNING:"), 2)
+
+
+class TestCrossWorktreeWorkerPoolDiscoveryAndSkew(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_resolve_main_worktree_path_handles_relative_and_absolute_common_dir(self):
+        worktree = os.path.join(self.root, "wt")
+        main_repo = os.path.join(self.root, "main_repo")
+        os.makedirs(worktree, exist_ok=True)
+        os.makedirs(main_repo, exist_ok=True)
+
+        # Relative ".git" (standard main checkout)
+        def _rel_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=".git\n", stderr="")
+
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.resolve_main_worktree_path(main_repo, runner=_rel_runner))),
+            os.path.normcase(os.path.normpath(main_repo)),
+        )
+
+        # Relative "../main_repo/.git"
+        def _rel_parent_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout="../main_repo/.git\n", stderr="")
+
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.resolve_main_worktree_path(worktree, runner=_rel_parent_runner))),
+            os.path.normcase(os.path.normpath(main_repo)),
+        )
+
+        # Absolute path with forward slashes (as git outputs on Windows)
+        abs_common_dir = os.path.join(main_repo, ".git").replace("\\", "/") + "/"
+
+        def _abs_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_dir}\n", stderr="")
+
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.resolve_main_worktree_path(worktree, runner=_abs_runner))),
+            os.path.normcase(os.path.normpath(main_repo)),
+        )
+
+        # Non-git directory / non-zero exit returns None
+        def _fail_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: not a git repository")
+
+        self.assertIsNone(te.resolve_main_worktree_path(worktree, runner=_fail_runner))
+
+        # OSError (e.g. git missing) returns None
+        def _os_err_runner(cmd, **kwargs):
+            raise OSError("git not found")
+
+        self.assertIsNone(te.resolve_main_worktree_path(worktree, runner=_os_err_runner))
+
+    def test_probe_worker_pool_priority_env_then_local_then_main_worktree(self):
+        worktree = os.path.join(self.root, "wt")
+        main_repo = os.path.join(self.root, "main_repo")
+        os.makedirs(worktree, exist_ok=True)
+        main_pool_dir = os.path.join(main_repo, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(main_pool_dir, exist_ok=True)
+        main_pool_exe = os.path.join(main_pool_dir, "RevitWorkerPool.exe")
+        for name in ("RevitWorkerPool.exe", "RevitCleanShim.dll", "RevitCleanLauncher.dll"):
+            with open(os.path.join(main_pool_dir, name), "wb") as f:
+                f.write(b"ok")
+
+        abs_common_dir = os.path.join(main_repo, ".git").replace("\\", "/")
+
+        def _git_abs_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_dir}\n", stderr="")
+
+        def _git_rel_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout="../main_repo/.git\n", stderr="")
+
+        # Priority 3: worktree has no pool binary -> finds main checkout's pool binary (abs & rel)
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.probe_worker_pool(worktree, env={}, runner=_git_abs_runner))),
+            os.path.normcase(os.path.normpath(main_pool_exe)),
+        )
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.probe_worker_pool(worktree, env={}, runner=_git_rel_runner))),
+            os.path.normcase(os.path.normpath(main_pool_exe)),
+        )
+
+        # resolve_worker_mode returns pool mode pointing at main checkout binary
+        mode, cmd, msg = te.resolve_worker_mode(no_pool=False, workspace_path=worktree, env={}, runner=_git_abs_runner)
+        self.assertEqual(mode, "pool")
+        self.assertEqual(os.path.normcase(os.path.normpath(cmd)), os.path.normcase(os.path.normpath(main_pool_exe)))
+        self.assertIn("main git worktree", msg.lower())
+
+        # Priority 2: local worktree binary beats main checkout binary
+        local_pool_dir = os.path.join(worktree, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(local_pool_dir, exist_ok=True)
+        local_pool_exe = os.path.join(local_pool_dir, "RevitWorkerPool.exe")
+        with open(local_pool_exe, "wb") as f:
+            f.write(b"local")
+
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(te.probe_worker_pool(worktree, env={}, runner=_git_abs_runner))),
+            os.path.normcase(os.path.normpath(local_pool_exe)),
+        )
+
+        # Priority 1: SYNTHETIC_WORKER_POOL_CMD passes through even when file does not exist
+        nonexistent_override = os.path.join(self.root, "does-not-exist", "custom-pool.exe")
+        self.assertEqual(
+            te.probe_worker_pool(
+                worktree,
+                env={"SYNTHETIC_WORKER_POOL_CMD": nonexistent_override},
+                runner=_git_abs_runner,
+            ),
+            nonexistent_override,
+        )
+
+    def test_required_worker_pool_artifacts_ignore_staleness_and_detect_missing(self):
+        pool_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(pool_dir, exist_ok=True)
+        expected = ("RevitWorkerPool.exe", "RevitCleanShim.dll", "RevitCleanLauncher.dll")
+        self.assertEqual(te.REQUIRED_WORKER_POOL_ARTIFACTS, expected)
+
+        # Missing directory -> incomplete with all 3 missing
+        self.assertFalse(te.has_complete_worker_pool_artifacts(os.path.join(self.root, "missing")))
+        self.assertEqual(
+            te.get_missing_worker_pool_artifacts(os.path.join(self.root, "missing")),
+            list(expected),
+        )
+
+        # Create all 3 artifacts with very old mtimes (simulating stale binaries)
+        old_ts = time.time() - 86400 * 365
+        for name in expected:
+            artifact = os.path.join(pool_dir, name)
+            with open(artifact, "wb") as f:
+                f.write(b"ok")
+            os.utime(artifact, (old_ts, old_ts))
+
+        # Newer source file must NOT cause rebuild / incomplete status
+        src_dir = os.path.join(self.root, "tools", "RevitWorkerPool")
+        os.makedirs(src_dir, exist_ok=True)
+        with open(os.path.join(src_dir, "Program.cs"), "w", encoding="utf-8") as f:
+            f.write("// newer source")
+
+        self.assertTrue(te.has_complete_worker_pool_artifacts(pool_dir))
+        self.assertEqual(te.get_missing_worker_pool_artifacts(pool_dir), [])
+
+        # Removing any single required artifact marks it incomplete
+        for missing_name in expected:
+            removed_path = os.path.join(pool_dir, missing_name)
+            os.remove(removed_path)
+            self.assertFalse(te.has_complete_worker_pool_artifacts(pool_dir))
+            self.assertEqual(te.get_missing_worker_pool_artifacts(pool_dir), [missing_name])
+            with open(removed_path, "wb") as f:
+                f.write(b"ok")
+
+    def test_detect_and_emit_worker_pool_skew_banner(self):
+        worktree = os.path.join(self.root, "wt")
+        main_repo = os.path.join(self.root, "main_repo")
+        main_pool_exe = os.path.join(main_repo, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+        wt_pool_exe = os.path.join(worktree, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+
+        # Unknown option on --max-workers
+        unknown_reasons = te.detect_worker_pool_skew(
+            stderr_text="Unknown option: --max-workers",
+            stdout_text="",
+            parsed_json=None,
+        )
+        self.assertTrue(unknown_reasons)
+        self.assertTrue(any("--max-workers" in r for r in unknown_reasons))
+
+        # Missing expected JSON fields
+        incomplete_payload = {
+            "success": True,
+            "exitCode": 0,
+            "totalTests": 1,
+            "workerIds": ["w_1"],
+        }
+        missing_reasons = te.detect_worker_pool_skew(
+            stderr_text="",
+            stdout_text=json.dumps(incomplete_payload),
+            parsed_json=incomplete_payload,
+        )
+        self.assertTrue(missing_reasons)
+        combined_reasons = "\n".join(missing_reasons)
+        self.assertIn("zeroMatches", combined_reasons)
+        self.assertIn("shimEnabled", combined_reasons)
+        self.assertIn("version", combined_reasons)
+
+        # Complete payload with no unknown option -> no skew
+        complete_payload = {
+            "success": True,
+            "exitCode": 0,
+            "version": 2026,
+            "workerIds": ["w_1"],
+            "totalTests": 1,
+            "zeroMatches": False,
+            "shimEnabled": True,
+        }
+        self.assertEqual(
+            te.detect_worker_pool_skew(
+                stderr_text="",
+                stdout_text=json.dumps(complete_payload),
+                parsed_json=complete_payload,
+            ),
+            [],
+        )
+
+        # Emitted banner reuses #424 format and names both worktree & main binary + tools/build.ps1
+        emitted = []
+        banner = te.emit_worker_pool_skew_warning(
+            workspace_path=worktree,
+            pool_cmd=main_pool_exe,
+            reasons=unknown_reasons,
+            main_worktree_path=main_repo,
+            print_fn=emitted.append,
+        )
+        self.assertEqual(emitted, [banner])
+        self.assertIn("\U0001f6a8 WARNING:", banner)
+        self.assertIn("Reason:", banner)
+        self.assertIn("Action:", banner)
+        self.assertIn(wt_pool_exe, banner)
+        self.assertIn(main_pool_exe, banner)
+        self.assertIn("tools/build.ps1", banner.replace("\\", "/"))
+
+    def test_execute_revit_tests_via_pool_emits_skew_banner_on_unknown_option_and_missing_fields(self):
+        worktree = os.path.join(self.root, "wt")
+        main_repo = os.path.join(self.root, "main_repo")
+        os.makedirs(worktree, exist_ok=True)
+        main_pool_exe = os.path.join(main_repo, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+        wt_pool_exe = os.path.join(worktree, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+        out_log = os.path.join(self.root, "output_2026.log")
+        trx_path = os.path.join(self.root, "results_2026.trx")
+        dll_path = os.path.join(self.root, "fake.dll")
+
+        # Case A: Unknown option (non-JSON failure)
+        lines_a = []
+        details_a = {}
+
+        def _unknown_opt_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="Unknown option: --max-workers\n")
+
+        ran_a, had_err_a, rc_a = te.execute_revit_tests_via_pool(
+            pool_cmd=main_pool_exe,
+            version="2026",
+            dll_path=dll_path,
+            trx_path=trx_path,
+            workspace_path=worktree,
+            out_file_path=out_log,
+            runner=_unknown_opt_runner,
+            journal_gate_fn=lambda *a, **kw: (True, "CLEAN"),
+            details_out=details_a,
+            print_fn=lines_a.append,
+        )
+        self.assertFalse(ran_a)
+        self.assertTrue(had_err_a)
+        self.assertEqual(rc_a, 2)
+        self.assertTrue(details_a.get("skew_detected"))
+        self.assertTrue(any("--max-workers" in r for r in details_a.get("skew_reasons", [])))
+        joined_a = "\n".join(lines_a)
+        self.assertIn("\U0001f6a8 WARNING:", joined_a)
+        self.assertIn(wt_pool_exe, joined_a)
+        self.assertIn(main_pool_exe, joined_a)
+        self.assertIn("tools/build.ps1", joined_a.replace("\\", "/"))
+
+        # Case B: Missing expected JSON fields
+        lines_b = []
+        details_b = {}
+        incomplete_payload = {
+            "success": True,
+            "exitCode": 0,
+            "totalTests": 1,
+            "workerIds": ["w_old_1"],
+        }
+
+        def _missing_fields_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(incomplete_payload), stderr="")
+
+        ran_b, had_err_b, rc_b = te.execute_revit_tests_via_pool(
+            pool_cmd=main_pool_exe,
+            version="2026",
+            dll_path=dll_path,
+            trx_path=trx_path,
+            workspace_path=worktree,
+            out_file_path=out_log,
+            runner=_missing_fields_runner,
+            journal_gate_fn=lambda *a, **kw: (True, "CLEAN"),
+            details_out=details_b,
+            print_fn=lines_b.append,
+        )
+        self.assertTrue(ran_b)
+        self.assertFalse(had_err_b)
+        self.assertEqual(rc_b, 0)
+        self.assertTrue(details_b.get("skew_detected"))
+        joined_b = "\n".join(lines_b)
+        self.assertIn("\U0001f6a8 WARNING:", joined_b)
+        self.assertIn("zeroMatches", joined_b)
+        self.assertIn("shimEnabled", joined_b)
+        self.assertIn(wt_pool_exe, joined_b)
+        self.assertIn(main_pool_exe, joined_b)
+        self.assertIn("tools/build.ps1", joined_b.replace("\\", "/"))
+
+
+class TestWorkerPoolAutoBuildAndAtomicSwap(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_build_ps1_parses_and_swaps_staged_directory_atomically(self):
+        build_ps1 = os.path.abspath(
+            os.path.join(os.path.dirname(SCRIPT_PATH), "..", "..", "..", "..", "..", "..", "tools", "build.ps1")
+        )
+        self.assertTrue(os.path.isfile(build_ps1), msg=f"Missing build script: {build_ps1}")
+
+        stage_dir = os.path.join(self.root, "RevitWorkerPool.staging.test")
+        target_dir = os.path.join(self.root, "RevitWorkerPool")
+        os.makedirs(stage_dir, exist_ok=True)
+        for name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(stage_dir, name), "wb") as f:
+                f.write(b"new-build")
+
+        # Existing valid output must be replaced atomically with zero lingering backup/stage dirs
+        os.makedirs(target_dir, exist_ok=True)
+        with open(os.path.join(target_dir, "RevitWorkerPool.exe"), "wb") as f:
+            f.write(b"old-build")
+        with open(os.path.join(target_dir, "stale.tmp"), "wb") as f:
+            f.write(b"stale")
+
+        ps_script = (
+            "$errors = $null; $tokens = $null; "
+            f"[void][System.Management.Automation.Language.Parser]::ParseFile({build_ps1!r}, [ref]$tokens, [ref]$errors); "
+            "if ($errors -and $errors.Count -gt 0) { Write-Error ($errors | Out-String); exit 1 }; "
+            f". {build_ps1!r}; "
+            f"Complete-StagedDirectorySwap -StageDir {stage_dir!r} -TargetDir {target_dir!r}"
+        )
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
+        self.assertEqual(res.returncode, 0, msg=f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertFalse(os.path.exists(stage_dir))
+        self.assertFalse(os.path.exists(os.path.join(target_dir, "stale.tmp")))
+        for name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            artifact = os.path.join(target_dir, name)
+            self.assertTrue(os.path.isfile(artifact), msg=f"Missing swapped artifact: {artifact}")
+            with open(artifact, "rb") as f:
+                self.assertEqual(f.read(), b"new-build")
+        # No leftover backup directory
+        leftovers = [e for e in os.listdir(self.root) if e.startswith("RevitWorkerPool.backup.")]
+        self.assertEqual(leftovers, [])
+
+    def _create_fake_main_repo(self, include_artifacts=()):
+        main_repo = os.path.join(self.root, "main_repo")
+        worktree = os.path.join(self.root, "wt")
+        os.makedirs(worktree, exist_ok=True)
+        tools_dir = os.path.join(main_repo, "tools")
+        os.makedirs(tools_dir, exist_ok=True)
+        with open(os.path.join(tools_dir, "build.ps1"), "w", encoding="utf-8") as f:
+            f.write("# stub build.ps1\n")
+        pool_dir = os.path.join(tools_dir, "bin", "RevitWorkerPool")
+        if include_artifacts:
+            os.makedirs(pool_dir, exist_ok=True)
+            for name in include_artifacts:
+                with open(os.path.join(pool_dir, name), "wb") as f:
+                    f.write(b"ok")
+        return worktree, main_repo, pool_dir
+
+    def test_ensure_worker_pool_built_mutex_recheck_abandoned_and_missing_artifact(self):
+        self.assertEqual(te.WORKER_POOL_BUILD_MUTEX_NAME, r"Local\Synthetic_WorkerPoolBuild")
+        self.assertGreaterEqual(te.DEFAULT_WORKER_POOL_BUILD_LOCK_TIMEOUT_MS, 600000)
+
+        class _FakeWin32:
+            def __init__(self, abandoned=False):
+                self.abandoned = abandoned
+                self.events = []
+
+            def acquire_mutex_with_status(self, name, timeout_ms=30000):
+                self.events.append(("acquire", name, timeout_ms))
+                return object(), self.abandoned
+
+            def release_mutex(self, h_mutex):
+                self.events.append(("release", h_mutex))
+
+        class _FakeProc:
+            def __init__(self, pid=4242, returncode=0, stdout="", stderr="", on_complete=None):
+                self.pid = pid
+                self.returncode = returncode
+                self._stdout = stdout
+                self._stderr = stderr
+                self._on_complete = on_complete
+
+            def communicate(self, timeout=None):
+                if self._on_complete is not None:
+                    self._on_complete()
+                return self._stdout, self._stderr
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def kill(self):
+                pass
+
+        # Case 1: WAIT_OBJECT_0 + all 3 artifacts present (sibling finished) -> no build invoked
+        wt1, main1, pool1 = self._create_fake_main_repo(include_artifacts=te.REQUIRED_WORKER_POOL_ARTIFACTS)
+        w32_1 = _FakeWin32(abandoned=False)
+        popen_calls_1 = []
+        built_cmd, source, err = te.ensure_worker_pool_built(
+            wt1,
+            main_worktree_path=main1,
+            win32=w32_1,
+            popen_fn=lambda cmd, **kw: (popen_calls_1.append(cmd), _FakeProc())[1],
+            print_fn=lambda *_: None,
+        )
+        self.assertIsNone(err)
+        self.assertEqual(built_cmd, os.path.join(pool1, "RevitWorkerPool.exe"))
+        self.assertEqual(source, "main_worktree")
+        self.assertEqual(popen_calls_1, [])
+        self.assertEqual(w32_1.events[0], ("acquire", r"Local\Synthetic_WorkerPoolBuild", te.DEFAULT_WORKER_POOL_BUILD_LOCK_TIMEOUT_MS))
+        self.assertEqual(w32_1.events[-1][0], "release")
+
+        # Case 2: WAIT_ABANDONED even when all 3 artifacts exist -> triggers rebuild
+        w32_2 = _FakeWin32(abandoned=True)
+        popen_calls_2 = []
+        built_cmd, source, err = te.ensure_worker_pool_built(
+            wt1,
+            main_worktree_path=main1,
+            win32=w32_2,
+            popen_fn=lambda cmd, **kw: (popen_calls_2.append(cmd), _FakeProc(returncode=0))[1],
+            print_fn=lambda *_: None,
+        )
+        self.assertIsNone(err)
+        self.assertEqual(len(popen_calls_2), 1)
+        self.assertEqual(built_cmd, os.path.join(pool1, "RevitWorkerPool.exe"))
+        self.assertEqual(source, "main_worktree")
+        self.assertEqual(w32_2.events[-1][0], "release")
+
+        # Case 3: Missing any single required artifact -> triggers rebuild and verifies completion
+        for missing_name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with self.subTest(missing=missing_name):
+                present = [n for n in te.REQUIRED_WORKER_POOL_ARTIFACTS if n != missing_name]
+                # Use unique subTest root so cases don't collide
+                sub_dir = os.path.join(self.root, f"sub_{missing_name}")
+                main3 = os.path.join(sub_dir, "main_repo")
+                wt3 = os.path.join(sub_dir, "wt")
+                pool3 = os.path.join(main3, "tools", "bin", "RevitWorkerPool")
+                os.makedirs(wt3, exist_ok=True)
+                os.makedirs(pool3, exist_ok=True)
+                with open(os.path.join(main3, "tools", "build.ps1"), "w", encoding="utf-8") as f:
+                    f.write("# stub\n")
+                for n in present:
+                    with open(os.path.join(pool3, n), "wb") as f:
+                        f.write(b"ok")
+
+                def _write_missing(p=pool3, m=missing_name):
+                    with open(os.path.join(p, m), "wb") as f:
+                        f.write(b"rebuilt")
+
+                w32_3 = _FakeWin32(abandoned=False)
+                popen_calls_3 = []
+                built_cmd, source, err = te.ensure_worker_pool_built(
+                    wt3,
+                    main_worktree_path=main3,
+                    win32=w32_3,
+                    popen_fn=lambda cmd, **kw: (popen_calls_3.append(cmd), _FakeProc(returncode=0, on_complete=_write_missing))[1],
+                    print_fn=lambda *_: None,
+                )
+                self.assertIsNone(err)
+                self.assertEqual(len(popen_calls_3), 1)
+                self.assertEqual(built_cmd, os.path.join(pool3, "RevitWorkerPool.exe"))
+                self.assertEqual(w32_3.events[-1][0], "release")
+
+    def test_ensure_worker_pool_built_reaps_child_tree_before_releasing_mutex(self):
+        wt, main_repo, _ = self._create_fake_main_repo(include_artifacts=())
+
+        for label, exc_to_raise, should_reraise in (
+            ("keyboard_interrupt", KeyboardInterrupt(), True),
+            ("timeout", subprocess.TimeoutExpired(cmd="powershell", timeout=5), False),
+            ("runtime_abort", RuntimeError("unexpected abort"), True),
+        ):
+            with self.subTest(abort=label):
+                events = []
+
+                class _OrderWin32:
+                    def acquire_mutex_with_status(self, name, timeout_ms=30000):
+                        events.append(("acquire", name))
+                        return "handle-1", False
+
+                    def release_mutex(self, h_mutex):
+                        events.append(("release", h_mutex))
+
+                class _AbortProc:
+                    pid = 9876
+                    returncode = None
+
+                    def communicate(self, timeout=None):
+                        events.append(("communicate", timeout))
+                        raise exc_to_raise
+
+                    def wait(self, timeout=None):
+                        events.append(("wait", self.pid))
+                        return -1
+
+                    def kill(self):
+                        events.append(("kill", self.pid))
+
+                def _kill_tree(pid):
+                    events.append(("kill_tree", pid))
+
+                if should_reraise:
+                    with self.assertRaises(type(exc_to_raise)):
+                        te.ensure_worker_pool_built(
+                            wt,
+                            main_worktree_path=main_repo,
+                            win32=_OrderWin32(),
+                            popen_fn=lambda cmd, **kw: _AbortProc(),
+                            tree_killer=_kill_tree,
+                            build_timeout_seconds=5.0,
+                            print_fn=lambda *_: None,
+                        )
+                else:
+                    built_cmd, source, err = te.ensure_worker_pool_built(
+                        wt,
+                        main_worktree_path=main_repo,
+                        win32=_OrderWin32(),
+                        popen_fn=lambda cmd, **kw: _AbortProc(),
+                        tree_killer=_kill_tree,
+                        build_timeout_seconds=5.0,
+                        print_fn=lambda *_: None,
+                    )
+                    self.assertIsNone(built_cmd)
+                    self.assertIsNone(source)
+                    self.assertIn("timed out", err.lower())
+
+                self.assertEqual(
+                    events,
+                    [
+                        ("acquire", r"Local\Synthetic_WorkerPoolBuild"),
+                        ("communicate", 5.0),
+                        ("kill_tree", 9876),
+                        ("wait", 9876),
+                        ("release", "handle-1"),
+                    ],
+                )
+
+    def test_ensure_worker_pool_built_timeout_and_active_sibling_failure_fall_back_with_banner(self):
+        wt, main_repo, _ = self._create_fake_main_repo(include_artifacts=())
+        active_err = (
+            "Refusing to delete Worker Pool output binaries while supervisor PID=12345 "
+            "has active work (active=2, activeRuns=1, queuedRuns=0, activeWarmCalls=0, drainingWhenIdle=False)."
+        )
+
+        class _FakeWin32:
+            def acquire_mutex_with_status(self, name, timeout_ms=30000):
+                return object(), False
+
+            def release_mutex(self, h_mutex):
+                pass
+
+        class _FailProc:
+            pid = 5555
+            returncode = 1
+
+            def communicate(self, timeout=None):
+                return "", active_err
+
+            def wait(self, timeout=None):
+                return 1
+
+            def kill(self):
+                pass
+
+        abs_common_dir = os.path.join(main_repo, ".git").replace("\\", "/")
+        git_runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_dir}\n", stderr="")
+
+        mode, cmd, msg = te.resolve_worker_mode(
+            no_pool=False,
+            workspace_path=wt,
+            env={},
+            runner=git_runner,
+            build_kwargs={
+                "win32": _FakeWin32(),
+                "popen_fn": lambda cmd, **kw: _FailProc(),
+                "print_fn": lambda *_: None,
+            },
+        )
+        self.assertEqual(mode, "cold")
+        self.assertIsNone(cmd)
+        self.assertIn("\U0001f6a8 WARNING:", msg)
+        self.assertIn("Reason:", msg)
+        self.assertIn("Action:", msg)
+        self.assertIn("PID=12345", msg)
+        self.assertIn("falling back", msg.lower())
+        self.assertIn("startup gate", msg.lower())
+        self.assertIn("tools/build.ps1", msg.replace("\\", "/"))
+
+    def test_resolve_worker_mode_handles_absent_build_ps1_and_incomplete_local_pool(self):
+        # Case 1: Empty workspace, no tools/build.ps1 -> cold fallback with warning banner
+        empty_wt = os.path.join(self.root, "empty_wt")
+        os.makedirs(empty_wt, exist_ok=True)
+        mode, cmd, msg = te.resolve_worker_mode(no_pool=False, workspace_path=empty_wt, env={})
+        self.assertEqual(mode, "cold")
+        self.assertIsNone(cmd)
+        self.assertIn("\U0001f6a8 WARNING:", msg)
+        self.assertIn("Reason:", msg)
+        self.assertIn("Action:", msg)
+        self.assertIn("build.ps1", msg)
+        self.assertIn("falling back", msg.lower())
+
+        # Case 2: Local worktree has incomplete tools/bin/RevitWorkerPool (missing DLLs),
+        #         main worktree has complete 3-artifact set -> uses main worktree without rebuild!
+        wt, main_repo, main_pool = self._create_fake_main_repo(include_artifacts=te.REQUIRED_WORKER_POOL_ARTIFACTS)
+        local_pool = os.path.join(wt, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(local_pool, exist_ok=True)
+        with open(os.path.join(local_pool, "RevitWorkerPool.exe"), "wb") as f:
+            f.write(b"partial-local")
+
+        abs_common_dir = os.path.join(main_repo, ".git").replace("\\", "/")
+        git_runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_dir}\n", stderr="")
+
+        mode2, cmd2, msg2 = te.resolve_worker_mode(
+            no_pool=False,
+            workspace_path=wt,
+            env={},
+            runner=git_runner,
+            build_kwargs={
+                "popen_fn": lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Should not rebuild!")),
+            },
+        )
+        self.assertEqual(mode2, "pool")
+        self.assertEqual(cmd2, os.path.join(main_pool, "RevitWorkerPool.exe"))
+        self.assertIn("main git worktree", msg2.lower())
+
+        # Case 3: Both local and main lack shim DLL -> triggers auto-build and returns rebuilt pool
+        wt3 = os.path.join(self.root, "wt3")
+        main3 = os.path.join(self.root, "main3")
+        pool3 = os.path.join(main3, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(wt3, exist_ok=True)
+        os.makedirs(pool3, exist_ok=True)
+        with open(os.path.join(main3, "tools", "build.ps1"), "w", encoding="utf-8") as f:
+            f.write("# stub\n")
+        with open(os.path.join(pool3, "RevitWorkerPool.exe"), "wb") as f:
+            f.write(b"exe-only")
+
+        class _OkWin32:
+            def acquire_mutex_with_status(self, name, timeout_ms=30000):
+                return object(), False
+
+            def release_mutex(self, h_mutex):
+                pass
+
+        class _BuildAllProc:
+            pid = 7777
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                for name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+                    with open(os.path.join(pool3, name), "wb") as f:
+                        f.write(b"built")
+                return "", ""
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        popen_calls = []
+        abs_common_3 = os.path.join(main3, ".git").replace("\\", "/")
+        git_runner_3 = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_3}\n", stderr="")
+
+        mode3, cmd3, msg3 = te.resolve_worker_mode(
+            no_pool=False,
+            workspace_path=wt3,
+            env={},
+            runner=git_runner_3,
+            build_kwargs={
+                "win32": _OkWin32(),
+                "popen_fn": lambda cmd, **kw: (popen_calls.append(cmd), _BuildAllProc())[1],
+                "print_fn": lambda *_: None,
+            },
+        )
+        self.assertEqual(mode3, "pool")
+        self.assertEqual(cmd3, os.path.join(pool3, "RevitWorkerPool.exe"))
+        self.assertEqual(len(popen_calls), 1)
+        self.assertIn("auto-built", msg3.lower())
+
+
+class TestDeterministicColdFallbackAndLockedDesktop(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        self.temp_build_root = os.path.join(self.root, "temp_root")
+        os.makedirs(self.temp_build_root, exist_ok=True)
+        self.pool_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(self.pool_dir, exist_ok=True)
+        for name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(self.pool_dir, name), "wb") as f:
+                f.write(b"stub")
+        self.pool_exe = os.path.join(self.pool_dir, "RevitWorkerPool.exe")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _create_revit_project(self, ver):
+        proj_dir = os.path.join(self.root, "tests", "Projects", f"Synthetic.RevitTests.{ver}")
+        os.makedirs(proj_dir, exist_ok=True)
+        csproj = os.path.join(proj_dir, f"Synthetic.RevitTests.{ver}.csproj")
+        tfm = "net48" if int(ver) <= 2024 else ("net8.0-windows8.0" if int(ver) <= 2026 else "net10.0-windows8.0")
+        with open(csproj, "w", encoding="utf-8") as f:
+            f.write(f"<Project><PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup></Project>")
+        return csproj
+
+    def _write_trx(self, trx_path, passed_names=(), failed_tests=()):
+        os.makedirs(os.path.dirname(trx_path), exist_ok=True)
+        total = len(passed_names) + len(failed_tests)
+        passed = len(passed_names)
+        failed = len(failed_tests)
+        lines = [
+            '<?xml version="1.0" encoding="utf-8"?>',
+            '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">',
+            "  <Results>",
+        ]
+        for name in passed_names:
+            lines.append(f'    <UnitTestResult testName="{name}" outcome="Passed" />')
+        for name, msg, trace in failed_tests:
+            lines.extend([
+                f'    <UnitTestResult testName="{name}" outcome="Failed">',
+                f"      <Output><ErrorInfo><Message>{msg}</Message><StackTrace>{trace}</StackTrace></ErrorInfo></Output>",
+                "    </UnitTestResult>",
+            ])
+        lines.extend([
+            "  </Results>",
+            "  <ResultSummary>",
+            f'    <Counters total="{total}" executed="{total}" passed="{passed}" failed="{failed}" />',
+            "  </ResultSummary>",
+            "</TestRun>",
+        ])
+        with open(trx_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+
+    def _pool_payload(self, ver, trx_path, **overrides):
+        payload = {
+            "success": False,
+            "exitCode": 2,
+            "version": int(ver),
+            "trxPath": trx_path,
+            "workerIds": [],
+            "shardCount": 1,
+            "totalTests": 0,
+            "passedTests": 0,
+            "failedTests": 0,
+            "skippedTests": 0,
+            "zeroMatches": False,
+            "shimEnabled": True,
+            "lockedDesktop": False,
+            "error": None,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_classify_worker_pool_fallback_eligibility_enforces_narrow_allowlist_and_precedence(self):
+        # Non-fallbackable signals always fail closed (even when combined with boot/pipe exhaustion text)
+        non_fallback_cases = [
+            ("locked_desktop", dict(json_error="Timed out waiting for worker PID 12 pipe", locked_desktop=True)),
+            ("locked_desktop", dict(json_error="Timed out waiting for worker PID 12 pipe [LOCKED_DESKTOP]", locked_desktop=None)),
+            ("dirty_partial_journal", dict(json_error="PrePipeWorkerExitException: Exhausted 3 boot attempt(s)", journal_clean=False)),
+            ("shim_disabled_mismatch", dict(json_error="PrePipeWorkerExitException: Exhausted 3 boot attempt(s)", expect_shim=True, shim_enabled=False)),
+            ("clean_shim_error", dict(json_error="CleanShimLaunchException: RevitCleanShim.dll failed Authenticode verification")),
+            ("clean_shim_error", dict(json_error="Detours injection failed for 'Revit.exe' (Win32 error 5).")),
+            ("clean_shim_error", dict(json_error="Clean-Launch Launcher DLL does not export 'SyntheticLaunchSuspendedWithShimOnDesktopW'.")),
+            ("clean_shim_error", dict(json_error="RevitCleanShim.dll signature invalid while waiting for worker PID 42 pipe")),
+            ("draining_when_idle", dict(json_error="Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit.")),
+            ("draining_when_idle", dict(json_error="Worker pool supervisor is draining.")),
+            ("draining_when_idle", dict(json_error="Rejected in DrainingWhenIdle state while waiting for worker PID 42 pipe")),
+            ("non_fallbackable_error", dict(json_error="Assembly not found: Foo.dll")),
+            ("non_fallbackable_error", dict(json_error="Unknown option: --max-workers")),
+            ("non_fallbackable_error", dict(json_error="NullReferenceException in supervisor")),
+        ]
+        for expected_cat, kwargs in non_fallback_cases:
+            with self.subTest(expected_cat=expected_cat, kwargs=kwargs):
+                eligible, cat, _ = te.classify_worker_pool_fallback_eligibility(**kwargs)
+                self.assertFalse(eligible)
+                self.assertEqual(cat, expected_cat)
+
+        # Eligible boot/pipe exhaustion errors fall back cleanly
+        eligible_cases = [
+            "PrePipeWorkerExitException: Worker PID 123 exited (code -1073740791) before named pipe 'ricaun.Revit.123' opened. Exhausted 3 boot attempt(s).",
+            "Timed out after 120.0s waiting for worker PID 99 pipe 'ricaun.Revit.99'.",
+            "Worker PID 99 pipe 'ricaun.Revit.99' did not report ServerMessage.IsBusy == false within 120.0s.",
+            "Worker PID 99 exited (code 1) during readiness handshake.",
+            "Revit 2027 worker boot failed unexpectedly across 3 attempt(s).",
+            "Revit 2027 worker startup aborted by TaskDialog_External_Tools_External_Tool_Failure after 2 attempt(s).",
+            "Supervisor pipe 'SyntheticWorkerPool' closed before returning a response.",
+            "Failed to launch detached Worker Pool supervisor on pipe 'SyntheticWorkerPool'.",
+            "Timed out waiting for supervisor readiness.",
+        ]
+        for err_msg in eligible_cases:
+            with self.subTest(err_msg=err_msg):
+                eligible, cat, reason = te.classify_worker_pool_fallback_eligibility(
+                    json_error=err_msg,
+                    locked_desktop=False,
+                    journal_clean=True,
+                    expect_shim=True,
+                    shim_enabled=True,
+                )
+                self.assertTrue(eligible)
+                self.assertEqual(cat, "boot_pipe_exhaustion")
+                self.assertTrue(reason)
+
+    def test_execute_revit_tests_via_pool_locked_desktop_and_partial_shard_gating(self):
+        trx_path = os.path.join(self.root, "results_2027.trx")
+        out_log = os.path.join(self.root, "output_2027.log")
+
+        # 1. lockedDesktop=True emits 🚨 locked-desktop banner and never marks fallback_eligible
+        locked_lines = []
+        locked_gated = []
+        locked_details = {}
+        locked_payload = self._pool_payload(
+            2027,
+            trx_path,
+            workerIds=["w_locked_1"],
+            lockedDesktop=True,
+            error="Timed out after 120.0s waiting for worker PID 123 pipe 'ricaun.Revit.123'. [LOCKED_DESKTOP]",
+        )
+        ran, had_err, rc = te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(locked_payload), stderr=""),
+            journal_gate_fn=lambda v, w: (locked_gated.append((v, w)), (True, f"Worker {w}: CLEAN"))[1],
+            details_out=locked_details,
+            print_fn=locked_lines.append,
+        )
+        self.assertFalse(ran)
+        self.assertTrue(had_err)
+        self.assertEqual(rc, 2)
+        self.assertTrue(locked_details["locked_desktop"])
+        self.assertFalse(locked_details["fallback_eligible"])
+        self.assertEqual(locked_details["fallback_category"], "locked_desktop")
+        self.assertEqual(locked_gated, [("2027", "w_locked_1")])
+        locked_out = "\n".join(locked_lines)
+        self.assertIn(te.WARNING_BANNER_MARKER, locked_out)
+        self.assertIn("LOCKED DESKTOP", locked_out.upper())
+        self.assertIn("Reason:", locked_out)
+        self.assertIn("Action:", locked_out)
+
+        # 2. Boot/pipe exhaustion with dirty partial workerId -> gates first and fails closed
+        dirty_gated = []
+        dirty_details = {}
+        exhaust_payload = self._pool_payload(
+            2027,
+            trx_path,
+            workerIds=["w_part_1", "w_part_2"],
+            totalTests=0,
+            error="PrePipeWorkerExitException: Worker PID 55 exited (code -1073740791) before named pipe 'ricaun.Revit.55' opened. Exhausted 3 boot attempt(s).",
+        )
+        ran_d, had_err_d, rc_d = te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(exhaust_payload), stderr=""),
+            journal_gate_fn=lambda v, w: (
+                dirty_gated.append((v, w)),
+                (False, f"Worker {w}: DIRTY") if w == "w_part_2" else (True, f"Worker {w}: CLEAN"),
+            )[1],
+            details_out=dirty_details,
+            print_fn=lambda *_: None,
+        )
+        self.assertFalse(ran_d)
+        self.assertTrue(had_err_d)
+        self.assertEqual(rc_d, 2)
+        self.assertEqual(dirty_gated, [("2027", "w_part_1"), ("2027", "w_part_2")])
+        self.assertFalse(dirty_details["journal_clean"])
+        self.assertFalse(dirty_details["fallback_eligible"])
+        self.assertEqual(dirty_details["fallback_category"], "dirty_partial_journal")
+
+        # 3. Boot/pipe exhaustion with clean partial workerIds -> marks fallback_eligible=True
+        clean_gated = []
+        clean_details = {}
+        ran_c, had_err_c, rc_c = te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(exhaust_payload), stderr=""),
+            journal_gate_fn=lambda v, w: (clean_gated.append((v, w)), (True, f"Worker {w}: CLEAN"))[1],
+            details_out=clean_details,
+            print_fn=lambda *_: None,
+        )
+        self.assertFalse(ran_c)
+        self.assertTrue(had_err_c)
+        self.assertEqual(rc_c, 2)
+        self.assertEqual(clean_gated, [("2027", "w_part_1"), ("2027", "w_part_2")])
+        self.assertTrue(clean_details["journal_clean"])
+        self.assertTrue(clean_details["fallback_eligible"])
+        self.assertEqual(clean_details["fallback_category"], "boot_pipe_exhaustion")
+
+        # 4. DrainingWhenIdle fails closed without fallback
+        drain_details = {}
+        drain_payload = self._pool_payload(
+            2027,
+            trx_path,
+            error="Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit.",
+        )
+        te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(drain_payload), stderr=""),
+            details_out=drain_details,
+            print_fn=lambda *_: None,
+        )
+        self.assertFalse(drain_details["fallback_eligible"])
+        self.assertEqual(drain_details["fallback_category"], "draining_when_idle")
+
+        # 5. Unexpected shimEnabled=false on failed run fails closed without fallback
+        shim_details = {}
+        shim_payload = self._pool_payload(
+            2027,
+            trx_path,
+            shimEnabled=False,
+            error="PrePipeWorkerExitException: Exhausted 3 boot attempt(s).",
+        )
+        te.execute_revit_tests_via_pool(
+            pool_cmd=self.pool_exe,
+            version="2027",
+            dll_path=os.path.join(self.root, "Tests.dll"),
+            trx_path=trx_path,
+            workspace_path=self.root,
+            out_file_path=out_log,
+            runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(shim_payload), stderr=""),
+            expect_shim=True,
+            details_out=shim_details,
+            print_fn=lambda *_: None,
+        )
+        self.assertFalse(shim_details["fallback_eligible"])
+        self.assertEqual(shim_details["fallback_category"], "shim_disabled_mismatch")
+
+    def test_run_test_suite_boot_exhaustion_falls_back_no_build_expanded_filter_and_exits_zero(self):
+        import contextlib
+        from unittest import mock
+
+        self._create_revit_project("2026")
+        sample_test_dir = os.path.join(self.root, "tests", "Features", "Sample", "Revit")
+        os.makedirs(sample_test_dir, exist_ok=True)
+        with open(os.path.join(sample_test_dir, "SmokeSampleTests.cs"), "w", encoding="utf-8") as f:
+            f.write(
+                """using NUnit.Framework;
+namespace SyntheticTests.Features.Sample
+{
+    [TestFixture]
+    [Category("RevitSmoke")]
+    public class SmokeSampleTests
+    {
+        [Test]
+        public void PassesInFallback() {}
+    }
+}
+"""
+            )
+
+        build_calls = []
+        pool_calls = []
+        cold_cmds = []
+        cold_envs = []
+        gated = []
+        recorded_log_files = []
+
+        def fake_subproc_run(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == "build":
+                build_calls.append(list(cmd))
+                iso_root = next(a.split("=", 1)[1] for a in cmd if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+                os.makedirs(iso_root, exist_ok=True)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[0] == self.pool_exe:
+                pool_calls.append(list(cmd))
+                trx_path = cmd[cmd.index("--trx") + 1]
+                payload = self._pool_payload(
+                    2026,
+                    trx_path,
+                    workerIds=["w_partial_clean"],
+                    totalTests=0,
+                    error="PrePipeWorkerExitException: Worker PID 77 exited (code -1073740791) before named pipe 'ricaun.Revit.77' opened. Exhausted 3 boot attempt(s).",
+                )
+                return subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(payload), stderr="[supervisor] exhausted retries\n")
+            raise AssertionError(f"Unexpected subprocess.run call: {cmd}")
+
+        def fake_cold_gate(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+            cold_cmds.append(list(cmd))
+            cold_envs.append(dict(worker_env))
+            recorded_log_files.append(getattr(out_f, "name", ""))
+            results_dir = cmd[cmd.index("--results-directory") + 1]
+            logger_arg = cmd[cmd.index("--logger") + 1]
+            log_name = logger_arg.split("LogFileName=", 1)[1]
+            self._write_trx(os.path.join(results_dir, log_name), passed_names=["PassesInFallback"])
+            return 0, False, run_id, False
+
+        out_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "check_legacy_programdata_manifest"), \
+             mock.patch.object(te, "snapshot_known_journals"), \
+             mock.patch.object(te, "has_new_journal_since_snapshot", return_value=True), \
+             mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=lambda v, w: (gated.append((v, w)), (True, f"Worker {w}: CLEAN"))[1]), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+             mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_gate), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_run), \
+             contextlib.redirect_stdout(out_buf):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                te.run_test_suite(target_version="2026", category="RevitSmoke")
+
+        out_text = out_buf.getvalue()
+        self.assertEqual(exit_ctx.exception.code, 0, msg=out_text)
+        # Pool built once; cold fallback reused target_build_root with --no-build (no second build!)
+        self.assertEqual(len(build_calls), 1)
+        self.assertEqual(len(pool_calls), 1)
+        self.assertEqual(len(cold_cmds), 1)
+        self.assertEqual(gated, [("2026", "w_partial_clean")])
+
+        build_iso = next(a.split("=", 1)[1] for a in build_calls[0] if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+        cold_iso = next(a.split("=", 1)[1] for a in cold_cmds[0] if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+        build_run_id = next(a.split("=", 1)[1] for a in build_calls[0] if a.startswith("-p:SyntheticRunId="))
+        cold_run_id = next(a.split("=", 1)[1] for a in cold_cmds[0] if a.startswith("-p:SyntheticRunId="))
+        self.assertIn("--no-build", cold_cmds[0])
+        self.assertEqual(cold_iso, build_iso)
+        self.assertEqual(cold_run_id, build_run_id)
+
+        # Expanded filter from tests_dir (not raw category name) passed to cold dotnet test
+        self.assertIn("--filter", cold_cmds[0])
+        cold_filter = cold_cmds[0][cold_cmds[0].index("--filter") + 1]
+        self.assertIn("FullyQualifiedName~SyntheticTests.Features.Sample.SmokeSampleTests", cold_filter)
+        self.assertEqual(cold_envs[0].get("SYNTHETIC_TEST_EXECUTOR"), "1")
+
+        # 🚨 warning banner emitted and cold fallback log does not clobber pool output_2026.log
+        self.assertIn(te.WARNING_BANNER_MARKER, out_text)
+        self.assertIn("COLD FALLBACK", out_text.upper())
+        self.assertIn("Reason:", out_text)
+        self.assertIn("Action:", out_text)
+        self.assertNotIn("Worker Pool / Execution Errors", out_text)
+        self.assertTrue(any("cold_fallback" in p for p in recorded_log_files))
+
+    def test_run_test_suite_serializes_cold_fallbacks_outside_pool_executor_and_honors_fail_fast(self):
+        import contextlib
+        from unittest import mock
+
+        self._create_revit_project("2025")
+        self._create_revit_project("2026")
+
+        # Part A: Both 2025 and 2026 hit eligible boot exhaustion -> both finish pool phase BEFORE
+        # any cold fallback starts, cold fallbacks run strictly sequentially, and combined exit is 0.
+        pool_lock = threading.Lock()
+        pool_finished = []
+        cold_lock = threading.Lock()
+        cold_active = 0
+        max_cold_active = 0
+        cold_events = []
+
+        def fake_subproc_both(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == "build":
+                iso_root = next(a.split("=", 1)[1] for a in cmd if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+                os.makedirs(iso_root, exist_ok=True)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[0] == self.pool_exe:
+                ver = cmd[cmd.index("--version") + 1]
+                trx_path = cmd[cmd.index("--trx") + 1]
+                if ver == "2026":
+                    time.sleep(0.05)
+                payload = self._pool_payload(
+                    ver,
+                    trx_path,
+                    workerIds=[],
+                    error=f"PrePipeWorkerExitException: Worker PID 1 exited before named pipe opened. Exhausted 3 boot attempt(s).",
+                )
+                with pool_lock:
+                    pool_finished.append(ver)
+                return subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(payload), stderr="")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        def fake_cold_both(cmd, out_f, worker_env, version, run_id, snapshot_path, timeout):
+            nonlocal cold_active, max_cold_active
+            with pool_lock:
+                self.assertEqual(set(pool_finished), {"2025", "2026"}, "Cold fallback started before ThreadPoolExecutor finished!")
+            with cold_lock:
+                cold_active += 1
+                max_cold_active = max(max_cold_active, cold_active)
+                cold_events.append(("start", str(version)))
+            time.sleep(0.05)
+            results_dir = cmd[cmd.index("--results-directory") + 1]
+            log_name = cmd[cmd.index("--logger") + 1].split("LogFileName=", 1)[1]
+            self._write_trx(os.path.join(results_dir, log_name), passed_names=[f"Pass{version}"])
+            with cold_lock:
+                cold_events.append(("end", str(version)))
+                cold_active -= 1
+            return 0, False, run_id, False
+
+        out_a = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "check_legacy_programdata_manifest"), \
+             mock.patch.object(te, "snapshot_known_journals"), \
+             mock.patch.object(te, "has_new_journal_since_snapshot", return_value=True), \
+             mock.patch.object(te, "run_journal_cleanliness_gate", return_value=(True, "CLEAN")), \
+             mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_cold_both), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_both), \
+             contextlib.redirect_stdout(out_a):
+            with self.assertRaises(SystemExit) as ctx_a:
+                te.run_test_suite(target_version="2025,2026")
+
+        self.assertEqual(ctx_a.exception.code, 0, msg=out_a.getvalue())
+        self.assertEqual(max_cold_active, 1)
+        self.assertEqual(cold_events, [("start", "2025"), ("end", "2025"), ("start", "2026"), ("end", "2026")])
+        self.assertEqual(out_a.getvalue().count(te.WARNING_BANNER_MARKER), 2)
+
+        # Part B: fail_fast=True with 2025 lockedDesktop=true and 2026 eligible boot exhaustion ->
+        # 2025 fails closed with 🚨 locked-desktop banner and 2026 cold fallback is skipped (0 cold launches!).
+        cold_calls_b = []
+
+        def fake_subproc_ff(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == "build":
+                iso_root = next(a.split("=", 1)[1] for a in cmd if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+                os.makedirs(iso_root, exist_ok=True)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[0] == self.pool_exe:
+                ver = cmd[cmd.index("--version") + 1]
+                trx_path = cmd[cmd.index("--trx") + 1]
+                if ver == "2025":
+                    payload = self._pool_payload(
+                        ver,
+                        trx_path,
+                        lockedDesktop=True,
+                        error="Timed out waiting for worker PID 12 pipe [LOCKED_DESKTOP]",
+                    )
+                else:
+                    payload = self._pool_payload(
+                        ver,
+                        trx_path,
+                        error="PrePipeWorkerExitException: Exhausted 3 boot attempt(s).",
+                    )
+                return subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(payload), stderr="")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        out_b = io.StringIO()
+        with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+             mock.patch("os.getcwd", return_value=self.root), \
+             mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+             mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+             mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+             mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+             mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=lambda *a, **kw: cold_calls_b.append(a)), \
+             mock.patch.object(te.subprocess, "run", side_effect=fake_subproc_ff), \
+             contextlib.redirect_stdout(out_b):
+            with self.assertRaises(SystemExit) as ctx_b:
+                te.run_test_suite(target_version="2025,2026", fail_fast=True)
+
+        self.assertEqual(ctx_b.exception.code, 1, msg=out_b.getvalue())
+        self.assertEqual(cold_calls_b, [])
+        self.assertIn("LOCKED DESKTOP", out_b.getvalue().upper())
+        self.assertIn("Skipping cold fallback for Revit 2026 due to --fail-fast", out_b.getvalue())
+
+    def test_run_test_suite_fails_closed_without_cold_fallback_on_locked_draining_and_dirty_partial(self):
+        import contextlib
+        from unittest import mock
+
+        self._create_revit_project("2026")
+        cases = [
+            (
+                "locked_desktop",
+                dict(lockedDesktop=True, error="Timed out waiting for worker PID 12 pipe."),
+                lambda v, w: (True, "CLEAN"),
+                "LOCKED DESKTOP",
+            ),
+            (
+                "draining_when_idle",
+                dict(error="Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit."),
+                lambda v, w: (True, "CLEAN"),
+                "draining when idle",
+            ),
+            (
+                "dirty_partial_worker_ids",
+                dict(
+                    workerIds=["w_dirty_partial"],
+                    error="PrePipeWorkerExitException: Worker PID 12 exited before named pipe opened. Exhausted 3 boot attempt(s).",
+                ),
+                lambda v, w: (False, f"Worker {w}: Cleanliness Gate Result: DIRTY"),
+                "DIRTY",
+            ),
+        ]
+        for name, payload_overrides, gate_fn, expected_marker in cases:
+            with self.subTest(case=name):
+                cold_calls = []
+
+                def fake_subproc(cmd, **kwargs):
+                    if len(cmd) > 1 and cmd[1] == "build":
+                        iso_root = next(a.split("=", 1)[1] for a in cmd if a.startswith("-p:SyntheticIsolatedBuildRoot="))
+                        os.makedirs(iso_root, exist_ok=True)
+                        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                    if cmd[0] == self.pool_exe:
+                        trx_path = cmd[cmd.index("--trx") + 1]
+                        payload = self._pool_payload(2026, trx_path, **payload_overrides)
+                        return subprocess.CompletedProcess(cmd, 2, stdout=json.dumps(payload), stderr="")
+                    raise AssertionError(f"Unexpected command: {cmd}")
+
+                out_buf = io.StringIO()
+                with mock.patch.dict(os.environ, {"SYNTHETIC_PROJECT_ROOT": self.root}, clear=False), \
+                     mock.patch("os.getcwd", return_value=self.root), \
+                     mock.patch.object(te.tempfile, "gettempdir", return_value=self.temp_build_root), \
+                     mock.patch.object(te, "configure_dotnet_environment", return_value=None), \
+                     mock.patch.object(te, "ensure_test_template_ready", return_value=False), \
+                     mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                     mock.patch.object(te, "run_worker_journal_cleanliness_gate", side_effect=gate_fn), \
+                     mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=lambda *a, **kw: cold_calls.append(a)), \
+                     mock.patch.object(te.subprocess, "run", side_effect=fake_subproc), \
+                     contextlib.redirect_stdout(out_buf):
+                    with self.assertRaises(SystemExit) as exit_ctx:
+                        te.run_test_suite(target_version="2026")
+
+                self.assertEqual(exit_ctx.exception.code, 1, msg=out_buf.getvalue())
+                self.assertEqual(cold_calls, [])
+                self.assertIn(expected_marker, out_buf.getvalue())
 
 
 if __name__ == "__main__":

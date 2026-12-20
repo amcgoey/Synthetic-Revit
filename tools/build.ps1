@@ -241,6 +241,52 @@ function Stop-IdleWorkerPoolSupervisorBeforeClean {
     }
 }
 
+function Complete-StagedDirectorySwap {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$StageDir,
+        [Parameter(Mandatory = $true)]
+        [string]$TargetDir
+    )
+
+    $fullStage = [System.IO.Path]::GetFullPath($StageDir).TrimEnd('\')
+    $fullTarget = [System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\')
+    if (-not (Test-Path -LiteralPath $fullStage -PathType Container)) {
+        throw "Cannot swap missing staging directory: '$fullStage'."
+    }
+
+    $parentDir = Split-Path -Parent $fullTarget
+    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+    }
+
+    $backupDir = Join-Path $parentDir ((Split-Path -Leaf $fullTarget) + ".backup." + [guid]::NewGuid().ToString("N"))
+    $movedTargetToBackup = $false
+    try {
+        if (Test-Path -LiteralPath $fullTarget) {
+            [System.IO.Directory]::Move($fullTarget, $backupDir)
+            $movedTargetToBackup = $true
+        }
+
+        [System.IO.Directory]::Move($fullStage, $fullTarget)
+    }
+    catch {
+        if ($movedTargetToBackup -and -not (Test-Path -LiteralPath $fullTarget) -and (Test-Path -LiteralPath $backupDir)) {
+            try {
+                [System.IO.Directory]::Move($backupDir, $fullTarget)
+            }
+            catch {
+                Write-Warning "[build] Failed to roll back '$backupDir' to '$fullTarget': $($_.Exception.Message)"
+            }
+        }
+        throw
+    }
+
+    if ($movedTargetToBackup -and (Test-Path -LiteralPath $backupDir)) {
+        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if ($MyInvocation.InvocationName -eq '.') {
     return
 }
@@ -272,135 +318,152 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-Write-Host "[build] Publishing RevitWorkerPool to $poolOutDir..."
-Stop-IdleWorkerPoolSupervisorBeforeClean -PoolExePath $poolExe
-if (Test-Path -LiteralPath $poolOutDir) {
-    Remove-Item -LiteralPath $poolOutDir -Recurse -Force
+Write-Host "[build] Publishing RevitWorkerPool via atomic staging for $poolOutDir..."
+$poolBinParent = Split-Path -Parent $poolOutDir
+if (-not (Test-Path -LiteralPath $poolBinParent -PathType Container)) {
+    New-Item -ItemType Directory -Force -Path $poolBinParent | Out-Null
 }
-
-& $dotnet.Exe publish $poolProjectPath -c $Configuration --no-restore --self-contained false -o $poolOutDir --nologo
-if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
-}
-
-if (-not (Test-Path -LiteralPath $poolExe -PathType Leaf)) {
-    throw "Expected output executable was not produced: $poolExe"
-}
-
-if (Test-Path -LiteralPath $probeProjectPath -PathType Leaf) {
-    Write-Host "[build] Building Net48Probe ($Configuration) to $probeOutDir..."
-    if (Test-Path -LiteralPath $probeOutDir) {
-        Remove-Item -LiteralPath $probeOutDir -Recurse -Force
-    }
-
-    & $dotnet.Exe build $probeProjectPath -c $Configuration -o $probeOutDir --nologo
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
-    }
-
-    $probeExe = Join-Path $probeOutDir 'Net48Probe.exe'
-    if (-not (Test-Path -LiteralPath $probeExe -PathType Leaf)) {
-        throw "Expected Net48Probe executable was not produced: $probeExe"
-    }
-}
-
-if (Test-Path -LiteralPath $net8ProbeProjectPath -PathType Leaf) {
-    Write-Host "[build] Building Net8Probe ($Configuration) to $net8ProbeOutDir..."
-    if (Test-Path -LiteralPath $net8ProbeOutDir) {
-        Remove-Item -LiteralPath $net8ProbeOutDir -Recurse -Force
-    }
-
-    & $dotnet.Exe build $net8ProbeProjectPath -c $Configuration -o $net8ProbeOutDir --nologo
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
-    }
-
-    $net8ProbeExe = Join-Path $net8ProbeOutDir 'Net8Probe.exe'
-    if (-not (Test-Path -LiteralPath $net8ProbeExe -PathType Leaf)) {
-        throw "Expected Net8Probe executable was not produced: $net8ProbeExe"
-    }
-}
+$poolStageDir = Join-Path $poolBinParent ("RevitWorkerPool.staging." + [guid]::NewGuid().ToString("N"))
+$stagePoolExe = Join-Path $poolStageDir 'RevitWorkerPool.exe'
 
 $nativeProjectDir = Join-Path $toolsDir 'RevitCleanShim'
 $detoursSrcDir = Join-Path $toolsDir 'third_party\detours\src'
 
+try {
+    & $dotnet.Exe publish $poolProjectPath -c $Configuration --no-restore --self-contained false -o $poolStageDir --nologo
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+
+    if (-not (Test-Path -LiteralPath $stagePoolExe -PathType Leaf)) {
+        throw "Expected staged output executable was not produced: $stagePoolExe"
+    }
+
+    if (Test-Path -LiteralPath $probeProjectPath -PathType Leaf) {
+        Write-Host "[build] Building Net48Probe ($Configuration) to $probeOutDir..."
+        if (Test-Path -LiteralPath $probeOutDir) {
+            Remove-Item -LiteralPath $probeOutDir -Recurse -Force
+        }
+
+        & $dotnet.Exe build $probeProjectPath -c $Configuration -o $probeOutDir --nologo
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+
+        $probeExe = Join-Path $probeOutDir 'Net48Probe.exe'
+        if (-not (Test-Path -LiteralPath $probeExe -PathType Leaf)) {
+            throw "Expected Net48Probe executable was not produced: $probeExe"
+        }
+    }
+
+    if (Test-Path -LiteralPath $net8ProbeProjectPath -PathType Leaf) {
+        Write-Host "[build] Building Net8Probe ($Configuration) to $net8ProbeOutDir..."
+        if (Test-Path -LiteralPath $net8ProbeOutDir) {
+            Remove-Item -LiteralPath $net8ProbeOutDir -Recurse -Force
+        }
+
+        & $dotnet.Exe build $net8ProbeProjectPath -c $Configuration -o $net8ProbeOutDir --nologo
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+
+        $net8ProbeExe = Join-Path $net8ProbeOutDir 'Net8Probe.exe'
+        if (-not (Test-Path -LiteralPath $net8ProbeExe -PathType Leaf)) {
+            throw "Expected Net8Probe executable was not produced: $net8ProbeExe"
+        }
+    }
+
+    if (-not $SkipNative) {
+        if (-not (Test-Path -LiteralPath $nativeProjectDir -PathType Container)) {
+            throw "Native shim directory not found: $nativeProjectDir"
+        }
+        if (-not (Test-Path -LiteralPath $detoursSrcDir -PathType Container)) {
+            throw "Vendored Detours source directory not found: $detoursSrcDir"
+        }
+
+        $msvcInstallPath = Resolve-MsvcBuildToolsPath
+        Import-VcVars64 -InstallPath $msvcInstallPath
+
+        $nativeObjRoot = Join-Path $toolsDir 'bin\obj\RevitCleanShim'
+        $detoursObjDir = Join-Path $nativeObjRoot 'detours'
+        $shimObjDir = Join-Path $nativeObjRoot 'shim'
+        $launcherObjDir = Join-Path $nativeObjRoot 'launcher'
+        New-Item -ItemType Directory -Force -Path $detoursObjDir, $shimObjDir, $launcherObjDir | Out-Null
+
+        $detoursLib = Join-Path $detoursObjDir 'detours.lib'
+        Write-Host "[build] Compiling Detours static library (x64 /MT)..."
+        & cl.exe /nologo /W4 /WX /we4777 /we4800 /O2 /MT /Gy /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0601 /DDETOUR_DEBUG=0 `
+            "/I$detoursSrcDir" "/Fo$detoursObjDir/" /c `
+            (Join-Path $detoursSrcDir 'detours.cpp') `
+            (Join-Path $detoursSrcDir 'disasm.cpp') `
+            (Join-Path $detoursSrcDir 'modules.cpp') `
+            (Join-Path $detoursSrcDir 'image.cpp') `
+            (Join-Path $detoursSrcDir 'creatwth.cpp')
+        if ($LASTEXITCODE -ne 0) {
+            throw "Detours compilation failed with exit code $LASTEXITCODE."
+        }
+
+        & lib.exe /nologo "/OUT:$detoursLib" `
+            (Join-Path $detoursObjDir 'detours.obj') `
+            (Join-Path $detoursObjDir 'disasm.obj') `
+            (Join-Path $detoursObjDir 'modules.obj') `
+            (Join-Path $detoursObjDir 'image.obj') `
+            (Join-Path $detoursObjDir 'creatwth.obj')
+        if ($LASTEXITCODE -ne 0) {
+            throw "Detours static library link failed with exit code $LASTEXITCODE."
+        }
+
+        $stageShimDllOut = Join-Path $poolStageDir 'RevitCleanShim.dll'
+        $shimDefPath = Join-Path $nativeProjectDir 'RevitCleanShim.def'
+        Write-Host "[build] Compiling RevitCleanShim.dll (x64 /O2 /MT /EHsc /LD)..."
+        & cl.exe /nologo /O2 /MT /EHsc /LD /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0601 `
+            "/I$detoursSrcDir" "/I$nativeProjectDir" "/Fo$shimObjDir/" `
+            (Join-Path $nativeProjectDir 'PathFilter.cpp') `
+            (Join-Path $nativeProjectDir 'RevitCleanShim.cpp') `
+            /link "/DEF:$shimDefPath" "/OUT:$stageShimDllOut" "/IMPLIB:$(Join-Path $shimObjDir 'RevitCleanShim.lib')" "/PDB:$(Join-Path $shimObjDir 'RevitCleanShim.pdb')" `
+            $detoursLib kernel32.lib shell32.lib ole32.lib
+        if ($LASTEXITCODE -ne 0) {
+            throw "RevitCleanShim.dll build failed with exit code $LASTEXITCODE."
+        }
+
+        $stageLauncherDllOut = Join-Path $poolStageDir 'RevitCleanLauncher.dll'
+        Write-Host "[build] Compiling RevitCleanLauncher.dll (x64 /O2 /MT /EHsc /LD)..."
+        & cl.exe /nologo /O2 /MT /EHsc /LD /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0601 `
+            "/I$detoursSrcDir" "/Fo$launcherObjDir/" `
+            (Join-Path $nativeProjectDir 'RevitCleanLauncher.cpp') `
+            /link "/OUT:$stageLauncherDllOut" "/IMPLIB:$(Join-Path $launcherObjDir 'RevitCleanLauncher.lib')" "/PDB:$(Join-Path $launcherObjDir 'RevitCleanLauncher.pdb')" `
+            $detoursLib kernel32.lib
+        if ($LASTEXITCODE -ne 0) {
+            throw "RevitCleanLauncher.dll build failed with exit code $LASTEXITCODE."
+        }
+
+        $signToolExe = Resolve-SignToolExe
+        Write-Host "[build] Using signtool: $signToolExe"
+        Invoke-AuthenticodeSign -SignToolExe $signToolExe -FilePath $stageShimDllOut
+        Invoke-AuthenticodeSign -SignToolExe $signToolExe -FilePath $stageLauncherDllOut
+        Invoke-AuthenticodeSign -SignToolExe $signToolExe -FilePath $stagePoolExe
+    }
+    else {
+        Write-Host "[build] -SkipNative specified; skipping native shim build and signing."
+    }
+
+    Stop-IdleWorkerPoolSupervisorBeforeClean -PoolExePath $poolExe
+    Write-Host "[build] Atomically swapping staged outputs into $poolOutDir..."
+    Complete-StagedDirectorySwap -StageDir $poolStageDir -TargetDir $poolOutDir
+}
+finally {
+    if (Test-Path -LiteralPath $poolStageDir) {
+        Remove-Item -LiteralPath $poolStageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if (-not $SkipNative) {
-    if (-not (Test-Path -LiteralPath $nativeProjectDir -PathType Container)) {
-        throw "Native shim directory not found: $nativeProjectDir"
-    }
-    if (-not (Test-Path -LiteralPath $detoursSrcDir -PathType Container)) {
-        throw "Vendored Detours source directory not found: $detoursSrcDir"
-    }
-
-    $msvcInstallPath = Resolve-MsvcBuildToolsPath
-    Import-VcVars64 -InstallPath $msvcInstallPath
-
-    $nativeObjRoot = Join-Path $toolsDir 'bin\obj\RevitCleanShim'
-    $detoursObjDir = Join-Path $nativeObjRoot 'detours'
-    $shimObjDir = Join-Path $nativeObjRoot 'shim'
-    $launcherObjDir = Join-Path $nativeObjRoot 'launcher'
-    New-Item -ItemType Directory -Force -Path $detoursObjDir, $shimObjDir, $launcherObjDir | Out-Null
-
-    $detoursLib = Join-Path $detoursObjDir 'detours.lib'
-    Write-Host "[build] Compiling Detours static library (x64 /MT)..."
-    & cl.exe /nologo /W4 /WX /we4777 /we4800 /O2 /MT /Gy /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0601 /DDETOUR_DEBUG=0 `
-        "/I$detoursSrcDir" "/Fo$detoursObjDir/" /c `
-        (Join-Path $detoursSrcDir 'detours.cpp') `
-        (Join-Path $detoursSrcDir 'disasm.cpp') `
-        (Join-Path $detoursSrcDir 'modules.cpp') `
-        (Join-Path $detoursSrcDir 'image.cpp') `
-        (Join-Path $detoursSrcDir 'creatwth.cpp')
-    if ($LASTEXITCODE -ne 0) {
-        throw "Detours compilation failed with exit code $LASTEXITCODE."
-    }
-
-    & lib.exe /nologo "/OUT:$detoursLib" `
-        (Join-Path $detoursObjDir 'detours.obj') `
-        (Join-Path $detoursObjDir 'disasm.obj') `
-        (Join-Path $detoursObjDir 'modules.obj') `
-        (Join-Path $detoursObjDir 'image.obj') `
-        (Join-Path $detoursObjDir 'creatwth.obj')
-    if ($LASTEXITCODE -ne 0) {
-        throw "Detours static library link failed with exit code $LASTEXITCODE."
-    }
-
     $shimDllOut = Join-Path $poolOutDir 'RevitCleanShim.dll'
-    $shimDefPath = Join-Path $nativeProjectDir 'RevitCleanShim.def'
-    Write-Host "[build] Compiling RevitCleanShim.dll (x64 /O2 /MT /EHsc /LD)..."
-    & cl.exe /nologo /O2 /MT /EHsc /LD /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0601 `
-        "/I$detoursSrcDir" "/I$nativeProjectDir" "/Fo$shimObjDir/" `
-        (Join-Path $nativeProjectDir 'PathFilter.cpp') `
-        (Join-Path $nativeProjectDir 'RevitCleanShim.cpp') `
-        /link "/DEF:$shimDefPath" "/OUT:$shimDllOut" "/IMPLIB:$(Join-Path $shimObjDir 'RevitCleanShim.lib')" "/PDB:$(Join-Path $shimObjDir 'RevitCleanShim.pdb')" `
-        $detoursLib kernel32.lib shell32.lib ole32.lib
-    if ($LASTEXITCODE -ne 0) {
-        throw "RevitCleanShim.dll build failed with exit code $LASTEXITCODE."
-    }
-
     $launcherDllOut = Join-Path $poolOutDir 'RevitCleanLauncher.dll'
-    Write-Host "[build] Compiling RevitCleanLauncher.dll (x64 /O2 /MT /EHsc /LD)..."
-    & cl.exe /nologo /O2 /MT /EHsc /LD /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0601 `
-        "/I$detoursSrcDir" "/Fo$launcherObjDir/" `
-        (Join-Path $nativeProjectDir 'RevitCleanLauncher.cpp') `
-        /link "/OUT:$launcherDllOut" "/IMPLIB:$(Join-Path $launcherObjDir 'RevitCleanLauncher.lib')" "/PDB:$(Join-Path $launcherObjDir 'RevitCleanLauncher.pdb')" `
-        $detoursLib kernel32.lib
-    if ($LASTEXITCODE -ne 0) {
-        throw "RevitCleanLauncher.dll build failed with exit code $LASTEXITCODE."
-    }
-
-    $signToolExe = Resolve-SignToolExe
-    Write-Host "[build] Using signtool: $signToolExe"
-    Invoke-AuthenticodeSign -SignToolExe $signToolExe -FilePath $shimDllOut
-    Invoke-AuthenticodeSign -SignToolExe $signToolExe -FilePath $launcherDllOut
-    Invoke-AuthenticodeSign -SignToolExe $signToolExe -FilePath $poolExe
-
     $testsBinDir = Join-Path $toolsDir "RevitWorkerPool.Tests\bin\$Configuration\net8.0-windows"
     if (Test-Path -LiteralPath $testsBinDir -PathType Container) {
         Copy-Item -LiteralPath $shimDllOut, $launcherDllOut -Destination $testsBinDir -Force
     }
-}
-else {
-    Write-Host "[build] -SkipNative specified; skipping native shim build and signing."
 }
 
 Write-Host "[build] Output ready: $poolExe"

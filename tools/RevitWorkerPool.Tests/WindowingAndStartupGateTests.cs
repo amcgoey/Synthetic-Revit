@@ -1005,6 +1005,173 @@ public class WindowingAndStartupGateTests
         Assert.That(launcher.Workers.Single().IsTerminated, Is.True);
     }
 
+    [TestCase("Default", false)]
+    [TestCase("default", false)]
+    [TestCase("Winlogon", true)]
+    [TestCase("winlogon", true)]
+    [TestCase("Screen-saver", true)]
+    [TestCase("Disconnect", true)]
+    [TestCase("", true)]
+    [TestCase(null, true)]
+    public void Win32DesktopLockProbe_EvaluateDesktopName_ClassifiesExpectedStates(string? desktopName, bool expectedLocked)
+    {
+        DesktopLockProbeResult result = Win32DesktopLockProbe.EvaluateDesktopName(desktopName);
+        Assert.That(result.IsLocked, Is.EqualTo(expectedLocked));
+        if (expectedLocked)
+        {
+            Assert.That(result.Reason, Is.Not.Null.And.Not.Empty);
+        }
+    }
+
+    [TestCase(5, "ERROR_ACCESS_DENIED")]
+    [TestCase(6, "Win32 error 6")]
+    public void Win32DesktopLockProbe_EvaluateOpenInputDesktopFailure_ClassifiesAsLocked(int win32Error, string expectedFragment)
+    {
+        DesktopLockProbeResult result = Win32DesktopLockProbe.EvaluateOpenInputDesktopFailure(win32Error);
+        Assert.That(result.IsLocked, Is.True);
+        Assert.That(result.Reason, Does.Contain(expectedFragment));
+    }
+
+    [Test]
+    public void Win32DesktopLockProbe_EvaluateEnvironmentChecks_DetectsSession0DisconnectedRdpAndScreensaver()
+    {
+        DesktopLockProbeResult session0 = Win32DesktopLockProbe.EvaluateEnvironment(
+            sessionId: 0,
+            windowStationName: "WinSta0",
+            isRdpDisconnected: false,
+            isScreensaverRunning: false);
+        Assert.That(session0.IsLocked, Is.True);
+        Assert.That(session0.Reason, Does.Contain("Session 0"));
+
+        DesktopLockProbeResult nonInteractiveStation = Win32DesktopLockProbe.EvaluateEnvironment(
+            sessionId: 1,
+            windowStationName: "Service-0x0-3e7$",
+            isRdpDisconnected: false,
+            isScreensaverRunning: false);
+        Assert.That(nonInteractiveStation.IsLocked, Is.True);
+        Assert.That(nonInteractiveStation.Reason, Does.Contain("Service-0x0-3e7$"));
+
+        DesktopLockProbeResult rdpDisconnected = Win32DesktopLockProbe.EvaluateEnvironment(
+            sessionId: 2,
+            windowStationName: "WinSta0",
+            isRdpDisconnected: true,
+            isScreensaverRunning: false);
+        Assert.That(rdpDisconnected.IsLocked, Is.True);
+        Assert.That(rdpDisconnected.Reason, Does.Contain("RDP"));
+
+        DesktopLockProbeResult screensaver = Win32DesktopLockProbe.EvaluateEnvironment(
+            sessionId: 1,
+            windowStationName: "WinSta0",
+            isRdpDisconnected: false,
+            isScreensaverRunning: true);
+        Assert.That(screensaver.IsLocked, Is.True);
+        Assert.That(screensaver.Reason, Does.Contain("screensaver"));
+
+        DesktopLockProbeResult normal = Win32DesktopLockProbe.EvaluateEnvironment(
+            sessionId: 1,
+            windowStationName: "WinSta0",
+            isRdpDisconnected: false,
+            isScreensaverRunning: false);
+        Assert.That(normal.IsLocked, Is.False);
+    }
+
+    [Test]
+    public void Win32DesktopLockProbe_InstanceProbe_DoesNotThrow()
+    {
+        DesktopLockProbeResult result = Win32DesktopLockProbe.Instance.Probe();
+        if (result.IsLocked)
+        {
+            Assert.That(result.Reason, Is.Not.Null.And.Not.Empty);
+        }
+    }
+
+    [Test]
+    public void BootTimeoutHelper_ProbesOnce_AndPreservesAlreadyProbedBootTimeoutException()
+    {
+        var probe = new FakeDesktopLockProbe(DesktopLockProbeResult.Locked("Input desktop is 'Winlogon'."));
+
+        BootTimeoutException first = BootTimeoutHelper.CreateTimeout("Boot timed out.", probe);
+        Assert.That(first.IsLockedDesktop, Is.True);
+        Assert.That(first.ProbedDesktopLock, Is.True);
+        Assert.That(first.Message, Does.Contain("Boot timed out."));
+        Assert.That(first.Message, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(first.Message, Does.Contain("Winlogon"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+
+        Exception second = BootTimeoutHelper.AnnotateIfTimeout(first, probe);
+        Assert.That(second, Is.SameAs(first));
+        Assert.That(probe.CallCount, Is.EqualTo(1), "Must not probe a second time for an already-probed BootTimeoutException.");
+
+        var unlockedProbe = new FakeDesktopLockProbe(DesktopLockProbeResult.Unlocked);
+        BootTimeoutException unlocked = BootTimeoutHelper.CreateTimeout("Boot timed out.", unlockedProbe);
+        Assert.That(unlocked.IsLockedDesktop, Is.False);
+        Assert.That(unlocked.ProbedDesktopLock, Is.True);
+        Assert.That(BootTimeoutHelper.AnnotateIfTimeout(unlocked, probe), Is.SameAs(unlocked));
+        Assert.That(probe.CallCount, Is.EqualTo(1), "Must not re-probe when lower layer already probed and saw unlocked.");
+    }
+
+    [Test]
+    public void StartupBootProtector_BootTimeout_TagsLockedDesktopAndProbesOnce()
+    {
+        string journalsDir = Path.Combine(_tempRoot, "JournalsLockProbe");
+        Directory.CreateDirectory(journalsDir);
+
+        var probe = new FakeDesktopLockProbe(DesktopLockProbeResult.Locked("Input desktop is 'Winlogon' (UAC secure desktop)."));
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = true;
+        });
+
+        var protector = new StartupBootProtector(
+            defaultOptions: new ProtectedWorkerBootOptions
+            {
+                BootTimeout = TimeSpan.FromMilliseconds(200),
+                PollInterval = TimeSpan.FromMilliseconds(50),
+                MaxRetries = 0,
+                UseStartupGate = false,
+                JournalsDirectory = journalsDir
+            },
+            desktopLockProbe: probe);
+
+        BootTimeoutException? ex = Assert.ThrowsAsync<BootTimeoutException>(async () =>
+            await protector.BootWorkerWithStartupProtectionAsync(
+                launcher,
+                new RevitPipeTestClientFactory(),
+                new WorkerLaunchRequest
+                {
+                    RevitVersion = 2026,
+                    ExecutablePath = _fakeAssemblyPath,
+                    WorkerId = "w_protector_lock"
+                }));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex!.IsLockedDesktop, Is.True);
+        Assert.That(ex.ProbedDesktopLock, Is.True);
+        Assert.That(ex.Message, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(ex.Message, Does.Contain("Winlogon"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+        Assert.That(launcher.Workers.Single().IsTerminated, Is.True);
+    }
+
+    private sealed class FakeDesktopLockProbe : IDesktopLockProbe
+    {
+        private readonly DesktopLockProbeResult _result;
+        private int _callCount;
+
+        public FakeDesktopLockProbe(DesktopLockProbeResult result)
+        {
+            _result = result;
+        }
+
+        public int CallCount => Volatile.Read(ref _callCount);
+
+        public DesktopLockProbeResult Probe()
+        {
+            Interlocked.Increment(ref _callCount);
+            return _result;
+        }
+    }
+
     private sealed class DelegateLauncher : IWorkerProcessLauncher
     {
         private readonly Func<WorkerLaunchRequest, CancellationToken, Task<LaunchedWorkerProcess>> _fn;

@@ -9,7 +9,7 @@ namespace RevitWorkerPool.Supervisor;
 public sealed class SupervisorOptions
 {
     public const int MinMaxActiveWorkers = 1;
-    public const int MaxMaxActiveWorkers = 10;
+    public const int MaxMaxActiveWorkers = 16;
     public const int DefaultMaxActiveWorkers = 8;
     public const int DefaultWarmWorkerCount = 2;
     public const int DefaultAdmissionFloor = 4;

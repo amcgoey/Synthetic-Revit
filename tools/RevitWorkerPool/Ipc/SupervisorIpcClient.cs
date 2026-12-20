@@ -21,6 +21,8 @@ public sealed class SupervisorClientLaunchOptions
 
     public int? MaxWorkers { get; init; }
 
+    public int? ExplicitMaxWorkers { get; init; }
+
     public bool NoShim { get; init; }
 
     public string? ProjectRoot { get; init; }
@@ -62,6 +64,23 @@ public static class SupervisorIpcClient
         {
             return null;
         }
+    }
+
+    public static Task<SupervisorIpcResponse> SetMaxWorkersAsync(
+        string pipeName,
+        int maxWorkers,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken = default)
+    {
+        return SendAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.SetMaxWorkers,
+                MaxWorkers = maxWorkers
+            },
+            connectTimeout,
+            cancellationToken);
     }
 
     public static async Task<SupervisorIpcResponse> SendAsync(

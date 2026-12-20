@@ -10,6 +10,7 @@ using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
 using RevitWorkerPool.Pipe;
+using RevitWorkerPool.Startup;
 using RevitWorkerPool.Supervisor;
 using ricaun.NUnit.Models;
 
@@ -1456,7 +1457,7 @@ public class SupervisorLifecycleTests
             Path.Combine(_tempRoot, "out", "rejected_while_draining.trx"));
         Assert.That(rejectedRun.Success, Is.False);
         Assert.That(rejectedRun.ExitCode, Is.EqualTo(2));
-        Assert.That(rejectedRun.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool"));
+        Assert.That(rejectedRun.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit"));
 
         SupervisorIpcResponse rejectedWarm = await SupervisorIpcClient.SendAsync(
             pipeName,
@@ -1464,7 +1465,7 @@ public class SupervisorLifecycleTests
             TimeSpan.FromSeconds(5));
         Assert.That(rejectedWarm.Success, Is.False);
         Assert.That(rejectedWarm.ExitCode, Is.EqualTo(2));
-        Assert.That(rejectedWarm.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool"));
+        Assert.That(rejectedWarm.Error, Does.Contain("Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit"));
 
         // EnsureSupervisorRunningAsync must NOT spawn a competing second supervisor while DrainingWhenIdle is active.
         int spawnCalls = 0;
@@ -1852,6 +1853,107 @@ public class SupervisorLifecycleTests
         Assert.That(launchB.ProjectRoot, Is.EqualTo(Path.GetFullPath(worktreeB)));
     }
 
+    [Test]
+    public async Task SetMaxWorkers_OverIpc_ValidatesRange_ReturnsDiagnostics_AndRejectsWhileDrainingWhenIdle()
+    {
+        string pipeName = CreateUniquePipeName();
+        var runStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRun = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                runStarted.TrySetResult(true);
+                await releaseRun.Task.WaitAsync(ct).ConfigureAwait(false);
+                var test = new TestModel
+                {
+                    Name = "SmokeTest",
+                    FullName = "Ns.Fixture.SmokeTest",
+                    Success = true,
+                    Time = 5.0
+                };
+                emitTest(test);
+                return BuildAssemblyModel(req, test);
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = pipeName,
+                MaxActiveWorkers = 8,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache"),
+                MemoryProbe = new MutableMemoryProbe(16UL * 1024 * 1024 * 1024)
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+        await using var ipcServer = StartServer(pipeName, supervisor);
+
+        // Missing maxWorkers -> exit 2
+        SupervisorIpcResponse missingResp = await SupervisorIpcClient.SendAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.SetMaxWorkers },
+            TimeSpan.FromSeconds(5));
+        Assert.That(missingResp.Success, Is.False);
+        Assert.That(missingResp.ExitCode, Is.EqualTo(2));
+
+        // Out of range (0 and 17) -> exit 2
+        foreach (int bad in new[] { 0, 17 })
+        {
+            SupervisorIpcResponse badResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, bad, TimeSpan.FromSeconds(5));
+            Assert.That(badResp.Success, Is.False);
+            Assert.That(badResp.ExitCode, Is.EqualTo(2));
+        }
+
+        // Valid resize 8 -> 16 returns ScaleResult + PoolStatusSnapshot with RAM/boot diagnostics
+        SupervisorIpcResponse upResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 16, TimeSpan.FromSeconds(5));
+        Assert.That(upResp.Success, Is.True, upResp.Error);
+        Assert.That(upResp.ExitCode, Is.EqualTo(0));
+        Assert.That(upResp.ScaleResult!.PreviousCap, Is.EqualTo(8));
+        Assert.That(upResp.ScaleResult.ActiveCap, Is.EqualTo(16));
+        Assert.That(upResp.Status!.ActiveCap, Is.EqualTo(16));
+        Assert.That(upResp.Status.AdmissionFloor, Is.EqualTo(4));
+        Assert.That(upResp.Status.MaxConcurrentBoots, Is.EqualTo(4));
+        Assert.That(upResp.Status.AvailableMemoryBytes, Is.EqualTo(16UL * 1024 * 1024 * 1024));
+        Assert.That(upResp.Status.RamAdmissionAllowed, Is.True);
+        Assert.That(upResp.Status.BootThrottled, Is.False);
+
+        // Start one run and enter DrainingWhenIdle -> setMaxWorkers must reject with exit 2
+        Task<SupervisorIpcResponse> activeRun = SendRunAsync(
+            pipeName,
+            2026,
+            Path.Combine(_tempRoot, "out", "scale_drain.trx"),
+            shards: 1);
+        await runStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Task<SupervisorIpcResponse> drainTask = SupervisorIpcClient.SendAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.Drain, WhenIdle = true },
+            TimeSpan.FromSeconds(5));
+        await WaitForStatusAsync(pipeName, s => s.DrainingWhenIdle);
+
+        SupervisorIpcResponse rejectedDuringDrain = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 8, TimeSpan.FromSeconds(5));
+        Assert.That(rejectedDuringDrain.Success, Is.False);
+        Assert.That(rejectedDuringDrain.ExitCode, Is.EqualTo(2));
+        Assert.That(rejectedDuringDrain.Error, Does.Contain("draining when idle"));
+        Assert.That(supervisor.GetStatus().ActiveCap, Is.EqualTo(16));
+
+        releaseRun.TrySetResult(true);
+        await activeRun.WaitAsync(TimeSpan.FromSeconds(5));
+        await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Direct call on terminal drained supervisor also rejects with exit 2
+        ScaleResult afterDrain = supervisor.SetMaxWorkers(8);
+        Assert.That(afterDrain.Success, Is.False);
+        Assert.That(afterDrain.ExitCode, Is.EqualTo(2));
+    }
+
     private WorkerPoolSupervisor CreateSupervisor(
         string pipeName,
         IWorkerProcessLauncher launcher,
@@ -2218,5 +2320,135 @@ public class SupervisorLifecycleTests
         public SupervisorLaunchResult Launch(
             SupervisorClientLaunchOptions options,
             Action<string>? diagnosticLogger = null) => _launch(options, diagnosticLogger);
+    }
+
+    [Test]
+    public async Task RunAsync_SupervisorTimeoutCtsWithLockedDesktop_SetsLockedDesktopTrueAndProbesOnce()
+    {
+        var probe = new CountingDesktopLockProbe(DesktopLockProbeResult.Locked("Input desktop is 'Winlogon'."));
+        using var launcher = new StubWorkerProcessLauncher();
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = CreateUniquePipeName(),
+                CurrentLatestVersion = 2026,
+                DefaultBootTimeout = TimeSpan.FromMilliseconds(200),
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new HangingConnectPipeClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }),
+            desktopLockProbe: probe);
+
+        OneShotRunResult result = await supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = _fakeAssemblyPath,
+            TrxPath = Path.Combine(_tempRoot, "out", "sup_timeout_locked.trx"),
+            Shards = 1,
+            BootTimeout = TimeSpan.FromMilliseconds(200),
+            ExecutionTimeout = TimeSpan.FromSeconds(1)
+        });
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        Assert.That(result.LockedDesktop, Is.True);
+        Assert.That(result.Error, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(result.Error, Does.Contain("Winlogon"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task WarmAsync_BootTimeoutWithLockedDesktop_SetsLockedDesktopTrueAndProbesOnce()
+    {
+        var probe = new CountingDesktopLockProbe(DesktopLockProbeResult.Locked("Active screensaver detected."));
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = true;
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = CreateUniquePipeName(),
+                CurrentLatestVersion = 2026,
+                DefaultBootTimeout = TimeSpan.FromMilliseconds(200),
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }),
+            desktopLockProbe: probe);
+
+        WarmResult warm = await supervisor.WarmAsync(
+            version: 2026,
+            count: 1,
+            bootTimeout: TimeSpan.FromMilliseconds(200));
+
+        Assert.That(warm.Success, Is.False);
+        Assert.That(warm.ExitCode, Is.EqualTo(2));
+        Assert.That(warm.LockedDesktop, Is.True);
+        Assert.That(warm.Error, Does.Contain("[LOCKED_DESKTOP]"));
+        Assert.That(warm.Error, Does.Contain("screensaver"));
+        Assert.That(probe.CallCount, Is.EqualTo(1));
+    }
+
+    private sealed class CountingDesktopLockProbe : IDesktopLockProbe
+    {
+        private readonly DesktopLockProbeResult _result;
+        public int CallCount;
+
+        public CountingDesktopLockProbe(DesktopLockProbeResult result)
+        {
+            _result = result;
+        }
+
+        public DesktopLockProbeResult Probe()
+        {
+            Interlocked.Increment(ref CallCount);
+            return _result;
+        }
+    }
+
+    private sealed class HangingConnectPipeClientFactory : IPipeTestClientFactory
+    {
+        public IPipeTestClient CreateClient(LaunchedWorkerProcess worker) => new HangingConnectPipeClient();
+    }
+
+    private sealed class HangingConnectPipeClient : IPipeTestClient
+    {
+        public bool IsConnected => false;
+
+        public event Action? Disconnected
+        {
+            add { }
+            remove { }
+        }
+
+        public async Task ConnectAndWaitForReadyAsync(
+            LaunchedWorkerProcess worker,
+            TimeSpan bootTimeout,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+
+        public Task<PipeTestExecutionResult> ExecuteTestsAsync(
+            TestRequest request,
+            LaunchedWorkerProcess worker,
+            TimeSpan executionTimeout,
+            Action<TestModel>? onTestCompleted = null,
+            CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public void Dispose() { }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

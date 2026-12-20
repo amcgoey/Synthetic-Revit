@@ -45,23 +45,30 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly StartupBootProtector? _startupProtector;
     private readonly FixtureTimingCache _timingCache;
     private readonly IMemoryProbe _memoryProbe;
+    private readonly IDesktopLockProbe _desktopLockProbe;
 
     private readonly object _sync = new();
     private readonly List<ManagedWorker> _workers = new();
     private readonly FairRoundRobinScheduler<PendingWorkItem> _scheduler = new();
     private readonly Dictionary<int, int> _standbyTargets = new();
+    private readonly List<ActiveWarmRequest> _activeWarmRequests = new();
     private readonly ConcurrentDictionary<Task, byte> _backgroundTasks = new();
     private readonly ConcurrentDictionary<Guid, ActiveRunTracking> _activeRunTasks = new();
     private readonly CancellationTokenSource _supervisorCts = new();
     private readonly TaskCompletionSource<bool> _shutdownTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    internal const int MaxPrePipeBootRetries = 2;
+
+    internal static readonly TimeSpan PrePipeRetryBackoff = TimeSpan.FromSeconds(2);
+
     internal const string DrainingWhenIdleErrorMessage =
-        "Supervisor is draining when idle; retry after drain completes or run --no-pool.";
+        "Supervisor is draining when idle; retry after drain completes or run --no-pool --allow-visible-revit.";
 
     private IDisposable? _bundleLease;
     private ITimer? _idleTimer;
     private SupervisorIpcServer? _ipcServer;
     private DateTimeOffset _lastActivityUtc;
+    private int _maxActiveWorkers;
     private int _preparingRuns;
     private int _inFlightRuns;
     private int _activeWarmCalls;
@@ -84,7 +91,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         Action<string>? diagnosticLogger = null,
         StartupBootProtector? startupProtector = null,
         FixtureTimingCache? timingCache = null,
-        IMemoryProbe? memoryProbe = null)
+        IMemoryProbe? memoryProbe = null,
+        IDesktopLockProbe? desktopLockProbe = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         if (_options.MaxActiveWorkers < SupervisorOptions.MinMaxActiveWorkers ||
@@ -94,6 +102,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 nameof(options),
                 $"MaxActiveWorkers must be between {SupervisorOptions.MinMaxActiveWorkers} and {SupervisorOptions.MaxMaxActiveWorkers} (got {_options.MaxActiveWorkers}).");
         }
+
+        _maxActiveWorkers = _options.MaxActiveWorkers;
 
         _discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
@@ -107,7 +117,19 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             _options.TimingCacheDirectory,
             diagnosticLogger: diagnosticLogger);
         _memoryProbe = memoryProbe ?? _options.MemoryProbe ?? new Win32MemoryProbe();
+        _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
         _lastActivityUtc = _timeProvider.GetUtcNow();
+    }
+
+    private int ActiveCap
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _maxActiveWorkers;
+            }
+        }
     }
 
     public bool IsDraining
@@ -239,7 +261,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
 
         TimeSpan effectiveBootTimeout = bootTimeout ?? _options.DefaultBootTimeout;
-        int cappedTarget = Math.Min(requestedCount, _options.MaxActiveWorkers);
+        int cappedTarget = Math.Min(requestedCount, ActiveCap);
+        var warmRequest = new ActiveWarmRequest(resolvedVersion, requestedCount);
 
         lock (_sync)
         {
@@ -290,6 +313,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
 
             _activeWarmCalls++;
+            _activeWarmRequests.Add(warmRequest);
             TouchActivityLocked();
 
             _standbyTargets[resolvedVersion] = cappedTarget;
@@ -323,6 +347,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         break;
                     }
 
+                    cappedTarget = Math.Min(requestedCount, ActiveCap);
                     ScheduleLocked(effectiveBootTimeout);
 
                     string defaultProjectRoot = ResolveSupervisorProjectRoot(resolvedVersion);
@@ -351,7 +376,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     {
                         bool canWaitForGlobalBootSlot =
                             CountBootingLocked() > 0 &&
-                            CountTotalSlotsLocked() < _options.MaxActiveWorkers &&
+                            CountTotalSlotsLocked() < ActiveCap &&
                             IsRamAdmissionAllowedLocked();
 
                         if (!canWaitForGlobalBootSlot)
@@ -395,6 +420,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
+            Exception effective = BootTimeoutHelper.AnnotateIfTimeout(ex, _desktopLockProbe, _diagnosticLogger);
             PoolStatusSnapshot failureStatus;
             lock (_sync)
             {
@@ -409,7 +435,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 Version = resolvedVersion,
                 TargetCount = cappedTarget,
                 ReadyCount = 0,
-                Error = ex.Message,
+                LockedDesktop = BootTimeoutHelper.IsLockedDesktop(effective),
+                Error = effective.Message,
                 Status = failureStatus
             };
         }
@@ -417,6 +444,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         {
             lock (_sync)
             {
+                _activeWarmRequests.Remove(warmRequest);
                 _activeWarmCalls--;
                 TouchActivityLocked();
                 MaybeTriggerDrainWhenIdleLocked();
@@ -526,7 +554,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 options.Category,
                 options.Categories,
                 options.Shards,
-                _options.MaxActiveWorkers,
+                ActiveCap,
                 _timingCache,
                 EffectiveShimEnabled,
                 _diagnosticLogger);
@@ -633,7 +661,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     workerIds,
                     EffectiveShimEnabled,
                     primaryError.Message,
-                    shards.Count);
+                    shards.Count,
+                    lockedDesktop: BootTimeoutHelper.IsLockedDesktop(primaryError));
             }
 
             var trxInputs = new TrxShardResult[shards.Count];
@@ -689,7 +718,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 workerIds,
                 EffectiveShimEnabled,
                 ex.Message,
-                shardStates?.Length ?? 0);
+                shardStates?.Length ?? 0,
+                lockedDesktop: BootTimeoutHelper.IsLockedDesktop(ex));
         }
         finally
         {
@@ -729,6 +759,102 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     }
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Live-resizes the active worker ceiling (<c>1..16</c>) without draining active runs
+    /// or already-ready Standby Workers. Rejected with exit code <c>2</c> while draining
+    /// or <c>DrainingWhenIdle</c>.
+    /// </summary>
+    public ScaleResult SetMaxWorkers(int newMaxWorkers)
+    {
+        if (newMaxWorkers < SupervisorOptions.MinMaxActiveWorkers ||
+            newMaxWorkers > SupervisorOptions.MaxMaxActiveWorkers)
+        {
+            return new ScaleResult
+            {
+                Success = false,
+                ExitCode = 2,
+                PreviousCap = ActiveCap,
+                ActiveCap = ActiveCap,
+                Error = $"maxWorkers must be between {SupervisorOptions.MinMaxActiveWorkers} and {SupervisorOptions.MaxMaxActiveWorkers} (got {newMaxWorkers}).",
+                Status = GetStatus()
+            };
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _draining)
+            {
+                return new ScaleResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousCap = _maxActiveWorkers,
+                    ActiveCap = _maxActiveWorkers,
+                    Error = "Worker pool supervisor is draining.",
+                    Status = GetStatusLocked()
+                };
+            }
+
+            if (_drainingWhenIdle)
+            {
+                return new ScaleResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousCap = _maxActiveWorkers,
+                    ActiveCap = _maxActiveWorkers,
+                    Error = DrainingWhenIdleErrorMessage,
+                    Status = GetStatusLocked()
+                };
+            }
+
+            int previousCap = _maxActiveWorkers;
+            _maxActiveWorkers = newMaxWorkers;
+            TouchActivityLocked();
+
+            if (newMaxWorkers > previousCap)
+            {
+                foreach (ActiveWarmRequest warmReq in _activeWarmRequests)
+                {
+                    int expanded = Math.Min(warmReq.RequestedCount, newMaxWorkers);
+                    if (expanded > _standbyTargets.GetValueOrDefault(warmReq.Version))
+                    {
+                        _standbyTargets[warmReq.Version] = expanded;
+                    }
+                }
+            }
+            else if (newMaxWorkers < previousCap)
+            {
+                foreach (int version in _standbyTargets.Keys.ToList())
+                {
+                    if (_standbyTargets[version] > newMaxWorkers)
+                    {
+                        _standbyTargets[version] = newMaxWorkers;
+                    }
+                }
+
+                TrimSurplusLookaheadWorkersLocked(allowSingleLookahead: true);
+            }
+
+            ScheduleLocked();
+
+            PoolStatusSnapshot status = GetStatusLocked();
+            Log(
+                $"[supervisor] Scaled activeCap {previousCap} -> {newMaxWorkers} " +
+                $"(active={status.Active}, booting={status.Booting}, readyStandby={status.ReadyStandby}, " +
+                $"queued={status.QueuedRuns}, ramAdmissionAllowed={status.RamAdmissionAllowed}, bootThrottled={status.BootThrottled}).");
+
+            return new ScaleResult
+            {
+                Success = true,
+                ExitCode = 0,
+                PreviousCap = previousCap,
+                ActiveCap = newMaxWorkers,
+                Status = status
+            };
         }
     }
 
@@ -950,6 +1076,47 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 };
             }
 
+            case var cmd when string.Equals(cmd, SupervisorIpcCommands.SetMaxWorkers, StringComparison.OrdinalIgnoreCase):
+            {
+                if (request.MaxWorkers is not int requestedMaxWorkers)
+                {
+                    PoolStatusSnapshot status = GetStatus();
+                    var missingErr = new ScaleResult
+                    {
+                        Success = false,
+                        ExitCode = 2,
+                        PreviousCap = status.ActiveCap,
+                        ActiveCap = status.ActiveCap,
+                        Error = $"maxWorkers ({SupervisorOptions.MinMaxActiveWorkers}..{SupervisorOptions.MaxMaxActiveWorkers}) is required.",
+                        Status = status
+                    };
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = missingErr.Error,
+                        IsDraining = status.Draining,
+                        IsDrainingWhenIdle = status.DrainingWhenIdle,
+                        Status = status,
+                        ScaleResult = missingErr
+                    };
+                }
+
+                ScaleResult scale = SetMaxWorkers(requestedMaxWorkers);
+                return new SupervisorIpcResponse
+                {
+                    RequestId = request.RequestId,
+                    Success = scale.Success,
+                    ExitCode = scale.ExitCode,
+                    Error = scale.Error,
+                    IsDraining = scale.Status?.Draining ?? IsDraining,
+                    IsDrainingWhenIdle = scale.Status?.DrainingWhenIdle ?? IsDrainingWhenIdle,
+                    Status = scale.Status,
+                    ScaleResult = scale
+                };
+            }
+
             case SupervisorIpcCommands.Warm:
             {
                 TimeSpan? bootTimeout = request.BootTimeoutSeconds is > 0
@@ -1144,7 +1311,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             PruneDeadStandbyLocked();
 
-            if (CountActiveLocked() < _options.MaxActiveWorkers &&
+            if (CountActiveLocked() < ActiveCap &&
                 !_scheduler.HasPendingMatching((v, item) =>
                     !item.Cancelled &&
                     v == version &&
@@ -1256,7 +1423,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         // 1. Dispatch any ready standby workers to matching queued items in fair round-robin order,
         //    strictly keeping Active <= MaxActiveWorkers.
-        while (CountActiveLocked() < _options.MaxActiveWorkers &&
+        while (CountActiveLocked() < ActiveCap &&
                _scheduler.TryDequeueMatching(
                    (version, item) => item.Cancelled || FindHealthyStandbyLocked(version, item.ProjectRoot) is not null,
                    out Guid matchedRunId,
@@ -1280,7 +1447,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         if (_scheduler.PendingCount == 0)
         {
-            TrimSurplusLookaheadWorkersLocked();
+            TrimSurplusLookaheadWorkersLocked(allowSingleLookahead: true);
         }
 
         // 2. Ensure queued items have booting workers within baseline cap MaxActiveWorkers
@@ -1318,7 +1485,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 break;
             }
 
-            if (CountTotalSlotsLocked() < _options.MaxActiveWorkers)
+            if (CountTotalSlotsLocked() < ActiveCap)
             {
                 if (IsRamAdmissionAllowedLocked())
                 {
@@ -1333,7 +1500,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 {
                     // RAM admission blocked scaling above the floor; evict an idle mismatched standby
                     // so active demand can reach the guaranteed floor (or free RAM/slots).
-                    if (CountActiveLocked() < _options.MaxActiveWorkers &&
+                    if (CountActiveLocked() < ActiveCap &&
                         TryEvictIdleStandbyForOtherWorkLocked(orderedPending))
                     {
                         break;
@@ -1342,7 +1509,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     break;
                 }
             }
-            else if (CountActiveLocked() < _options.MaxActiveWorkers)
+            else if (CountActiveLocked() < ActiveCap)
             {
                 // Reclaim one idle standby worker from another version or project root so active execution can use all cap slots.
                 if (TryEvictIdleStandbyForOtherWorkLocked(orderedPending))
@@ -1357,8 +1524,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         //    Permitted only when all four guards hold simultaneously, TotalResident <= MaxActiveWorkers + 1,
         //    and the global MaxConcurrentBoots throttle allows another boot.
         if (!_drainingWhenIdle &&
-            CountActiveLocked() == _options.MaxActiveWorkers &&
-            CountTotalSlotsLocked() < _options.MaxActiveWorkers + 1 &&
+            CountActiveLocked() == ActiveCap &&
+            CountTotalSlotsLocked() < ActiveCap + 1 &&
             CountBootingLocked() < SupervisorOptions.MaxConcurrentBoots &&
             _launcher.UsesCleanShim &&
             _scheduler.TryPeekNextBootCandidate(out int lookaheadVersion, out PendingWorkItem? lookaheadItem) &&
@@ -1397,7 +1564,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     w.State is WorkerState.Booting or WorkerState.ReadyStandby);
 
                 while (currentStandbyAndBooting < targetCount &&
-                       CountTotalSlotsLocked() < _options.MaxActiveWorkers &&
+                       CountTotalSlotsLocked() < ActiveCap &&
                        CountBootingLocked() < SupervisorOptions.MaxConcurrentBoots &&
                        IsRamAdmissionAllowedLocked())
                 {
@@ -1413,14 +1580,25 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
     }
 
-    private void TrimSurplusLookaheadWorkersLocked()
+    private void TrimSurplusLookaheadWorkersLocked(bool allowSingleLookahead)
     {
-        while (CountNonTerminatingWorkersLocked() > _options.MaxActiveWorkers)
+        int maxAllowed = allowSingleLookahead &&
+                         !_drainingWhenIdle &&
+                         _launcher.UsesCleanShim &&
+                         CountActiveLocked() == ActiveCap &&
+                         _scheduler.PendingCount > 0
+            ? ActiveCap + 1
+            : ActiveCap;
+
+        while (CountNonTerminatingWorkersLocked() > maxAllowed)
         {
             ManagedWorker? victim = _workers
-                .Where(w => w.State is WorkerState.ReadyStandby or WorkerState.Booting)
+                .Where(w =>
+                    (w.Purpose == WorkerBootPurpose.Lookahead && w.State is WorkerState.Booting or WorkerState.ReadyStandby) ||
+                    w.State == WorkerState.Booting)
                 .OrderByDescending(w => w.Purpose == WorkerBootPurpose.Lookahead)
-                .ThenBy(w => w.State == WorkerState.ReadyStandby ? 0 : 1)
+                .ThenBy(w => w.State == WorkerState.Booting ? 0 : 1)
+                .ThenBy(w => w.Purpose == WorkerBootPurpose.StandbyTarget ? 0 : 1)
                 .FirstOrDefault();
 
             if (victim is null)
@@ -1563,115 +1741,20 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     {
         try
         {
-            var launchRequest = new WorkerLaunchRequest
-            {
-                RevitVersion = worker.Version,
-                ExecutablePath = worker.ExecutablePath,
-                Arguments = "/nosplash",
-                WorkerId = worker.WorkerId,
-                ProjectRoot = worker.ProjectRoot
-            };
-
-            LaunchedWorkerProcess process;
-            IPipeTestClient pipeClient;
             StartupBootProtector? protector = TestExecutionHelper.ResolveStartupBootProtector(
                 _launcher,
                 _startupProtector,
-                _diagnosticLogger);
+                _diagnosticLogger,
+                _desktopLockProbe);
 
-            if (protector is not null && OperatingSystem.IsWindows())
+            (LaunchedWorkerProcess Process, IPipeTestClient PipeClient)? booted =
+                await BootWorkerWithPrePipeRetryAsync(worker, protector).ConfigureAwait(false);
+            if (booted is null)
             {
-                ProtectedWorkerBootOptions bootOptions = protector.DefaultOptions with
-                {
-                    BootTimeout = worker.BootTimeout
-                };
-
-                ProtectedWorkerBootResult bootResult = await protector.BootWorkerWithStartupProtectionAsync(
-                    _launcher,
-                    _pipeClientFactory,
-                    launchRequest,
-                    bootOptions,
-                    worker.BootCts.Token).ConfigureAwait(false);
-
-                process = bootResult.Worker;
-                pipeClient = bootResult.PipeClient;
-
-                bool shouldAbortProtected;
-                lock (_sync)
-                {
-                    worker.WorkerId = process.WorkerId;
-                    worker.Process = process;
-                    worker.PipeClient = pipeClient;
-                    shouldAbortProtected = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
-                    if (shouldAbortProtected)
-                    {
-                        worker.State = WorkerState.Terminating;
-                    }
-                }
-
-                if (shouldAbortProtected)
-                {
-                    await CleanupFailedBootAsync(worker, new OperationCanceledException("Worker boot cancelled during drain.")).ConfigureAwait(false);
-                    return;
-                }
+                return;
             }
-            else
-            {
-                process = await TestExecutionHelper.LaunchWithJournalCreationGateAsync(
-                    _launcher,
-                    launchRequest,
-                    worker.BootTimeout,
-                    _diagnosticLogger,
-                    worker.BootCts.Token).ConfigureAwait(false);
 
-                bool shouldAbort;
-                lock (_sync)
-                {
-                    worker.Process = process;
-                    shouldAbort = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
-                    if (shouldAbort)
-                    {
-                        worker.State = WorkerState.Terminating;
-                    }
-                }
-
-                if (shouldAbort)
-                {
-                    await CleanupFailedBootAsync(worker, new OperationCanceledException("Worker boot cancelled during drain.")).ConfigureAwait(false);
-                    return;
-                }
-
-                pipeClient = _pipeClientFactory.CreateClient(process);
-                lock (_sync)
-                {
-                    worker.PipeClient = pipeClient;
-                    shouldAbort = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
-                    if (shouldAbort)
-                    {
-                        worker.State = WorkerState.Terminating;
-                    }
-                }
-
-                if (shouldAbort)
-                {
-                    await CleanupFailedBootAsync(worker, new OperationCanceledException("Worker boot cancelled during drain.")).ConfigureAwait(false);
-                    return;
-                }
-
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(worker.BootCts.Token);
-                timeoutCts.CancelAfter(worker.BootTimeout);
-
-                try
-                {
-                    await pipeClient.ConnectAndWaitForReadyAsync(process, worker.BootTimeout, timeoutCts.Token)
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !IsBootCancellationRequestedSafe(worker))
-                {
-                    throw new TimeoutException(
-                        $"Worker PID {process.ProcessId} pipe '{process.PipeName}' did not report ServerMessage.IsBusy == false within {worker.BootTimeout.TotalSeconds:F1}s.");
-                }
-            }
+            (LaunchedWorkerProcess process, IPipeTestClient pipeClient) = booted.Value;
 
             bool isBootCancelled;
             lock (_sync)
@@ -1683,7 +1766,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 }
                 else
                 {
-                    if (CountActiveLocked() < _options.MaxActiveWorkers)
+                    if (CountActiveLocked() < ActiveCap)
                     {
                         PendingWorkItem? matched = DequeuePendingForWorkerLocked(worker.Version, worker.ProjectRoot);
                         if (matched is not null)
@@ -1709,7 +1792,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         !_drainingWhenIdle &&
                         ProjectRootsEqual(worker.ProjectRoot, defaultProjectRoot) &&
                         existingReady < standbyTarget &&
-                        CountNonTerminatingWorkersLocked() <= _options.MaxActiveWorkers;
+                        CountNonTerminatingWorkersLocked() <= ActiveCap;
 
                     bool keepAsLookaheadStandby =
                         !_drainingWhenIdle &&
@@ -1717,8 +1800,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                             !item.Cancelled &&
                             v == worker.Version &&
                             ProjectRootsEqual(item.ProjectRoot, worker.ProjectRoot)) &&
-                        CountActiveLocked() == _options.MaxActiveWorkers &&
-                        CountNonTerminatingWorkersLocked() <= _options.MaxActiveWorkers + (_launcher.UsesCleanShim ? 1 : 0) &&
+                        CountActiveLocked() == ActiveCap &&
+                        CountNonTerminatingWorkersLocked() <= ActiveCap + (_launcher.UsesCleanShim ? 1 : 0) &&
                         _workers.Count(w => w != worker && w.State is WorkerState.Booting or WorkerState.ReadyStandby) == 0;
 
                     if (keepAsStandbyTarget || keepAsLookaheadStandby)
@@ -1744,8 +1827,254 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
-            await CleanupFailedBootAsync(worker, ex).ConfigureAwait(false);
+            Exception effective = BootTimeoutHelper.AnnotateIfTimeout(ex, _desktopLockProbe, _diagnosticLogger);
+            await CleanupFailedBootAsync(worker, effective).ConfigureAwait(false);
         }
+    }
+
+    private async Task<(LaunchedWorkerProcess Process, IPipeTestClient PipeClient)?> BootWorkerWithPrePipeRetryAsync(
+        ManagedWorker worker,
+        StartupBootProtector? protector)
+    {
+        string baseWorkerId = worker.WorkerId;
+        var abortedWorkerIds = new List<string>();
+        int nextRetryIndex = 0;
+        int totalAttempts = MaxPrePipeBootRetries + 1;
+
+        for (int attempt = 0; attempt < totalAttempts; attempt++)
+        {
+            string attemptWorkerId = attempt == 0
+                ? baseWorkerId
+                : $"{baseWorkerId}_retry{nextRetryIndex}";
+
+            bool shouldAbortBeforeAttempt;
+            lock (_sync)
+            {
+                shouldAbortBeforeAttempt =
+                    _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
+                if (shouldAbortBeforeAttempt)
+                {
+                    worker.State = WorkerState.Terminating;
+                }
+                else
+                {
+                    worker.WorkerId = attemptWorkerId;
+                }
+            }
+
+            if (shouldAbortBeforeAttempt)
+            {
+                await CleanupFailedBootAsync(worker, new OperationCanceledException("Worker boot cancelled during drain."))
+                    .ConfigureAwait(false);
+                return null;
+            }
+
+            var launchRequest = new WorkerLaunchRequest
+            {
+                RevitVersion = worker.Version,
+                ExecutablePath = worker.ExecutablePath,
+                Arguments = "/nosplash",
+                WorkerId = attemptWorkerId,
+                ProjectRoot = worker.ProjectRoot
+            };
+
+            bool pipePhaseReached = false;
+            try
+            {
+                LaunchedWorkerProcess process;
+                IPipeTestClient pipeClient;
+
+                if (protector is not null && OperatingSystem.IsWindows())
+                {
+                    ProtectedWorkerBootOptions bootOptions = protector.DefaultOptions with
+                    {
+                        BootTimeout = worker.BootTimeout
+                    };
+
+                    pipePhaseReached = true;
+                    ProtectedWorkerBootResult bootResult = await protector.BootWorkerWithStartupProtectionAsync(
+                        _launcher,
+                        _pipeClientFactory,
+                        launchRequest,
+                        bootOptions,
+                        worker.BootCts.Token).ConfigureAwait(false);
+
+                    process = bootResult.Worker;
+                    pipeClient = bootResult.PipeClient;
+
+                    bool shouldAbortProtected;
+                    lock (_sync)
+                    {
+                        worker.WorkerId = process.WorkerId;
+                        worker.Process = process;
+                        worker.PipeClient = pipeClient;
+                        shouldAbortProtected = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
+                        if (shouldAbortProtected)
+                        {
+                            worker.State = WorkerState.Terminating;
+                        }
+                    }
+
+                    if (shouldAbortProtected)
+                    {
+                        await CleanupFailedBootAsync(worker, new OperationCanceledException("Worker boot cancelled during drain."))
+                            .ConfigureAwait(false);
+                        return null;
+                    }
+                }
+                else
+                {
+                    process = await TestExecutionHelper.LaunchWithJournalCreationGateAsync(
+                        _launcher,
+                        launchRequest,
+                        worker.BootTimeout,
+                        _diagnosticLogger,
+                        worker.BootCts.Token).ConfigureAwait(false);
+
+                    bool shouldAbort;
+                    lock (_sync)
+                    {
+                        worker.Process = process;
+                        shouldAbort = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
+                        if (shouldAbort)
+                        {
+                            worker.State = WorkerState.Terminating;
+                        }
+                    }
+
+                    if (shouldAbort)
+                    {
+                        await CleanupFailedBootAsync(worker, new OperationCanceledException("Worker boot cancelled during drain."))
+                            .ConfigureAwait(false);
+                        return null;
+                    }
+
+                    pipeClient = _pipeClientFactory.CreateClient(process);
+                    lock (_sync)
+                    {
+                        worker.PipeClient = pipeClient;
+                        shouldAbort = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
+                        if (shouldAbort)
+                        {
+                            worker.State = WorkerState.Terminating;
+                        }
+                    }
+
+                    if (shouldAbort)
+                    {
+                        await CleanupFailedBootAsync(worker, new OperationCanceledException("Worker boot cancelled during drain."))
+                            .ConfigureAwait(false);
+                        return null;
+                    }
+
+                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(worker.BootCts.Token);
+                    timeoutCts.CancelAfter(worker.BootTimeout);
+
+                    pipePhaseReached = true;
+                    try
+                    {
+                        await pipeClient.ConnectAndWaitForReadyAsync(process, worker.BootTimeout, timeoutCts.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !IsBootCancellationRequestedSafe(worker))
+                    {
+                        throw BootTimeoutHelper.CreateTimeout(
+                            $"Worker PID {process.ProcessId} pipe '{process.PipeName}' did not report ServerMessage.IsBusy == false within {worker.BootTimeout.TotalSeconds:F1}s.",
+                            _desktopLockProbe,
+                            _diagnosticLogger);
+                    }
+                }
+
+                if (abortedWorkerIds.Count > 0)
+                {
+                    Log(
+                        $"[supervisor] Worker PID={process.ProcessId} (Revit {worker.Version}, workerId={process.WorkerId}) " +
+                        $"recovered after {abortedWorkerIds.Count} pre-pipe boot crash(es) " +
+                        $"(abortedWorkerIds=[{string.Join(", ", abortedWorkerIds)}]).");
+                }
+
+                return (process, pipeClient);
+            }
+            catch (PrePipeWorkerExitException ex) when (pipePhaseReached)
+            {
+                string abortedId = string.IsNullOrWhiteSpace(ex.WorkerId) ? attemptWorkerId : ex.WorkerId;
+                abortedWorkerIds.Add(abortedId);
+
+                LaunchedWorkerProcess? failedProcess;
+                IPipeTestClient? failedPipeClient;
+                bool shouldCancel;
+                lock (_sync)
+                {
+                    failedProcess = worker.Process;
+                    failedPipeClient = worker.PipeClient;
+                    worker.Process = null;
+                    worker.PipeClient = null;
+                    shouldCancel = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
+                    if (shouldCancel)
+                    {
+                        worker.State = WorkerState.Terminating;
+                    }
+                }
+
+                if (failedProcess is not null || failedPipeClient is not null)
+                {
+                    await TestExecutionHelper.TerminateAndDisposeWorkerAsync(
+                        failedProcess,
+                        failedPipeClient,
+                        _diagnosticLogger).ConfigureAwait(false);
+                }
+
+                if (shouldCancel)
+                {
+                    await CleanupFailedBootAsync(worker, new OperationCanceledException("Worker boot cancelled during drain.", ex))
+                        .ConfigureAwait(false);
+                    return null;
+                }
+
+                if (attempt >= MaxPrePipeBootRetries)
+                {
+                    string exhaustedMessage =
+                        $"{ex.Message} Exhausted {totalAttempts} boot attempt(s) " +
+                        $"(abortedWorkerIds=[{string.Join(", ", abortedWorkerIds)}]).";
+                    Log($"[supervisor] {exhaustedMessage}");
+                    throw new PrePipeWorkerExitException(
+                        ex.ProcessId,
+                        ex.ExitCode,
+                        ex.PipeName,
+                        abortedId,
+                        exhaustedMessage,
+                        ex);
+                }
+
+                int failedIndex = TryParseRetrySuffix(baseWorkerId, abortedId, out int parsedRetry)
+                    ? parsedRetry
+                    : 0;
+                nextRetryIndex = Math.Max(nextRetryIndex, failedIndex) + 1;
+
+                Log(
+                    $"[supervisor] Worker PID={ex.ProcessId} (Revit {worker.Version}, workerId={abortedId}) exited " +
+                    $"(code {ex.ExitCode?.ToString() ?? "unknown"}) before named pipe '{ex.PipeName}' opened; " +
+                    $"retrying in {PrePipeRetryBackoff.TotalSeconds:F1}s " +
+                    $"(attempt {attempt + 2}/{totalAttempts}, abortedWorkerIds=[{string.Join(", ", abortedWorkerIds)}]).");
+
+                await Task.Delay(PrePipeRetryBackoff, _timeProvider, worker.BootCts.Token).ConfigureAwait(false);
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Revit {worker.Version} worker boot failed unexpectedly across {totalAttempts} attempt(s).");
+    }
+
+    private static bool TryParseRetrySuffix(string baseWorkerId, string workerId, out int retryIndex)
+    {
+        retryIndex = 0;
+        string prefix = $"{baseWorkerId}_retry";
+        if (!workerId.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return int.TryParse(workerId.AsSpan(prefix.Length), out retryIndex) && retryIndex > 0;
     }
 
     private static bool IsBootCancellationRequestedSafe(ManagedWorker worker)
@@ -2111,20 +2440,26 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
     private bool IsRamAdmissionAllowedLocked()
     {
+        return EvaluateRamAdmissionLocked().Allowed;
+    }
+
+    private (int Floor, ulong AvailableBytes, ulong EffectiveAvailableBytes, bool Allowed) EvaluateRamAdmissionLocked()
+    {
         int nonTerminating = CountNonTerminatingWorkersLocked();
-        int floor = Math.Min(_options.AdmissionFloor, _options.MaxActiveWorkers);
+        int floor = Math.Min(_options.AdmissionFloor, ActiveCap);
+        ulong availableBytes = _memoryProbe.GetAvailablePhysicalBytes();
         if (nonTerminating < floor)
         {
-            return true;
+            return (floor, availableBytes, availableBytes, true);
         }
 
         int bootingAboveFloor = Math.Min(CountBootingLocked(), nonTerminating - floor);
-        ulong availableBytes = _memoryProbe.GetAvailablePhysicalBytes();
         ulong reservedBytes = (ulong)bootingAboveFloor * _options.BootMemoryReservationBytes;
         ulong effectiveAvailableBytes = availableBytes > reservedBytes
             ? availableBytes - reservedBytes
             : 0UL;
-        return effectiveAvailableBytes >= _options.AdmissionMinAvailableMemoryBytes;
+        bool allowed = effectiveAvailableBytes >= _options.AdmissionMinAvailableMemoryBytes;
+        return (floor, availableBytes, effectiveAvailableBytes, allowed);
     }
 
     private void EnsureStartedLocked(string? initialAssemblyDir)
@@ -2276,6 +2611,9 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             };
         }
 
+        (int admissionFloor, ulong availableBytes, ulong effectiveAvailableBytes, bool ramAdmissionAllowed) =
+            EvaluateRamAdmissionLocked();
+
         return new PoolStatusSnapshot
         {
             Running = !_draining && !_disposed,
@@ -2288,7 +2626,13 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             ReadyStandby = readyStandby,
             Active = active,
             TotalResident = booting + readyStandby + active,
-            ActiveCap = _options.MaxActiveWorkers,
+            ActiveCap = ActiveCap,
+            AdmissionFloor = admissionFloor,
+            MaxConcurrentBoots = SupervisorOptions.MaxConcurrentBoots,
+            AvailableMemoryBytes = availableBytes,
+            EffectiveAvailableMemoryBytes = effectiveAvailableBytes,
+            RamAdmissionAllowed = ramAdmissionAllowed,
+            BootThrottled = booting >= SupervisorOptions.MaxConcurrentBoots,
             QueuedRuns = _scheduler.PendingCount,
             ActiveRuns = _inFlightRuns + _preparingRuns,
             ActiveWarmCalls = _activeWarmCalls,
@@ -2616,6 +2960,19 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 obj.Version,
                 StringComparer.OrdinalIgnoreCase.GetHashCode(obj.NormalizedProjectRoot));
         }
+    }
+
+    private sealed class ActiveWarmRequest
+    {
+        public ActiveWarmRequest(int version, int requestedCount)
+        {
+            Version = version;
+            RequestedCount = requestedCount;
+        }
+
+        public int Version { get; }
+
+        public int RequestedCount { get; }
     }
 
     private sealed class ActiveRunTracking

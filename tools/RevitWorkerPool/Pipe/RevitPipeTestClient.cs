@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using RevitWorkerPool.Launching;
+using RevitWorkerPool.Startup;
 using ricaun.NamedPipeWrapper;
 using ricaun.NUnit.Models;
 
@@ -18,6 +19,7 @@ public sealed class RevitPipeTestClient : IPipeTestClient
 {
     private readonly PipeProcessClient<TestResponse, TestRequest> _client;
     private readonly Action<string>? _diagnosticLogger;
+    private readonly IDesktopLockProbe? _desktopLockProbe;
     private readonly object _sync = new();
 
     private bool _started;
@@ -25,7 +27,10 @@ public sealed class RevitPipeTestClient : IPipeTestClient
     private bool _isReady;
     private int _disposed;
 
-    public RevitPipeTestClient(string pipeName, Action<string>? diagnosticLogger = null)
+    public RevitPipeTestClient(
+        string pipeName,
+        Action<string>? diagnosticLogger = null,
+        IDesktopLockProbe? desktopLockProbe = null)
     {
         if (string.IsNullOrWhiteSpace(pipeName))
         {
@@ -34,6 +39,7 @@ public sealed class RevitPipeTestClient : IPipeTestClient
 
         PipeName = pipeName;
         _diagnosticLogger = diagnosticLogger;
+        _desktopLockProbe = desktopLockProbe;
         _client = new PipeProcessClient<TestResponse, TestRequest>(pipeName)
         {
             AutoReconnect = false
@@ -72,13 +78,16 @@ public sealed class RevitPipeTestClient : IPipeTestClient
 
             if (worker.HasExited)
             {
-                throw new InvalidOperationException(
-                    $"Worker PID {worker.ProcessId} exited (code {worker.ExitCode?.ToString() ?? "unknown"}) before named pipe '{PipeName}' opened.");
+                throw new PrePipeWorkerExitException(
+                    worker.ProcessId,
+                    worker.ExitCode,
+                    PipeName,
+                    worker.WorkerId);
             }
 
             if (DateTime.UtcNow >= deadlineUtc)
             {
-                throw new TimeoutException(
+                throw CreateBootTimeoutException(
                     $"Timed out after {bootTimeout.TotalSeconds:F1}s waiting for worker PID {worker.ProcessId} pipe '{PipeName}'.");
             }
 
@@ -169,7 +178,7 @@ public sealed class RevitPipeTestClient : IPipeTestClient
                 TimeSpan remaining = deadlineUtc - DateTime.UtcNow;
                 if (remaining <= TimeSpan.Zero)
                 {
-                    throw new TimeoutException(
+                    throw CreateBootTimeoutException(
                         $"Worker PID {worker.ProcessId} pipe '{PipeName}' did not report ServerMessage.IsBusy == false within {bootTimeout.TotalSeconds:F1}s " +
                         $"(receivedServerMessage={Volatile.Read(ref receivedMessage) == 1}, lastIsBusy={lastIsBusy}).");
                 }
@@ -337,6 +346,13 @@ public sealed class RevitPipeTestClient : IPipeTestClient
         {
             // Best-effort pipe shutdown.
         }
+    }
+
+    private TimeoutException CreateBootTimeoutException(string message)
+    {
+        return _desktopLockProbe is not null
+            ? BootTimeoutHelper.CreateTimeout(message, _desktopLockProbe, _diagnosticLogger)
+            : new TimeoutException(message);
     }
 
     private void OnPersistentDisconnected(NamedPipeConnection<TestResponse, TestRequest> _)
