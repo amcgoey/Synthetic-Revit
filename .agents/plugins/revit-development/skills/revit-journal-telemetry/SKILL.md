@@ -20,7 +20,7 @@ When no matching **Revit Journal** resolves, the tool exits `1`.
 
 ### Standby Worker Attribution & Multi-Shard Gating
 - **Worker Pool emission:** Each **Standby Worker** boots with `SYNTHETIC_WORKER_ID=<WorkerId>`. **Add-In Bootstrap** ([`BootstrapApp.cs`](../../../../../src/Synthetic.Bootstrap/BootstrapApp.cs)) logs `SYNTHETIC_WORKER_ID:<WorkerId>` into the **Revit Journal** during `OnStartup` (with [`TestWorkerJournalMarker.EnsureWritten(uiapp)`](../../../../../tests/Fixtures/Revit/TestWorkerJournalMarker.cs) as idempotent fixture fallback), attributing pre-test crashes as well as executed runs.
-- **Multi-shard per-worker gating:** Sharded **Worker Pool** runs execute each **Test Shard** on its own single-use **Standby Worker** (`1` **Revit Journal** per `WorkerId`). [`test_executor.py`](../revit-tests/scripts/test_executor.py) gates every returned `WorkerId` individually via `--worker-id <WorkerId> --assert-clean`, failing the run if any shard journal is dirty. Cold `--no-pool` runs gate via `--run-id <RunId> --known-journals-file <SnapshotPath> --assert-clean` (see [`revit-tests`](../revit-tests/SKILL.md)).
+- **Multi-shard per-worker gating:** Sharded **Worker Pool** runs execute each **Test Shard** on its own single-use **Standby Worker** (`1` **Revit Journal** per `WorkerId`). [`test_executor.py`](../revit-tests/scripts/test_executor.py) gates every returned `WorkerId` individually via `--worker-id <WorkerId> --assert-clean`, failing the run if any shard journal is dirty. Cold runs (`--no-pool --allow-visible-revit` or automatic cold fallback) gate via `--run-id <RunId> --known-journals-file <SnapshotPath> --assert-clean` (see [`revit-tests`](../revit-tests/SKILL.md)).
 
 ## 2. Diagnostic Commands & CLI Flags
 
@@ -30,7 +30,7 @@ Run commands from the repository root with `.agents/plugins/revit-development/sk
 # Post-run cleanliness gate for a pooled Standby Worker / Test Shard
 python .agents/plugins/revit-development/skills/revit-journal-telemetry/scripts/revit_journal_tool.py --version 2027 --worker-id <WorkerId> --assert-clean
 
-# Post-run cleanliness gate for a cold --no-pool worker run
+# Post-run cleanliness gate for a cold worker run (--no-pool --allow-visible-revit or automatic cold fallback)
 python .agents/plugins/revit-development/skills/revit-journal-telemetry/scripts/revit_journal_tool.py --run-id <RunId> --known-journals-file <SnapshotPath> --assert-clean
 
 # Full telemetry diagnostics on an explicit Revit Journal or version folder

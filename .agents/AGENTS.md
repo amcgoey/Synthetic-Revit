@@ -4,7 +4,7 @@
 - **Coding standards:** Read [CODING_STANDARDS.md](../CODING_STANDARDS.md) when authoring, refactoring, designing, or reviewing C#, XAML, ribbon/settings configs, or tests.
 - **Domain vocabulary:** Consult [GLOSSARY.md](../GLOSSARY.md) when naming features, modules, types, tests, or issues.
 - **Architecture decisions:** Check [docs/adr/](../docs/adr/) before modifying a subsystem's architecture or lifecycle.
-- **Testing & verification:** Read [testing.md](../docs/agents/testing.md) when writing tests, running `/tdd`, `/implement`, `/implement-spec`, `/code-review`, or `/code-review-loop`, or managing the Revit **Worker Pool**.
+- **Testing & verification:** Load [revit-tests](plugins/revit-development/skills/revit-tests/SKILL.md) to run tests or manage the Revit **Worker Pool**; read [testing-tdd.md](../docs/agents/testing-tdd.md) when writing tests or following `/tdd` / `/to-spec`; read [testing-workflows.md](../docs/agents/testing-workflows.md) for `/implement`, `/implement-spec`, `/code-review`, or `/code-review-loop` gates.
 - **Project workflows:** Read [workflows.md](../docs/agents/workflows.md) when running `/prototype` (C#/WPF), writing `/pr` risk and blast-radius notes, saving `/research` notes, or building `/diagnosing-bugs` Revit feedback loops.
 
 ## Documentation Links
