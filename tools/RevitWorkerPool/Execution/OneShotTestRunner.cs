@@ -23,6 +23,7 @@ public sealed class OneShotTestRunner
     private readonly Func<string, IDisposable> _bundleLeaseFactory;
     private readonly Action<string>? _diagnosticLogger;
     private readonly StartupBootProtector? _startupProtector;
+    private readonly IDesktopLockProbe _desktopLockProbe;
 
     public OneShotTestRunner(
         RevitInstallationDiscovery discovery,
@@ -30,7 +31,8 @@ public sealed class OneShotTestRunner
         IPipeTestClientFactory pipeClientFactory,
         Func<string, IDisposable>? bundleLeaseFactory = null,
         Action<string>? diagnosticLogger = null,
-        StartupBootProtector? startupProtector = null)
+        StartupBootProtector? startupProtector = null,
+        IDesktopLockProbe? desktopLockProbe = null)
     {
         _discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
@@ -38,6 +40,7 @@ public sealed class OneShotTestRunner
         _bundleLeaseFactory = bundleLeaseFactory ?? DefaultAcquireBundleLease;
         _diagnosticLogger = diagnosticLogger;
         _startupProtector = startupProtector;
+        _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
     }
 
     public async Task<OneShotRunResult> RunAsync(
@@ -95,6 +98,7 @@ public sealed class OneShotTestRunner
         IDisposable? bundleLease = null;
         LaunchedWorkerProcess? worker = null;
         IPipeTestClient? pipeClient = null;
+        bool isBooting = true;
 
         try
         {
@@ -113,7 +117,8 @@ public sealed class OneShotTestRunner
             StartupBootProtector? protector = TestExecutionHelper.ResolveStartupBootProtector(
                 _launcher,
                 _startupProtector,
-                _diagnosticLogger);
+                _diagnosticLogger,
+                _desktopLockProbe);
             if (protector is not null && OperatingSystem.IsWindows())
             {
                 ProtectedWorkerBootOptions bootOptions = protector.DefaultOptions with
@@ -148,6 +153,7 @@ public sealed class OneShotTestRunner
                 Log($"[runner] Worker PID={worker.ProcessId} reported IsBusy=false (ready).");
             }
 
+            isBooting = false;
             return await TestExecutionHelper.ExecuteOnReadyWorkerAsync(
                 options.RevitVersion,
                 worker,
@@ -180,12 +186,16 @@ public sealed class OneShotTestRunner
         }
         catch (Exception ex)
         {
+            Exception effective = isBooting
+                ? BootTimeoutHelper.AnnotateIfTimeout(ex, _desktopLockProbe, _diagnosticLogger)
+                : ex;
             return FailureResult(
                 options.RevitVersion,
                 fullTrxPath,
                 worker is not null ? new[] { worker.WorkerId } : new[] { workerId },
-                ex.Message,
-                shimEnabled: _launcher.UsesCleanShim);
+                effective.Message,
+                shimEnabled: _launcher.UsesCleanShim,
+                lockedDesktop: BootTimeoutHelper.IsLockedDesktop(effective));
         }
         finally
         {
@@ -241,14 +251,16 @@ public sealed class OneShotTestRunner
         string trxPath,
         IReadOnlyList<string> workerIds,
         string error,
-        bool shimEnabled = false)
+        bool shimEnabled = false,
+        bool lockedDesktop = false)
     {
         return TestExecutionHelper.InfrastructureFailureResult(
             version,
             trxPath,
             workerIds,
             shimEnabled,
-            error);
+            error,
+            lockedDesktop: lockedDesktop);
     }
 
     private void Log(string message)
