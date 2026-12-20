@@ -44,6 +44,9 @@ STARTUP_FAILURE_WINDOW_TEXT_MARKERS = (
 LEGACY_MANIFEST_EXPECTED_CLASS = "Synthetic.Bootstrap.BootstrapApp"
 TEST_TEMPLATE_UPGRADE_MUTEX_PREFIX = r"Local\Synthetic_TestTemplateUpgrade_"
 DEFAULT_TEMPLATE_UPGRADE_LOCK_TIMEOUT_MS = 1800000
+WORKER_POOL_BUILD_MUTEX_NAME = r"Local\Synthetic_WorkerPoolBuild"
+DEFAULT_WORKER_POOL_BUILD_LOCK_TIMEOUT_MS = 600000
+DEFAULT_WORKER_POOL_BUILD_TIMEOUT_SECONDS = 600.0
 TEST_TEMPLATE_FILE_RE = re.compile(r"^TestTemplate(20\d{2})?\.rvt$", re.IGNORECASE)
 TRAILING_YEAR_RE = re.compile(r"(20\d{2})$")
 BASIC_FILE_INFO_FORMAT_MARKER = "Format:".encode("utf-16-le")
@@ -340,7 +343,7 @@ class _Win32KernelLease:
         self._k32.CloseHandle.argtypes = [wintypes.HANDLE]
         self._k32.CloseHandle.restype = wintypes.BOOL
 
-    def acquire_mutex(self, name, timeout_ms=30000):
+    def acquire_mutex_with_status(self, name, timeout_ms=30000):
         h_mutex = self._k32.CreateMutexW(None, False, name)
         if not h_mutex:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -349,6 +352,10 @@ class _Win32KernelLease:
             err = ctypes.get_last_error()
             self._k32.CloseHandle(h_mutex)
             raise TimeoutError(f"Timed out waiting for mutex '{name}' (wait={wait_res}, err={err}).")
+        return h_mutex, (wait_res == self.WAIT_ABANDONED)
+
+    def acquire_mutex(self, name, timeout_ms=30000):
+        h_mutex, _ = self.acquire_mutex_with_status(name, timeout_ms=timeout_ms)
         return h_mutex
 
     def release_mutex(self, h_mutex):
@@ -1369,8 +1376,175 @@ def probe_worker_pool(workspace_path, env=None, runner=None):
     return pool_cmd
 
 
-def resolve_worker_mode(no_pool, workspace_path, env=None, runner=None):
-    """Decide worker execution mode ('pool' vs 'cold') with clear diagnostic message."""
+def _resolve_powershell_exe():
+    """Return powershell.exe or pwsh path for executing tools/build.ps1."""
+    return shutil.which("powershell") or shutil.which("pwsh") or "powershell.exe"
+
+
+def _pool_source_label(workspace_path, target_worktree):
+    norm_workspace = os.path.normcase(os.path.normpath(os.path.abspath(workspace_path)))
+    norm_target = os.path.normcase(os.path.normpath(os.path.abspath(target_worktree)))
+    return "local" if norm_target == norm_workspace else "main_worktree"
+
+
+def _summarize_build_failure(stdout_text, stderr_text, max_len=400):
+    combined = (stderr_text or "").strip() or (stdout_text or "").strip()
+    if not combined:
+        return "no diagnostic output captured."
+    lines = [line.strip() for line in combined.splitlines() if line.strip()]
+    summary = " | ".join(lines[-3:]) if lines else combined
+    if len(summary) > max_len:
+        summary = summary[: max_len - 3] + "..."
+    return summary
+
+
+def ensure_worker_pool_built(
+    workspace_path,
+    main_worktree_path=None,
+    env=None,
+    runner=None,
+    win32=None,
+    popen_fn=None,
+    tree_killer=None,
+    lock_timeout_ms=DEFAULT_WORKER_POOL_BUILD_LOCK_TIMEOUT_MS,
+    build_timeout_seconds=DEFAULT_WORKER_POOL_BUILD_TIMEOUT_SECONDS,
+    mutex_name=WORKER_POOL_BUILD_MUTEX_NAME,
+    print_fn=None,
+):
+    """
+    Ensure a complete 3-artifact Worker Pool binary set exists in the main worktree.
+
+    Acquires Win32 mutex Local\\Synthetic_WorkerPoolBuild (>= 600s default timeout),
+    re-checks for a completed sibling build, treats WAIT_ABANDONED or any missing
+    artifact among REQUIRED_WORKER_POOL_ARTIFACTS as incomplete, and invokes
+    tools/build.ps1 via Popen so KeyboardInterrupt/timeout/abort terminate and reap
+    the child process tree in `finally` before releasing the mutex.
+
+    Returns (pool_cmd_or_none, source_or_none, error_message_or_none).
+    """
+    main_worktree = main_worktree_path or resolve_main_worktree_path(workspace_path, runner=runner) or workspace_path
+    build_script = os.path.join(main_worktree, "tools", "build.ps1")
+    main_pool_dir = os.path.join(main_worktree, "tools", "bin", "RevitWorkerPool")
+    main_pool_exe = os.path.join(main_pool_dir, "RevitWorkerPool.exe")
+    source_label = _pool_source_label(workspace_path, main_worktree)
+
+    if not os.path.isfile(build_script):
+        return None, None, f"tools/build.ps1 not found at '{build_script}'."
+
+    kernel = _Win32KernelLease() if win32 is None else win32
+    popen_impl = subprocess.Popen if popen_fn is None else popen_fn
+    killer_impl = kill_process_tree if tree_killer is None else tree_killer
+
+    def _log(msg):
+        if print_fn is not None:
+            print_fn(msg)
+        else:
+            with _PRINT_LOCK:
+                print(msg, flush=True)
+
+    try:
+        h_mutex, abandoned = kernel.acquire_mutex_with_status(mutex_name, timeout_ms=lock_timeout_ms)
+    except TimeoutError as exc:
+        return None, None, f"Timed out acquiring Worker Pool build mutex '{mutex_name}': {exc}"
+    except OSError as exc:
+        return None, None, f"Failed acquiring Worker Pool build mutex '{mutex_name}': {exc}"
+
+    try:
+        missing_artifacts = get_missing_worker_pool_artifacts(main_pool_dir)
+        if not abandoned and not missing_artifacts:
+            return main_pool_exe, source_label, None
+
+        if abandoned:
+            reason = "mutex was abandoned by a previous builder (WAIT_ABANDONED)"
+        else:
+            reason = f"missing required artifact(s): {', '.join(missing_artifacts)}"
+        _log(f"[TESTS] Auto-building Worker Pool in '{main_worktree}' ({reason})...")
+
+        ps_exe = _resolve_powershell_exe()
+        build_cmd = [
+            ps_exe,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            build_script,
+        ]
+        build_env = dict(os.environ if env is None else env)
+        _pop_env_case_insensitive(build_env, "MSBuildSdksPath")
+
+        proc = None
+        build_finished = False
+        try:
+            proc = popen_impl(
+                build_cmd,
+                cwd=main_worktree,
+                env=build_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            stdout_text, stderr_text = proc.communicate(timeout=build_timeout_seconds)
+            build_finished = True
+            returncode = proc.returncode
+        except subprocess.TimeoutExpired:
+            return (
+                None,
+                None,
+                f"Worker Pool auto-build timed out after {build_timeout_seconds:.0f}s ({build_script}).",
+            )
+        except OSError as exc:
+            return None, None, f"Failed running Worker Pool auto-build ({build_script}): {exc}"
+        finally:
+            if proc is not None and not build_finished:
+                _terminate_process_tree_and_wait(proc, killer_impl)
+
+        if returncode != 0:
+            detail = _summarize_build_failure(stdout_text, stderr_text)
+            return None, None, f"tools/build.ps1 failed (exit code {returncode}): {detail}"
+
+        missing_after = get_missing_worker_pool_artifacts(main_pool_dir)
+        if missing_after:
+            return (
+                None,
+                None,
+                f"tools/build.ps1 exited 0 but required artifact(s) remain missing in '{main_pool_dir}': "
+                f"{', '.join(missing_after)}.",
+            )
+
+        return main_pool_exe, source_label, None
+    finally:
+        kernel.release_mutex(h_mutex)
+
+
+def _is_pool_bin_exe_candidate(candidate_path, root_path):
+    expected = os.path.join(root_path, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
+    return os.path.normcase(os.path.normpath(os.path.abspath(candidate_path))) == os.path.normcase(
+        os.path.normpath(os.path.abspath(expected))
+    )
+
+
+def _find_complete_pool_candidate(root_path):
+    """Return first valid pool candidate under root_path; tools/bin exe requires all 3 artifacts."""
+    for candidate in _worker_pool_candidates(root_path):
+        if _is_pool_bin_exe_candidate(candidate, root_path):
+            if has_complete_worker_pool_artifacts(os.path.dirname(candidate)):
+                return candidate
+        elif os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def resolve_worker_mode(
+    no_pool,
+    workspace_path,
+    env=None,
+    runner=None,
+    auto_build=True,
+    build_kwargs=None,
+):
+    """Decide worker execution mode ('pool' vs 'cold') with auto-build and warning banners."""
     if no_pool:
         banner = format_warning_banner(
             title="MANUAL --no-pool COLD EXECUTION (VISIBLE REVIT)",
@@ -1378,17 +1552,72 @@ def resolve_worker_mode(no_pool, workspace_path, env=None, runner=None):
             action="Remove --no-pool to use the shimmed Worker Pool; automatic fallback is already handled deterministically.",
         )
         return "cold", None, banner
-    pool_cmd, source = probe_worker_pool_with_source(workspace_path, env=env, runner=runner)
-    if pool_cmd:
-        if source == "main_worktree":
-            return "pool", pool_cmd, f"[TESTS] Detected RevitWorkerPool at: {pool_cmd} (main git worktree)"
-        return "pool", pool_cmd, f"[TESTS] Detected RevitWorkerPool at: {pool_cmd}"
-    return (
-        "cold",
-        None,
-        "[TESTS] No RevitWorkerPool found (SYNTHETIC_WORKER_POOL_CMD / tools/RevitWorkerPool); "
-        "falling back to isolated cold Revit workers.",
+
+    env_map = os.environ if env is None else env
+    env_cmd = env_map.get("SYNTHETIC_WORKER_POOL_CMD", "").strip()
+    if env_cmd:
+        return "pool", env_cmd, f"[TESTS] Detected RevitWorkerPool at: {env_cmd}"
+
+    local_cmd = _find_complete_pool_candidate(workspace_path)
+    if local_cmd:
+        return "pool", local_cmd, f"[TESTS] Detected RevitWorkerPool at: {local_cmd}"
+
+    main_worktree = resolve_main_worktree_path(workspace_path, runner=runner)
+    if main_worktree:
+        norm_workspace = os.path.normcase(os.path.normpath(os.path.abspath(workspace_path)))
+        norm_main = os.path.normcase(os.path.normpath(os.path.abspath(main_worktree)))
+        if norm_main != norm_workspace:
+            main_cmd = _find_complete_pool_candidate(main_worktree)
+            if main_cmd:
+                return "pool", main_cmd, f"[TESTS] Detected RevitWorkerPool at: {main_cmd} (main git worktree)"
+
+    target_root = main_worktree or workspace_path
+    build_script = os.path.join(target_root, "tools", "build.ps1")
+    refresh_cmd = f'powershell -ExecutionPolicy Bypass -File "{build_script}"'
+
+    if auto_build:
+        built_cmd, built_source, build_error = ensure_worker_pool_built(
+            workspace_path,
+            main_worktree_path=main_worktree,
+            env=env_map,
+            runner=runner,
+            **(build_kwargs or {}),
+        )
+        if built_cmd:
+            suffix = " (main git worktree)" if built_source == "main_worktree" else ""
+            return "pool", built_cmd, f"[TESTS] Auto-built RevitWorkerPool at: {built_cmd}{suffix}"
+
+        missing_list = ", ".join(REQUIRED_WORKER_POOL_ARTIFACTS)
+        if build_error and "not found" in build_error:
+            banner = format_warning_banner(
+                title="WORKER POOL UNAVAILABLE — COLD FALLBACK (VISIBLE REVIT)",
+                reason=(
+                    f"No complete Worker Pool binary set ({missing_list}) found and {build_error} "
+                    "Falling back sequentially to cold execution under Startup Gate (launches visible, unshimmed Revit windows)."
+                ),
+                action="Restore tools/build.ps1 or set SYNTHETIC_WORKER_POOL_CMD to a complete Worker Pool binary.",
+            )
+        else:
+            banner = format_warning_banner(
+                title="WORKER POOL AUTO-BUILD FAILED — COLD FALLBACK (VISIBLE REVIT)",
+                reason=(
+                    f"No complete Worker Pool binary set ({missing_list}) found and auto-build failed: {build_error} "
+                    "Falling back sequentially to cold execution under Startup Gate (launches visible, unshimmed Revit windows)."
+                ),
+                action=f"Fix the build error and run: {refresh_cmd}",
+            )
+        return "cold", None, banner
+
+    missing_list = ", ".join(REQUIRED_WORKER_POOL_ARTIFACTS)
+    banner = format_warning_banner(
+        title="WORKER POOL UNAVAILABLE — COLD FALLBACK (VISIBLE REVIT)",
+        reason=(
+            f"No complete Worker Pool binary set ({missing_list}) found. "
+            "Falling back sequentially to cold execution under Startup Gate (launches visible, unshimmed Revit windows)."
+        ),
+        action=f"Build Worker Pool binaries with: {refresh_cmd}",
     )
+    return "cold", None, banner
 
 
 def generate_run_id():

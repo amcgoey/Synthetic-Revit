@@ -1946,12 +1946,13 @@ namespace SyntheticTests.Platform.Host
 """
             )
 
-        # Built RevitWorkerPool.exe at standard tools/bin/RevitWorkerPool/RevitWorkerPool.exe
+        # Built RevitWorkerPool.exe + native shim DLLs at standard tools/bin/RevitWorkerPool/
         pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
         os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
         self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
-        with open(self.pool_exe, "w", encoding="utf-8") as f:
-            f.write("")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -2923,9 +2924,10 @@ namespace SyntheticTests.Platform.Host
 
         pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
         os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
         self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
-        with open(self.pool_exe, "w", encoding="utf-8") as f:
-            f.write("")
 
         self.temp_build_root = os.path.join(self.root, "temp_root")
         os.makedirs(self.temp_build_root, exist_ok=True)
@@ -3523,9 +3525,10 @@ namespace SyntheticTests.Platform.Host
 
         pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
         os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
         self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
-        with open(self.pool_exe, "w", encoding="utf-8") as f:
-            f.write("")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -4085,9 +4088,10 @@ class TestScopedExecutorEnvExport(unittest.TestCase):
 
         pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
         os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "w", encoding="utf-8") as f:
+                f.write("")
         self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
-        with open(self.pool_exe, "w", encoding="utf-8") as f:
-            f.write("")
 
         self.temp_build_root = os.path.join(self.root, "temp_root")
         os.makedirs(self.temp_build_root, exist_ok=True)
@@ -4369,10 +4373,12 @@ class TestZeroMatchedAndAllowEmpty(unittest.TestCase):
                     f'<PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup>'
                     f'</Project>'
                 )
-        self.pool_exe = os.path.join(self.root, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe")
-        os.makedirs(os.path.dirname(self.pool_exe), exist_ok=True)
-        with open(self.pool_exe, "wb") as f:
-            f.write(b"fake-pool")
+        pool_bin_dir = os.path.join(self.root, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(pool_bin_dir, exist_ok=True)
+        for artifact in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(pool_bin_dir, artifact), "wb") as f:
+                f.write(b"fake-pool")
+        self.pool_exe = os.path.join(pool_bin_dir, "RevitWorkerPool.exe")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -5404,6 +5410,397 @@ class TestCrossWorktreeWorkerPoolDiscoveryAndSkew(unittest.TestCase):
         self.assertIn(wt_pool_exe, joined_b)
         self.assertIn(main_pool_exe, joined_b)
         self.assertIn("tools/build.ps1", joined_b.replace("\\", "/"))
+
+
+class TestWorkerPoolAutoBuildAndAtomicSwap(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_build_ps1_parses_and_swaps_staged_directory_atomically(self):
+        build_ps1 = os.path.abspath(
+            os.path.join(os.path.dirname(SCRIPT_PATH), "..", "..", "..", "..", "..", "..", "tools", "build.ps1")
+        )
+        self.assertTrue(os.path.isfile(build_ps1), msg=f"Missing build script: {build_ps1}")
+
+        stage_dir = os.path.join(self.root, "RevitWorkerPool.staging.test")
+        target_dir = os.path.join(self.root, "RevitWorkerPool")
+        os.makedirs(stage_dir, exist_ok=True)
+        for name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with open(os.path.join(stage_dir, name), "wb") as f:
+                f.write(b"new-build")
+
+        # Existing valid output must be replaced atomically with zero lingering backup/stage dirs
+        os.makedirs(target_dir, exist_ok=True)
+        with open(os.path.join(target_dir, "RevitWorkerPool.exe"), "wb") as f:
+            f.write(b"old-build")
+        with open(os.path.join(target_dir, "stale.tmp"), "wb") as f:
+            f.write(b"stale")
+
+        ps_script = (
+            "$errors = $null; $tokens = $null; "
+            f"[void][System.Management.Automation.Language.Parser]::ParseFile({build_ps1!r}, [ref]$tokens, [ref]$errors); "
+            "if ($errors -and $errors.Count -gt 0) { Write-Error ($errors | Out-String); exit 1 }; "
+            f". {build_ps1!r}; "
+            f"Complete-StagedDirectorySwap -StageDir {stage_dir!r} -TargetDir {target_dir!r}"
+        )
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
+        self.assertEqual(res.returncode, 0, msg=f"stdout={res.stdout}\nstderr={res.stderr}")
+        self.assertFalse(os.path.exists(stage_dir))
+        self.assertFalse(os.path.exists(os.path.join(target_dir, "stale.tmp")))
+        for name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            artifact = os.path.join(target_dir, name)
+            self.assertTrue(os.path.isfile(artifact), msg=f"Missing swapped artifact: {artifact}")
+            with open(artifact, "rb") as f:
+                self.assertEqual(f.read(), b"new-build")
+        # No leftover backup directory
+        leftovers = [e for e in os.listdir(self.root) if e.startswith("RevitWorkerPool.backup.")]
+        self.assertEqual(leftovers, [])
+
+    def _create_fake_main_repo(self, include_artifacts=()):
+        main_repo = os.path.join(self.root, "main_repo")
+        worktree = os.path.join(self.root, "wt")
+        os.makedirs(worktree, exist_ok=True)
+        tools_dir = os.path.join(main_repo, "tools")
+        os.makedirs(tools_dir, exist_ok=True)
+        with open(os.path.join(tools_dir, "build.ps1"), "w", encoding="utf-8") as f:
+            f.write("# stub build.ps1\n")
+        pool_dir = os.path.join(tools_dir, "bin", "RevitWorkerPool")
+        if include_artifacts:
+            os.makedirs(pool_dir, exist_ok=True)
+            for name in include_artifacts:
+                with open(os.path.join(pool_dir, name), "wb") as f:
+                    f.write(b"ok")
+        return worktree, main_repo, pool_dir
+
+    def test_ensure_worker_pool_built_mutex_recheck_abandoned_and_missing_artifact(self):
+        self.assertEqual(te.WORKER_POOL_BUILD_MUTEX_NAME, r"Local\Synthetic_WorkerPoolBuild")
+        self.assertGreaterEqual(te.DEFAULT_WORKER_POOL_BUILD_LOCK_TIMEOUT_MS, 600000)
+
+        class _FakeWin32:
+            def __init__(self, abandoned=False):
+                self.abandoned = abandoned
+                self.events = []
+
+            def acquire_mutex_with_status(self, name, timeout_ms=30000):
+                self.events.append(("acquire", name, timeout_ms))
+                return object(), self.abandoned
+
+            def release_mutex(self, h_mutex):
+                self.events.append(("release", h_mutex))
+
+        class _FakeProc:
+            def __init__(self, pid=4242, returncode=0, stdout="", stderr="", on_complete=None):
+                self.pid = pid
+                self.returncode = returncode
+                self._stdout = stdout
+                self._stderr = stderr
+                self._on_complete = on_complete
+
+            def communicate(self, timeout=None):
+                if self._on_complete is not None:
+                    self._on_complete()
+                return self._stdout, self._stderr
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def kill(self):
+                pass
+
+        # Case 1: WAIT_OBJECT_0 + all 3 artifacts present (sibling finished) -> no build invoked
+        wt1, main1, pool1 = self._create_fake_main_repo(include_artifacts=te.REQUIRED_WORKER_POOL_ARTIFACTS)
+        w32_1 = _FakeWin32(abandoned=False)
+        popen_calls_1 = []
+        built_cmd, source, err = te.ensure_worker_pool_built(
+            wt1,
+            main_worktree_path=main1,
+            win32=w32_1,
+            popen_fn=lambda cmd, **kw: (popen_calls_1.append(cmd), _FakeProc())[1],
+            print_fn=lambda *_: None,
+        )
+        self.assertIsNone(err)
+        self.assertEqual(built_cmd, os.path.join(pool1, "RevitWorkerPool.exe"))
+        self.assertEqual(source, "main_worktree")
+        self.assertEqual(popen_calls_1, [])
+        self.assertEqual(w32_1.events[0], ("acquire", r"Local\Synthetic_WorkerPoolBuild", te.DEFAULT_WORKER_POOL_BUILD_LOCK_TIMEOUT_MS))
+        self.assertEqual(w32_1.events[-1][0], "release")
+
+        # Case 2: WAIT_ABANDONED even when all 3 artifacts exist -> triggers rebuild
+        w32_2 = _FakeWin32(abandoned=True)
+        popen_calls_2 = []
+        built_cmd, source, err = te.ensure_worker_pool_built(
+            wt1,
+            main_worktree_path=main1,
+            win32=w32_2,
+            popen_fn=lambda cmd, **kw: (popen_calls_2.append(cmd), _FakeProc(returncode=0))[1],
+            print_fn=lambda *_: None,
+        )
+        self.assertIsNone(err)
+        self.assertEqual(len(popen_calls_2), 1)
+        self.assertEqual(built_cmd, os.path.join(pool1, "RevitWorkerPool.exe"))
+        self.assertEqual(source, "main_worktree")
+        self.assertEqual(w32_2.events[-1][0], "release")
+
+        # Case 3: Missing any single required artifact -> triggers rebuild and verifies completion
+        for missing_name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+            with self.subTest(missing=missing_name):
+                present = [n for n in te.REQUIRED_WORKER_POOL_ARTIFACTS if n != missing_name]
+                # Use unique subTest root so cases don't collide
+                sub_dir = os.path.join(self.root, f"sub_{missing_name}")
+                main3 = os.path.join(sub_dir, "main_repo")
+                wt3 = os.path.join(sub_dir, "wt")
+                pool3 = os.path.join(main3, "tools", "bin", "RevitWorkerPool")
+                os.makedirs(wt3, exist_ok=True)
+                os.makedirs(pool3, exist_ok=True)
+                with open(os.path.join(main3, "tools", "build.ps1"), "w", encoding="utf-8") as f:
+                    f.write("# stub\n")
+                for n in present:
+                    with open(os.path.join(pool3, n), "wb") as f:
+                        f.write(b"ok")
+
+                def _write_missing(p=pool3, m=missing_name):
+                    with open(os.path.join(p, m), "wb") as f:
+                        f.write(b"rebuilt")
+
+                w32_3 = _FakeWin32(abandoned=False)
+                popen_calls_3 = []
+                built_cmd, source, err = te.ensure_worker_pool_built(
+                    wt3,
+                    main_worktree_path=main3,
+                    win32=w32_3,
+                    popen_fn=lambda cmd, **kw: (popen_calls_3.append(cmd), _FakeProc(returncode=0, on_complete=_write_missing))[1],
+                    print_fn=lambda *_: None,
+                )
+                self.assertIsNone(err)
+                self.assertEqual(len(popen_calls_3), 1)
+                self.assertEqual(built_cmd, os.path.join(pool3, "RevitWorkerPool.exe"))
+                self.assertEqual(w32_3.events[-1][0], "release")
+
+    def test_ensure_worker_pool_built_reaps_child_tree_before_releasing_mutex(self):
+        wt, main_repo, _ = self._create_fake_main_repo(include_artifacts=())
+
+        for label, exc_to_raise, should_reraise in (
+            ("keyboard_interrupt", KeyboardInterrupt(), True),
+            ("timeout", subprocess.TimeoutExpired(cmd="powershell", timeout=5), False),
+            ("runtime_abort", RuntimeError("unexpected abort"), True),
+        ):
+            with self.subTest(abort=label):
+                events = []
+
+                class _OrderWin32:
+                    def acquire_mutex_with_status(self, name, timeout_ms=30000):
+                        events.append(("acquire", name))
+                        return "handle-1", False
+
+                    def release_mutex(self, h_mutex):
+                        events.append(("release", h_mutex))
+
+                class _AbortProc:
+                    pid = 9876
+                    returncode = None
+
+                    def communicate(self, timeout=None):
+                        events.append(("communicate", timeout))
+                        raise exc_to_raise
+
+                    def wait(self, timeout=None):
+                        events.append(("wait", self.pid))
+                        return -1
+
+                    def kill(self):
+                        events.append(("kill", self.pid))
+
+                def _kill_tree(pid):
+                    events.append(("kill_tree", pid))
+
+                if should_reraise:
+                    with self.assertRaises(type(exc_to_raise)):
+                        te.ensure_worker_pool_built(
+                            wt,
+                            main_worktree_path=main_repo,
+                            win32=_OrderWin32(),
+                            popen_fn=lambda cmd, **kw: _AbortProc(),
+                            tree_killer=_kill_tree,
+                            build_timeout_seconds=5.0,
+                            print_fn=lambda *_: None,
+                        )
+                else:
+                    built_cmd, source, err = te.ensure_worker_pool_built(
+                        wt,
+                        main_worktree_path=main_repo,
+                        win32=_OrderWin32(),
+                        popen_fn=lambda cmd, **kw: _AbortProc(),
+                        tree_killer=_kill_tree,
+                        build_timeout_seconds=5.0,
+                        print_fn=lambda *_: None,
+                    )
+                    self.assertIsNone(built_cmd)
+                    self.assertIsNone(source)
+                    self.assertIn("timed out", err.lower())
+
+                self.assertEqual(
+                    events,
+                    [
+                        ("acquire", r"Local\Synthetic_WorkerPoolBuild"),
+                        ("communicate", 5.0),
+                        ("kill_tree", 9876),
+                        ("wait", 9876),
+                        ("release", "handle-1"),
+                    ],
+                )
+
+    def test_ensure_worker_pool_built_timeout_and_active_sibling_failure_fall_back_with_banner(self):
+        wt, main_repo, _ = self._create_fake_main_repo(include_artifacts=())
+        active_err = (
+            "Refusing to delete Worker Pool output binaries while supervisor PID=12345 "
+            "has active work (active=2, activeRuns=1, queuedRuns=0, activeWarmCalls=0, drainingWhenIdle=False)."
+        )
+
+        class _FakeWin32:
+            def acquire_mutex_with_status(self, name, timeout_ms=30000):
+                return object(), False
+
+            def release_mutex(self, h_mutex):
+                pass
+
+        class _FailProc:
+            pid = 5555
+            returncode = 1
+
+            def communicate(self, timeout=None):
+                return "", active_err
+
+            def wait(self, timeout=None):
+                return 1
+
+            def kill(self):
+                pass
+
+        abs_common_dir = os.path.join(main_repo, ".git").replace("\\", "/")
+        git_runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_dir}\n", stderr="")
+
+        mode, cmd, msg = te.resolve_worker_mode(
+            no_pool=False,
+            workspace_path=wt,
+            env={},
+            runner=git_runner,
+            build_kwargs={
+                "win32": _FakeWin32(),
+                "popen_fn": lambda cmd, **kw: _FailProc(),
+                "print_fn": lambda *_: None,
+            },
+        )
+        self.assertEqual(mode, "cold")
+        self.assertIsNone(cmd)
+        self.assertIn("\U0001f6a8 WARNING:", msg)
+        self.assertIn("Reason:", msg)
+        self.assertIn("Action:", msg)
+        self.assertIn("PID=12345", msg)
+        self.assertIn("falling back", msg.lower())
+        self.assertIn("startup gate", msg.lower())
+        self.assertIn("tools/build.ps1", msg.replace("\\", "/"))
+
+    def test_resolve_worker_mode_handles_absent_build_ps1_and_incomplete_local_pool(self):
+        # Case 1: Empty workspace, no tools/build.ps1 -> cold fallback with warning banner
+        empty_wt = os.path.join(self.root, "empty_wt")
+        os.makedirs(empty_wt, exist_ok=True)
+        mode, cmd, msg = te.resolve_worker_mode(no_pool=False, workspace_path=empty_wt, env={})
+        self.assertEqual(mode, "cold")
+        self.assertIsNone(cmd)
+        self.assertIn("\U0001f6a8 WARNING:", msg)
+        self.assertIn("Reason:", msg)
+        self.assertIn("Action:", msg)
+        self.assertIn("build.ps1", msg)
+        self.assertIn("falling back", msg.lower())
+
+        # Case 2: Local worktree has incomplete tools/bin/RevitWorkerPool (missing DLLs),
+        #         main worktree has complete 3-artifact set -> uses main worktree without rebuild!
+        wt, main_repo, main_pool = self._create_fake_main_repo(include_artifacts=te.REQUIRED_WORKER_POOL_ARTIFACTS)
+        local_pool = os.path.join(wt, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(local_pool, exist_ok=True)
+        with open(os.path.join(local_pool, "RevitWorkerPool.exe"), "wb") as f:
+            f.write(b"partial-local")
+
+        abs_common_dir = os.path.join(main_repo, ".git").replace("\\", "/")
+        git_runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_dir}\n", stderr="")
+
+        mode2, cmd2, msg2 = te.resolve_worker_mode(
+            no_pool=False,
+            workspace_path=wt,
+            env={},
+            runner=git_runner,
+            build_kwargs={
+                "popen_fn": lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Should not rebuild!")),
+            },
+        )
+        self.assertEqual(mode2, "pool")
+        self.assertEqual(cmd2, os.path.join(main_pool, "RevitWorkerPool.exe"))
+        self.assertIn("main git worktree", msg2.lower())
+
+        # Case 3: Both local and main lack shim DLL -> triggers auto-build and returns rebuilt pool
+        wt3 = os.path.join(self.root, "wt3")
+        main3 = os.path.join(self.root, "main3")
+        pool3 = os.path.join(main3, "tools", "bin", "RevitWorkerPool")
+        os.makedirs(wt3, exist_ok=True)
+        os.makedirs(pool3, exist_ok=True)
+        with open(os.path.join(main3, "tools", "build.ps1"), "w", encoding="utf-8") as f:
+            f.write("# stub\n")
+        with open(os.path.join(pool3, "RevitWorkerPool.exe"), "wb") as f:
+            f.write(b"exe-only")
+
+        class _OkWin32:
+            def acquire_mutex_with_status(self, name, timeout_ms=30000):
+                return object(), False
+
+            def release_mutex(self, h_mutex):
+                pass
+
+        class _BuildAllProc:
+            pid = 7777
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                for name in te.REQUIRED_WORKER_POOL_ARTIFACTS:
+                    with open(os.path.join(pool3, name), "wb") as f:
+                        f.write(b"built")
+                return "", ""
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        popen_calls = []
+        abs_common_3 = os.path.join(main3, ".git").replace("\\", "/")
+        git_runner_3 = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=f"{abs_common_3}\n", stderr="")
+
+        mode3, cmd3, msg3 = te.resolve_worker_mode(
+            no_pool=False,
+            workspace_path=wt3,
+            env={},
+            runner=git_runner_3,
+            build_kwargs={
+                "win32": _OkWin32(),
+                "popen_fn": lambda cmd, **kw: (popen_calls.append(cmd), _BuildAllProc())[1],
+                "print_fn": lambda *_: None,
+            },
+        )
+        self.assertEqual(mode3, "pool")
+        self.assertEqual(cmd3, os.path.join(pool3, "RevitWorkerPool.exe"))
+        self.assertEqual(len(popen_calls), 1)
+        self.assertIn("auto-built", msg3.lower())
 
 
 if __name__ == "__main__":
