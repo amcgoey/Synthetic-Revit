@@ -12,6 +12,7 @@ using Synthetic.Features.FamilyManagement;
 using Synthetic.Features.FamilyManagement.Utilities;
 using Synthetic.Platform.Revit;
 using SyntheticTests.Fixtures;
+using SyntheticTests.Helpers;
 
 namespace SyntheticTests.Features.FamilyManagement
 {
@@ -22,10 +23,29 @@ namespace SyntheticTests.Features.FamilyManagement
     [RevitIsolatedDocTest]
     public class FamilyManagementRevitTests : RevitIsolatedDocumentFixture
     {
+        private const string FamilyFixtureFileName = "FamilyManagementTestFixture2023.rvt";
+        private const string UnusedPurgeableTypeName = "Synthetic_Unused_Purgeable_Type";
+
+        private Document OpenIsolatedFamilyFixtureCopy()
+        {
+            string fixturePath = Path.Combine(
+                TestPathHelper.GetProjectRoot(),
+                "tests",
+                "Assets",
+                "test_models",
+                FamilyFixtureFileName);
+
+            Assert.IsTrue(
+                File.Exists(fixturePath),
+                $"Expected checked-in Revit 2023 family management test fixture at '{fixturePath}'.");
+
+            return OpenIsolatedModelCopy(fixturePath);
+        }
+
         [Test]
         public void Run_AuditOnly_InspectsFamiliesWithoutMutatingHostOrLeakingDocuments()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
+            Document doc = OpenIsolatedFamilyFixtureCopy();
             if (doc.IsModified)
             {
                 doc.SaveAs(GetTempFilePath("audit_baseline.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
@@ -39,7 +59,7 @@ namespace SyntheticTests.Features.FamilyManagement
                 .OfClass(typeof(Family))
                 .Cast<Family>()
                 .Count(f => f.IsEditable && !f.IsInPlace);
-            Assert.IsTrue(editableFamilyCount > 0, "Test template must contain at least one editable non-in-place family.");
+            Assert.GreaterOrEqual(editableFamilyCount, 2, "Family management fixture must contain at least 2 editable non-in-place families.");
 
             var hostChangedTransactions = new List<string>();
             EventHandler<DocumentChangedEventArgs> onDocChanged = (_, args) =>
@@ -79,14 +99,22 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void Run_PurgeUnused_ReloadsInMemoryWithoutErrorsAndCapturesFailureReport()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
+            Document doc = OpenIsolatedFamilyFixtureCopy();
             int docsBefore = App.Documents.Size;
 
             int editableFamilyCount = new FilteredElementCollector(doc)
                 .OfClass(typeof(Family))
                 .Cast<Family>()
                 .Count(f => f.IsEditable && !f.IsInPlace);
-            Assert.IsTrue(editableFamilyCount > 0, "Test template must contain at least one editable non-in-place family.");
+            Assert.GreaterOrEqual(editableFamilyCount, 2, "Family management fixture must contain at least 2 editable non-in-place families.");
+
+            bool hasUnusedPurgeableType = new FilteredElementCollector(doc)
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .Any(s => string.Equals(s.Name, UnusedPurgeableTypeName, StringComparison.Ordinal));
+            Assert.IsTrue(
+                hasUnusedPurgeableType,
+                $"Precondition: family management fixture must contain purgeable unused type '{UnusedPurgeableTypeName}'.");
 
             FamilyAuditPurgeOutcome outcome = FamilyAuditPurgeRunner.Run(
                 doc,
@@ -109,7 +137,7 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void Run_PurgeExtensibleStorage_ScopesPurgeToFamilyDocAndPreservesHostAndExceptions()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
+            Document doc = OpenIsolatedFamilyFixtureCopy();
             int docsBefore = App.Documents.Size;
 
             Schema targetSchema = GetOrCreateTestSchema(HostAndTargetSchemaGuid, "SyntheticTestFamilyTargetSchema");
@@ -205,7 +233,7 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void Run_PurgeExtensibleStorageOnly_ZeroMatch_SkipsReloadAndLeavesHostUnmodified()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
+            Document doc = OpenIsolatedFamilyFixtureCopy();
             if (doc.IsModified)
             {
                 doc.SaveAs(GetTempFilePath("schema_zero_match_baseline.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
@@ -219,7 +247,7 @@ namespace SyntheticTests.Features.FamilyManagement
                 .OfClass(typeof(Family))
                 .Cast<Family>()
                 .Count(f => f.IsEditable && !f.IsInPlace);
-            Assert.IsTrue(editableFamilyCount > 0, "Test template must contain at least one editable non-in-place family.");
+            Assert.GreaterOrEqual(editableFamilyCount, 2, "Family management fixture must contain at least 2 editable non-in-place families.");
 
             var hostChangedTransactions = new List<string>();
             EventHandler<DocumentChangedEventArgs> onDocChanged = (_, args) =>
@@ -284,8 +312,8 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void Run_WorksharedPurgeUnused_ChecksOutWorksetsAndSucceeds()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
-            Assert.IsTrue(doc.CanEnableWorksharing(), "Isolated test template must support enabling worksharing.");
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Assert.IsTrue(doc.CanEnableWorksharing(), "Isolated family management fixture must support enabling worksharing.");
             doc.EnableWorksharing("Shared Levels and Grids", "Workset1");
             Assert.IsTrue(doc.IsWorkshared, "Precondition: document must be workshared.");
 
@@ -294,7 +322,7 @@ namespace SyntheticTests.Features.FamilyManagement
                 .OfClass(typeof(Family))
                 .Cast<Family>()
                 .Count(f => f.IsEditable && !f.IsInPlace);
-            Assert.IsTrue(editableFamilyCount > 0, "Test template must contain at least one editable non-in-place family.");
+            Assert.GreaterOrEqual(editableFamilyCount, 2, "Family management fixture must contain at least 2 editable non-in-place families.");
 
             FamilyAuditPurgeOutcome outcome = FamilyAuditPurgeRunner.Run(
                 doc,
@@ -314,8 +342,8 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void Run_WorksharedAuditOnly_SkipsCheckoutAndLeavesHostUnmodified()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
-            Assert.IsTrue(doc.CanEnableWorksharing(), "Isolated test template must support enabling worksharing.");
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Assert.IsTrue(doc.CanEnableWorksharing(), "Isolated family management fixture must support enabling worksharing.");
             doc.EnableWorksharing("Shared Levels and Grids", "Workset1");
             var saveAsOptions = new SaveAsOptions { OverwriteExistingFile = true };
             saveAsOptions.SetWorksharingOptions(new WorksharingSaveAsOptions { SaveAsCentral = true });
@@ -363,7 +391,7 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void Run_PreRunCancellation_ReturnsCancelledWithoutMutatingHostOrLeakingDocuments()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
+            Document doc = OpenIsolatedFamilyFixtureCopy();
             if (doc.IsModified)
             {
                 doc.SaveAs(GetTempFilePath("preruncancel_baseline.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
@@ -412,7 +440,7 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void Run_MidRunCancellation_RollsBackHostChangesAndClosesFamilyDocuments()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
+            Document doc = OpenIsolatedFamilyFixtureCopy();
             if (doc.IsModified)
             {
                 doc.SaveAs(GetTempFilePath("midruncancel_baseline.rvt"), new SaveAsOptions { OverwriteExistingFile = true });
@@ -423,7 +451,7 @@ namespace SyntheticTests.Features.FamilyManagement
                 .OfClass(typeof(Family))
                 .Cast<Family>()
                 .Count(f => f.IsEditable && !f.IsInPlace);
-            Assert.GreaterOrEqual(editableFamilyCount, 2, "Test template must contain at least 2 editable non-in-place families.");
+            Assert.GreaterOrEqual(editableFamilyCount, 2, "Family management fixture must contain at least 2 editable non-in-place families.");
 
             int docsBefore = App.Documents.Size;
 
@@ -450,7 +478,7 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void DocumentUtilPurge_NullArguments_ThrowsArgumentNullException()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
+            Document doc = OpenIsolatedFamilyFixtureCopy();
 
             Assert.Throws<ArgumentNullException>(() => DocumentUtil.Purge(null!, doc));
             Assert.Throws<ArgumentNullException>(() => DocumentUtil.Purge(App, null!));
@@ -459,19 +487,19 @@ namespace SyntheticTests.Features.FamilyManagement
         [Test]
         public void DocumentUtilPurge_RepeatedCalls_DoNotLeakFailuresProcessingHandlers()
         {
-            Document doc = OpenIsolatedTestTemplateCopy();
+            Document doc = OpenIsolatedFamilyFixtureCopy();
 
             Level? level = new FilteredElementCollector(doc)
                 .OfClass(typeof(Level))
                 .Cast<Level>()
                 .FirstOrDefault();
-            Assert.IsNotNull(level, "Precondition: test template must contain at least one Level.");
+            Assert.IsNotNull(level, "Precondition: family management fixture must contain at least one Level.");
 
             Family? targetFamily = new FilteredElementCollector(doc)
                 .OfClass(typeof(Family))
                 .Cast<Family>()
                 .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
-            Assert.IsNotNull(targetFamily, "Precondition: test template must contain at least one editable non-in-place family.");
+            Assert.IsNotNull(targetFamily, "Precondition: family management fixture must contain at least one editable non-in-place family.");
 
             const int purgeIterations = 3;
             Document familyDoc = TrackDocument(doc.EditFamily(targetFamily!));
