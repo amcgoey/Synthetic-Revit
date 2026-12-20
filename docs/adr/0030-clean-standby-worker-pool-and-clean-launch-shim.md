@@ -1,6 +1,6 @@
 # ADR 0030 - Clean Standby Worker Pool, Clean-Launch Shim, and Startup Gate
 
-Status: Accepted (amended by the Spec #256 Addendum below)
+Status: Accepted (amended by the Spec #256 and Spec #423 Addenda below)
 
 ## Context
 Isolated cold **Revit Tests** ([ADR 0018](0018-universal-add-in-bootstrap-manifest-routing-and-studio-deployment.md)) allow concurrent builds and preserve open interactive Revit sessions, but four operational bottlenecks remain across Revit `2023–2027`:
@@ -69,8 +69,8 @@ Status: Accepted — supersedes the `4`-worker host cap, `TotalResident <= 5` lo
    - `drain --force` (`DrainMode.Force`) cancels in-flight runs immediately with zero grace wait, terminates all workers cleanly, releases the bundle lease, and exits (`DisposeAsync` invokes force-drain explicitly).
    - Mode-mismatch diagnostics (`--no-shim` vs. shimmed) direct callers to wait via `drain --when-idle` or run `--no-pool`.
 
-3. **Host-Wide `8`–`10` Worker Cap, `10 GiB` RAM Admission Guard, `MaxConcurrentBoots = 4`, & Scaled Lookahead (Supersedes Decision §1 `4`-worker cap & `TotalResident <= 5`):**
-   - Raises `SupervisorOptions.DefaultMaxActiveWorkers` from `4` to `8`, configurable across `1..10` via `--max-workers <1-10>` (`--supervisor`, `warm`, `run`) and `SYNTHETIC_WORKER_POOL_MAX_WORKERS` (out-of-range exits `2`; a running-supervisor cap mismatch emits a diagnostic warning without disrupting sibling runs).
+3. **Host-Wide `8`–`10` Worker Cap, `10 GiB` RAM Admission Guard, `MaxConcurrentBoots = 4`, & Scaled Lookahead (Supersedes Decision §1 `4`-worker cap & `TotalResident <= 5`; `1..10` ceiling and warning-only explicit CLI mismatch superseded by the Spec #423 Addendum below):**
+   - Raises `SupervisorOptions.DefaultMaxActiveWorkers` from `4` to `8`, configurable across `1..10` *(amended to `1..16` by Spec #423 Addendum)* via `--max-workers <1-16>` (`--supervisor`, `warm`, `run`) and `SYNTHETIC_WORKER_POOL_MAX_WORKERS` (out-of-range exits `2`; running-supervisor cap mismatch warns for ambient env vars, while explicit CLI `--max-workers` triggers live resizing per Spec #423 Addendum).
    - Adds a **RAM admission guard** (`IMemoryProbe`) over non-terminating resident slots (`Booting + ReadyStandby + Active`): guarantees a floor of `min(4, MaxActiveWorkers)` slots regardless of free RAM (evicting idle mismatched `ReadyStandby` workers when `< 10 GiB` blocks scaling above the floor), and requires `effectiveAvailableBytes >= 10 GiB` (`ullAvailPhys - bootingAboveFloor * 2 GiB`) before launching workers `5..MaxActiveWorkers`.
    - Enforces global `SupervisorOptions.MaxConcurrentBoots = 4` across demand, standby-target, and lookahead boots with multi-wave continuation (`warm --count 5..10`).
    - Preserves the `+1` lookahead **Standby Worker** as `TotalResident <= MaxActiveWorkers + 1` when all four guards hold (`Active == MaxActiveWorkers`, queued work exists, **Clean-Launch Shim** enabled, free physical RAM `>= 12 GiB`) within `MaxConcurrentBoots = 4`.
@@ -90,3 +90,31 @@ Status: Accepted — supersedes the `4`-worker host cap, `TotalResident <= 5` lo
    - Scheduled-task supervisor execution (`InteractiveToken` on `WinSta0\Default`) exposed two defects in same-desktop `WINEVENT_OUTOFCONTEXT` repositioning: asynchronous hook delivery causes an initial UI flash on `WinSta0\Default` (plus taskbar/Alt-Tab exposure), and Revit's maximized WPF `HwndWrapper` (`WS_MAXIMIZE` / `WM_WINDOWPOSCHANGING`) resists off-screen moves.
    - [IsolatedDesktopLauncher](../../tools/RevitWorkerPool/Windowing/IsolatedDesktopLauncher.cs) and [IsolatedDesktopHost](../../tools/RevitWorkerPool/Windowing/IsolatedDesktopHost.cs) provision a dedicated secondary desktop inside the caller's interactive `WinSta0` via `CreateDesktopW` (never calling `SetThreadDesktop` on supervisor threads) and pass `WinSta0\<WorkerDesktop>` via `STARTUPINFOW.lpDesktop` through [StandardProcessLauncher](../../tools/RevitWorkerPool/Launching/StandardProcessLauncher.cs) and [RevitCleanLauncher.cpp](../../tools/RevitCleanShim/RevitCleanLauncher.cpp) (`SyntheticLaunchSuspendedWithShimOnDesktopW`), preserving WPF `IsVisible == true`, DX11/WDDM, WebView2, and zero flash/taskbar/focus leakage on `WinSta0\Default`.
    - [LaunchedWorkerProcess](../../tools/RevitWorkerPool/Launching/LaunchedWorkerProcess.cs) waits for all Job Object processes ([JobObjectContainer](../../tools/RevitWorkerPool/Containment/JobObjectContainer.cs)) to exit before closing the `HDESK`, and [StartupModalWatchdog](../../tools/RevitWorkerPool/Startup/StartupModalWatchdog.cs) inspects the worker's isolated desktop via `EnumDesktopWindows`.
+
+## Addendum: Cross-Worktree Discovery, Live Scaling (8–16), Pre-Pipe Retry, and Deterministic Fallback (Spec #423)
+
+Status: Accepted — supersedes the Spec #256 Addendum's `1..10` worker ceiling and warning-only cap mismatch for explicit CLI `--max-workers` flags, gates manual `--no-pool` behind `--allow-visible-revit`, and adds cross-worktree discovery/auto-build, bounded pre-pipe boot retry, `lockedDesktop` detection, narrow deterministic cold fallback, `0`-test fail-fast, and the MSBuild `SYN003` guard.
+
+1. **Host-Wide `1..16` Ceiling & Live `setMaxWorkers` Resizing (Supersedes Spec #256 Addendum §3 `1..10` ceiling & explicit-CLI warning-only mismatch):**
+   - Raises `SupervisorOptions.MaxMaxActiveWorkers` from `10` to `16` while keeping `DefaultMaxActiveWorkers = 8`, `AdmissionFloor = 4`, `MaxConcurrentBoots = 4`, and the `10 GiB` / `12 GiB` RAM admission guards unchanged.
+   - Adds `scale --max-workers <1-16>` CLI and `setMaxWorkers` IPC command (`scale` exits `2` when stopped, draining, or `DrainingWhenIdle`).
+   - Explicit CLI `--max-workers` on [test_executor.py](../../.agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py), `warm`, or `run` (`ExplicitMaxWorkers`) resizes a running supervisor live via `setMaxWorkers`; ambient `SYNTHETIC_WORKER_POOL_MAX_WORKERS` stays non-mutating (warning-only on mismatch).
+   - Raising wakes queued runs and expands active warm targets immediately; lowering finishes active runs, preserves `ReadyStandby`, trims only surplus lookahead/unassigned booting workers, caps standby targets, and gates new dispatches.
+
+2. **Manual `--no-pool --allow-visible-revit` Gate & Atomic `🚨` Warning Banners:**
+   - [test_executor.py](../../.agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py) rejects bare `--no-pool` at CLI parse time; manual cold execution requires `--no-pool --allow-visible-revit` because cold workers launch visible, unshimmed Revit windows on `WinSta0\Default`.
+   - Both [test_executor.py](../../.agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py) (atomic under print lock) and [Program.cs](../../tools/RevitWorkerPool/Program.cs) emit bordered UTF-8 `🚨 WARNING:` banners (with `Reason:` and `Action:` lines) for manual `--no-pool --allow-visible-revit`, `--no-shim`, automatic cold fallback, auto-build failure, binary/protocol skew, and `lockedDesktop` stalls.
+
+3. **Cross-Worktree Discovery, Mutex-Locked Auto-Build, & Skew Diagnostic:**
+   - Discovery order: `SYNTHETIC_WORKER_POOL_CMD` → local worktree → main git worktree (via `git rev-parse --git-common-dir`), requiring all 3 artifacts under `tools/bin/RevitWorkerPool/` (`RevitWorkerPool.exe`, `RevitCleanShim.dll`, `RevitCleanLauncher.dll`).
+   - When no complete set exists, `test_executor.py` acquires `Local\Synthetic_WorkerPoolBuild` and runs [tools/build.ps1](../../tools/build.ps1) once in the main checkout (treating `WAIT_ABANDONED` or missing artifacts as incomplete and staging binaries atomically).
+   - Unknown CLI options or missing expected JSON fields trigger a `WORKER POOL BINARY/PROTOCOL SKEW` `🚨` banner pointing to `tools/build.ps1`.
+
+4. **Pre-Pipe Boot Crash Auto-Retry, `lockedDesktop` Probe, & Narrow Deterministic Cold Fallback:**
+   - [WorkerPoolSupervisor](../../tools/RevitWorkerPool/Supervisor/WorkerPoolSupervisor.cs) retries `PrePipeWorkerExitException` (such as Revit 2027 `-1073740791` / `0xC0000409`) up to `2` times (`3` total attempts) with `2s` `BootCts`-cancellable backoff, rotating `WorkerId` (`<base>_retry<N>`) and releasing `StartupGateMutex` before backoff. `LaunchAsync` throws fail immediately with zero retry.
+   - [IDesktopLockProbe](../../tools/RevitWorkerPool/Startup/IDesktopLockProbe.cs) tags `lockedDesktop: true` in pool JSON output across all 6 timeout paths (pre-pipe, `IsBusy`, supervisor timeout, `StartupBootProtector`, `WarmAsync`, `OneShotTestRunner`).
+   - [test_executor.py](../../.agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py) allows sequential cold `--no-build` fallback (`_cold_fallback` artifact suffix) solely for eligible boot/pipe exhaustion under strict fail-closed precedence: `lockedDesktop` → dirty partial shard journal → unexpected `shimEnabled=false` → **Clean-Launch Shim** error → `DrainingWhenIdle` → eligible boot/pipe exhaustion allowlist → fail closed on unknown errors.
+
+5. **`0`-Matched-Test Fail-Fast (`--allow-empty`) & MSBuild `SYN003` Guard:**
+   - [test_executor.py](../../.agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py) fails runs matching `0` tests unless `--allow-empty` is passed (filtered headless `Logic` targets and pre-skipped `0`-match Revit targets abort before booting Revit; journal gating still executes whenever a worker booted).
+   - [tests/Directory.Build.targets](../../tests/Directory.Build.targets) defines `SyntheticRequireTestExecutor` (`BeforeTargets="VSTest"`, error `SYN003`) blocking direct `dotnet test` on live `Synthetic.RevitTests.*` projects unless `SYNTHETIC_TEST_EXECUTOR=1` (exported scoped to child `env=` dicts by `test_executor.py`), `-p:AllowDirectRevitTest=true`, or `-p:BuildingInsideVisualStudio=true`.

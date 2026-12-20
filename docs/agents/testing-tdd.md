@@ -2,11 +2,24 @@
 
 Follow the global `tdd` skill using Synthetic's C# test seams and 3-step execution cadence. For CLI flags, typed `[Category]` attributes, and shared fixture lifecycles, see [revit-tests](../../.agents/plugins/revit-development/skills/revit-tests/SKILL.md).
 
+## Test Seams
+
+Synthetic splits automated verification across two seams:
+
+1. **Headless Logic seam (`Synthetic.LogicTests`):** Pure `Core/` modules, ViewModels, `Fake<Slice>Adapter` test doubles, **RevitDOM** POCOs, and **Architecture Fitness Tests** running across `net48`, `net8.0-windows8.0`, and `net10.0-windows8.0`.
+2. **Revit Database seam (`Synthetic.RevitTests.<Year>`):** Live `Revit<Slice>Adapter` implementations, transactions, and **RevitDOM** translators executing inside real Revit processes via `RevitTemplateRollbackFixture` or `RevitIsolatedDocumentFixture`.
+
+## Hard Boundary: `Autodesk.Revit.DB` Is Not Mockable
+
+`Autodesk.Revit.DB` (`Document`, `Element`, `Parameter`, `Transaction`, `FilteredElementCollector`) wraps native C++ pointers and lacks public constructors. Dynamic proxy mocks (Moq, NSubstitute) fail with `InternalException` or access violations. Isolate Revit calls in `Addin/` behind `I<Slice>Adapter` (`Fake<Slice>Adapter` in [tests/Fixtures/Shared/](../../tests/Fixtures/Shared/)) or test live inside `Synthetic.RevitTests.<Year>`.
+
 ## 3-Step TDD Feedback Cadence
 
-1. **Step 1 — Headless Logic Loop:** Run `--version Logic` while iterating on `Core/`, ViewModels, `Fake<Slice>Adapter` doubles, **RevitDOM** POCOs, and **Architecture Fitness Tests**.
-2. **Step 2 — Latest Revit Loop:** Run `--version <CURRENT_LATEST_VERSION>` (see [revit-config.md](revit-config.md)) when exercising `Revit<Slice>Adapter`, transactions, or **RevitDOM** translators.
-3. **Step 3 — Multi-Version Sweep:** Omit `--version` once complete to run `Logic` plus all supported **Revit Versions** concurrently with automatic `--assert-clean` journal gating.
+Execute every step through [test_executor.py](../../.agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py) (direct `dotnet test` on live `Synthetic.RevitTests.*` projects is blocked by MSBuild `SYN003`):
+
+1. **Step 1 — Headless Logic Loop:** Run `test_executor.py --version Logic` while iterating on `Core/`, ViewModels, `Fake<Slice>Adapter` doubles, **RevitDOM** POCOs, and **Architecture Fitness Tests**.
+2. **Step 2 — Latest Revit Loop:** Run `test_executor.py --version <CURRENT_LATEST_VERSION>` (see [revit-config.md](revit-config.md)) when exercising `Revit<Slice>Adapter`, transactions, or **RevitDOM** translators.
+3. **Step 3 — Multi-Version Sweep:** Run `test_executor.py` (omitting `--version`) once complete to execute `Logic` plus all supported **Revit Versions** concurrently via the **Worker Pool** with automatic `--assert-clean` journal gating.
 
 ## Substitutable Boundaries
 
