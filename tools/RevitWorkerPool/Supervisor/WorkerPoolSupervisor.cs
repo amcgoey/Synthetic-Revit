@@ -687,6 +687,58 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             if (primaryError is not null)
             {
+                bool hasTimeoutError = shardStates.Any(s => s.Error is PipeExecutionTimeoutException);
+                if (hasTimeoutError)
+                {
+                    TrxShardResult[] completedTrxInputs = shardStates
+                        .Where(s => s.Outcome.HasValue)
+                        .Select(s =>
+                        {
+                            ShardExecutionOutcome outcome = s.Outcome!.Value;
+                            return new TrxShardResult(
+                                outcome.Execution.AssemblyResult,
+                                outcome.Execution.StreamedTests,
+                                outcome.StartTime,
+                                outcome.FinishTime);
+                        })
+                        .ToArray();
+
+                    if (completedTrxInputs.Length > 0)
+                    {
+                        try
+                        {
+                            TrxSummary partialSummary = TrxMerger.WriteMergedTrx(
+                                fullTrxPath,
+                                fullAssemblyPath,
+                                completedTrxInputs,
+                                runStart,
+                                runFinish);
+
+                            return new OneShotRunResult
+                            {
+                                Success = false,
+                                ExitCode = 2,
+                                Version = options.RevitVersion,
+                                TrxPath = partialSummary.TrxPath,
+                                WorkerIds = workerIds,
+                                ShardCount = shards.Count,
+                                TotalTests = partialSummary.TotalTests,
+                                PassedTests = partialSummary.PassedTests,
+                                FailedTests = partialSummary.FailedTests,
+                                SkippedTests = partialSummary.SkippedTests,
+                                ZeroMatches = false,
+                                ShimEnabled = EffectiveShimEnabled,
+                                LockedDesktop = BootTimeoutHelper.IsLockedDesktop(primaryError),
+                                Error = primaryError.Message
+                            };
+                        }
+                        catch (Exception mergeEx)
+                        {
+                            Log($"[runner] Warning: failed to write partial merged TRX after shard timeout: {mergeEx.Message}");
+                        }
+                    }
+                }
+
                 return TestExecutionHelper.InfrastructureFailureResult(
                     options.RevitVersion,
                     fullTrxPath,
@@ -1200,6 +1252,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     Category = ResolvePayloadCategory(request.Run),
                     Categories = request.Run.Categories ?? Array.Empty<string>(),
                     BootTimeout = TimeSpan.FromSeconds(Math.Max(0.05, request.Run.BootTimeoutSeconds)),
+                    InactivityTimeout = TimeSpan.FromSeconds(Math.Max(0.05, request.Run.InactivityTimeoutSeconds)),
                     ExecutionTimeout = TimeSpan.FromSeconds(Math.Max(0.05, request.Run.ExecutionTimeoutSeconds)),
                     WorkerId = request.Run.WorkerId,
                     ProjectRoot = !string.IsNullOrWhiteSpace(request.Run.ProjectRoot)
@@ -2805,9 +2858,18 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 assignment.PipeClient,
                 shardAssemblyPath,
                 state.Shard.RicaunTestFilters,
+                options.InactivityTimeout,
                 options.ExecutionTimeout,
                 _diagnosticLogger,
                 shardRunCts.Token).ConfigureAwait(false);
+        }
+        catch (PipeExecutionTimeoutException ex)
+        {
+            state.Error = ex;
+            Log(
+                $"[watchdog] Shard {state.ShardIndex} ({state.WorkerId ?? "unknown"}) timed out " +
+                $"({ex.TimeoutKind}, lastCompleted='{ex.LastCompletedTest}', silent={ex.SilentDuration.TotalSeconds:F1}s); " +
+                "leaving healthy sibling shards running.");
         }
         catch (Exception ex)
         {

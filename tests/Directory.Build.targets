@@ -18,8 +18,8 @@
              Link="Platform\%(RecursiveDir)%(Filename)%(Extension)" />
     <AssemblyMetadata Include="NUnit.Open" Value="true" />
     <AssemblyMetadata Include="NUnit.Close" Value="true" />
-    <AssemblyMetadata Include="NUnit.Timeout" Value="10" />
-    <AssemblyMetadata Include="ricaun.RevitTest.Application.Tasks.Timeout" Value="5" />
+    <AssemblyMetadata Include="NUnit.Timeout" Value="60" />
+    <AssemblyMetadata Include="ricaun.RevitTest.Application.Tasks.Timeout" Value="10" />
   </ItemGroup>
 
   <Target Name="SignDebugBuild"

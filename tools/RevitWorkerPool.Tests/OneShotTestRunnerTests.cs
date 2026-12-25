@@ -413,6 +413,51 @@ public class OneShotTestRunnerTests
         Assert.That(result.ExitCode, Is.EqualTo(2));
         Assert.That(result.LockedDesktop, Is.False);
         Assert.That(probe.CallCount, Is.EqualTo(0));
+        Assert.That(result.Error, Does.Contain("hard"));
+        Assert.That(result.Error, Does.Contain("<none>"));
+    }
+
+    [Test]
+    public async Task RunAsync_OneShotInactivityTimeout_ReportsKindLastTestAndSilentDuration()
+    {
+        var clock = new WatchdogManualTimeProvider();
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (_, _, ct) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new TestAssemblyModel();
+            };
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(timeProvider: clock),
+            bundleLeaseFactory: _ => new NoOpDisposable());
+
+        Task<OneShotRunResult> runTask = runner.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = _fakeAssemblyPath,
+            TrxPath = Path.Combine(_tempRoot, "out", "oneshot_inactivity_timeout.trx"),
+            BootTimeout = TimeSpan.FromSeconds(120),
+            InactivityTimeout = TimeSpan.FromSeconds(600),
+            ExecutionTimeout = TimeSpan.FromSeconds(3600),
+            OneShot = true
+        });
+
+        await clock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(600));
+
+        OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        Assert.That(result.Error, Does.Contain("inactivity"));
+        Assert.That(result.Error, Does.Contain("<none>"));
+        Assert.That(result.Error, Does.Contain("600.0s"));
     }
 
     private sealed class CountingDesktopLockProbe : IDesktopLockProbe

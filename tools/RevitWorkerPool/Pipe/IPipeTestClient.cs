@@ -33,7 +33,8 @@ public interface IPipeTestClient : IAsyncDisposable, IDisposable
     Task<PipeTestExecutionResult> ExecuteTestsAsync(
         TestRequest request,
         LaunchedWorkerProcess worker,
-        TimeSpan executionTimeout,
+        TimeSpan inactivityTimeout,
+        TimeSpan hardTimeout,
         Action<TestModel>? onTestCompleted = null,
         CancellationToken cancellationToken = default);
 }

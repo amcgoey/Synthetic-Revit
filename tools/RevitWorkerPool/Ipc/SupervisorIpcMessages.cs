@@ -77,8 +77,11 @@ public sealed class SupervisorRunPayload
     [JsonProperty("bootTimeoutSeconds")]
     public double BootTimeoutSeconds { get; init; } = 120;
 
+    [JsonProperty("inactivityTimeoutSeconds")]
+    public double InactivityTimeoutSeconds { get; init; } = 600;
+
     [JsonProperty("executionTimeoutSeconds")]
-    public double ExecutionTimeoutSeconds { get; init; } = 600;
+    public double ExecutionTimeoutSeconds { get; init; } = 3600;
 
     [JsonProperty("workerId")]
     public string? WorkerId { get; init; }

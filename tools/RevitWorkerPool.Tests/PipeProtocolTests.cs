@@ -124,7 +124,8 @@ public class PipeProtocolTests
                 TestFilters = new[] { "*Fixture*" }
             },
             worker,
-            TimeSpan.FromSeconds(3),
+            inactivityTimeout: TimeSpan.FromSeconds(3),
+            hardTimeout: TimeSpan.FromSeconds(10),
             onTestCompleted: streamed.Add);
 
         Assert.That(disconnectedDuringRun, Is.False);
@@ -319,6 +320,282 @@ public class PipeProtocolTests
 
         Assert.That(ex, Is.Not.Null);
         Assert.That(ex, Is.Not.InstanceOf<PrePipeWorkerExitException>());
+    }
+
+    [Test]
+    public async Task ExecuteTests_HealthyShardExceeding600Seconds_SucceedsWhenTestsResetInactivityTimer()
+    {
+        var clock = new WatchdogManualTimeProvider();
+        var releaseStep2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStep3 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFinish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var test1Emitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var test2Emitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var test3Emitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                var t1 = new TestModel { Name = "T1", FullName = "Ns.Fixture.T1", Success = true, Time = 300_000 };
+                var t2 = new TestModel { Name = "T2", FullName = "Ns.Fixture.T2", Success = true, Time = 300_000 };
+                var t3 = new TestModel { Name = "T3", FullName = "Ns.Fixture.T3", Success = true, Time = 300_000 };
+
+                await releaseStep2.Task.WaitAsync(ct);
+                emitTest(t1);
+                test1Emitted.TrySetResult(true);
+
+                await releaseStep3.Task.WaitAsync(ct);
+                emitTest(t2);
+                test2Emitted.TrySetResult(true);
+
+                await releaseFinish.Task.WaitAsync(ct);
+                emitTest(t3);
+                test3Emitted.TrySetResult(true);
+
+                return new TestAssemblyModel
+                {
+                    FileName = req.TestPathFile ?? string.Empty,
+                    Name = "Sample.Tests",
+                    Success = true,
+                    Tests = new List<TestTypeModel>
+                    {
+                        new()
+                        {
+                            Name = "Fixture",
+                            FullName = "Ns.Fixture",
+                            Success = true,
+                            Tests = new List<TestModel> { t1, t2, t3 }
+                        }
+                    }
+                };
+            };
+        });
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2026,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_long_healthy"
+        });
+
+        using var client = new RevitPipeTestClient(worker.PipeName, timeProvider: clock);
+        await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(3));
+
+        var received = new List<TestModel>();
+        var test1Observed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var test2Observed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var test3Observed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task<PipeTestExecutionResult> execTask = client.ExecuteTestsAsync(
+            new TestRequest { TestPathFile = @"C:\temp\Sample.Tests.dll" },
+            worker,
+            inactivityTimeout: TimeSpan.FromSeconds(600),
+            hardTimeout: TimeSpan.FromSeconds(3600),
+            onTestCompleted: test =>
+            {
+                received.Add(test);
+                if (test.Name == "T1") test1Observed.TrySetResult(true);
+                if (test.Name == "T2") test2Observed.TrySetResult(true);
+                if (test.Name == "T3") test3Observed.TrySetResult(true);
+            });
+
+        await clock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(3));
+
+        clock.Advance(TimeSpan.FromSeconds(350));
+        releaseStep2.TrySetResult(true);
+        await test1Observed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        clock.Advance(TimeSpan.FromSeconds(350)); // total 700s > 600s!
+        releaseStep3.TrySetResult(true);
+        await test2Observed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        clock.Advance(TimeSpan.FromSeconds(350)); // total 1050s > 600s!
+        releaseFinish.TrySetResult(true);
+        await test3Observed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        PipeTestExecutionResult result = await execTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.That(received.Count, Is.EqualTo(3));
+        Assert.That(result.AssemblyResult, Is.Not.Null);
+    }
+
+    [Test]
+    public async Task ExecuteTests_SilentBeforeFirstTest_ThrowsInactivityTimeoutWithNoneSentinel()
+    {
+        var clock = new WatchdogManualTimeProvider();
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (_, _, ct) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new TestAssemblyModel();
+            };
+        });
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2026,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_silent_pre_first"
+        });
+
+        using var client = new RevitPipeTestClient(worker.PipeName, timeProvider: clock);
+        await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(3));
+
+        Task<PipeTestExecutionResult> execTask = client.ExecuteTestsAsync(
+            new TestRequest { TestPathFile = @"C:\temp\Sample.Tests.dll" },
+            worker,
+            inactivityTimeout: TimeSpan.FromSeconds(600),
+            hardTimeout: TimeSpan.FromSeconds(3600));
+
+        await clock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(599));
+        Assert.That(execTask.IsCompleted, Is.False);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        PipeExecutionTimeoutException? ex = Assert.ThrowsAsync<PipeExecutionTimeoutException>(async () =>
+            await execTask.WaitAsync(TimeSpan.FromSeconds(3)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex!.TimeoutKind, Is.EqualTo(PipeExecutionTimeoutException.InactivityKind));
+        Assert.That(ex.LastCompletedTest, Is.EqualTo(PipeExecutionTimeoutException.NoCompletedTestSentinel));
+        Assert.That(ex.LastCompletedTest, Is.EqualTo("<none>"));
+        Assert.That(ex.SilentDuration, Is.EqualTo(TimeSpan.FromSeconds(600)));
+        Assert.That(ex.Message, Does.Contain("inactivity"));
+        Assert.That(ex.Message, Does.Contain("<none>"));
+    }
+
+    [Test]
+    public async Task ExecuteTests_SilentAfterFirstTest_ThrowsInactivityTimeoutWithLastCompletedTest()
+    {
+        var clock = new WatchdogManualTimeProvider();
+        var test1Observed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (_, emitTest, ct) =>
+            {
+                emitTest(new TestModel
+                {
+                    Name = "FirstTest",
+                    FullName = "Ns.Fixture.FirstTest",
+                    Success = true,
+                    Time = 1200
+                });
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new TestAssemblyModel();
+            };
+        });
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2026,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_silent_after_first"
+        });
+
+        using var client = new RevitPipeTestClient(worker.PipeName, timeProvider: clock);
+        await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(3));
+
+        Task<PipeTestExecutionResult> execTask = client.ExecuteTestsAsync(
+            new TestRequest { TestPathFile = @"C:\temp\Sample.Tests.dll" },
+            worker,
+            inactivityTimeout: TimeSpan.FromSeconds(600),
+            hardTimeout: TimeSpan.FromSeconds(3600),
+            onTestCompleted: _ => test1Observed.TrySetResult(true));
+
+        await clock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(120));
+        await test1Observed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        clock.Advance(TimeSpan.FromSeconds(599));
+        Assert.That(execTask.IsCompleted, Is.False);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        PipeExecutionTimeoutException? ex = Assert.ThrowsAsync<PipeExecutionTimeoutException>(async () =>
+            await execTask.WaitAsync(TimeSpan.FromSeconds(3)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex!.TimeoutKind, Is.EqualTo(PipeExecutionTimeoutException.InactivityKind));
+        Assert.That(ex.LastCompletedTest, Is.EqualTo("Ns.Fixture.FirstTest"));
+        Assert.That(ex.SilentDuration, Is.EqualTo(TimeSpan.FromSeconds(600)));
+    }
+
+    [Test]
+    public async Task ExecuteTests_TricklingCompletions_CancelsAtHardOuterCeiling()
+    {
+        var clock = new WatchdogManualTimeProvider();
+        var nextTick = new SemaphoreSlim(0, 20);
+        TaskCompletionSource<bool> currentObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (_, emitTest, ct) =>
+            {
+                for (int i = 1; i <= 20; i++)
+                {
+                    await nextTick.WaitAsync(ct);
+                    emitTest(new TestModel
+                    {
+                        Name = $"Trickle{i}",
+                        FullName = $"Ns.Fixture.Trickle{i}",
+                        Success = true,
+                        Time = 100
+                    });
+                }
+
+                return new TestAssemblyModel();
+            };
+        });
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(new WorkerLaunchRequest
+        {
+            RevitVersion = 2026,
+            ExecutablePath = "Revit.exe",
+            WorkerId = "w_trickle_hard"
+        });
+
+        using var client = new RevitPipeTestClient(worker.PipeName, timeProvider: clock);
+        await client.ConnectAndWaitForReadyAsync(worker, TimeSpan.FromSeconds(3));
+
+        Task<PipeTestExecutionResult> execTask = client.ExecuteTestsAsync(
+            new TestRequest { TestPathFile = @"C:\temp\Sample.Tests.dll" },
+            worker,
+            inactivityTimeout: TimeSpan.FromSeconds(600),
+            hardTimeout: TimeSpan.FromSeconds(3600),
+            onTestCompleted: _ => currentObserved.TrySetResult(true));
+
+        await clock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(3));
+
+        // 11 completions spaced 300s apart -> t = 3300s (never hits 600s inactivity!)
+        for (int i = 1; i <= 11; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(300));
+            currentObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nextTick.Release();
+            await currentObserved.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+
+        // Advance remaining 300s to hit 3600s hard outer ceiling.
+        clock.Advance(TimeSpan.FromSeconds(299));
+        Assert.That(execTask.IsCompleted, Is.False);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        PipeExecutionTimeoutException? ex = Assert.ThrowsAsync<PipeExecutionTimeoutException>(async () =>
+            await execTask.WaitAsync(TimeSpan.FromSeconds(3)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(ex!.TimeoutKind, Is.EqualTo(PipeExecutionTimeoutException.HardKind));
+        Assert.That(ex.LastCompletedTest, Is.EqualTo("Ns.Fixture.Trickle11"));
+        Assert.That(ex.SilentDuration, Is.EqualTo(TimeSpan.FromSeconds(300)));
+        Assert.That(ex.ConfiguredTimeout, Is.EqualTo(TimeSpan.FromSeconds(3600)));
     }
 
     private sealed class CountingDesktopLockProbe : IDesktopLockProbe

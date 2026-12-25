@@ -21,9 +21,15 @@ public sealed class OneShotRunOptions
 
     public IReadOnlyList<string> Categories { get; init; } = Array.Empty<string>();
 
-    public TimeSpan BootTimeout { get; init; } = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan DefaultBootTimeout = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan DefaultInactivityTimeout = TimeSpan.FromSeconds(600);
+    public static readonly TimeSpan DefaultExecutionTimeout = TimeSpan.FromSeconds(3600);
 
-    public TimeSpan ExecutionTimeout { get; init; } = TimeSpan.FromSeconds(600);
+    public TimeSpan BootTimeout { get; init; } = DefaultBootTimeout;
+
+    public TimeSpan InactivityTimeout { get; init; } = DefaultInactivityTimeout;
+
+    public TimeSpan ExecutionTimeout { get; init; } = DefaultExecutionTimeout;
 
     public string? WorkerId { get; init; }
 
