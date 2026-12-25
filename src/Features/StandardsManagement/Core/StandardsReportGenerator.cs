@@ -33,13 +33,17 @@ namespace Synthetic.Features.StandardsManagement
             if (logItems == null) throw new ArgumentNullException(nameof(logItems));
 
             var logList = logItems.ToList();
-            int createdCount = logList.Count(item => item.Action == "Created");
-            int updatedCount = logList.Count(item => item.Action == "Updated");
-            int renamedCount = logList.Count(item => item.Action == "Renamed");
-            int unchangedCount = logList.Count(item => item.Action == "Unchanged");
+            int createdCount = logList.Count(item => item.Action == StandardsPipelineConstants.ActionCreated);
+            int updatedCount = logList.Count(item => item.Action == StandardsPipelineConstants.ActionUpdated);
+            int mergedAliasCount = logList.Count(item =>
+                item.Action == StandardsPipelineConstants.ActionMergedAlias ||
+                item.Action == StandardsPipelineConstants.ActionLegacyRenamed);
+            int unchangedCount = logList.Count(item => item.Action == StandardsPipelineConstants.ActionUnchanged);
             int errorsCount = logList.Count(item =>
                 item.Action == StandardsPipelineConstants.ActionFailed ||
-                item.Action == StandardsPipelineConstants.ActionRolledBack);
+                item.Action == StandardsPipelineConstants.ActionRolledBack ||
+                item.Action == StandardsPipelineConstants.ActionSaveFailed ||
+                item.Action == StandardsPipelineConstants.ActionAliasFail);
 
             var sb = new StringBuilder();
             sb.AppendLine("# Project Standards Consolidation Execution Report");
@@ -53,7 +57,7 @@ namespace Synthetic.Features.StandardsManagement
             sb.AppendLine($"| **Elements Created** | {createdCount} |");
             sb.AppendLine($"| **Elements Updated** | {updatedCount} |");
             sb.AppendLine($"| **Elements Unchanged** | {unchangedCount} |");
-            sb.AppendLine($"| **Aliases Renamed** | {renamedCount} |");
+            sb.AppendLine($"| **Aliases Merged** | {mergedAliasCount} |");
             sb.AppendLine($"| **Errors / Failed** | {errorsCount} |");
             if (failureReport != null && failureReport.Records.Count > 0)
             {

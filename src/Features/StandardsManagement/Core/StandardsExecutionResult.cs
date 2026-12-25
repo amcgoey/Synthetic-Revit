@@ -28,5 +28,9 @@ namespace Synthetic.Features.StandardsManagement
         public const string ActionCreated = "Created";
         public const string ActionUpdated = "Updated";
         public const string ActionUnchanged = "Unchanged";
+        public const string ActionMergedAlias = "Merged Alias";
+        public const string ActionAliasSwapFailed = "Alias Swap Failed";
+        public const string ActionAliasFail = "Alias Fail";
+        public const string ActionLegacyRenamed = "Renamed";
     }
 }

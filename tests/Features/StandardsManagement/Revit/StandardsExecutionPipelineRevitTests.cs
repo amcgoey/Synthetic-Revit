@@ -328,9 +328,143 @@ namespace SyntheticTests.Features.StandardsManagement
             });
         }
 
+        [Test]
+        public void Execute_PassesItemizedDetailLevel_AndPreservesRedirectionResultAcrossExportCloning()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var fakeEngine = new StubSerializationEngine();
+                var fakeExport = new StubExportService();
+                var fakeFamilyEnforcer = new FakeFamilyEnforcer();
+                var pipeline = new StandardsExecutionPipeline(fakeEngine, fakeExport, fakeFamilyEnforcer);
+
+                var model = new MaterialModel { Name = "AliasPrimary", Class = "Autodesk.Revit.DB.Material" };
+                var item = new StandardsExecutionItem(model)
+                {
+                    WillEnforce = true,
+                    WillSave = true
+                };
+
+                var redirection = new RedirectionResultModel
+                {
+                    InstancesCount = 3,
+                    ParametersCount = 2
+                };
+                redirection.Items.Add(new RedirectionAuditItem
+                {
+                    TargetElementId = "101",
+                    TargetCategory = "Walls",
+                    ReferenceLocation = "Parameter:Material",
+                    OldId = "200",
+                    NewId = "300",
+                    Phase = RedirectionPhase.Parameters,
+                    Status = RedirectionItemStatus.Swapped,
+                    Message = "Swapped alias reference."
+                });
+
+                fakeEngine.ToRevitHandler = (models, targetDoc, preprocessor) =>
+                {
+                    return new List<SerializationResultModel>
+                    {
+                        new SerializationResultModel(model)
+                        {
+                            OperationTarget = StandardsPipelineConstants.TargetDatabase,
+                            Action = StandardsPipelineConstants.ActionMergedAlias,
+                            Message = "Merged alias 'OldAlias'.",
+                            RedirectionResult = redirection
+                        }
+                    };
+                };
+
+                var options = new StandardsExecutionOptions
+                {
+                    WriteRevitDatabase = true,
+                    SaveLocalFiles = true,
+                    StandardsFilePath = @"C:\Temp\AliasStandards.json",
+                    UseTransactionGroup = true
+                };
+
+                StandardsExecutionResult result = pipeline.Execute(doc, new[] { item }, options);
+
+                Assert.AreEqual(RedirectionDetailLevel.Itemized, fakeEngine.LastDetailLevel,
+                    "StandardsExecutionPipeline must request RedirectionDetailLevel.Itemized from ToRevit.");
+                Assert.IsTrue(fakeExport.ExportCalled);
+                Assert.AreEqual(1, fakeExport.DbResultsReceived.Count);
+                Assert.AreSame(redirection, fakeExport.DbResultsReceived[0].RedirectionResult,
+                    "Cloning dbResults for export must preserve RedirectionResult.");
+
+                SerializationResultModel dbRawResult = result.RawResults.First(r => r.OperationTarget == StandardsPipelineConstants.TargetDatabase);
+                Assert.AreSame(redirection, dbRawResult.RedirectionResult);
+                Assert.AreEqual(1, dbRawResult.RedirectionResult!.Items.Count);
+                Assert.AreEqual(6, dbRawResult.RedirectionResult.PhaseMetrics.Count);
+                Assert.That(result.ReportMarkdown, Does.Contain("| **Aliases Merged** | 1 |"));
+            });
+        }
+
+        [Test]
+        public void Execute_WhenHostRollsBack_PreservesRedirectionResultOnRolledBackClone()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                var fakeEngine = new StubSerializationEngine();
+                var fakeExport = new StubExportService();
+                var fakeFamilyEnforcer = new FakeFamilyEnforcer();
+                var pipeline = new StandardsExecutionPipeline(fakeEngine, fakeExport, fakeFamilyEnforcer);
+
+                var mergedModel = new MaterialModel { Name = "PrimaryMat", Class = "Autodesk.Revit.DB.Material" };
+                var failingModel = new MaterialModel { Name = "BrokenMat", Class = "Autodesk.Revit.DB.Material" };
+                var items = new[]
+                {
+                    new StandardsExecutionItem(mergedModel) { WillEnforce = true, WillSave = false },
+                    new StandardsExecutionItem(failingModel) { WillEnforce = true, WillSave = false }
+                };
+
+                var redirection = new RedirectionResultModel { ParametersCount = 1 };
+                redirection.Items.Add(new RedirectionAuditItem
+                {
+                    TargetElementId = "555",
+                    Phase = RedirectionPhase.Parameters,
+                    Status = RedirectionItemStatus.Warning,
+                    Message = "Captured before rollback."
+                });
+
+                fakeEngine.ToRevitHandler = (models, targetDoc, preprocessor) =>
+                {
+                    return new List<SerializationResultModel>
+                    {
+                        new SerializationResultModel(mergedModel)
+                        {
+                            Action = StandardsPipelineConstants.ActionMergedAlias,
+                            RedirectionResult = redirection
+                        },
+                        new SerializationResultModel(failingModel, "Alias swap failed.")
+                        {
+                            Action = StandardsPipelineConstants.ActionAliasSwapFailed
+                        }
+                    };
+                };
+
+                var options = new StandardsExecutionOptions
+                {
+                    WriteRevitDatabase = true,
+                    SaveLocalFiles = false,
+                    UseTransactionGroup = true
+                };
+
+                StandardsExecutionResult result = pipeline.Execute(doc, items, options);
+
+                Assert.IsFalse(result.Success);
+                SerializationResultModel rolledBack = result.RawResults.First(r => r.Model == mergedModel);
+                Assert.AreEqual(StandardsPipelineConstants.ActionRolledBack, rolledBack.Action);
+                Assert.AreSame(redirection, rolledBack.RedirectionResult);
+                Assert.That(result.ReportMarkdown, Does.Contain("| **Errors / Failed** | 2 |"));
+            });
+        }
+
         private sealed class StubSerializationEngine : IStandardSerializationEngine
         {
             public Func<IEnumerable<ObjectModel>, Document, IFailuresPreprocessor?, IEnumerable<SerializationResultModel>>? ToRevitHandler { get; set; }
+            public RedirectionDetailLevel? LastDetailLevel { get; private set; }
 
             public IEnumerable<ObjectModel> ByRevit(IEnumerable<Element> elements, Document doc, bool isTemplate, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
                 => Array.Empty<ObjectModel>();
@@ -340,6 +474,7 @@ namespace SyntheticTests.Features.StandardsManagement
 
             public IEnumerable<SerializationResultModel> ToRevit(IEnumerable<ObjectModel> models, Document doc, IProgress<string>? progress = null, CancellationToken cancellationToken = default, IFailuresPreprocessor? failuresPreprocessor = null, RedirectionDetailLevel detailLevel = RedirectionDetailLevel.SummaryOnly)
             {
+                LastDetailLevel = detailLevel;
                 if (ToRevitHandler != null)
                 {
                     return ToRevitHandler(models, doc, failuresPreprocessor);
@@ -358,6 +493,7 @@ namespace SyntheticTests.Features.StandardsManagement
         {
             public bool ExportCalled { get; private set; }
             public string? TargetPathReceived { get; private set; }
+            public List<SerializationResultModel> DbResultsReceived { get; private set; } = new List<SerializationResultModel>();
 
             public List<SerializationResultModel> Export(
                 List<QueueItemModel> fileItems,
@@ -368,6 +504,7 @@ namespace SyntheticTests.Features.StandardsManagement
             {
                 ExportCalled = true;
                 TargetPathReceived = targetPath;
+                DbResultsReceived = dbResults.ToList();
                 finalPathUsed = targetPath;
                 return fileItems.Select(item => new SerializationResultModel(item.Model)).ToList();
             }

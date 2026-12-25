@@ -288,6 +288,108 @@ namespace SyntheticTests.Features.StandardsManagement
             Assert.AreEqual(1, dashboard.StagingQueue.Count);
         }
 
+        [Test]
+        public void ImportLogItemMapper_MapsAllActionBranchesAndFormatsFieldsConsistently()
+        {
+            var aliasMergedModel = new MaterialModel { Name = "PrimaryMat", Class = "Autodesk.Revit.DB.Material" };
+            var aliasFailModel = new MaterialModel { Name = "BrokenAliasMat", Class = "Autodesk.Revit.DB.Material" };
+            var rolledBackModel = new MaterialModel { Name = "RolledBackMat", Class = "Autodesk.Revit.DB.Material" };
+            var fileFailModel = new MaterialModel { Name = "SaveFailMat", Class = "Autodesk.Revit.DB.Material" };
+            var dbFailModel = new MaterialModel { Name = "DbFailMat", Class = "Autodesk.Revit.DB.Material" };
+            var fileSaveModel = new MaterialModel { Name = "SavedMat", Class = "Autodesk.Revit.DB.Material" };
+            var enforcedModel = new MaterialModel { Name = "CreatedMat", Class = "Autodesk.Revit.DB.Material" };
+            var nonEnforcedModel = new MaterialModel { Name = "UpdatedMat", Class = "Autodesk.Revit.DB.Material" };
+
+            var aliasMergedResult = new SerializationResultModel(aliasMergedModel)
+            {
+                Action = "Merged Alias",
+                Message = "Merged alias successfully."
+            };
+            aliasMergedResult.Warnings.Add("Warn1");
+            aliasMergedResult.Warnings.Add("Warn2");
+
+            var results = new List<SerializationResultModel>
+            {
+                aliasMergedResult,
+                new SerializationResultModel(aliasFailModel, "Swap blew up") { Action = "Alias Swap Failed" },
+                new SerializationResultModel(rolledBackModel, "Batch rolled back") { Action = StandardsPipelineConstants.ActionRolledBack },
+                new SerializationResultModel(fileFailModel, "Disk full") { OperationTarget = StandardsPipelineConstants.TargetFile },
+                new SerializationResultModel(dbFailModel, "DB error") { OperationTarget = StandardsPipelineConstants.TargetDatabase },
+                new SerializationResultModel(fileSaveModel) { OperationTarget = StandardsPipelineConstants.TargetFile },
+                new SerializationResultModel(enforcedModel) { OperationTarget = StandardsPipelineConstants.TargetDatabase },
+                new SerializationResultModel(nonEnforcedModel) { OperationTarget = StandardsPipelineConstants.TargetDatabase }
+            };
+
+            List<ImportLogItem> mapped = ImportLogItemMapper.MapAll(results, model => ReferenceEquals(model, enforcedModel));
+
+            Assert.AreEqual(8, mapped.Count);
+            Assert.AreEqual("Merged Alias", mapped[0].Action);
+            Assert.AreEqual("Material", mapped[0].Class);
+            Assert.AreEqual("PrimaryMat", mapped[0].ElementName);
+            Assert.AreEqual("Merged alias successfully. Warnings: Warn1, Warn2", mapped[0].Message);
+
+            Assert.AreEqual("Alias Fail", mapped[1].Action);
+            Assert.AreEqual("Swap blew up", mapped[1].Message);
+
+            Assert.AreEqual(StandardsPipelineConstants.ActionRolledBack, mapped[2].Action);
+            Assert.AreEqual(StandardsPipelineConstants.ActionSaveFailed, mapped[3].Action);
+            Assert.AreEqual(StandardsPipelineConstants.ActionFailed, mapped[4].Action);
+            Assert.AreEqual(StandardsPipelineConstants.ActionSaved, mapped[5].Action);
+            Assert.AreEqual("Operation completed successfully.", mapped[5].Message);
+            Assert.AreEqual(StandardsPipelineConstants.ActionCreated, mapped[6].Action);
+            Assert.AreEqual(StandardsPipelineConstants.ActionUpdated, mapped[7].Action);
+        }
+
+        [Test]
+        public void RunQueue_UsesSharedImportLogItemMapperForAliasOutcomes()
+        {
+            var initialContext = new ActiveDocumentContext
+            {
+                HasActiveDocument = true,
+                DocumentKey = "doc-1",
+                DefaultSaveFilePath = _tempSavePath
+            };
+            _adapter.ActiveDocument = initialContext;
+            using var dashboard = CreateDashboard(initialContext);
+            var vm = dashboard.StandardsExecutionPipelineViewModel;
+
+            var mergedModel = new MaterialModel { Name = "PrimaryMat", Class = "Autodesk.Revit.DB.Material" };
+            var failedModel = new MaterialModel { Name = "FailedAliasMat", Class = "Autodesk.Revit.DB.Material" };
+            dashboard.StagingQueue.Add(new QueueItemModel(mergedModel, willEnforce: true, willSave: false));
+            dashboard.StagingQueue.Add(new QueueItemModel(failedModel, willEnforce: true, willSave: false));
+
+            _adapter.ExecuteStandardsPlanHandler = (req, ct, progress) =>
+            {
+                return new StandardsExecutionResult
+                {
+                    Success = false,
+                    Items = req.Items.ToList(),
+                    RawResults = new List<SerializationResultModel>
+                    {
+                        new SerializationResultModel(req.Items[0].Model)
+                        {
+                            OperationTarget = StandardsPipelineConstants.TargetDatabase,
+                            Action = "Merged Alias",
+                            Message = "Merged old alias."
+                        },
+                        new SerializationResultModel(req.Items[1].Model, "Alias swap failed.")
+                        {
+                            OperationTarget = StandardsPipelineConstants.TargetDatabase,
+                            Action = "Alias Swap Failed"
+                        }
+                    }
+                };
+            };
+
+            vm.RunQueueCommand.Execute(null!);
+
+            Assert.AreEqual(1, _standardsDialogService.ShownImportSummaries.Count);
+            var logItems = _standardsDialogService.ShownImportSummaries[0].LogItems;
+            Assert.AreEqual(2, logItems.Count);
+            Assert.AreEqual("Merged Alias", logItems[0].Action);
+            Assert.AreEqual("Alias Fail", logItems[1].Action);
+        }
+
         private sealed class PendingDispatcherStub : ICoalescedRevitDispatcher<IStandardsManagementAdapter>
         {
             private readonly TaskCompletionSource<RevitDispatchOutcome<StandardsExecutionResult>> _tcs;
