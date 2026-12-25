@@ -62,7 +62,61 @@ namespace SyntheticTests.Platform.UI
                 };
                 WpfBindingSmokeHarness.ExerciseWindow(new DropdownSelectionView(ownerHandle) { DataContext = dropdownVm });
 
-                // 2. ExportCompletionWindow (batch & single-file legacy constructor)
+                // 2. ExecutionSummaryWindow (grouped DataGrid, phase timings, truncation, failures)
+                var summaryVm = new ExecutionSummaryViewModel(
+                    windowTitle: "Smoke Execution Summary",
+                    headerTitle: "Merge Execution Summary",
+                    summaryText: "Processed 1 cluster in 0.1 s.",
+                    kpiCards: new[]
+                    {
+                        new SummaryKpiCard { Label = "Swapped", Value = 4, SemanticKind = "Success" },
+                        new SummaryKpiCard { Label = "Warnings", Value = 1, SemanticKind = "Warning" },
+                        new SummaryKpiCard { Label = "Errors", Value = 0, SemanticKind = "Error" }
+                    },
+                    rows: new[]
+                    {
+                        new ExecutionSummaryRow
+                        {
+                            GroupKey = "Cluster A",
+                            Category = "Walls",
+                            ItemName = "Wall-Ext-01",
+                            ActionOrStatus = "Swapped",
+                            Details = "101 -> 202",
+                            ReferenceSummary = "Type"
+                        },
+                        new ExecutionSummaryRow
+                        {
+                            GroupKey = "Cluster A",
+                            Category = "Doors",
+                            ItemName = "Door-Int-01",
+                            ActionOrStatus = "Warning",
+                            Details = "Missing optional parameter",
+                            ReferenceSummary = "Parameter"
+                        }
+                    },
+                    phaseMetrics: new[]
+                    {
+                        new ExecutionPhaseMetric
+                        {
+                            PhaseName = "Parameters",
+                            SwappedCount = 4,
+                            Duration = TimeSpan.FromMilliseconds(42.5)
+                        }
+                    },
+                    failureNotices: new[]
+                    {
+                        new ExecutionFailureNotice
+                        {
+                            Severity = "Warning",
+                            ActionTaken = "Deleted",
+                            ElementIdsDisplay = "101",
+                            Description = "Duplicate mark."
+                        }
+                    },
+                    truncatedItemCount: 10);
+                WpfBindingSmokeHarness.ExerciseWindow(new ExecutionSummaryWindow(summaryVm, ownerHandle));
+
+                // 3. ExportCompletionWindow (batch & single-file legacy constructor)
                 var exportVm = ExportCompletionViewModel.ForBatch(
                     outputFolder: @"C:\Temp\SyntheticSmoke",
                     generatedCount: 2,
@@ -203,20 +257,25 @@ namespace SyntheticTests.Platform.UI
                 IntPtr dynamicHandle = preferredHandle;
 
                 var completionService = new WindowsExportCompletionDialogService(() => dynamicHandle);
+                var summaryService = new WindowsExecutionSummaryDialogService(() => dynamicHandle);
                 var folderService = new WindowsFolderDialogService(() => dynamicHandle);
 
                 Assert.AreEqual(preferredHandle, completionService.ResolveOwnerHandle());
+                Assert.AreEqual(preferredHandle, summaryService.ResolveOwnerHandle());
                 Assert.AreEqual(preferredHandle, folderService.ResolveOwnerHandle());
 
                 dynamicHandle = IntPtr.Zero;
 
                 Assert.AreEqual(_uiapp.MainWindowHandle, completionService.ResolveOwnerHandle());
+                Assert.AreEqual(_uiapp.MainWindowHandle, summaryService.ResolveOwnerHandle());
                 Assert.AreEqual(_uiapp.MainWindowHandle, folderService.ResolveOwnerHandle());
 
                 var nullProviderCompletion = new WindowsExportCompletionDialogService((Func<IntPtr>?)null);
+                var nullProviderSummary = new WindowsExecutionSummaryDialogService((Func<IntPtr>?)null);
                 var nullProviderFolder = new WindowsFolderDialogService((Func<IntPtr>?)null);
 
                 Assert.AreEqual(_uiapp.MainWindowHandle, nullProviderCompletion.ResolveOwnerHandle());
+                Assert.AreEqual(_uiapp.MainWindowHandle, nullProviderSummary.ResolveOwnerHandle());
                 Assert.AreEqual(_uiapp.MainWindowHandle, nullProviderFolder.ResolveOwnerHandle());
             }
             finally
@@ -241,6 +300,19 @@ namespace SyntheticTests.Platform.UI
             suppressibleCompletion.Show(vm);
             Assert.AreEqual(1, fakeCompletion.ShownDialogs.Count);
             Assert.AreSame(vm, fakeCompletion.ShownDialogs[0]);
+
+            suppressed = true;
+            var fakeSummary = new FakeExecutionSummaryDialogService();
+            var suppressibleSummary = new SuppressibleExecutionSummaryDialogService(() => suppressed, fakeSummary);
+            var summaryVm = new ExecutionSummaryViewModel("T", "H", "S");
+
+            suppressibleSummary.Show(summaryVm);
+            Assert.AreEqual(0, fakeSummary.ShownDialogs.Count);
+
+            suppressed = false;
+            suppressibleSummary.Show(summaryVm);
+            Assert.AreEqual(1, fakeSummary.ShownDialogs.Count);
+            Assert.AreSame(summaryVm, fakeSummary.ShownDialogs[0]);
 
             suppressed = true;
             var fakeFolder = new FakeFolderDialogService { NextResult = @"C:\Exports" };

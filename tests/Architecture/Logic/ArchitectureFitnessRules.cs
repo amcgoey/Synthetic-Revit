@@ -19,7 +19,8 @@ namespace SyntheticTests.Architecture
     /// </summary>
     public static class ArchitectureFitnessRules
     {
-        public const int ExpectedThemedXamlViewCount = 40;
+        // Temporarily 41 until #460 retires ImportSummaryWindow (restoring net-neutral 40).
+        public const int ExpectedThemedXamlViewCount = 41;
         public const int ExpectedLegacyMockTestFileCount = 0;
 
         private static readonly string[] AllFourteenFeatureSlices =
