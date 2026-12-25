@@ -15,7 +15,7 @@ namespace RevitWorkerPool.Ipc;
 /// </summary>
 public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
 {
-    private readonly Func<SupervisorIpcRequest, CancellationToken, Task<SupervisorIpcResponse>> _requestHandler;
+    private readonly Func<SupervisorIpcRequest, Func<ProgressEvent, Task>?, CancellationToken, Task<SupervisorIpcResponse>> _requestHandler;
     private readonly Action<string>? _diagnosticLogger;
     private readonly ConcurrentDictionary<Task, byte> _activeConnections = new();
     private readonly CancellationTokenSource _acceptCts = new();
@@ -30,6 +30,19 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
         string pipeName,
         Func<SupervisorIpcRequest, CancellationToken, Task<SupervisorIpcResponse>> requestHandler,
         Action<string>? diagnosticLogger = null)
+        : this(
+            pipeName,
+            requestHandler is null
+                ? throw new ArgumentNullException(nameof(requestHandler))
+                : (request, _, ct) => requestHandler(request, ct),
+            diagnosticLogger)
+    {
+    }
+
+    public SupervisorIpcServer(
+        string pipeName,
+        Func<SupervisorIpcRequest, Func<ProgressEvent, Task>?, CancellationToken, Task<SupervisorIpcResponse>> streamingRequestHandler,
+        Action<string>? diagnosticLogger = null)
     {
         if (string.IsNullOrWhiteSpace(pipeName))
         {
@@ -37,7 +50,7 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
         }
 
         PipeName = pipeName;
-        _requestHandler = requestHandler ?? throw new ArgumentNullException(nameof(requestHandler));
+        _requestHandler = streamingRequestHandler ?? throw new ArgumentNullException(nameof(streamingRequestHandler));
         _diagnosticLogger = diagnosticLogger;
     }
 
@@ -209,6 +222,7 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
     private async Task HandleConnectionAsync(NamedPipeServerStream stream)
     {
         using (stream)
+        using (var writer = new ConnectionProgressWriter(stream, _diagnosticLogger))
         {
             SupervisorIpcResponse response;
             try
@@ -235,7 +249,7 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
                         ExitCode = 2,
                         Error = $"Malformed IPC request JSON: {ex.Message}"
                     };
-                    await WriteResponseAsync(stream, response).ConfigureAwait(false);
+                    await writer.WriteFinalResponseAsync(response).ConfigureAwait(false);
                     return;
                 }
 
@@ -248,7 +262,7 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
                         ExitCode = 2,
                         Error = "IPC request command is required."
                     };
-                    await WriteResponseAsync(stream, response).ConfigureAwait(false);
+                    await writer.WriteFinalResponseAsync(response).ConfigureAwait(false);
                     return;
                 }
 
@@ -261,9 +275,13 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
                     executionCts,
                     monitorCts.Token);
 
+                Func<ProgressEvent, Task>? progressCallback = request.StreamProgress
+                    ? writer.WriteProgressAsync
+                    : null;
+
                 try
                 {
-                    response = await _requestHandler(request, executionCts.Token).ConfigureAwait(false);
+                    response = await _requestHandler(request, progressCallback, executionCts.Token).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -299,7 +317,14 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
                 };
             }
 
-            await WriteResponseAsync(stream, response).ConfigureAwait(false);
+            try
+            {
+                await writer.WriteFinalResponseAsync(response).ConfigureAwait(false);
+            }
+            finally
+            {
+                await writer.DetachAndDrainAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -336,29 +361,137 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
         }
     }
 
-    private async Task WriteResponseAsync(NamedPipeServerStream stream, SupervisorIpcResponse response)
+    private sealed class ConnectionProgressWriter : IDisposable
     {
-        if (!stream.IsConnected)
+        private readonly NamedPipeServerStream _stream;
+        private readonly Action<string>? _diagnosticLogger;
+        private readonly SemaphoreSlim _writeLock = new(1, 1);
+        private int _detached;
+
+        public ConnectionProgressWriter(NamedPipeServerStream stream, Action<string>? diagnosticLogger)
         {
-            return;
+            _stream = stream;
+            _diagnosticLogger = diagnosticLogger;
         }
 
-        try
+        public async Task WriteProgressAsync(ProgressEvent progressEvent)
         {
-            string json = JsonConvert.SerializeObject(response, Formatting.None);
-            await IpcFraming.WriteUtf8LineAsync(stream, json, CancellationToken.None).ConfigureAwait(false);
-
-            if (stream.IsConnected)
+            if (progressEvent is null || Volatile.Read(ref _detached) != 0 || !_stream.IsConnected)
             {
-                stream.WaitForPipeDrain();
+                return;
+            }
+
+            bool locked = false;
+            try
+            {
+                await _writeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                locked = true;
+
+                if (Volatile.Read(ref _detached) != 0 || !_stream.IsConnected)
+                {
+                    return;
+                }
+
+                string json = JsonConvert.SerializeObject(
+                    new ProgressStreamEnvelope { Event = progressEvent },
+                    Formatting.None);
+                // Do not call WaitForPipeDrain() on incremental progress frames to avoid stalling active runs.
+                await IpcFraming.WriteUtf8LineAsync(_stream, json, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (IOException ex)
+            {
+                Interlocked.Exchange(ref _detached, 1);
+                _diagnosticLogger?.Invoke($"[ipc] Progress client disconnected: {ex.Message}");
+            }
+            catch (ObjectDisposedException)
+            {
+                Interlocked.Exchange(ref _detached, 1);
+            }
+            catch (InvalidOperationException)
+            {
+                Interlocked.Exchange(ref _detached, 1);
+            }
+            finally
+            {
+                if (locked)
+                {
+                    try
+                    {
+                        _writeLock.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
             }
         }
-        catch (IOException ex)
+
+        public async Task WriteFinalResponseAsync(SupervisorIpcResponse response)
         {
-            _diagnosticLogger?.Invoke($"[ipc] Failed writing response (client disconnected): {ex.Message}");
+            bool locked = false;
+            try
+            {
+                await _writeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                locked = true;
+
+                // Mark detached under the lock so no incremental progress frame can follow the final response.
+                Interlocked.Exchange(ref _detached, 1);
+
+                if (!_stream.IsConnected)
+                {
+                    return;
+                }
+
+                string json = JsonConvert.SerializeObject(response, Formatting.None);
+                await IpcFraming.WriteUtf8LineAsync(_stream, json, CancellationToken.None).ConfigureAwait(false);
+
+                if (_stream.IsConnected)
+                {
+                    _stream.WaitForPipeDrain();
+                }
+            }
+            catch (IOException ex)
+            {
+                _diagnosticLogger?.Invoke($"[ipc] Failed writing response (client disconnected): {ex.Message}");
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            finally
+            {
+                if (locked)
+                {
+                    try
+                    {
+                        _writeLock.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+            }
         }
-        catch (ObjectDisposedException)
+
+        public async Task DetachAndDrainAsync()
         {
+            Interlocked.Exchange(ref _detached, 1);
+            try
+            {
+                await _writeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                _writeLock.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref _detached, 1);
+            _writeLock.Dispose();
         }
     }
 }

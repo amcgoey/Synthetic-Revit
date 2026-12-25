@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -680,6 +681,212 @@ public class PipeProtocolTests
         Assert.That(scaleObj["status"]!["effectiveAvailableMemoryBytes"]!.Value<ulong>(), Is.EqualTo(18UL * 1024 * 1024 * 1024));
         Assert.That(scaleObj["status"]!["ramAdmissionAllowed"]!.Value<bool>(), Is.True);
         Assert.That(scaleObj["status"]!["bootThrottled"]!.Value<bool>(), Is.False);
+    }
+
+    [Test]
+    public async Task SendStreamingAsync_SerializesConcurrentProgressFrames_AndReturnsFinalResult()
+    {
+        string pipeName = $"Synthetic_IpcStream_{Guid.NewGuid():N}";
+        const int concurrentTasks = 8;
+        const int eventsPerTask = 20;
+
+        await using var server = new SupervisorIpcServer(
+            pipeName,
+            async (req, onProgress, ct) =>
+            {
+                Assert.That(req.StreamProgress, Is.True);
+                Assert.That(onProgress, Is.Not.Null);
+
+                var emitters = new Task[concurrentTasks];
+                for (int t = 0; t < concurrentTasks; t++)
+                {
+                    int taskIdx = t;
+                    emitters[t] = Task.Run(async () =>
+                    {
+                        for (int i = 0; i < eventsPerTask; i++)
+                        {
+                            await onProgress!(new ProgressEvent
+                            {
+                                Kind = ProgressEventKinds.ShardStarted,
+                                RunId = req.RunId ?? "run-1",
+                                ShardIndex = taskIdx * 100 + i,
+                                WorkerId = $"w_{taskIdx}_{i}",
+                                TestCount = i + 1,
+                                EstimatedMs = (i + 1) * 1000.0
+                            });
+                        }
+                    }, ct);
+                }
+
+                await Task.WhenAll(emitters);
+
+                return new SupervisorIpcResponse
+                {
+                    RequestId = req.RequestId,
+                    Success = true,
+                    ExitCode = 0,
+                    RunResult = new OneShotRunResult
+                    {
+                        Success = true,
+                        ExitCode = 0,
+                        Version = 2027,
+                        TotalTests = concurrentTasks * eventsPerTask,
+                        PassedTests = concurrentTasks * eventsPerTask,
+                        ShimEnabled = true
+                    }
+                };
+            });
+
+        server.Start();
+
+        var receivedEvents = new List<ProgressEvent>();
+        SupervisorIpcResponse response = await SupervisorIpcClient.SendStreamingAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = "run-1"
+            },
+            TimeSpan.FromSeconds(5),
+            evt =>
+            {
+                receivedEvents.Add(evt);
+                return Task.CompletedTask;
+            });
+
+        Assert.That(response.Success, Is.True);
+        Assert.That(response.RunResult, Is.Not.Null);
+        Assert.That(response.RunResult!.TotalTests, Is.EqualTo(concurrentTasks * eventsPerTask));
+        Assert.That(receivedEvents.Count, Is.EqualTo(concurrentTasks * eventsPerTask));
+        Assert.That(receivedEvents, Has.All.Matches<ProgressEvent>(e => e.Kind == ProgressEventKinds.ShardStarted && e.RunId == "run-1"));
+    }
+
+    [Test]
+    public async Task SupervisorIpcServer_ClientDisconnectDuringProgress_DetachesCleanlyWithoutThrowing()
+    {
+        string pipeName = $"Synthetic_IpcDisconnect_{Guid.NewGuid():N}";
+        var handlerSawDisconnect = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handlerCompleted = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstProgressSent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var server = new SupervisorIpcServer(
+            pipeName,
+            async (req, onProgress, ct) =>
+            {
+                try
+                {
+                    Assert.That(onProgress, Is.Not.Null);
+                    await onProgress!(new ProgressEvent
+                    {
+                        Kind = ProgressEventKinds.Plan,
+                        RunId = "run-dc",
+                        ShardCount = 2,
+                        UnitCount = 2,
+                        FixtureCount = 2
+                    });
+                    firstProgressSent.TrySetResult(true);
+
+                    // Keep emitting after client disconnects; must never throw IOException/ObjectDisposedException.
+                    for (int i = 0; i < 30; i++)
+                    {
+                        if (ct.IsCancellationRequested)
+                        {
+                            handlerSawDisconnect.TrySetResult(true);
+                        }
+
+                        await onProgress!(new ProgressEvent
+                        {
+                            Kind = ProgressEventKinds.Heartbeat,
+                            RunId = "run-dc",
+                            CompletedTests = i,
+                            TotalTests = 30
+                        });
+                        await Task.Delay(15, CancellationToken.None);
+                    }
+
+                    handlerCompleted.TrySetResult(null);
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = req.RequestId,
+                        Success = true,
+                        ExitCode = 0
+                    };
+                }
+                catch (Exception ex)
+                {
+                    handlerCompleted.TrySetResult(ex);
+                    throw;
+                }
+            });
+
+        server.Start();
+
+        await using (var rawClient = new System.IO.Pipes.NamedPipeClientStream(
+            ".",
+            pipeName,
+            System.IO.Pipes.PipeDirection.InOut,
+            System.IO.Pipes.PipeOptions.Asynchronous))
+        {
+            await rawClient.ConnectAsync(5000);
+            string reqJson = JsonConvert.SerializeObject(new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = "run-dc"
+            }, Formatting.None);
+            await IpcFraming.WriteUtf8LineAsync(rawClient, reqJson);
+            string? firstLine = await IpcFraming.ReadUtf8LineAsync(rawClient);
+            Assert.That(firstLine, Is.Not.Null.And.Contain("\"progress\""));
+            await firstProgressSent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+
+        Exception? handlerEx = await handlerCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(handlerEx, Is.Null);
+        Assert.That(await handlerSawDisconnect.Task.WaitAsync(TimeSpan.FromSeconds(3)), Is.True);
+    }
+
+    [Test]
+    public async Task SupervisorIpcServer_WhenStreamProgressFalse_EmitsOnlySingleResponseLine()
+    {
+        string pipeName = $"Synthetic_IpcLegacy_{Guid.NewGuid():N}";
+
+        await using var server = new SupervisorIpcServer(
+            pipeName,
+            async (req, onProgress, ct) =>
+            {
+                Assert.That(onProgress, Is.Null);
+                await Task.Yield();
+                return new SupervisorIpcResponse
+                {
+                    RequestId = req.RequestId,
+                    Success = true,
+                    ExitCode = 0
+                };
+            });
+
+        server.Start();
+
+        await using var rawClient = new System.IO.Pipes.NamedPipeClientStream(
+            ".",
+            pipeName,
+            System.IO.Pipes.PipeDirection.InOut,
+            System.IO.Pipes.PipeOptions.Asynchronous);
+        await rawClient.ConnectAsync(5000);
+        string reqJson = JsonConvert.SerializeObject(new SupervisorIpcRequest
+        {
+            Command = SupervisorIpcCommands.Status,
+            StreamProgress = false
+        }, Formatting.None);
+        await IpcFraming.WriteUtf8LineAsync(rawClient, reqJson);
+
+        string? line1 = await IpcFraming.ReadUtf8LineAsync(rawClient);
+        string? line2 = await IpcFraming.ReadUtf8LineAsync(rawClient);
+
+        Assert.That(line1, Is.Not.Null);
+        Assert.That(line2, Is.Null);
+        var resp = JsonConvert.DeserializeObject<SupervisorIpcResponse>(line1!);
+        Assert.That(resp!.Success, Is.True);
     }
 
     [SupportedOSPlatform("windows")]

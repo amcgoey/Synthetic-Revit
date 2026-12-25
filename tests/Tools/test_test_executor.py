@@ -2063,6 +2063,7 @@ namespace SyntheticTests.Platform.Host
                 "--project-root", r"C:\repo",
                 "--json",
                 "--diagnostics",
+                "--stream-progress",
                 "--filter", "SmokeRevitTests",
                 "--category", "RevitSmoke",
                 "--shards", "4",
@@ -2070,6 +2071,16 @@ namespace SyntheticTests.Platform.Host
             ],
         )
         self.assertNotIn("--next-version", exe_cmd)
+
+        no_stream_cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2024",
+            assembly_path=r"C:\tmp\Synthetic.RevitTests.2024.dll",
+            trx_path=r"C:\tmp\results_2024.trx",
+            project_root=r"C:\repo",
+            stream_progress=False,
+        )
+        self.assertNotIn("--stream-progress", no_stream_cmd)
 
         py_cmd = te.build_worker_pool_run_command(
             pool_cmd=r"C:\repo\tools\RevitWorkerPool.py",
@@ -6537,6 +6548,159 @@ class TestWatchdogAndColdCeilings(unittest.TestCase):
         i_idx = cmd.index("--inactivity-timeout-seconds")
         self.assertEqual(cmd[t_idx : t_idx + 2], ["--timeout-seconds", "1800"])
         self.assertEqual(cmd[i_idx : i_idx + 2], ["--inactivity-timeout-seconds", "300"])
+
+    def test_stream_progress_skew_check_preserves_flat_one_shot_and_wrapped_result(self):
+        flat = {
+            "success": True,
+            "exitCode": 0,
+            "version": 2027,
+            "workerIds": ["w1"],
+            "totalTests": 3,
+            "zeroMatches": False,
+            "shimEnabled": True,
+        }
+        self.assertEqual(te.detect_worker_pool_skew(parsed_json=flat), [])
+
+        kind, payload = te.parse_worker_pool_stream_line(json.dumps({"type": "result", "runResult": flat}))
+        self.assertEqual(kind, "result")
+        self.assertEqual(te.detect_worker_pool_skew(parsed_json=payload), [])
+
+        legacy_kind, legacy_payload = te.parse_worker_pool_stream_line(json.dumps(flat))
+        self.assertEqual(legacy_kind, "legacy_result")
+        self.assertEqual(te.detect_worker_pool_skew(parsed_json=legacy_payload), [])
+
+        bad_kind, bad_payload = te.parse_worker_pool_stream_line("{not valid json")
+        self.assertEqual(bad_kind, "malformed")
+        self.assertIsNone(bad_payload)
+
+    def test_execute_revit_tests_via_pool_popen_streams_progress_and_drains_large_stderr_without_deadlock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_pool_py = os.path.join(tmp, "fake_pool.py")
+            with open(fake_pool_py, "w", encoding="utf-8") as f:
+                f.write(
+                    "\n".join(
+                        [
+                            "import json, sys",
+                            "# Write >256 KB to stderr to trigger Windows pipe deadlock if not drained concurrently",
+                            "for i in range(4000):",
+                            "    sys.stderr.write(f'[diag] filler line {i:04d} ' + 'x' * 60 + '\\n')",
+                            "sys.stderr.write('[test] PASS: Suite.Fixture.PassingTest (12.3ms)\\n')",
+                            "sys.stderr.flush()",
+                            "print(json.dumps({'type':'progress','event':{'kind':'plan','unitCount':2,'fixtureCount':2,'shardCount':2,'waveMode':'hybrid','activeCap':8,'maxConcurrentBoots':8,'granularity':'IsolatedDocMethods','warnings':['sample plan warning']}}), flush=True)",
+                            "print('{MALFORMED JSON LINE', flush=True)",
+                            "print(json.dumps({'type':'progress','event':{'kind':'shardStarted','shardIndex':0,'workerId':'w0','testCount':2,'estimatedMs':15000}}), flush=True)",
+                            "print(json.dumps({'type':'progress','event':{'kind':'failure','shardIndex':0,'workerId':'w0','reason':'Timed out','timeoutKind':'inactivity','lastCompletedTest':'Suite.Done','silentDurationMs':600000,'unexecutedTests':['Suite.Hung']}}), flush=True)",
+                            "print(json.dumps({'type':'progress','event':{'kind':'heartbeat','completedTests':1,'totalTests':2,'activeWorkers':1,'bootingWorkers':0,'queuedShards':0,'elapsedSec':60.0,'etaSec':30.0}}), flush=True)",
+                            "print(json.dumps({'type':'progress','event':{'kind':'shardCompleted','shardIndex':0,'workerId':'w0','actualMs':605000,'passed':1,'failed':0,'skipped':0,'status':'timeout'}}), flush=True)",
+                            "print(json.dumps({'type':'result','runResult':{'success':False,'exitCode':2,'version':2027,'trxPath':'r.trx','workerIds':['w0'],'shardCount':2,'totalTests':1,'passedTests':1,'failedTests':0,'skippedTests':0,'zeroMatches':False,'shimEnabled':True,'error':'inactivity timeout'}}), flush=True)",
+                        ]
+                    )
+                )
+
+            log_path = os.path.join(tmp, "output_2027_net10.0-windows8.0.log")
+            emitted = []
+            details = {}
+            ran_pool, had_err, rc = te.execute_revit_tests_via_pool(
+                pool_cmd=fake_pool_py,
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "r.trx"),
+                workspace_path=tmp,
+                out_file_path=log_path,
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                details_out=details,
+                print_fn=emitted.append,
+                verbose=False,
+            )
+
+            self.assertFalse(ran_pool)
+            self.assertTrue(had_err)
+            self.assertEqual(rc, 2)
+            self.assertEqual(details["worker_ids"], ["w0"])
+            self.assertFalse(details["skew_detected"])
+
+            joined_stdout = "\n".join(emitted)
+            self.assertIn("plan:", joined_stdout)
+            self.assertIn("sample plan warning", joined_stdout)
+            self.assertIn("shard 0 started", joined_stdout)
+            self.assertIn("TIMEOUT shard 0", joined_stdout)
+            self.assertIn("Suite.Done", joined_stdout)
+            self.assertIn("Suite.Hung", joined_stdout)
+            self.assertIn("heartbeat:", joined_stdout)
+            self.assertIn("shard 0 timeout", joined_stdout)
+            # Without --verbose, per-test PASS lines stay out of stdout and in the log file.
+            self.assertNotIn("[test] PASS: Suite.Fixture.PassingTest", joined_stdout)
+
+            with open(log_path, "r", encoding="utf-8") as log_f:
+                log_text = log_f.read()
+            self.assertIn("filler line 3999", log_text)
+            self.assertIn("[test] PASS: Suite.Fixture.PassingTest (12.3ms)", log_text)
+
+    def test_execute_revit_tests_via_pool_verbose_mirrors_per_test_lines_and_runner_double_compatibility(self):
+        self.assertFalse(te.parse_cli_args([]).verbose)
+        self.assertTrue(te.parse_cli_args(["--verbose"]).verbose)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Real Popen with --verbose mirrors [test] PASS line to stdout.
+            fake_pool_py = os.path.join(tmp, "fake_verbose.py")
+            with open(fake_pool_py, "w", encoding="utf-8") as f:
+                f.write(
+                    "\n".join(
+                        [
+                            "import json, sys",
+                            "sys.stderr.write('[test] PASS: Suite.Fixture.FastTest (4.2ms)\\n')",
+                            "sys.stderr.write('[diag] internal noise\\n')",
+                            "sys.stderr.flush()",
+                            "print(json.dumps({'type':'result','runResult':{'success':True,'exitCode':0,'version':2027,'trxPath':'a.trx','workerIds':['w1'],'shardCount':1,'totalTests':1,'passedTests':1,'failedTests':0,'skippedTests':0,'zeroMatches':False,'shimEnabled':True}}), flush=True)",
+                        ]
+                    )
+                )
+
+            emitted_verbose = []
+            te.execute_revit_tests_via_pool(
+                pool_cmd=fake_pool_py,
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "verbose.log"),
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=emitted_verbose.append,
+                verbose=True,
+            )
+            joined_verbose = "\n".join(emitted_verbose)
+            self.assertIn("[test] PASS: Suite.Fixture.FastTest (4.2ms)", joined_verbose)
+            self.assertNotIn("[diag] internal noise", joined_verbose)
+
+            # 2. runner= test-double compatibility with NDJSON streaming AND verbatim lockedDesktop banner.
+            stream_stdout = "\n".join(
+                [
+                    json.dumps({"type": "progress", "event": {"kind": "plan", "unitCount": 1, "fixtureCount": 1, "shardCount": 1, "waveMode": "static", "activeCap": 8, "maxConcurrentBoots": 8, "granularity": "IsolatedDocMethods"}}),
+                    "not-json-at-all",
+                    json.dumps({"type": "result", "runResult": {"success": False, "exitCode": 2, "version": 2027, "trxPath": "a.trx", "workerIds": [], "shardCount": 1, "totalTests": 0, "passedTests": 0, "failedTests": 0, "skippedTests": 0, "zeroMatches": False, "shimEnabled": True, "lockedDesktop": True, "error": "Desktop locked"}}),
+                ]
+            )
+            emitted_double = []
+            te.execute_revit_tests_via_pool(
+                pool_cmd=r"C:\repo\RevitWorkerPool.exe",
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "double.log"),
+                runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=stream_stdout, stderr="[test] FAIL: Suite.Bad (1.0ms)\n"),
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=emitted_double.append,
+                verbose=True,
+            )
+            joined_double = "\n".join(emitted_double)
+            self.assertIn("plan:", joined_double)
+            self.assertIn("[test] FAIL: Suite.Bad (1.0ms)", joined_double)
+            self.assertIn("LOCKED DESKTOP DETECTED — REVIT 2027 BOOT STALLED", joined_double)
+            self.assertIn("🚨 WARNING:", joined_double)
 
     def test_telemetry_filename_isolation_and_history_cap_forwarding(self):
         self.assertEqual(te.build_telemetry_filename("2027"), "telemetry_2027.json")

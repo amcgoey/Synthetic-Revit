@@ -17,6 +17,7 @@ public sealed class SupervisorOptions
     public const int MinMaxConcurrentBoots = 1;
     public const int MaxMaxConcurrentBoots = 16;
     public const int DefaultMaxConcurrentBootsCap = 8;
+    public const int DefaultHeartbeatSeconds = 60;
     public const int MinTelemetryHistoryCap = RunTelemetryStore.MinHistoryCap;
     public const int DefaultTelemetryHistoryCap = RunTelemetryStore.DefaultHistoryCap;
     public const ulong DefaultAdmissionMinAvailableMemoryBytes = 10UL * 1024 * 1024 * 1024;
