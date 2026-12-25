@@ -12,6 +12,7 @@ using RevitWorkerPool.Pipe;
 using RevitWorkerPool.Reporting;
 using RevitWorkerPool.Sharding;
 using RevitWorkerPool.Startup;
+using RevitWorkerPool.Supervisor;
 using RevitWorkerPool.Windowing;
 
 namespace RevitWorkerPool.Execution;
@@ -469,10 +470,24 @@ internal static class TestExecutionHelper
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
+    /// Computes the per-Revit-version journal-creation gate acquisition timeout scaled
+    /// to <c>max(45s, MaxConcurrentBoots * 10s)</c> so queued boots do not expire prematurely.
+    /// </summary>
+    internal static TimeSpan ComputeJournalCreationGateAcquireTimeout(int maxConcurrentBoots)
+    {
+        int clamped = Math.Clamp(
+            maxConcurrentBoots,
+            SupervisorOptions.MinMaxConcurrentBoots,
+            SupervisorOptions.MaxMaxConcurrentBoots);
+        return TimeSpan.FromSeconds(Math.Max(45, clamped * 10));
+    }
+
+    /// <summary>
     /// Serializes concurrent launches of real <c>Revit.exe</c> workers for the same
     /// Revit version across the brief (~0.2-1.5s) journal-numbering window so Revit never
     /// collides on <c>journal.NNNN.txt</c> creation and silently drops a worker's journal.
     /// Headless stub and test-probe launches bypass the gate immediately.
+    /// Fails closed on gate acquisition timeout instead of launching unserialized.
     /// </summary>
     public static async Task<LaunchedWorkerProcess> LaunchWithJournalCreationGateAsync(
         IWorkerProcessLauncher launcher,
@@ -483,7 +498,10 @@ internal static class TestExecutionHelper
         string? journalsDirectoryOverride = null,
         string mutexPrefix = JournalCreationGateMutexPrefix,
         TimeSpan? journalWaitCapOverride = null,
-        bool bypassExecutableCheck = false)
+        bool bypassExecutableCheck = false,
+        int maxConcurrentBoots = SupervisorOptions.DefaultMaxConcurrentBootsCap,
+        TimeSpan? gateAcquireTimeoutOverride = null,
+        Action? onBeforePostGateLaunch = null)
     {
         ArgumentNullException.ThrowIfNull(launcher);
         ArgumentNullException.ThrowIfNull(request);
@@ -492,6 +510,7 @@ internal static class TestExecutionHelper
             request.RevitVersion <= 0 ||
             (!bypassExecutableCheck && !IsRealRevitLauncherAndExecutable(launcher, request.ExecutablePath)))
         {
+            onBeforePostGateLaunch?.Invoke();
             return await launcher.LaunchAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
@@ -499,10 +518,13 @@ internal static class TestExecutionHelper
             ? journalsDirectoryOverride
             : StartupModalWatchdog.GetDefaultJournalsDirectory(request.RevitVersion);
 
+        TimeSpan acquireTimeout = gateAcquireTimeoutOverride
+            ?? ComputeJournalCreationGateAcquireTimeout(maxConcurrentBoots);
+
         StartupGateMutex? gate = new StartupGateMutex(
             request.RevitVersion,
             mutexPrefix,
-            acquireTimeout: TimeSpan.FromSeconds(45),
+            acquireTimeout: acquireTimeout,
             holdCap: TimeSpan.FromSeconds(15),
             diagnosticLogger: logger);
 
@@ -515,38 +537,36 @@ internal static class TestExecutionHelper
             catch (TimeoutException ex)
             {
                 logger?.Invoke(
-                    $"[journal-gate] Warning: timed out acquiring journal creation gate '{gate.MutexName}' ({ex.Message}); proceeding without gate.");
-                gate.Dispose();
-                gate = null;
+                    $"[journal-gate] Error: timed out after {acquireTimeout.TotalSeconds:F1}s acquiring journal creation gate " +
+                    $"'{gate.MutexName}' ({ex.Message}); failing closed without launching unserialized.");
+                throw;
             }
 
             HashSet<string> existingJournals = SnapshotNumericJournalFiles(resolvedJournalsDir, logger);
+            onBeforePostGateLaunch?.Invoke();
             LaunchedWorkerProcess process = await launcher.LaunchAsync(request, cancellationToken).ConfigureAwait(false);
 
-            if (gate is not null)
+            try
             {
-                try
-                {
-                    TimeSpan waitCap = journalWaitCapOverride
-                        ?? TimeSpan.FromMilliseconds(Math.Clamp(bootTimeout.TotalMilliseconds, 500, 8000));
-                    bool observed = await WaitForNewJournalFileAsync(
-                        process,
-                        resolvedJournalsDir,
-                        existingJournals,
-                        waitCap,
-                        logger,
-                        cancellationToken).ConfigureAwait(false);
+                TimeSpan waitCap = journalWaitCapOverride
+                    ?? TimeSpan.FromMilliseconds(Math.Clamp(bootTimeout.TotalMilliseconds, 500, 8000));
+                bool observed = await WaitForNewJournalFileAsync(
+                    process,
+                    resolvedJournalsDir,
+                    existingJournals,
+                    waitCap,
+                    logger,
+                    cancellationToken).ConfigureAwait(false);
 
-                    logger?.Invoke(
-                        observed
-                            ? $"[journal-gate] Worker PID={process.ProcessId} (Revit {request.RevitVersion}) initialized journal file; releasing launch gate."
-                            : $"[journal-gate] Released launch gate after {waitCap.TotalSeconds:F1}s window for worker PID={process.ProcessId} (Revit {request.RevitVersion}).");
-                }
-                catch
-                {
-                    await TerminateAndDisposeWorkerAsync(process, pipeClient: null, logger).ConfigureAwait(false);
-                    throw;
-                }
+                logger?.Invoke(
+                    observed
+                        ? $"[journal-gate] Worker PID={process.ProcessId} (Revit {request.RevitVersion}) initialized journal file; releasing launch gate."
+                        : $"[journal-gate] Released launch gate after {waitCap.TotalSeconds:F1}s window for worker PID={process.ProcessId} (Revit {request.RevitVersion}).");
+            }
+            catch
+            {
+                await TerminateAndDisposeWorkerAsync(process, pipeClient: null, logger).ConfigureAwait(false);
+                throw;
             }
 
             return process;

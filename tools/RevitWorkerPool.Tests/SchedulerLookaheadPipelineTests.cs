@@ -847,7 +847,7 @@ public class SchedulerLookaheadPipelineTests
             });
         }, usesCleanShim: true);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 10);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 10, maxConcurrentBoots: 4);
 
         // Start warm --count 8 with PendingCount == 0: Wave 1 must cap at MaxConcurrentBoots = 4.
         Task<WarmResult> warm8Task = supervisor.WarmAsync(2026, count: 8, bootTimeout: TimeSpan.FromSeconds(10));
@@ -940,7 +940,7 @@ public class SchedulerLookaheadPipelineTests
             };
         }, usesCleanShim: false);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 8);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 4);
 
         // Submit 8 demand runs across 2024 and 2026 concurrently: Wave 1 caps at 4 booting globally.
         Task<OneShotRunResult>[] runs = Enumerable.Range(1, 8)
@@ -1159,7 +1159,7 @@ public class SchedulerLookaheadPipelineTests
             .ToArray();
 
         await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 8, QueuedRuns: 4 });
-        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(SupervisorOptions.MaxConcurrentBoots));
+        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(8));
 
         // Live-raise 8 -> 16: the 4 queued runs must wake and dispatch immediately without releasing the first 8.
         ScaleResult raised = supervisor.SetMaxWorkers(16);
@@ -1167,8 +1167,8 @@ public class SchedulerLookaheadPipelineTests
         Assert.That(raised.PreviousCap, Is.EqualTo(8));
         Assert.That(raised.ActiveCap, Is.EqualTo(16));
 
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 12, QueuedRuns: 0 });
-        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(SupervisorOptions.MaxConcurrentBoots));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 12, QueuedRuns: 0 } && Volatile.Read(ref peakActive) == 12);
+        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(8));
         Assert.That(Volatile.Read(ref peakActive), Is.EqualTo(12));
 
         releaseAllRuns.TrySetResult(true);
@@ -1209,7 +1209,7 @@ public class SchedulerLookaheadPipelineTests
             });
         }, usesCleanShim: true);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 4);
 
         // Start warm count=10 while cap=8 -> initially capped to 8.
         Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 10, bootTimeout: TimeSpan.FromSeconds(10));
@@ -1307,18 +1307,203 @@ public class SchedulerLookaheadPipelineTests
         Assert.That(supervisor.GetStatus().Versions[2024].ReadyStandby, Is.EqualTo(2));
     }
 
+    [TestCase(1, 1)]
+    [TestCase(4, 4)]
+    [TestCase(6, 6)]
+    [TestCase(8, 8)]
+    [TestCase(12, 8)]
+    [TestCase(16, 8)]
+    public async Task MaxConcurrentBoots_DefaultsToMinOfActiveCapAndEight(int activeCap, int expectedDefault)
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        using var launcher = new StubWorkerProcessLauncher();
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: activeCap);
+
+        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(expectedDefault));
+    }
+
+    [TestCase(0)]
+    [TestCase(-1)]
+    [TestCase(17)]
+    public void MaxConcurrentBoots_OutOfRange_ThrowsArgumentOutOfRangeException(int invalidBootCap)
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        using var launcher = new StubWorkerProcessLauncher();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: invalidBootCap));
+    }
+
+    [Test]
+    public async Task SetMaxWorkers_RecalculatesDefaultMaxConcurrentBoots_AndLetsInFlightBootsFinish()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var releaseBoots = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int launchedCount = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            Interlocked.Increment(ref launchedCount);
+            server.InitialIsBusy = true;
+            _ = Task.Run(async () =>
+            {
+                await releaseBoots.Task.ConfigureAwait(false);
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                server.PushStatus(isBusy: false);
+            });
+        }, usesCleanShim: true);
+
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 4);
+        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(4));
+
+        // Raising 4 -> 8 recalculates default MaxConcurrentBoots to 8.
+        ScaleResult upTo8 = supervisor.SetMaxWorkers(8);
+        Assert.That(upTo8.Success, Is.True);
+        Assert.That(upTo8.Status!.MaxConcurrentBoots, Is.EqualTo(8));
+
+        // Raising 8 -> 16 caps default MaxConcurrentBoots at 8.
+        ScaleResult upTo16 = supervisor.SetMaxWorkers(16);
+        Assert.That(upTo16.Success, Is.True);
+        Assert.That(upTo16.Status!.MaxConcurrentBoots, Is.EqualTo(8));
+
+        // Start warming 5 workers (all boot concurrently under MaxConcurrentBoots=8).
+        Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 5, bootTimeout: TimeSpan.FromSeconds(10));
+        await WaitForConditionAsync(() => supervisor.GetStatus().Booting == 5);
+
+        // Lowering activeCap to 5 recalculates default MaxConcurrentBoots to 5 while letting all 5 in-flight boots finish!
+        ScaleResult downTo5 = supervisor.SetMaxWorkers(5);
+        Assert.That(downTo5.Success, Is.True);
+        Assert.That(downTo5.Status!.MaxConcurrentBoots, Is.EqualTo(5));
+        Assert.That(supervisor.GetStatus().Booting, Is.EqualTo(5), "In-flight boots must be allowed to finish.");
+
+        releaseBoots.TrySetResult(true);
+        WarmResult warm = await warmTask.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.That(warm.Success, Is.True, warm.Error);
+        Assert.That(warm.ReadyCount, Is.EqualTo(5));
+    }
+
+    [Test]
+    public async Task SetMaxWorkers_PreservesExplicitMaxConcurrentBootsOverride()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        using var launcher = new StubWorkerProcessLauncher();
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 3);
+
+        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(3));
+
+        ScaleResult up = supervisor.SetMaxWorkers(16);
+        Assert.That(up.Success, Is.True);
+        Assert.That(up.Status!.MaxConcurrentBoots, Is.EqualTo(3));
+
+        ScaleResult down = supervisor.SetMaxWorkers(2);
+        Assert.That(down.Success, Is.True);
+        Assert.That(down.Status!.MaxConcurrentBoots, Is.EqualTo(3));
+    }
+
+    [Test]
+    public async Task MaxConcurrentBoots_Eight_StillEnforcesRamAdmissionReservationAboveFloor()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var releaseBoots = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRuns = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fourActive = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int activeNow = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            server.InitialIsBusy = true;
+            _ = Task.Run(async () =>
+            {
+                await releaseBoots.Task.ConfigureAwait(false);
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                server.PushStatus(isBusy: false);
+            });
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                if (Interlocked.Increment(ref activeNow) == 4)
+                {
+                    fourActive.TrySetResult(true);
+                }
+
+                try
+                {
+                    await releaseRuns.Task.WaitAsync(ct).ConfigureAwait(false);
+                    return BuildSuccessResult(req, emitTest);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref activeNow);
+                }
+            };
+        }, usesCleanShim: true);
+
+        // 13 GiB available: allows 4 floor + 2 booting (13 - 2*2 = 9 < 10 blocks 3rd above-floor boot), even with MaxConcurrentBoots=8!
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(13UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 8);
+
+        Task<OneShotRunResult>[] floorRuns = Enumerable.Range(1, 4)
+            .Select(i => supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = _singleFixtureDll,
+                TrxPath = Path.Combine(_tempRoot, "out", $"mcb8_floor_{i}.trx"),
+                Shards = 1
+            }))
+            .ToArray();
+
+        await WaitForConditionAsync(() => supervisor.GetStatus().Booting == 4);
+        releaseBoots.TrySetResult(true);
+        await fourActive.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Reset gate so above-floor boots stay in Booting state for inspection.
+        var holdWave2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        releaseBoots = holdWave2;
+
+        Task<OneShotRunResult>[] aboveFloorRuns = Enumerable.Range(5, 4)
+            .Select(i => supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = _singleFixtureDll,
+                TrxPath = Path.Combine(_tempRoot, "out", $"mcb8_above_{i}.trx"),
+                Shards = 1
+            }))
+            .ToArray();
+
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 4, Booting: 2, QueuedRuns: 4 });
+        await Task.Delay(50);
+
+        PoolStatusSnapshot mid = supervisor.GetStatus();
+        Assert.That(mid.MaxConcurrentBoots, Is.EqualTo(8));
+        Assert.That(mid.Booting, Is.EqualTo(2), "2 GiB reservation per booting worker must cap wave 2 at 2 under 13 GiB available.");
+        Assert.That(mid.RamAdmissionAllowed, Is.False);
+
+        holdWave2.TrySetResult(true);
+        releaseRuns.TrySetResult(true);
+        OneShotRunResult[] all = await Task.WhenAll(floorRuns.Concat(aboveFloorRuns)).WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.That(all.All(r => r.Success), Is.True);
+    }
+
     private WorkerPoolSupervisor CreateSupervisor(
         IWorkerProcessLauncher launcher,
         IMemoryProbe memoryProbe,
         TimeSpan? drainGraceTimeout = null,
         string? pipeName = null,
-        int maxActiveWorkers = SupervisorOptions.DefaultMaxActiveWorkers)
+        int maxActiveWorkers = SupervisorOptions.DefaultMaxActiveWorkers,
+        int? maxConcurrentBoots = null)
     {
         return new WorkerPoolSupervisor(
             new SupervisorOptions
             {
                 PipeName = pipeName ?? $"Synthetic_SchedTest_{Guid.NewGuid():N}",
                 MaxActiveWorkers = maxActiveWorkers,
+                MaxConcurrentBoots = maxConcurrentBoots,
                 CurrentLatestVersion = 2026,
                 IdleTimeout = TimeSpan.FromMinutes(25),
                 DrainGraceTimeout = drainGraceTimeout ?? TimeSpan.FromSeconds(5),

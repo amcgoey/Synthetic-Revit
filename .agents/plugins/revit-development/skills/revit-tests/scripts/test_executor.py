@@ -2824,6 +2824,7 @@ def build_worker_pool_run_command(
     no_shim=False,
     pipe_name=None,
     max_workers=None,
+    max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
     python_exe=sys.executable,
@@ -2863,6 +2864,9 @@ def build_worker_pool_run_command(
 
     if max_workers is not None:
         cmd.extend(["--max-workers", str(max_workers)])
+
+    if max_concurrent_boots is not None:
+        cmd.extend(["--max-concurrent-boots", str(max_concurrent_boots)])
 
     if timeout_seconds is not None:
         cmd.extend(["--timeout-seconds", str(timeout_seconds)])
@@ -3047,6 +3051,7 @@ def execute_revit_tests_via_pool(
     shards=None,
     no_shim=False,
     max_workers=None,
+    max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
     runner=None,
@@ -3088,6 +3093,7 @@ def execute_revit_tests_via_pool(
         shards=shards,
         no_shim=no_shim,
         max_workers=max_workers,
+        max_concurrent_boots=max_concurrent_boots,
         timeout_seconds=timeout_seconds,
         inactivity_timeout_seconds=inactivity_timeout_seconds,
     )
@@ -3630,6 +3636,7 @@ def _execute_revit_target_pool(
     max_workers=None,
     tests_dir="",
     defer_fallback=False,
+    max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
 ):
@@ -3722,6 +3729,7 @@ def _execute_revit_target_pool(
                 shards=shards,
                 no_shim=no_shim,
                 max_workers=max_workers,
+                max_concurrent_boots=max_concurrent_boots,
                 timeout_seconds=timeout_seconds,
                 inactivity_timeout_seconds=inactivity_timeout_seconds,
                 expect_shim=not is_unshimmed,
@@ -4233,6 +4241,7 @@ def run_test_suite(
     max_workers=None,
     allow_empty=False,
     allow_visible_revit=False,
+    max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
 ):
@@ -4242,6 +4251,9 @@ def run_test_suite(
         sys.exit(2)
     if max_workers is not None and not (1 <= max_workers <= 16):
         print(f"[ERROR] --max-workers must be between 1 and 16 (got {max_workers}).")
+        sys.exit(2)
+    if max_concurrent_boots is not None and not (1 <= max_concurrent_boots <= 16):
+        print(f"[ERROR] --max-concurrent-boots must be between 1 and 16 (got {max_concurrent_boots}).")
         sys.exit(2)
     if timeout_seconds is not None and timeout_seconds < 1:
         print(f"[ERROR] --timeout-seconds must be >= 1 (got {timeout_seconds}).")
@@ -4319,6 +4331,8 @@ def run_test_suite(
             _safe_print("[TESTS] Note: --shards is only used in RevitWorkerPool mode; running single cold worker.")
         if worker_mode == "cold" and max_workers is not None:
             _safe_print("[TESTS] Note: --max-workers is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and max_concurrent_boots is not None:
+            _safe_print("[TESTS] Note: --max-concurrent-boots is only used in RevitWorkerPool mode; running single cold worker.")
         if worker_mode == "cold" and inactivity_timeout_seconds is not None:
             _safe_print("[TESTS] Note: --inactivity-timeout-seconds is only used in RevitWorkerPool mode; cold runs use --timeout-seconds.")
 
@@ -4457,6 +4471,7 @@ def run_test_suite(
                         max_workers,
                         test_dir,
                         True,
+                        max_concurrent_boots,
                         timeout_seconds,
                         inactivity_timeout_seconds,
                     ): ver
@@ -4608,6 +4623,13 @@ def parse_cli_args(argv=None):
         help="Override Worker Pool max active workers (1-16); triggers live resize on a running supervisor",
     )
     parser.add_argument(
+        "--max-concurrent-boots",
+        dest="max_concurrent_boots",
+        type=int,
+        default=None,
+        help="Override Worker Pool max concurrent booting workers (1-16); defaults to min(ActiveCap, 8)",
+    )
+    parser.add_argument(
         "--inactivity-timeout-seconds",
         dest="inactivity_timeout_seconds",
         type=int,
@@ -4656,6 +4678,8 @@ def parse_cli_args(argv=None):
         parser.error("--shards must be >= 1.")
     if args.max_workers is not None and not (1 <= args.max_workers <= 16):
         parser.error("--max-workers must be between 1 and 16.")
+    if args.max_concurrent_boots is not None and not (1 <= args.max_concurrent_boots <= 16):
+        parser.error("--max-concurrent-boots must be between 1 and 16.")
     if args.timeout_seconds is not None and args.timeout_seconds < 1:
         parser.error("--timeout-seconds must be >= 1.")
     if args.inactivity_timeout_seconds is not None and args.inactivity_timeout_seconds < 1:
@@ -4693,6 +4717,7 @@ if __name__ == "__main__":
         max_workers=_args.max_workers,
         allow_empty=_args.allow_empty,
         allow_visible_revit=_args.allow_visible_revit,
+        max_concurrent_boots=_args.max_concurrent_boots,
         timeout_seconds=_args.timeout_seconds,
         inactivity_timeout_seconds=_args.inactivity_timeout_seconds,
     )

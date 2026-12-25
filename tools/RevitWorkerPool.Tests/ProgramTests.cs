@@ -1782,6 +1782,200 @@ public class ProgramTests
     }
 
     [Test]
+    public void MaxConcurrentBoots_ParsingAndEnvFallback_WorksAcrossRunWarmAndSupervisor()
+    {
+        // CLI explicit wins over env var.
+        bool runOk = Program.TryParseRunArguments(
+            new[]
+            {
+                "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx",
+                "--max-concurrent-boots", "12"
+            },
+            out OneShotRunOptions? runOpts,
+            out string? runErr,
+            key => key == "SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS" ? "3" : null);
+        Assert.That(runOk, Is.True, runErr);
+        Assert.That(runOpts!.MaxConcurrentBoots, Is.EqualTo(12));
+        Assert.That(runOpts.ExplicitMaxConcurrentBoots, Is.EqualTo(12));
+
+        // Env fallback populates MaxConcurrentBoots while leaving ExplicitMaxConcurrentBoots null.
+        bool envRunOk = Program.TryParseRunArguments(
+            new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx" },
+            out OneShotRunOptions? envRunOpts,
+            out string? envRunErr,
+            key => key == "SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS" ? "6" : null);
+        Assert.That(envRunOk, Is.True, envRunErr);
+        Assert.That(envRunOpts!.MaxConcurrentBoots, Is.EqualTo(6));
+        Assert.That(envRunOpts.ExplicitMaxConcurrentBoots, Is.Null);
+
+        // Default when neither CLI nor env is set is null (delegated to SupervisorOptions min(ActiveCap, 8)).
+        bool defaultRunOk = Program.TryParseRunArguments(
+            new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx" },
+            out OneShotRunOptions? defaultRunOpts,
+            out string? defaultRunErr,
+            _ => null);
+        Assert.That(defaultRunOk, Is.True, defaultRunErr);
+        Assert.That(defaultRunOpts!.MaxConcurrentBoots, Is.Null);
+        Assert.That(defaultRunOpts.ExplicitMaxConcurrentBoots, Is.Null);
+
+        // Warm parsing.
+        bool warmOk = Program.TryParseWarmArguments(
+            new[] { "--version", "2026", "--max-concurrent-boots", "16" },
+            out Program.WarmCliOptions? warmOpts,
+            out string? warmErr,
+            _ => null);
+        Assert.That(warmOk, Is.True, warmErr);
+        Assert.That(warmOpts!.MaxConcurrentBoots, Is.EqualTo(16));
+        Assert.That(warmOpts.ExplicitMaxConcurrentBoots, Is.EqualTo(16));
+
+        // Supervisor parsing.
+        bool supOk = Program.TryParseSupervisorArguments(
+            new[] { "--max-concurrent-boots", "5" },
+            out Program.SupervisorCliOptions? supOpts,
+            out string? supErr,
+            _ => null);
+        Assert.That(supOk, Is.True, supErr);
+        Assert.That(supOpts!.MaxConcurrentBoots, Is.EqualTo(5));
+
+        // Out-of-range CLI and env values fail parsing.
+        foreach (string bad in new[] { "0", "-1", "17", "abc" })
+        {
+            Assert.That(
+                Program.TryParseRunArguments(
+                    new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", "--max-concurrent-boots", bad },
+                    out _,
+                    out string? badCliErr,
+                    _ => null),
+                Is.False);
+            Assert.That(badCliErr, Does.Contain("max-concurrent-boots").Or.Contain("integer"));
+
+            Assert.That(
+                Program.TryParseRunArguments(
+                    new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx" },
+                    out _,
+                    out string? badEnvErr,
+                    key => key == "SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS" ? bad : null),
+                Is.False);
+            Assert.That(badEnvErr, Does.Contain("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS"));
+        }
+    }
+
+    [TestCase("0")]
+    [TestCase("17")]
+    public async Task RunCliAsync_MaxConcurrentBootsOutOfRange_ExitsCode2(string badValue)
+    {
+        using var runOut = new StringWriter();
+        using var runErr = new StringWriter();
+        int runExit = await Program.RunCliAsync(
+            new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", "--max-concurrent-boots", badValue, "--json" },
+            stdout: runOut,
+            stderr: runErr);
+        Assert.That(runExit, Is.EqualTo(2));
+
+        using var warmOut = new StringWriter();
+        using var warmErr = new StringWriter();
+        int warmExit = await Program.RunCliAsync(
+            new[] { "warm", "--version", "2026", "--max-concurrent-boots", badValue, "--json" },
+            stdout: warmOut,
+            stderr: warmErr);
+        Assert.That(warmExit, Is.EqualTo(2));
+
+        using var supOut = new StringWriter();
+        using var supErr = new StringWriter();
+        int supExit = await Program.RunCliAsync(
+            new[] { "--supervisor", "--max-concurrent-boots", badValue },
+            stdout: supOut,
+            stderr: supErr);
+        Assert.That(supExit, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void SupervisorLaunchCommandLine_ForwardsMaxConcurrentBootsWhenSpecified()
+    {
+        SupervisorLaunchCommand withBoots = SupervisorLaunchCommandLine.Resolve(
+            new SupervisorClientLaunchOptions
+            {
+                PipeName = "TestPipe",
+                MaxWorkers = 12,
+                MaxConcurrentBoots = 6
+            },
+            processPathOverride: @"C:\tools\RevitWorkerPool.exe");
+        Assert.That(withBoots.Arguments, Does.Contain("--max-concurrent-boots 6"));
+        Assert.That(withBoots.Arguments, Does.Contain("--max-workers 12"));
+
+        SupervisorLaunchCommand withoutBoots = SupervisorLaunchCommandLine.Resolve(
+            new SupervisorClientLaunchOptions
+            {
+                PipeName = "TestPipe",
+                MaxWorkers = 12
+            },
+            processPathOverride: @"C:\tools\RevitWorkerPool.exe");
+        Assert.That(withoutBoots.Arguments, Does.Not.Contain("--max-concurrent-boots"));
+    }
+
+    [Test]
+    public async Task WarmCommand_AmbientMaxConcurrentBootsMismatch_WarnsAndProceeds()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"SyntheticBootWarn_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        string? prevEnv = Environment.GetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS");
+        string pipeName = $"Synthetic_BootWarn_{Guid.NewGuid():N}";
+
+        try
+        {
+            string revitDir = Path.Combine(tempRoot, "Autodesk", "Revit 2026");
+            Directory.CreateDirectory(revitDir);
+            File.WriteAllText(Path.Combine(revitDir, "Revit.exe"), string.Empty);
+            var discovery = new RevitInstallationDiscovery(
+                () => new[] { Path.Combine(tempRoot, "Autodesk") },
+                () => Array.Empty<UninstallRegistryEntry>());
+            using var launcher = new StubWorkerProcessLauncher();
+
+            await using var supervisor = new WorkerPoolSupervisor(
+                new SupervisorOptions
+                {
+                    PipeName = pipeName,
+                    MaxActiveWorkers = 8,
+                    MaxConcurrentBoots = 4,
+                    CurrentLatestVersion = 2026,
+                    IdleTimeout = TimeSpan.FromMinutes(25),
+                    TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                },
+                discovery,
+                launcher,
+                new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                bundleLeaseFactory: _ => new NoOpDisposable());
+            await using var ipcServer = new SupervisorIpcServer(
+                pipeName,
+                (req, ct) => supervisor.HandleIpcRequestAsync(req, ct));
+            supervisor.AttachIpcServer(ipcServer);
+            supervisor.Start();
+            ipcServer.Start();
+
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", "10");
+            using var warmOut = new StringWriter();
+            using var warmErr = new StringWriter();
+            int exitCode = await Program.RunCliAsync(
+                new[] { "warm", "--version", "2026", "--count", "1", "--pipe-name", pipeName, "--no-shim", "--json" },
+                stdout: warmOut,
+                stderr: warmErr);
+            Assert.That(exitCode, Is.EqualTo(0), warmErr.ToString());
+            Assert.That(warmErr.ToString(), Does.Contain("maxConcurrentBoots=4"));
+            Assert.That(warmErr.ToString(), Does.Contain("10"));
+            WarmResult? res = JsonConvert.DeserializeObject<WarmResult>(warmOut.ToString().Trim());
+            Assert.That(res!.Status!.MaxConcurrentBoots, Is.EqualTo(4));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", prevEnv);
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Test]
     public void TryParseRunArguments_UsesWatchdogDefaults_AndDecouplesBootTimeoutFromTimeoutSeconds()
     {
         Assert.That(

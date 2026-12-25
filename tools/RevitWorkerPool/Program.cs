@@ -211,6 +211,7 @@ public static class Program
         {
             PipeName = cliOptions.PipeName,
             MaxActiveWorkers = cliOptions.MaxWorkers ?? SupervisorOptions.DefaultMaxActiveWorkers,
+            MaxConcurrentBoots = cliOptions.MaxConcurrentBoots,
             IdleTimeout = TimeSpan.FromMinutes(cliOptions.IdleTtlMinutes),
             ShimEnabled = effectiveLauncher.UsesCleanShim,
             ProjectRoot = cliOptions.ProjectRoot,
@@ -290,6 +291,8 @@ public static class Program
                 IdleTtlMinutes = options.IdleTtlMinutes,
                 MaxWorkers = options.MaxWorkers,
                 ExplicitMaxWorkers = options.ExplicitMaxWorkers,
+                MaxConcurrentBoots = options.MaxConcurrentBoots,
+                ExplicitMaxConcurrentBoots = options.ExplicitMaxConcurrentBoots,
                 NoShim = !expectedShim,
                 ProjectRoot = options.ProjectRoot ?? RevitInstallationDiscovery.FindRepositoryRoot(),
                 Diagnostics = options.Diagnostics
@@ -465,6 +468,8 @@ public static class Program
                 IdleTtlMinutes = options.IdleTtlMinutes,
                 MaxWorkers = options.MaxWorkers,
                 ExplicitMaxWorkers = options.ExplicitMaxWorkers,
+                MaxConcurrentBoots = options.MaxConcurrentBoots,
+                ExplicitMaxConcurrentBoots = options.ExplicitMaxConcurrentBoots,
                 NoShim = !expectedShim,
                 ProjectRoot = resolvedProjectRoot,
                 Diagnostics = options.Diagnostics
@@ -549,6 +554,7 @@ public static class Program
         {
             ThrowIfShimModeMismatch(preStatus, launchOptions.PipeName, expectedShim);
             await ApplyExplicitOrWarnMaxWorkersAsync(preStatus, launchOptions, errWriter, cancellationToken).ConfigureAwait(false);
+            WarnIfMaxConcurrentBootsMismatch(preStatus, launchOptions.PipeName, launchOptions.MaxConcurrentBoots, errWriter);
             return;
         }
 
@@ -577,6 +583,7 @@ public static class Program
         {
             ThrowIfShimModeMismatch(postStatus, launchOptions.PipeName, expectedShim);
             await ApplyExplicitOrWarnMaxWorkersAsync(postStatus, launchOptions, errWriter, cancellationToken).ConfigureAwait(false);
+            WarnIfMaxConcurrentBootsMismatch(postStatus, launchOptions.PipeName, launchOptions.MaxConcurrentBoots, errWriter);
         }
     }
 
@@ -635,6 +642,22 @@ public static class Program
         errWriter.WriteLine(
             $"[RevitWorkerPool] Warning: supervisor PID={status.SupervisorPid} on pipe '{pipeName}' is already running with " +
             $"activeCap={status.ActiveCap} (requested maxWorkers={requested}); proceeding with active supervisor cap {status.ActiveCap}.");
+    }
+
+    private static void WarnIfMaxConcurrentBootsMismatch(
+        PoolStatusSnapshot status,
+        string pipeName,
+        int? requestedMaxConcurrentBoots,
+        TextWriter errWriter)
+    {
+        if (requestedMaxConcurrentBoots is not int requested || status.MaxConcurrentBoots == requested)
+        {
+            return;
+        }
+
+        errWriter.WriteLine(
+            $"[RevitWorkerPool] Warning: supervisor PID={status.SupervisorPid} on pipe '{pipeName}' is already running with " +
+            $"maxConcurrentBoots={status.MaxConcurrentBoots} (requested maxConcurrentBoots={requested}); proceeding with active supervisor boot cap {status.MaxConcurrentBoots}.");
     }
 
     private static void ThrowIfShimModeMismatch(
@@ -957,6 +980,7 @@ public static class Program
         string? cliPipeName = null;
         int idleTtlMinutes = SupervisorIpcConstants.DefaultIdleTtlMinutes;
         int? cliMaxWorkers = null;
+        int? cliMaxConcurrentBoots = null;
         bool noShim = false;
         bool jsonOutput = false;
         bool oneShot = false;
@@ -971,6 +995,7 @@ public static class Program
                     ref cliPipeName,
                     ref idleTtlMinutes,
                     ref cliMaxWorkers,
+                    ref cliMaxConcurrentBoots,
                     ref noShim,
                     ref projectRoot,
                     ref jsonOutput,
@@ -1069,6 +1094,11 @@ public static class Program
             return false;
         }
 
+        if (!TryResolveMaxConcurrentBoots(cliMaxConcurrentBoots, getEnvironmentVariable, out int? resolvedMaxConcurrentBoots, out error))
+        {
+            return false;
+        }
+
         string pipeName = ResolvePipeName(cliPipeName, getEnvironmentVariable);
 
         if (version is null)
@@ -1117,6 +1147,8 @@ public static class Program
             IdleTtlMinutes = idleTtlMinutes,
             MaxWorkers = resolvedMaxWorkers,
             ExplicitMaxWorkers = cliMaxWorkers,
+            MaxConcurrentBoots = resolvedMaxConcurrentBoots,
+            ExplicitMaxConcurrentBoots = cliMaxConcurrentBoots,
             NoShim = noShim,
             JsonOutput = jsonOutput,
             OneShot = oneShot,
@@ -1141,6 +1173,7 @@ public static class Program
         string? cliPipeName = null;
         int idleTtlMinutes = SupervisorIpcConstants.DefaultIdleTtlMinutes;
         int? cliMaxWorkers = null;
+        int? cliMaxConcurrentBoots = null;
         string? projectRoot = null;
         bool noShim = false;
         bool jsonOutput = false;
@@ -1155,6 +1188,7 @@ public static class Program
                     ref cliPipeName,
                     ref idleTtlMinutes,
                     ref cliMaxWorkers,
+                    ref cliMaxConcurrentBoots,
                     ref noShim,
                     ref projectRoot,
                     ref jsonOutput,
@@ -1204,6 +1238,11 @@ public static class Program
             return false;
         }
 
+        if (!TryResolveMaxConcurrentBoots(cliMaxConcurrentBoots, getEnvironmentVariable, out int? resolvedMaxConcurrentBoots, out error))
+        {
+            return false;
+        }
+
         string pipeName = ResolvePipeName(cliPipeName, getEnvironmentVariable);
 
         options = new WarmCliOptions(
@@ -1217,7 +1256,9 @@ public static class Program
             jsonOutput,
             diagnostics,
             resolvedMaxWorkers,
-            cliMaxWorkers);
+            cliMaxWorkers,
+            resolvedMaxConcurrentBoots,
+            cliMaxConcurrentBoots);
         return true;
     }
 
@@ -1233,6 +1274,7 @@ public static class Program
         string? cliPipeName = null;
         int idleTtlMinutes = SupervisorIpcConstants.DefaultIdleTtlMinutes;
         int? cliMaxWorkers = null;
+        int? cliMaxConcurrentBoots = null;
         string? projectRoot = null;
         bool noShim = false;
         bool jsonOutput = false;
@@ -1247,6 +1289,7 @@ public static class Program
                     ref cliPipeName,
                     ref idleTtlMinutes,
                     ref cliMaxWorkers,
+                    ref cliMaxConcurrentBoots,
                     ref noShim,
                     ref projectRoot,
                     ref jsonOutput,
@@ -1274,9 +1317,21 @@ public static class Program
             return false;
         }
 
+        if (!TryResolveMaxConcurrentBoots(cliMaxConcurrentBoots, getEnvironmentVariable, out int? resolvedMaxConcurrentBoots, out error))
+        {
+            return false;
+        }
+
         string pipeName = ResolvePipeName(cliPipeName, getEnvironmentVariable);
 
-        options = new SupervisorCliOptions(pipeName, idleTtlMinutes, noShim, projectRoot, diagnostics, resolvedMaxWorkers);
+        options = new SupervisorCliOptions(
+            pipeName,
+            idleTtlMinutes,
+            noShim,
+            projectRoot,
+            diagnostics,
+            resolvedMaxWorkers,
+            resolvedMaxConcurrentBoots);
         return true;
     }
 
@@ -1419,6 +1474,7 @@ public static class Program
         ref string? pipeName,
         ref int idleTtlMinutes,
         ref int? maxWorkers,
+        ref int? maxConcurrentBoots,
         ref bool noShim,
         ref string? projectRoot,
         ref bool jsonOutput,
@@ -1467,6 +1523,19 @@ public static class Program
                     return false;
                 }
                 maxWorkers = parsedMaxWorkers;
+                return true;
+
+            case "--max-concurrent-boots":
+                matched = true;
+                if (!TryParseIntOption(args, ref index, arg, out int parsedMaxConcurrentBoots, out error))
+                    return false;
+                if (parsedMaxConcurrentBoots < SupervisorOptions.MinMaxConcurrentBoots ||
+                    parsedMaxConcurrentBoots > SupervisorOptions.MaxMaxConcurrentBoots)
+                {
+                    error = $"--max-concurrent-boots must be between {SupervisorOptions.MinMaxConcurrentBoots} and {SupervisorOptions.MaxMaxConcurrentBoots} (got {parsedMaxConcurrentBoots}).";
+                    return false;
+                }
+                maxConcurrentBoots = parsedMaxConcurrentBoots;
                 return true;
 
             case "--no-shim":
@@ -1555,6 +1624,54 @@ public static class Program
         }
 
         resolvedMaxWorkers = envValue;
+        return true;
+    }
+
+    private static bool TryResolveMaxConcurrentBoots(
+        int? cliMaxConcurrentBoots,
+        Func<string, string?>? getEnvironmentVariable,
+        out int? resolvedMaxConcurrentBoots,
+        out string? error)
+    {
+        error = null;
+        if (cliMaxConcurrentBoots.HasValue)
+        {
+            if (cliMaxConcurrentBoots.Value < SupervisorOptions.MinMaxConcurrentBoots ||
+                cliMaxConcurrentBoots.Value > SupervisorOptions.MaxMaxConcurrentBoots)
+            {
+                resolvedMaxConcurrentBoots = null;
+                error = $"--max-concurrent-boots must be between {SupervisorOptions.MinMaxConcurrentBoots} and {SupervisorOptions.MaxMaxConcurrentBoots} (got {cliMaxConcurrentBoots.Value}).";
+                return false;
+            }
+
+            resolvedMaxConcurrentBoots = cliMaxConcurrentBoots.Value;
+            return true;
+        }
+
+        Func<string, string?> envLookup = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+        string? rawEnv = envLookup("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS");
+        if (string.IsNullOrWhiteSpace(rawEnv))
+        {
+            resolvedMaxConcurrentBoots = null;
+            return true;
+        }
+
+        if (!int.TryParse(rawEnv.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int envValue))
+        {
+            resolvedMaxConcurrentBoots = null;
+            error = $"Invalid SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS value '{rawEnv}' (must be between {SupervisorOptions.MinMaxConcurrentBoots} and {SupervisorOptions.MaxMaxConcurrentBoots}).";
+            return false;
+        }
+
+        if (envValue < SupervisorOptions.MinMaxConcurrentBoots ||
+            envValue > SupervisorOptions.MaxMaxConcurrentBoots)
+        {
+            resolvedMaxConcurrentBoots = null;
+            error = $"SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS must be between {SupervisorOptions.MinMaxConcurrentBoots} and {SupervisorOptions.MaxMaxConcurrentBoots} (got {envValue}).";
+            return false;
+        }
+
+        resolvedMaxConcurrentBoots = envValue;
         return true;
     }
 
@@ -1692,11 +1809,11 @@ public static class Program
         writer.WriteLine("Usage:");
         writer.WriteLine(
             "  RevitWorkerPool warm [--version <Year>] [--count <N>] [--boot-timeout-seconds <Sec>] " +
-            "[--max-workers <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
+            "[--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool run --version <Year> --assembly <DllPath> --trx <TrxPath> " +
             "[--filter <Fragment>] [--category <Name>] [--shards <N>] [--inactivity-timeout-seconds <Sec>] [--timeout-seconds <Sec>] [--boot-timeout-seconds <Sec>] " +
-            "[--worker-id <Id>] [--max-workers <1-16>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--json] [--diagnostics]");
+            "[--worker-id <Id>] [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool status [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
@@ -1704,7 +1821,7 @@ public static class Program
         writer.WriteLine(
             "  RevitWorkerPool drain [--when-idle | --force] [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
-            "  RevitWorkerPool --supervisor [--max-workers <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
+            "  RevitWorkerPool --supervisor [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
     }
 
     internal sealed record WarmCliOptions(
@@ -1718,7 +1835,9 @@ public static class Program
         bool JsonOutput,
         bool Diagnostics,
         int? MaxWorkers = null,
-        int? ExplicitMaxWorkers = null);
+        int? ExplicitMaxWorkers = null,
+        int? MaxConcurrentBoots = null,
+        int? ExplicitMaxConcurrentBoots = null);
 
     internal sealed record ScaleCliOptions(
         int MaxWorkers,
@@ -1732,7 +1851,8 @@ public static class Program
         bool NoShim,
         string? ProjectRoot,
         bool Diagnostics,
-        int? MaxWorkers = null);
+        int? MaxWorkers = null,
+        int? MaxConcurrentBoots = null);
 
     internal sealed record PipeControlCliOptions(
         string PipeName,
