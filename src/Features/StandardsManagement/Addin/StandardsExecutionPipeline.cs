@@ -123,13 +123,15 @@ namespace Synthetic.Features.StandardsManagement
                                     {
                                         OperationTarget = r.OperationTarget,
                                         Action = r.Action,
-                                        Message = r.Message
+                                        Message = r.Message,
+                                        RedirectionResult = r.RedirectionResult
                                     }
                                     : new SerializationResultModel(clonedModel, r.ErrorMessage ?? "Database Write Failed", r.Exception)
                                     {
                                         OperationTarget = r.OperationTarget,
                                         Action = r.Action,
-                                        Message = r.Message
+                                        Message = r.Message,
+                                        RedirectionResult = r.RedirectionResult
                                     };
                             }
                             dbResultsForExport.Add(mappedR);
@@ -158,6 +160,7 @@ namespace Synthetic.Features.StandardsManagement
                                 mappedResult.OperationTarget = StandardsPipelineConstants.TargetFile;
                                 mappedResult.Action = r.Action;
                                 mappedResult.Message = r.Message;
+                                mappedResult.RedirectionResult = r.RedirectionResult;
                                 mappedFileResults.Add(mappedResult);
                             }
                         }
@@ -197,75 +200,11 @@ namespace Synthetic.Features.StandardsManagement
             }
 
             // Build ImportLogItem collection from allResults
-            var logItems = new List<ImportLogItem>();
-            foreach (var res in allResults)
+            var logItems = ImportLogItemMapper.MapAll(allResults, model =>
             {
-                var model = res.Model;
-                string action = StandardsPipelineConstants.ActionUpdated;
-                if (!res.Success)
-                {
-                    if (res.Action == "Alias Swap Failed")
-                    {
-                        action = "Alias Fail";
-                    }
-                    else if (res.Action == StandardsPipelineConstants.ActionRolledBack)
-                    {
-                        action = StandardsPipelineConstants.ActionRolledBack;
-                    }
-                    else
-                    {
-                        action = res.OperationTarget == StandardsPipelineConstants.TargetFile ? StandardsPipelineConstants.ActionSaveFailed : StandardsPipelineConstants.ActionFailed;
-                    }
-                }
-                else
-                {
-                    if (!string.IsNullOrEmpty(res.Action))
-                    {
-                        action = res.Action;
-                    }
-                    else if (res.OperationTarget == StandardsPipelineConstants.TargetFile)
-                    {
-                        action = StandardsPipelineConstants.ActionSaved;
-                    }
-                    else
-                    {
-                        var matchingItem = result.Items.FirstOrDefault(qi => qi.Model == model);
-                        if (matchingItem != null && matchingItem.WillEnforce)
-                        {
-                            action = StandardsPipelineConstants.ActionCreated;
-                        }
-                        else
-                        {
-                            action = StandardsPipelineConstants.ActionUpdated;
-                        }
-                    }
-                }
-
-                string name = (model is ElementModel em) ? (em.Name ?? "Unnamed") : model.GetType().Name;
-                string className = (model is ElementModel emClass) ? (emClass.Class ?? "Unknown") : model.GetType().Name;
-                if (className.Contains("."))
-                {
-                    className = className.Split('.').Last();
-                }
-
-                string message = res.Success ? "Operation completed successfully." : (res.ErrorMessage ?? "Unknown error occurred.");
-                if (!string.IsNullOrEmpty(res.Message))
-                {
-                    message = res.Message;
-                }
-                if (res.Warnings != null && res.Warnings.Count > 0)
-                {
-                    message += " Warnings: " + string.Join(", ", res.Warnings);
-                }
-
-                logItems.Add(new ImportLogItem
-                {
-                    Action = action,
-                    Class = className,
-                    ElementName = name,
-                    Message = message
-                });
-            }
+                var matchingItem = result.Items.FirstOrDefault(qi => qi.Model == model);
+                return matchingItem != null && matchingItem.WillEnforce;
+            });
 
             // Generate report markdown
             string markdown = StandardsReportGenerator.GenerateMarkdown(logItems, sharedReport);
@@ -404,7 +343,13 @@ namespace Synthetic.Features.StandardsManagement
             CompositeFailuresPreprocessor hostPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(sharedReport);
             hostPreprocessor.SetContext("Host");
 
-            var results = _serializationEngine.ToRevit(elementPocos, doc, null, cancellationToken, hostPreprocessor).ToList();
+            var results = _serializationEngine.ToRevit(
+                elementPocos,
+                doc,
+                null,
+                cancellationToken,
+                hostPreprocessor,
+                RedirectionDetailLevel.Itemized).ToList();
             bool anyHostFailure = results.Any(r => !r.Success);
 
             if (anyHostFailure)
@@ -421,7 +366,8 @@ namespace Synthetic.Features.StandardsManagement
                         {
                             OperationTarget = StandardsPipelineConstants.TargetDatabase,
                             Action = StandardsPipelineConstants.ActionRolledBack,
-                            Message = "Rolled back due to failure in another item."
+                            Message = "Rolled back due to failure in another item.",
+                            RedirectionResult = r.RedirectionResult
                         };
                         dbResults.Add(rolledBack);
                     }

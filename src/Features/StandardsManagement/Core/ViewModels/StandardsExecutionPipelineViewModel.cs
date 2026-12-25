@@ -356,70 +356,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             Dictionary<ObjectModel, Guid> itemKeyByModel)
         {
             var stagedByKey = stagedItems.ToDictionary(i => i.ItemKey);
-            var tracker = new ObservableCollection<ImportLogItem>();
-
-            foreach (SerializationResultModel res in allResults)
-            {
-                ObjectModel? model = res.Model;
-                string action = StandardsPipelineConstants.ActionUpdated;
-
-                if (!res.Success)
-                {
-                    if (res.Action == "Alias Swap Failed")
-                    {
-                        action = "Alias Fail";
-                    }
-                    else if (res.Action == StandardsPipelineConstants.ActionRolledBack)
-                    {
-                        action = StandardsPipelineConstants.ActionRolledBack;
-                    }
-                    else
-                    {
-                        action = res.OperationTarget == StandardsPipelineConstants.TargetFile
-                            ? StandardsPipelineConstants.ActionSaveFailed
-                            : StandardsPipelineConstants.ActionFailed;
-                    }
-                }
-                else if (!string.IsNullOrEmpty(res.Action))
-                {
-                    action = res.Action;
-                }
-                else if (res.OperationTarget == StandardsPipelineConstants.TargetFile)
-                {
-                    action = StandardsPipelineConstants.ActionSaved;
-                }
-                else if (model != null && itemKeyByModel.TryGetValue(model, out Guid itemKey) && stagedByKey.TryGetValue(itemKey, out QueueItemModel? queueItem) && queueItem.WillEnforce)
-                {
-                    action = StandardsPipelineConstants.ActionCreated;
-                }
-
-                string name = (model is ElementModel em) ? (em.Name ?? "Unnamed") : (model?.GetType().Name ?? "Unnamed");
-                string className = (model is ElementModel emClass) ? (emClass.Class ?? "Unknown") : (model?.GetType().Name ?? "Unknown");
-                if (className.Contains("."))
-                {
-                    className = className.Split('.').Last();
-                }
-
-                string message = res.Success ? "Operation completed successfully." : (res.ErrorMessage ?? "Unknown error occurred.");
-                if (!string.IsNullOrEmpty(res.Message))
-                {
-                    message = res.Message;
-                }
-                if (res.Warnings != null && res.Warnings.Count > 0)
-                {
-                    message += " Warnings: " + string.Join(", ", res.Warnings);
-                }
-
-                tracker.Add(new ImportLogItem
-                {
-                    Action = action,
-                    Class = className,
-                    ElementName = name,
-                    Message = message
-                });
-            }
-
-            return tracker;
+            List<ImportLogItem> mapped = ImportLogItemMapper.MapAll(allResults, model =>
+                model != null &&
+                itemKeyByModel.TryGetValue(model, out Guid itemKey) &&
+                stagedByKey.TryGetValue(itemKey, out QueueItemModel? queueItem) &&
+                queueItem.WillEnforce);
+            return new ObservableCollection<ImportLogItem>(mapped);
         }
 
         private void ReconcileQueueItems(
