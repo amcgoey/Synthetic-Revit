@@ -2799,6 +2799,12 @@ def build_log_filename(version_key, tfm="", is_multi_tfm=False):
     return f"output_{version_key}.log"
 
 
+def build_telemetry_filename(version_key, tfm="", is_multi_tfm=False):
+    if is_multi_tfm and tfm:
+        return f"telemetry_{version_key}_{tfm}.json"
+    return f"telemetry_{version_key}.json"
+
+
 def resolve_isolated_test_assembly_path(run_build_root, proj_name, run_id, tfm="", is_multi_tfm=False):
     """Resolve the compiled test DLL inside the isolated per-run MSBuild output root."""
     out_dir = os.path.join(run_build_root, "bin", f"{proj_name}_{run_id}")
@@ -2827,6 +2833,7 @@ def build_worker_pool_run_command(
     max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
+    telemetry_history_cap=None,
     python_exe=sys.executable,
 ):
     """Build the RevitWorkerPool run CLI command passing raw filter/category for ECMA-335 discovery."""
@@ -2873,6 +2880,9 @@ def build_worker_pool_run_command(
 
     if inactivity_timeout_seconds is not None:
         cmd.extend(["--inactivity-timeout-seconds", str(inactivity_timeout_seconds)])
+
+    if telemetry_history_cap is not None:
+        cmd.extend(["--telemetry-history-cap", str(telemetry_history_cap)])
 
     if no_shim:
         cmd.append("--no-shim")
@@ -3054,6 +3064,7 @@ def execute_revit_tests_via_pool(
     max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
+    telemetry_history_cap=None,
     runner=None,
     journal_gate_fn=None,
     expect_shim=None,
@@ -3096,6 +3107,7 @@ def execute_revit_tests_via_pool(
         max_concurrent_boots=max_concurrent_boots,
         timeout_seconds=timeout_seconds,
         inactivity_timeout_seconds=inactivity_timeout_seconds,
+        telemetry_history_cap=telemetry_history_cap,
     )
 
     try:
@@ -3639,6 +3651,7 @@ def _execute_revit_target_pool(
     max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
+    telemetry_history_cap=None,
 ):
     """Build one Revit target under build_semaphore and immediately dispatch to RevitWorkerPool."""
     start = time.monotonic()
@@ -3732,6 +3745,7 @@ def _execute_revit_target_pool(
                 max_concurrent_boots=max_concurrent_boots,
                 timeout_seconds=timeout_seconds,
                 inactivity_timeout_seconds=inactivity_timeout_seconds,
+                telemetry_history_cap=telemetry_history_cap,
                 expect_shim=not is_unshimmed,
                 details_out=pool_details,
                 print_fn=print_fn,
@@ -4244,6 +4258,7 @@ def run_test_suite(
     max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
+    telemetry_history_cap=None,
 ):
     configure_utf8_streams()
     if shards is not None and shards < 1:
@@ -4260,6 +4275,9 @@ def run_test_suite(
         sys.exit(2)
     if inactivity_timeout_seconds is not None and inactivity_timeout_seconds < 1:
         print(f"[ERROR] --inactivity-timeout-seconds must be >= 1 (got {inactivity_timeout_seconds}).")
+        sys.exit(2)
+    if telemetry_history_cap is not None and telemetry_history_cap < 1:
+        print(f"[ERROR] --telemetry-history-cap must be >= 1 (got {telemetry_history_cap}).")
         sys.exit(2)
 
     workspace_path = os.getcwd()
@@ -4474,6 +4492,7 @@ def run_test_suite(
                         max_concurrent_boots,
                         timeout_seconds,
                         inactivity_timeout_seconds,
+                        telemetry_history_cap,
                     ): ver
                     for ver, csproj_list in eligible_revit_targets
                 }
@@ -4644,6 +4663,13 @@ def parse_cli_args(argv=None):
         help="Hard outer wall-clock timeout in seconds for RevitWorkerPool shards and cold runs (>= 1, default 3600)",
     )
     parser.add_argument(
+        "--telemetry-history-cap",
+        dest="telemetry_history_cap",
+        type=int,
+        default=None,
+        help="Max retained run records in telemetry_runs.jsonl (>= 1, default 50)",
+    )
+    parser.add_argument(
         "--no-auto-upgrade",
         dest="no_auto_upgrade",
         action="store_true",
@@ -4684,6 +4710,8 @@ def parse_cli_args(argv=None):
         parser.error("--timeout-seconds must be >= 1.")
     if args.inactivity_timeout_seconds is not None and args.inactivity_timeout_seconds < 1:
         parser.error("--inactivity-timeout-seconds must be >= 1.")
+    if args.telemetry_history_cap is not None and args.telemetry_history_cap < 1:
+        parser.error("--telemetry-history-cap must be >= 1.")
 
     if args.target_version is not None:
         raw_ver = args.target_version
@@ -4720,5 +4748,6 @@ if __name__ == "__main__":
         max_concurrent_boots=_args.max_concurrent_boots,
         timeout_seconds=_args.timeout_seconds,
         inactivity_timeout_seconds=_args.inactivity_timeout_seconds,
+        telemetry_history_cap=_args.telemetry_history_cap,
     )
 

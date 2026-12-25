@@ -44,6 +44,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly Action<string>? _diagnosticLogger;
     private readonly StartupBootProtector? _startupProtector;
     private readonly FixtureTimingCache _timingCache;
+    private readonly RunTelemetryStore _telemetryStore;
     private readonly IMemoryProbe _memoryProbe;
     private readonly IDesktopLockProbe _desktopLockProbe;
 
@@ -136,10 +137,18 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         _currentLatestVersionProvider = currentLatestVersionProvider ?? ResolveDefaultLatestVersion;
         _diagnosticLogger = diagnosticLogger;
         _startupProtector = startupProtector;
+        if (_options.TelemetryHistoryCap < SupervisorOptions.MinTelemetryHistoryCap)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"TelemetryHistoryCap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {_options.TelemetryHistoryCap}).");
+        }
+
         _timingCache = timingCache ?? new FixtureTimingCache(
             _options.TimingCacheDirectory,
             diagnosticLogger: diagnosticLogger,
             timeProvider: _timeProvider);
+        _telemetryStore = new RunTelemetryStore(_timingCache.CacheRootDirectory, _diagnosticLogger);
         _memoryProbe = memoryProbe ?? _options.MemoryProbe ?? new Win32MemoryProbe();
         _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
         _lastActivityUtc = _timeProvider.GetUtcNow();
@@ -498,89 +507,284 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         ArgumentNullException.ThrowIfNull(options);
 
         string fullTrxPath = Path.GetFullPath(options.TrxPath);
-        lock (_sync)
-        {
-            if (_disposed || _draining)
-            {
-                return TestExecutionHelper.InfrastructureFailureResult(
-                    options.RevitVersion,
-                    fullTrxPath,
-                    Array.Empty<string>(),
-                    EffectiveShimEnabled,
-                    "Worker pool supervisor is draining.");
-            }
-
-            if (_drainingWhenIdle)
-            {
-                return TestExecutionHelper.InfrastructureFailureResult(
-                    options.RevitVersion,
-                    fullTrxPath,
-                    Array.Empty<string>(),
-                    EffectiveShimEnabled,
-                    DrainingWhenIdleErrorMessage);
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(options.AssemblyPath) || !File.Exists(options.AssemblyPath))
-        {
-            return TestExecutionHelper.InfrastructureFailureResult(
-                options.RevitVersion,
-                fullTrxPath,
-                Array.Empty<string>(),
-                EffectiveShimEnabled,
-                $"Test assembly not found: '{options.AssemblyPath}'.");
-        }
-
-        string fullAssemblyPath = Path.GetFullPath(options.AssemblyPath);
-        RevitInstallation? installation = _discovery.TryFindInstallation(options.RevitVersion);
-        if (installation is null)
-        {
-            return TestExecutionHelper.InfrastructureFailureResult(
-                options.RevitVersion,
-                fullTrxPath,
-                Array.Empty<string>(),
-                EffectiveShimEnabled,
-                $"Autodesk Revit {options.RevitVersion} installation was not found.");
-        }
-
         bool countingAsPreparing = false;
         bool countingAsInFlight = false;
         Guid runId = Guid.NewGuid();
+        long runStartTimestamp = _timeProvider.GetTimestamp();
+        DateTimeOffset runTimestampUtc = _timeProvider.GetUtcNow();
         var stagingDirs = new List<string>();
         ShardExecutionState[]? shardStates = null;
+        string waveMode = options.Shards.HasValue
+            ? DurationWeightedLptSharder.ExplicitWaveMode
+            : DurationWeightedLptSharder.StaticWaveMode;
+        int unitCount = 0;
+        var ramSamples = new List<ulong>();
+        var ramLock = new object();
+        int effectiveHistoryCap = options.TelemetryHistoryCap is int reqCap && reqCap >= SupervisorOptions.MinTelemetryHistoryCap
+            ? reqCap
+            : _options.TelemetryHistoryCap;
 
+        void SampleRam()
+        {
+            try
+            {
+                ulong bytes = _memoryProbe.GetAvailablePhysicalBytes();
+                lock (ramLock)
+                {
+                    ramSamples.Add(bytes);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"[telemetry] Warning: failed to sample available memory: {ex.Message}");
+            }
+        }
+
+        SampleRam();
+
+        OneShotRunResult? runResult = null;
         try
         {
+            if (options.TelemetryHistoryCap is int invalidCap && invalidCap < SupervisorOptions.MinTelemetryHistoryCap)
+            {
+                runResult = TestExecutionHelper.InfrastructureFailureResult(
+                    options.RevitVersion,
+                    fullTrxPath,
+                    Array.Empty<string>(),
+                    EffectiveShimEnabled,
+                    $"--telemetry-history-cap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {invalidCap}).",
+                    shardCount: 0);
+            }
+            else
+            {
+                bool earlyRejected = false;
+                lock (_sync)
+                {
+                    if (_disposed || _draining)
+                    {
+                        runResult = TestExecutionHelper.InfrastructureFailureResult(
+                            options.RevitVersion,
+                            fullTrxPath,
+                            Array.Empty<string>(),
+                            EffectiveShimEnabled,
+                            "Worker pool supervisor is draining.",
+                            shardCount: 0);
+                        earlyRejected = true;
+                    }
+                    else if (_drainingWhenIdle)
+                    {
+                        runResult = TestExecutionHelper.InfrastructureFailureResult(
+                            options.RevitVersion,
+                            fullTrxPath,
+                            Array.Empty<string>(),
+                            EffectiveShimEnabled,
+                            DrainingWhenIdleErrorMessage,
+                            shardCount: 0);
+                        earlyRejected = true;
+                    }
+                }
+
+                if (!earlyRejected && (string.IsNullOrWhiteSpace(options.AssemblyPath) || !File.Exists(options.AssemblyPath)))
+                {
+                    runResult = TestExecutionHelper.InfrastructureFailureResult(
+                        options.RevitVersion,
+                        fullTrxPath,
+                        Array.Empty<string>(),
+                        EffectiveShimEnabled,
+                        $"Test assembly not found: '{options.AssemblyPath}'.",
+                        shardCount: 0);
+                    earlyRejected = true;
+                }
+
+                string? fullAssemblyPath = null;
+                if (!earlyRejected)
+                {
+                    fullAssemblyPath = Path.GetFullPath(options.AssemblyPath);
+                    RevitInstallation? installation = _discovery.TryFindInstallation(options.RevitVersion);
+                    if (installation is null)
+                    {
+                        runResult = TestExecutionHelper.InfrastructureFailureResult(
+                            options.RevitVersion,
+                            fullTrxPath,
+                            Array.Empty<string>(),
+                            EffectiveShimEnabled,
+                            $"Autodesk Revit {options.RevitVersion} installation was not found.",
+                            shardCount: 0);
+                        earlyRejected = true;
+                    }
+                }
+
+                if (!earlyRejected)
+                {
+                    lock (_sync)
+                    {
+                        if (_disposed || _draining)
+                        {
+                            runResult = TestExecutionHelper.InfrastructureFailureResult(
+                                options.RevitVersion,
+                                fullTrxPath,
+                                Array.Empty<string>(),
+                                EffectiveShimEnabled,
+                                "Worker pool supervisor is draining.",
+                                shardCount: 0);
+                            earlyRejected = true;
+                        }
+                        else if (_drainingWhenIdle)
+                        {
+                            runResult = TestExecutionHelper.InfrastructureFailureResult(
+                                options.RevitVersion,
+                                fullTrxPath,
+                                Array.Empty<string>(),
+                                EffectiveShimEnabled,
+                                DrainingWhenIdleErrorMessage,
+                                shardCount: 0);
+                            earlyRejected = true;
+                        }
+                        else
+                        {
+                            _preparingRuns++;
+                            countingAsPreparing = true;
+                            if (_started)
+                            {
+                                TouchActivityLocked();
+                            }
+                        }
+                    }
+                }
+
+                if (!earlyRejected)
+                {
+                    runResult = await ExecutePreparedRunAsync(
+                        runId,
+                        options,
+                        fullAssemblyPath!,
+                        fullTrxPath,
+                        SampleRam,
+                        state =>
+                        {
+                            shardStates = state;
+                        },
+                        (wm, uc) =>
+                        {
+                            waveMode = wm;
+                            unitCount = uc;
+                        },
+                        () =>
+                        {
+                            countingAsPreparing = false;
+                            countingAsInFlight = true;
+                        },
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            string[] workerIds = shardStates is null
+                ? Array.Empty<string>()
+                : shardStates
+                    .Where(s => s is not null && !string.IsNullOrWhiteSpace(s.WorkerId))
+                    .Select(s => s.WorkerId!)
+                    .ToArray();
+            runResult = TestExecutionHelper.InfrastructureFailureResult(
+                options.RevitVersion,
+                fullTrxPath,
+                workerIds,
+                EffectiveShimEnabled,
+                ex.Message,
+                shardStates?.Length ?? 0,
+                lockedDesktop: BootTimeoutHelper.IsLockedDesktop(ex));
+        }
+        finally
+        {
+            ShardStagingHelper.CleanupStagingDirectories(stagingDirs, _diagnosticLogger);
+            SampleRam();
+
+            ulong[] ramSnapshot;
+            lock (ramLock)
+            {
+                ramSnapshot = ramSamples.ToArray();
+            }
+
+            OneShotRunResult effectiveResult = runResult ?? TestExecutionHelper.InfrastructureFailureResult(
+                options.RevitVersion,
+                fullTrxPath,
+                Array.Empty<string>(),
+                EffectiveShimEnabled,
+                "Run exited unexpectedly without a result.",
+                shardStates?.Length ?? 0);
+
+            RunTelemetryRecord? emittedTelemetry = PersistRunTelemetry(
+                runId.ToString("N"),
+                runTimestampUtc,
+                options,
+                fullTrxPath,
+                effectiveResult,
+                shardStates,
+                waveMode,
+                unitCount,
+                Math.Max(0.0, _timeProvider.GetElapsedTime(runStartTimestamp).TotalMilliseconds),
+                ramSnapshot,
+                effectiveHistoryCap);
+
+            if (emittedTelemetry is not null)
+            {
+                runResult = WithTelemetrySummary(effectiveResult, emittedTelemetry);
+            }
+
+            bool anyDispatched = shardStates is not null && shardStates.Any(s => s is not null && s.Dispatched);
             lock (_sync)
             {
-                if (_disposed || _draining)
+                if (countingAsPreparing)
                 {
-                    return TestExecutionHelper.InfrastructureFailureResult(
-                        options.RevitVersion,
-                        fullTrxPath,
-                        Array.Empty<string>(),
-                        EffectiveShimEnabled,
-                        "Worker pool supervisor is draining.");
+                    _preparingRuns--;
                 }
 
-                if (_drainingWhenIdle)
+                if (countingAsInFlight)
                 {
-                    return TestExecutionHelper.InfrastructureFailureResult(
-                        options.RevitVersion,
-                        fullTrxPath,
-                        Array.Empty<string>(),
-                        EffectiveShimEnabled,
-                        DrainingWhenIdleErrorMessage);
+                    _activeRunTasks.TryRemove(runId, out _);
+                    _scheduler.UnregisterRun(runId);
+
+                    _inFlightRuns--;
                 }
 
-                _preparingRuns++;
-                countingAsPreparing = true;
-                if (_started)
+                if (countingAsInFlight || _started)
                 {
                     TouchActivityLocked();
                 }
-            }
 
+                if (!_draining && !_disposed)
+                {
+                    if (_drainingWhenIdle)
+                    {
+                        MaybeTriggerDrainWhenIdleLocked();
+                    }
+
+                    if (!_draining && anyDispatched)
+                    {
+                        ScheduleLocked();
+                    }
+                }
+            }
+        }
+
+        return runResult!;
+    }
+
+    private async Task<OneShotRunResult> ExecutePreparedRunAsync(
+        Guid runId,
+        OneShotRunOptions options,
+        string fullAssemblyPath,
+        string fullTrxPath,
+        Action sampleRam,
+        Action<ShardExecutionState[]> onShardStatesCreated,
+        Action<string, int> onPlanPrepared,
+        Action onTransitionedToInFlight,
+        CancellationToken cancellationToken)
+    {
+        var stagingDirs = new List<string>();
+        try
+        {
             RunPlanPreparationResult runPlan = TestExecutionHelper.PrepareRunPlan(
                 options.RevitVersion,
                 fullAssemblyPath,
@@ -597,6 +801,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 options.SplitThresholdSeconds,
                 initialAvailableBytes: _memoryProbe.GetAvailablePhysicalBytes());
 
+            onPlanPrepared(runPlan.WaveMode, runPlan.UnitCount);
+
             if (!runPlan.ShouldExecute)
             {
                 return runPlan.ImmediateResult!;
@@ -608,7 +814,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
 
             IReadOnlyList<TestShardPlan> shards = runPlan.Shards;
-            shardStates = new ShardExecutionState[shards.Count];
+            var shardStates = new ShardExecutionState[shards.Count];
+            onShardStatesCreated(shardStates);
 
             using var runExecutionCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
@@ -630,9 +837,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 EnsureStartedLocked(Path.GetDirectoryName(fullAssemblyPath));
 
                 _preparingRuns--;
-                countingAsPreparing = false;
                 _inFlightRuns++;
-                countingAsInFlight = true;
+                onTransitionedToInFlight();
                 TouchActivityLocked();
                 _scheduler.RegisterRun(runId);
                 _activeRunTasks[runId] = new ActiveRunTracking(runExecutionCts);
@@ -677,7 +883,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     state,
                     shardAssemblyPath,
                     preferredWorkerId,
-                    shardRunCts);
+                    shardRunCts,
+                    sampleRam);
             }
 
             await Task.WhenAll(shardTasks).ConfigureAwait(false);
@@ -799,61 +1006,9 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 Error = null
             };
         }
-        catch (Exception ex)
-        {
-            string[] workerIds = shardStates is null
-                ? Array.Empty<string>()
-                : shardStates
-                    .Where(s => s is not null && !string.IsNullOrWhiteSpace(s.WorkerId))
-                    .Select(s => s.WorkerId!)
-                    .ToArray();
-            return TestExecutionHelper.InfrastructureFailureResult(
-                options.RevitVersion,
-                fullTrxPath,
-                workerIds,
-                EffectiveShimEnabled,
-                ex.Message,
-                shardStates?.Length ?? 0,
-                lockedDesktop: BootTimeoutHelper.IsLockedDesktop(ex));
-        }
         finally
         {
             ShardStagingHelper.CleanupStagingDirectories(stagingDirs, _diagnosticLogger);
-
-            bool anyDispatched = shardStates is not null && shardStates.Any(s => s is not null && s.Dispatched);
-            lock (_sync)
-            {
-                if (countingAsPreparing)
-                {
-                    _preparingRuns--;
-                }
-
-                if (countingAsInFlight)
-                {
-                    _activeRunTasks.TryRemove(runId, out _);
-                    _scheduler.UnregisterRun(runId);
-
-                    _inFlightRuns--;
-                }
-
-                if (countingAsInFlight || _started)
-                {
-                    TouchActivityLocked();
-                }
-
-                if (!_draining && !_disposed)
-                {
-                    if (_drainingWhenIdle)
-                    {
-                        MaybeTriggerDrainWhenIdleLocked();
-                    }
-
-                    if (!_draining && anyDispatched)
-                    {
-                        ScheduleLocked();
-                    }
-                }
-            }
         }
     }
 
@@ -1276,6 +1431,18 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     };
                 }
 
+                if (request.Run.TelemetryHistoryCap is int requestedCap &&
+                    requestedCap < SupervisorOptions.MinTelemetryHistoryCap)
+                {
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = $"--telemetry-history-cap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {requestedCap})."
+                    };
+                }
+
                 var runOptions = new OneShotRunOptions
                 {
                     RevitVersion = request.Run.Version,
@@ -1294,7 +1461,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     Shards = request.Run.Shards,
                     Diagnostics = request.Run.Diagnostics,
                     ShardGranularity = parsedGranularity,
-                    SplitThresholdSeconds = request.Run.SplitThresholdSeconds
+                    SplitThresholdSeconds = request.Run.SplitThresholdSeconds,
+                    TelemetryHistoryCap = request.Run.TelemetryHistoryCap
                 };
 
                 OneShotRunResult result = await RunAsync(runOptions, cancellationToken).ConfigureAwait(false);
@@ -2503,6 +2671,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     : 0;
                 nextRetryIndex = Math.Max(nextRetryIndex, failedIndex) + 1;
 
+                lock (_sync)
+                {
+                    worker.PrePipeRetryCount++;
+                }
+
                 Log(
                     $"[supervisor] Worker PID={ex.ProcessId} (Revit {worker.Version}, workerId={abortedId}) exited " +
                     $"(code {ex.ExitCode?.ToString() ?? "unknown"}) before named pipe '{ex.PipeName}' opened; " +
@@ -2629,6 +2802,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
             else if (bootFailureError is not null)
             {
+                if (worker.PrePipeRetryCount > 0 && !bootFailureError.Data.Contains("PrePipeRetryCount"))
+                {
+                    bootFailureError.Data["PrePipeRetryCount"] = worker.PrePipeRetryCount;
+                }
+
                 worker.WarmWaitTcs.TrySetException(bootFailureError);
                 FailOnePendingLocked(worker.Version, worker.ProjectRoot, bootFailureError);
                 if (_standbyTargets.Remove(worker.Version))
@@ -3180,7 +3358,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         ShardExecutionState state,
         string shardAssemblyPath,
         string? preferredWorkerId,
-        CancellationTokenSource shardRunCts)
+        CancellationTokenSource shardRunCts,
+        Action? sampleRam = null)
     {
         WorkerAssignment? assignment = null;
         if (!string.IsNullOrWhiteSpace(preferredWorkerId))
@@ -3188,6 +3367,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             state.WorkerId = preferredWorkerId;
         }
 
+        long queueStartTimestamp = _timeProvider.GetTimestamp();
+        long? execStartTimestamp = null;
         try
         {
             assignment = await AcquireWorkerAsync(
@@ -3199,14 +3380,18 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 shardRunCts.Token,
                 estimatedWeightMs: state.Shard.EstimatedWeightMs).ConfigureAwait(false);
 
+            state.QueueWaitDuration = _timeProvider.GetElapsedTime(queueStartTimestamp);
             state.WorkerId = assignment.Worker.WorkerId;
             state.BootDuration = assignment.Worker.BootDuration;
+            state.PrePipeRetryCount = assignment.Worker.PrePipeRetryCount;
             state.Dispatched = true;
+            sampleRam?.Invoke();
 
             // Lazy auto-start policy: keep at least 1 standby worker only for CURRENT_LATEST_VERSION
             // unless already warmed higher (e.g., 2). Older versions keep target=0 unless explicitly warmed.
             ApplyLazyLatestPolicyOnDispatch(options.RevitVersion);
 
+            execStartTimestamp = _timeProvider.GetTimestamp();
             state.Outcome = await TestExecutionHelper.ExecuteShardOnReadyWorkerAsync(
                 assignment.Process,
                 assignment.PipeClient,
@@ -3228,6 +3413,13 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
+            if (ex.Data.Contains("PrePipeRetryCount") &&
+                ex.Data["PrePipeRetryCount"] is int retries &&
+                retries > state.PrePipeRetryCount)
+            {
+                state.PrePipeRetryCount = retries;
+            }
+
             state.Error = ex;
             try
             {
@@ -3239,11 +3431,357 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         finally
         {
+            if (execStartTimestamp is long startTs)
+            {
+                state.ActualDuration = _timeProvider.GetElapsedTime(startTs);
+            }
+            else if (!state.Dispatched && !state.QueueWaitDuration.HasValue)
+            {
+                state.QueueWaitDuration = _timeProvider.GetElapsedTime(queueStartTimestamp);
+            }
+
+            sampleRam?.Invoke();
+
             if (assignment is not null)
             {
                 await ReleaseAndTerminateConsumedWorkerAsync(assignment.Worker).ConfigureAwait(false);
             }
         }
+    }
+
+    private RunTelemetryRecord? PersistRunTelemetry(
+        string runId,
+        DateTimeOffset timestampUtc,
+        OneShotRunOptions options,
+        string fullTrxPath,
+        OneShotRunResult result,
+        ShardExecutionState[]? shardStates,
+        string waveMode,
+        int unitCount,
+        double makespanMs,
+        IReadOnlyList<ulong> ramSamples,
+        int historyCap)
+    {
+        try
+        {
+            (string snapshotPath, string? tfm) = RunTelemetryStore.ResolveSnapshotPath(options.RevitVersion, fullTrxPath);
+
+            var shardRecords = new List<ShardTelemetryRecord>();
+            var dispatchedDurationsMs = new List<double>();
+            var bootDurationsMs = new List<double>();
+            var queueWaitsMs = new List<double>();
+            double sumTestDurationMs = 0.0;
+            int prePipeRetryCount = 0;
+            int inactivityTimeoutCount = 0;
+            int hardTimeoutCount = 0;
+
+            if (shardStates is not null)
+            {
+                foreach (ShardExecutionState? state in shardStates)
+                {
+                    if (state is null)
+                    {
+                        continue;
+                    }
+
+                    prePipeRetryCount += state.PrePipeRetryCount;
+                    double actualMs = state.ActualDuration is TimeSpan actual && actual >= TimeSpan.Zero && double.IsFinite(actual.TotalMilliseconds)
+                        ? actual.TotalMilliseconds
+                        : 0.0;
+                    if (state.Dispatched)
+                    {
+                        dispatchedDurationsMs.Add(actualMs);
+                    }
+
+                    double? bootMs = null;
+                    if (state.BootDuration is TimeSpan boot && boot > TimeSpan.Zero && double.IsFinite(boot.TotalMilliseconds))
+                    {
+                        bootMs = boot.TotalMilliseconds;
+                        bootDurationsMs.Add(bootMs.Value);
+                    }
+
+                    double? queueWaitMs = null;
+                    if (state.QueueWaitDuration is TimeSpan q && q >= TimeSpan.Zero && double.IsFinite(q.TotalMilliseconds))
+                    {
+                        queueWaitMs = q.TotalMilliseconds;
+                        queueWaitsMs.Add(queueWaitMs.Value);
+                    }
+
+                    IReadOnlyList<ricaun.NUnit.Models.TestModel> executedTests = CollectExecutedTestModels(state);
+                    foreach (ricaun.NUnit.Models.TestModel test in executedTests)
+                    {
+                        if (double.IsFinite(test.Time) && test.Time > 0.0)
+                        {
+                            sumTestDurationMs += test.Time;
+                        }
+                    }
+
+                    string? timeoutKind = null;
+                    string? lastCompletedTest = state.LastCompletedTest;
+                    string status;
+                    if (state.Error is PipeExecutionTimeoutException pte)
+                    {
+                        status = "timeout";
+                        timeoutKind = pte.TimeoutKind;
+                        lastCompletedTest = pte.LastCompletedTest;
+                        if (string.Equals(pte.TimeoutKind, PipeExecutionTimeoutException.HardKind, StringComparison.OrdinalIgnoreCase))
+                        {
+                            hardTimeoutCount++;
+                        }
+                        else
+                        {
+                            inactivityTimeoutCount++;
+                        }
+                    }
+                    else if (state.Error is OperationCanceledException)
+                    {
+                        status = "cancelled";
+                    }
+                    else if (state.Error is not null)
+                    {
+                        status = "failed";
+                    }
+                    else if (state.Outcome.HasValue)
+                    {
+                        status = "completed";
+                    }
+                    else
+                    {
+                        status = "notDispatched";
+                    }
+
+                    IReadOnlyList<string> unexecutedTests = ComputeUnexecutedTests(state.Shard, executedTests);
+                    shardRecords.Add(new ShardTelemetryRecord
+                    {
+                        ShardIndex = state.ShardIndex,
+                        WorkerId = state.WorkerId,
+                        EstimatedMs = state.Shard.EstimatedWeightMs,
+                        ActualMs = Math.Round(actualMs, 2),
+                        TestCount = state.Shard.TotalMethodCount,
+                        BootMs = bootMs.HasValue ? Math.Round(bootMs.Value, 2) : null,
+                        QueueWaitMs = queueWaitMs.HasValue ? Math.Round(queueWaitMs.Value, 2) : null,
+                        Status = status,
+                        TimeoutKind = timeoutKind,
+                        LastCompletedTest = lastCompletedTest,
+                        UnexecutedTests = unexecutedTests
+                    });
+                }
+            }
+
+            double idleSkewPct = RunTelemetryStore.ComputeIdleSkewPct(dispatchedDurationsMs);
+            double? bootMinMs = bootDurationsMs.Count > 0 ? Math.Round(bootDurationsMs.Min(), 2) : null;
+            double? bootAvgMs = bootDurationsMs.Count > 0 ? Math.Round(bootDurationsMs.Average(), 2) : null;
+            double? bootMaxMs = bootDurationsMs.Count > 0 ? Math.Round(bootDurationsMs.Max(), 2) : null;
+            double? queueWaitAvgMs = queueWaitsMs.Count > 0 ? Math.Round(queueWaitsMs.Average(), 2) : null;
+
+            ulong? ramMinBytes = null;
+            ulong? ramAvgBytes = null;
+            if (ramSamples.Count > 0)
+            {
+                ulong min = ramSamples[0];
+                double sum = 0.0;
+                foreach (ulong sample in ramSamples)
+                {
+                    if (sample < min)
+                    {
+                        min = sample;
+                    }
+
+                    sum += sample;
+                }
+
+                ramMinBytes = min;
+                ramAvgBytes = (ulong)Math.Round(sum / ramSamples.Count);
+            }
+
+            var record = new RunTelemetryRecord
+            {
+                RunId = runId,
+                TimestampUtc = timestampUtc,
+                RevitVersion = options.RevitVersion,
+                Tfm = tfm,
+                ShardGranularity = options.ShardGranularity.ToString(),
+                SplitThresholdSeconds = options.SplitThresholdSeconds,
+                WaveMode = waveMode,
+                ActiveCap = ActiveCap,
+                MaxConcurrentBoots = MaxConcurrentBoots,
+                ShardCount = result.ShardCount,
+                UnitCount = unitCount,
+                TotalTests = result.TotalTests,
+                Passed = result.PassedTests,
+                Failed = result.FailedTests,
+                Skipped = result.SkippedTests,
+                ZeroMatches = result.ZeroMatches,
+                MakespanMs = Math.Round(Math.Max(0.0, makespanMs), 2),
+                SumTestDurationMs = Math.Round(sumTestDurationMs, 2),
+                IdleSkewPct = idleSkewPct,
+                BootMinMs = bootMinMs,
+                BootAvgMs = bootAvgMs,
+                BootMaxMs = bootMaxMs,
+                QueueWaitAvgMs = queueWaitAvgMs,
+                RamMinBytes = ramMinBytes,
+                RamAvgBytes = ramAvgBytes,
+                PrePipeRetryCount = prePipeRetryCount,
+                InactivityTimeoutCount = inactivityTimeoutCount,
+                HardTimeoutCount = hardTimeoutCount,
+                ExitCode = result.ExitCode,
+                Error = result.Error,
+                TelemetrySnapshotPath = snapshotPath,
+                Shards = shardRecords
+            };
+
+            try
+            {
+                record.TelemetrySnapshotPath = _telemetryStore.WriteSnapshot(record, fullTrxPath);
+            }
+            catch (Exception snapEx)
+            {
+                Log($"[telemetry] Warning: failed to write telemetry snapshot '{snapshotPath}': {snapEx.Message}");
+            }
+
+            try
+            {
+                _telemetryStore.AppendRunRecord(record, historyCap);
+            }
+            catch (Exception histEx)
+            {
+                Log($"[telemetry] Warning: failed to append telemetry history '{_telemetryStore.HistoryFilePath}': {histEx.Message}");
+            }
+
+            return record;
+        }
+        catch (Exception ex)
+        {
+            Log($"[telemetry] Warning: failed to build run telemetry: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static OneShotRunResult WithTelemetrySummary(OneShotRunResult result, RunTelemetryRecord telemetry)
+    {
+        return new OneShotRunResult
+        {
+            Success = result.Success,
+            ExitCode = result.ExitCode,
+            Version = result.Version,
+            TrxPath = result.TrxPath,
+            WorkerIds = result.WorkerIds,
+            ShardCount = result.ShardCount,
+            TotalTests = result.TotalTests,
+            PassedTests = result.PassedTests,
+            FailedTests = result.FailedTests,
+            SkippedTests = result.SkippedTests,
+            ZeroMatches = result.ZeroMatches,
+            ShimEnabled = result.ShimEnabled,
+            LockedDesktop = result.LockedDesktop,
+            Error = result.Error,
+            WaveMode = telemetry.WaveMode,
+            MakespanMs = telemetry.MakespanMs,
+            IdleSkewPct = telemetry.IdleSkewPct,
+            InactivityTimeoutCount = telemetry.InactivityTimeoutCount,
+            HardTimeoutCount = telemetry.HardTimeoutCount,
+            TelemetrySnapshotPath = telemetry.TelemetrySnapshotPath
+        };
+    }
+
+    private static IReadOnlyList<ricaun.NUnit.Models.TestModel> CollectExecutedTestModels(ShardExecutionState state)
+    {
+        if (state.Outcome.HasValue)
+        {
+            ricaun.NUnit.Models.TestAssemblyModel? assemblyModel = state.Outcome.Value.Execution.AssemblyResult;
+            if (assemblyModel?.Tests is { Count: > 0 })
+            {
+                var models = new List<ricaun.NUnit.Models.TestModel>();
+                foreach (ricaun.NUnit.Models.TestTypeModel typeModel in assemblyModel.Tests)
+                {
+                    if (typeModel?.Tests is null)
+                    {
+                        continue;
+                    }
+
+                    foreach (ricaun.NUnit.Models.TestModel test in typeModel.Tests)
+                    {
+                        if (test is not null)
+                        {
+                            models.Add(test);
+                        }
+                    }
+                }
+
+                if (models.Count > 0)
+                {
+                    return models;
+                }
+            }
+
+            if (state.Outcome.Value.Execution.StreamedTests is { Count: > 0 } streamed)
+            {
+                return streamed;
+            }
+        }
+
+        return state.SnapshotCompletedStreamedTests();
+    }
+
+    private static IReadOnlyList<string> ComputeUnexecutedTests(
+        TestShardPlan shard,
+        IReadOnlyList<ricaun.NUnit.Models.TestModel> executedTests)
+    {
+        if (shard.Fixtures is null || shard.Fixtures.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var planned = new List<string>();
+        var seenPlanned = new HashSet<string>(StringComparer.Ordinal);
+        foreach (DiscoveredFixtureTests fixture in shard.Fixtures)
+        {
+            foreach (string methodFullName in fixture.TestFullNames)
+            {
+                if (!string.IsNullOrWhiteSpace(methodFullName) && seenPlanned.Add(methodFullName))
+                {
+                    planned.Add(methodFullName);
+                }
+            }
+        }
+
+        if (planned.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var completedNames = new List<string>(executedTests.Count);
+        foreach (ricaun.NUnit.Models.TestModel test in executedTests)
+        {
+            if (!string.IsNullOrWhiteSpace(test?.FullName))
+            {
+                completedNames.Add(test.FullName);
+            }
+        }
+
+        var unexecuted = new List<string>();
+        foreach (string methodFullName in planned)
+        {
+            bool executed = false;
+            foreach (string completed in completedNames)
+            {
+                if (string.Equals(completed, methodFullName, StringComparison.Ordinal) ||
+                    (completed.StartsWith(methodFullName, StringComparison.Ordinal) &&
+                     completed.Length > methodFullName.Length &&
+                     completed[methodFullName.Length] is '.' or '('))
+                {
+                    executed = true;
+                    break;
+                }
+            }
+
+            if (!executed)
+            {
+                unexecuted.Add(methodFullName);
+            }
+        }
+
+        return unexecuted.Count == 0 ? Array.Empty<string>() : unexecuted;
     }
 
     private void UpdateTimingCacheFromCompletedShards(
@@ -3381,6 +3919,25 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         public TimeSpan? BootDuration { get; set; }
 
+        public TimeSpan? QueueWaitDuration { get; set; }
+
+        public TimeSpan? ActualDuration { get; set; }
+
+        public int PrePipeRetryCount { get; set; }
+
+        public string? LastCompletedTest
+        {
+            get
+            {
+                lock (_streamedLock)
+                {
+                    return _completedStreamedTests.Count == 0
+                        ? null
+                        : _completedStreamedTests[^1].FullName;
+                }
+            }
+        }
+
         public bool Dispatched { get; set; }
 
         public ShardExecutionOutcome? Outcome { get; set; }
@@ -3480,6 +4037,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         public Guid? ReservedForActiveSlotId { get; set; }
 
         public TimeSpan? BootDuration { get; set; }
+
+        public int PrePipeRetryCount { get; set; }
 
         public LaunchedWorkerProcess? Process { get; set; }
 

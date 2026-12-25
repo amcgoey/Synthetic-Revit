@@ -61,4 +61,6 @@ public sealed class OneShotRunOptions
     public ShardGranularity ShardGranularity { get; init; } = ShardGranularity.IsolatedDocMethods;
 
     public int SplitThresholdSeconds { get; init; } = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
+
+    public int? TelemetryHistoryCap { get; init; }
 }

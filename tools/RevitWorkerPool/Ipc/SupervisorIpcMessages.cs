@@ -101,6 +101,9 @@ public sealed class SupervisorRunPayload
 
     [JsonProperty("splitThresholdSeconds")]
     public int SplitThresholdSeconds { get; init; } = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
+
+    [JsonProperty("telemetryHistoryCap", NullValueHandling = NullValueHandling.Ignore)]
+    public int? TelemetryHistoryCap { get; init; }
 }
 
 /// <summary>
