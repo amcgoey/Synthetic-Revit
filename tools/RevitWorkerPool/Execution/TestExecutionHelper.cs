@@ -23,7 +23,8 @@ namespace RevitWorkerPool.Execution;
 internal readonly record struct FilterPreparationResult(
     bool ShouldExecute,
     string[] ResolvedTestFilters,
-    OneShotRunResult? ImmediateResult);
+    OneShotRunResult? ImmediateResult,
+    TestDiscoveryResult? DiscoveryResult = null);
 
 /// <summary>
 /// Result of pre-dispatch ECMA-335 discovery and duration-weighted LPT fixture sharding.
@@ -82,11 +83,12 @@ internal static class TestExecutionHelper
         string? category,
         IReadOnlyList<string>? categories,
         bool shimEnabled,
-        Action<string>? logger)
+        Action<string>? logger,
+        bool discoverWhenUnfiltered = false)
     {
         bool hasFilter = filters is not null && filters.Any(f => !string.IsNullOrWhiteSpace(f));
         List<string> effectiveCategories = NormalizeCategories(category, categories);
-        if (!hasFilter && effectiveCategories.Count == 0)
+        if (!hasFilter && effectiveCategories.Count == 0 && !discoverWhenUnfiltered)
         {
             return new FilterPreparationResult(
                 ShouldExecute: true,
@@ -111,10 +113,15 @@ internal static class TestExecutionHelper
                 ImmediateResult: immediate);
         }
 
+        string[] resolvedFilters = (hasFilter || effectiveCategories.Count > 0)
+            ? discoveryResult.RicaunTestFilters.ToArray()
+            : Array.Empty<string>();
+
         return new FilterPreparationResult(
             ShouldExecute: true,
-            ResolvedTestFilters: discoveryResult.RicaunTestFilters.ToArray(),
-            ImmediateResult: null);
+            ResolvedTestFilters: resolvedFilters,
+            ImmediateResult: null,
+            DiscoveryResult: discoveryResult);
     }
 
     /// <summary>

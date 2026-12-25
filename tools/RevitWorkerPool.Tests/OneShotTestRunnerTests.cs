@@ -548,6 +548,115 @@ public class OneShotTestRunnerTests
         Assert.That(events.Single(e => e.Kind == RevitWorkerPool.Ipc.ProgressEventKinds.ShardCompleted).Status, Is.EqualTo("timeout"));
     }
 
+    [Test]
+    public async Task PrepareExecutionFilters_ReturnsDiscoveryResult_AndOneShotReusesItWithoutSecondDiscovery()
+    {
+        string dllPath = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "OneShotReuseSuite.dll"),
+            "OneShotReuseSuite",
+            """
+            using NUnit.Framework;
+
+            namespace OneShotReuseSuite
+            {
+                [TestFixture]
+                [Category("ReuseCat")]
+                public class ReuseFixture
+                {
+                    [Test]
+                    public void DoneTest() { }
+
+                    [Test]
+                    public void HangingTest() { }
+                }
+
+                [TestFixture]
+                [Category("OtherCat")]
+                public class OtherFixture
+                {
+                    [Test]
+                    public void UnrelatedTest() { }
+                }
+            }
+            """);
+
+        FilterPreparationResult prep = TestExecutionHelper.PrepareExecutionFilters(
+            2026,
+            dllPath,
+            Path.Combine(_tempRoot, "out", "prep.trx"),
+            filters: new[] { "ReuseFixture" },
+            category: "ReuseCat",
+            categories: null,
+            shimEnabled: true,
+            logger: null);
+
+        Assert.That(prep.ShouldExecute, Is.True);
+        Assert.That(prep.DiscoveryResult, Is.Not.Null);
+        Assert.That(prep.DiscoveryResult!.TestFullNames, Is.EquivalentTo(new[]
+        {
+            "OneShotReuseSuite.ReuseFixture.DoneTest",
+            "OneShotReuseSuite.ReuseFixture.HangingTest"
+        }));
+
+        var clock = new WatchdogManualTimeProvider();
+        var clientObservedDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                emitTest(new TestModel
+                {
+                    Name = "DoneTest",
+                    FullName = "OneShotReuseSuite.ReuseFixture.DoneTest",
+                    Success = true,
+                    Time = 5.0
+                });
+                await System.Threading.Tasks.Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
+                return new TestAssemblyModel();
+            };
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new ObservingPipeClientFactory(clock, test =>
+            {
+                if (test.FullName == "OneShotReuseSuite.ReuseFixture.DoneTest")
+                {
+                    clientObservedDone.TrySetResult(true);
+                }
+            }),
+            bundleLeaseFactory: _ => new NoOpDisposable(),
+            timeProvider: clock);
+
+        var events = new List<RevitWorkerPool.Ipc.ProgressEvent>();
+        Task<OneShotRunResult> runTask = runner.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = dllPath,
+                TrxPath = Path.Combine(_tempRoot, "out", "oneshot_reuse.trx"),
+                Filters = new[] { "ReuseFixture" },
+                Category = "ReuseCat",
+                BootTimeout = TimeSpan.FromSeconds(5),
+                InactivityTimeout = TimeSpan.FromSeconds(600),
+                ExecutionTimeout = TimeSpan.FromSeconds(3600),
+                OneShot = true,
+                StreamProgress = true
+            },
+            evt => events.Add(evt));
+
+        await clientObservedDone.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await clock.WaitForActiveTimerCountAsync(3, TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(600));
+
+        OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        RevitWorkerPool.Ipc.ProgressEvent failure = events.Single(e => e.Kind == RevitWorkerPool.Ipc.ProgressEventKinds.Failure);
+        Assert.That(failure.UnexecutedTests, Is.EquivalentTo(new[] { "OneShotReuseSuite.ReuseFixture.HangingTest" }));
+    }
+
     private sealed class ObservingPipeClientFactory : IPipeTestClientFactory
     {
         private readonly RevitPipeTestClientFactory _inner;

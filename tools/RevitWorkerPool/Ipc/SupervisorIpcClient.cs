@@ -90,6 +90,23 @@ public static class SupervisorIpcClient
             cancellationToken);
     }
 
+    public static Task<SupervisorIpcResponse> SetMaxConcurrentBootsAsync(
+        string pipeName,
+        int maxConcurrentBoots,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken = default)
+    {
+        return SendAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.SetMaxConcurrentBoots,
+                MaxConcurrentBoots = maxConcurrentBoots
+            },
+            connectTimeout,
+            cancellationToken);
+    }
+
     public static Task<SupervisorIpcResponse> SetHeartbeatSecondsAsync(
         string pipeName,
         int heartbeatSeconds,
@@ -145,7 +162,8 @@ public static class SupervisorIpcClient
         SupervisorIpcRequest request,
         TimeSpan connectTimeout,
         Func<ProgressEvent, Task>? onProgress,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<string>? diagnosticLogger = null)
     {
         NamedPipeClientStream client = await ConnectAndSendRequestAsync(
             pipeName,
@@ -175,8 +193,11 @@ public static class SupervisorIpcClient
                 {
                     obj = JObject.Parse(line);
                 }
-                catch (JsonException)
+                catch (JsonException ex)
                 {
+                    string snippet = line.Length > 200 ? string.Concat(line.AsSpan(0, 200), "...") : line;
+                    diagnosticLogger?.Invoke(
+                        $"[ipc] Ignoring malformed NDJSON line on '{pipeName}': {ex.Message} (snippet='{snippet}')");
                     continue;
                 }
 

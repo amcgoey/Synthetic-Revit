@@ -17,6 +17,7 @@ public static class SupervisorIpcCommands
     public const string Status = "status";
     public const string Drain = "drain";
     public const string SetMaxWorkers = "setMaxWorkers";
+    public const string SetMaxConcurrentBoots = "setMaxConcurrentBoots";
     public const string SetHeartbeatSeconds = "setHeartbeatSeconds";
 }
 
@@ -207,6 +208,9 @@ public sealed class SupervisorIpcRequest
 
     [JsonProperty("maxWorkers")]
     public int? MaxWorkers { get; init; }
+
+    [JsonProperty("maxConcurrentBoots", NullValueHandling = NullValueHandling.Ignore)]
+    public int? MaxConcurrentBoots { get; init; }
 
     [JsonProperty("heartbeatSeconds", NullValueHandling = NullValueHandling.Ignore)]
     public int? HeartbeatSeconds { get; init; }

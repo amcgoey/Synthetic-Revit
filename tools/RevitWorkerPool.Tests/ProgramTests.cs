@@ -2522,6 +2522,81 @@ public class ProgramTests
         public DesktopLockProbeResult Probe() => _result;
     }
 
+    [Test]
+    public async Task RunCliAsync_MaxConcurrentBoots_ExplicitSetsLiveCap_AmbientEnvWarnsOnly()
+    {
+        string pipeName = $"Synthetic_BootCapCli_{Guid.NewGuid():N}";
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"SyntheticBootCapCli_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        string? prevEnv = Environment.GetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS");
+        try
+        {
+            var discovery = new RevitInstallationDiscovery();
+            using var launcher = new StubWorkerProcessLauncher();
+            await using var supervisor = new WorkerPoolSupervisor(
+                new SupervisorOptions
+                {
+                    PipeName = pipeName,
+                    MaxActiveWorkers = 8,
+                    MaxConcurrentBoots = 4,
+                    ShimEnabled = true,
+                    CurrentLatestVersion = 2026,
+                    IdleTimeout = TimeSpan.FromMinutes(25),
+                    TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                },
+                discovery,
+                launcher,
+                new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                bundleLeaseFactory: _ => new NoOpDisposable());
+            await using var ipcServer = new SupervisorIpcServer(
+                pipeName,
+                (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
+            supervisor.AttachIpcServer(ipcServer);
+            supervisor.Start();
+            ipcServer.Start();
+
+            // Wait for AcceptLoopAsync to create the named pipe before running CLI
+            DateTime readyDeadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < readyDeadline &&
+                   !ricaun.NamedPipeWrapper.NamedPipeUtils.PipeFileExists(pipeName))
+            {
+                await Task.Delay(25);
+            }
+
+            // 1. Ambient env mismatch warns without updating running supervisor boot cap.
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", "6");
+            using var warnOut = new StringWriter();
+            using var warnErr = new StringWriter();
+            int warnExit = await Program.RunCliAsync(
+                new[] { "warm", "--version", "2026", "--count", "1", "--pipe-name", pipeName, "--json" },
+                stdout: warnOut,
+                stderr: warnErr);
+            Assert.That(warnExit, Is.EqualTo(2).Or.EqualTo(0));
+            Assert.That(warnErr.ToString(), Does.Contain("maxConcurrentBoots=4"));
+            Assert.That(warnErr.ToString(), Does.Contain("requested maxConcurrentBoots=6"));
+            Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(4));
+
+            // 2. Explicit CLI --max-concurrent-boots updates running supervisor boot cap without warning.
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", null);
+            using var setOut = new StringWriter();
+            using var setErr = new StringWriter();
+            _ = await Program.RunCliAsync(
+                new[] { "warm", "--version", "2026", "--count", "1", "--max-concurrent-boots", "7", "--pipe-name", pipeName, "--json" },
+                stdout: setOut,
+                stderr: setErr);
+            Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(7));
+            Assert.That(setErr.ToString(), Does.Not.Contain("proceeding with active supervisor boot cap"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", prevEnv);
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private sealed class DelegateSupervisorLauncher : ISupervisorLauncher
     {
         private readonly Func<SupervisorClientLaunchOptions, SupervisorLaunchResult> _launch;

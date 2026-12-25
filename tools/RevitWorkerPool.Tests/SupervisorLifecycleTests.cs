@@ -3597,6 +3597,280 @@ public class SupervisorLifecycleTests
         }
     }
 
+    [Test]
+    public async Task HandleIpcRequestAsync_DuplicateActiveProgressRunId_RejectsWithoutClobberingExistingRun()
+    {
+        string pipeName = CreateUniquePipeName();
+        var runStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRun = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                runStarted.TrySetResult(true);
+                await releaseRun.Task.WaitAsync(ct).ConfigureAwait(false);
+                var test = new TestModel
+                {
+                    Name = "SmokeTest",
+                    FullName = "Ns.Fixture.SmokeTest",
+                    Success = true,
+                    Time = 5.0
+                };
+                emitTest(test);
+                return BuildAssemblyModel(req, test);
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = pipeName,
+                MaxActiveWorkers = 2,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+
+        var firstEvents = new List<ProgressEvent>();
+        var secondEvents = new List<ProgressEvent>();
+        const string sharedRunId = "dup-run-id-1";
+
+        Task<SupervisorIpcResponse> firstRun = supervisor.HandleIpcRequestAsync(
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = sharedRunId,
+                Run = new SupervisorRunPayload
+                {
+                    Version = 2026,
+                    AssemblyPath = _fakeAssemblyPath,
+                    TrxPath = Path.Combine(_tempRoot, "out", "dup1.trx"),
+                    RunId = sharedRunId,
+                    Shards = 1
+                }
+            },
+            evt =>
+            {
+                lock (firstEvents)
+                {
+                    firstEvents.Add(evt);
+                }
+                return Task.CompletedTask;
+            });
+
+        await runStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        SupervisorIpcResponse duplicateResp = await supervisor.HandleIpcRequestAsync(
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = sharedRunId,
+                Run = new SupervisorRunPayload
+                {
+                    Version = 2026,
+                    AssemblyPath = _fakeAssemblyPath,
+                    TrxPath = Path.Combine(_tempRoot, "out", "dup2.trx"),
+                    RunId = sharedRunId,
+                    Shards = 1
+                }
+            },
+            evt =>
+            {
+                lock (secondEvents)
+                {
+                    secondEvents.Add(evt);
+                }
+                return Task.CompletedTask;
+            });
+
+        Assert.That(duplicateResp.Success, Is.False);
+        Assert.That(duplicateResp.ExitCode, Is.EqualTo(2));
+        Assert.That(duplicateResp.Error, Does.Contain($"A run with id '{sharedRunId}' is already active."));
+        Assert.That(secondEvents, Is.Empty);
+
+        // Existing run's heartbeat registration must still be intact and live-updatable.
+        HeartbeatResult hbResult = supervisor.SetHeartbeatSeconds(15, sharedRunId);
+        Assert.That(hbResult.Success, Is.True, hbResult.Error);
+        Assert.That(hbResult.UpdatedRuns, Is.EqualTo(1));
+
+        releaseRun.TrySetResult(true);
+        SupervisorIpcResponse firstResp = await firstRun.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(firstResp.Success, Is.True, firstResp.Error);
+        lock (firstEvents)
+        {
+            Assert.That(firstEvents.Any(e => e.Kind == ProgressEventKinds.ShardCompleted), Is.True);
+        }
+    }
+
+    [Test]
+    public async Task SetMaxConcurrentBoots_OverIpc_ValidatesRange_PreservesAcrossSetMaxWorkers_AndRejectsWhileDrainingWhenIdle()
+    {
+        string pipeName = CreateUniquePipeName();
+        var runStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRun = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                runStarted.TrySetResult(true);
+                await releaseRun.Task.WaitAsync(ct).ConfigureAwait(false);
+                var test = new TestModel
+                {
+                    Name = "SmokeTest",
+                    FullName = "Ns.Fixture.SmokeTest",
+                    Success = true,
+                    Time = 5.0
+                };
+                emitTest(test);
+                return BuildAssemblyModel(req, test);
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = pipeName,
+                MaxActiveWorkers = 8,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+        await using var ipcServer = StartServer(pipeName, supervisor);
+
+        SupervisorIpcResponse missingResp = await SupervisorIpcClient.SendAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.SetMaxConcurrentBoots },
+            TimeSpan.FromSeconds(5));
+        Assert.That(missingResp.Success, Is.False);
+        Assert.That(missingResp.ExitCode, Is.EqualTo(2));
+
+        foreach (int bad in new[] { 0, 17 })
+        {
+            SupervisorIpcResponse badResp = await SupervisorIpcClient.SetMaxConcurrentBootsAsync(pipeName, bad, TimeSpan.FromSeconds(5));
+            Assert.That(badResp.Success, Is.False);
+            Assert.That(badResp.ExitCode, Is.EqualTo(2));
+        }
+
+        SupervisorIpcResponse updateResp = await SupervisorIpcClient.SetMaxConcurrentBootsAsync(pipeName, 3, TimeSpan.FromSeconds(5));
+        Assert.That(updateResp.Success, Is.True, updateResp.Error);
+        Assert.That(updateResp.ExitCode, Is.EqualTo(0));
+        Assert.That(updateResp.ScaleResult!.PreviousCap, Is.EqualTo(8));
+        Assert.That(updateResp.ScaleResult.ActiveCap, Is.EqualTo(3));
+        Assert.That(updateResp.Status!.MaxConcurrentBoots, Is.EqualTo(3));
+
+        // Explicit boot cap must persist when active worker cap is resized afterwards.
+        SupervisorIpcResponse resizeWorkersResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 12, TimeSpan.FromSeconds(5));
+        Assert.That(resizeWorkersResp.Success, Is.True, resizeWorkersResp.Error);
+        Assert.That(resizeWorkersResp.Status!.MaxConcurrentBoots, Is.EqualTo(3));
+
+        Task<SupervisorIpcResponse> activeRun = SendRunAsync(
+            pipeName,
+            2026,
+            Path.Combine(_tempRoot, "out", "bootcap_drain.trx"),
+            shards: 1);
+        await runStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Task<SupervisorIpcResponse> drainTask = SupervisorIpcClient.SendAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.Drain, WhenIdle = true },
+            TimeSpan.FromSeconds(5));
+        await WaitForStatusAsync(pipeName, s => s.DrainingWhenIdle);
+
+        SupervisorIpcResponse rejectedDuringDrain = await SupervisorIpcClient.SetMaxConcurrentBootsAsync(pipeName, 6, TimeSpan.FromSeconds(5));
+        Assert.That(rejectedDuringDrain.Success, Is.False);
+        Assert.That(rejectedDuringDrain.ExitCode, Is.EqualTo(2));
+        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(3));
+
+        releaseRun.TrySetResult(true);
+        await activeRun.WaitAsync(TimeSpan.FromSeconds(5));
+        await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        ScaleResult afterDrain = supervisor.SetMaxConcurrentBoots(6);
+        Assert.That(afterDrain.Success, Is.False);
+        Assert.That(afterDrain.ExitCode, Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task RunAsync_FlushesDelayedInFlightFailureEvents_BeforeShardCompleted()
+    {
+        string pipeName = CreateUniquePipeName();
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = (req, emitTest, _) =>
+            {
+                var failTest = new TestModel
+                {
+                    Name = "SmokeTest",
+                    FullName = "Ns.Fixture.SmokeTest",
+                    Success = false,
+                    Message = "Boom failure",
+                    Time = 10.0
+                };
+                emitTest(failTest);
+                return Task.FromResult(BuildAssemblyModel(req, failTest));
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = pipeName,
+                MaxActiveWorkers = 1,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+
+        var eventOrder = new List<string>();
+        OneShotRunResult result = await supervisor.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = _fakeAssemblyPath,
+                TrxPath = Path.Combine(_tempRoot, "out", "flush_failure.trx"),
+                Filters = new[] { "SmokeTest" },
+                StreamProgress = true,
+                Shards = 1
+            },
+            async evt =>
+            {
+                if (evt.Kind == ProgressEventKinds.Failure)
+                {
+                    await Task.Delay(120).ConfigureAwait(false);
+                }
+
+                lock (eventOrder)
+                {
+                    eventOrder.Add(evt.Kind);
+                }
+            });
+
+        Assert.That(result.ExitCode, Is.EqualTo(1));
+        int failureIndex = eventOrder.IndexOf(ProgressEventKinds.Failure);
+        int completedIndex = eventOrder.IndexOf(ProgressEventKinds.ShardCompleted);
+        Assert.That(failureIndex, Is.GreaterThanOrEqualTo(0));
+        Assert.That(completedIndex, Is.GreaterThan(failureIndex));
+    }
+
     private sealed class HangingConnectPipeClientFactory : IPipeTestClientFactory
     {
         public IPipeTestClient CreateClient(LaunchedWorkerProcess worker) => new HangingConnectPipeClient();

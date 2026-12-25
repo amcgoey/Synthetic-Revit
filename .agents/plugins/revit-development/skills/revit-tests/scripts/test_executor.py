@@ -50,6 +50,7 @@ DEFAULT_WORKER_POOL_BUILD_TIMEOUT_SECONDS = 600.0
 DEFAULT_TEST_TIMEOUT_SECONDS = 3600
 DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 600
 DEFAULT_HEARTBEAT_SECONDS = 60
+VALID_SHARD_GRANULARITIES = ("IsolatedDocMethods", "ThresholdMethods", "FixtureOnly")
 TEST_TEMPLATE_FILE_RE = re.compile(r"^TestTemplate(20\d{2})?\.rvt$", re.IGNORECASE)
 TRAILING_YEAR_RE = re.compile(r"(20\d{2})$")
 BASIC_FILE_INFO_FORMAT_MARKER = "Format:".encode("utf-16-le")
@@ -2838,6 +2839,8 @@ def build_worker_pool_run_command(
     stream_progress=True,
     telemetry_history_cap=None,
     heartbeat_seconds=None,
+    shard_granularity=None,
+    split_threshold_seconds=None,
     python_exe=sys.executable,
 ):
     """Build the RevitWorkerPool run CLI command passing raw filter/category for ECMA-335 discovery."""
@@ -2893,6 +2896,12 @@ def build_worker_pool_run_command(
 
     if heartbeat_seconds is not None:
         cmd.extend(["--heartbeat-seconds", str(heartbeat_seconds)])
+
+    if shard_granularity is not None:
+        cmd.extend(["--shard-granularity", str(shard_granularity)])
+
+    if split_threshold_seconds is not None:
+        cmd.extend(["--split-threshold-seconds", str(split_threshold_seconds)])
 
     if no_shim:
         cmd.append("--no-shim")
@@ -3210,6 +3219,8 @@ def execute_revit_tests_via_pool(
     inactivity_timeout_seconds=None,
     telemetry_history_cap=None,
     heartbeat_seconds=None,
+    shard_granularity=None,
+    split_threshold_seconds=None,
     runner=None,
     journal_gate_fn=None,
     expect_shim=None,
@@ -3259,6 +3270,8 @@ def execute_revit_tests_via_pool(
         stream_progress=stream_progress,
         telemetry_history_cap=telemetry_history_cap,
         heartbeat_seconds=heartbeat_seconds,
+        shard_granularity=shard_granularity,
+        split_threshold_seconds=split_threshold_seconds,
     )
 
     if run_fn is not None:
@@ -3335,8 +3348,16 @@ def execute_revit_tests_via_pool(
                             log_file.flush()
                         if verbose and raw_err.strip().startswith("[test]"):
                             emit(f"[Revit {version}] {raw_err.rstrip()}")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    drain_err = f"[WARN] stderr drain error for Revit {version}: {exc}\n"
+                    stderr_lines.append(drain_err)
+                    try:
+                        with log_lock:
+                            log_file.write(drain_err)
+                            log_file.flush()
+                    except Exception:
+                        pass
+                    emit(drain_err.rstrip())
 
             stderr_thread = threading.Thread(target=_drain_stderr, name=f"pool-stderr-{version}", daemon=True)
             stderr_thread.start()
@@ -3448,7 +3469,7 @@ def execute_revit_tests_via_pool(
                 "Unlock the interactive Windows desktop (or reconnect the RDP session / dismiss UAC/screensaver) "
                 "and re-run."
             ),
-            print_fn=print_fn,
+            print_fn=emit,
         )
         msg = (
             f"[ERROR] RevitWorkerPool run for Revit {version} failed closed due to locked desktop "
@@ -3900,6 +3921,8 @@ def _execute_revit_target_pool(
     verbose=False,
     telemetry_history_cap=None,
     heartbeat_seconds=None,
+    shard_granularity=None,
+    split_threshold_seconds=None,
 ):
     """Build one Revit target under build_semaphore and immediately dispatch to RevitWorkerPool."""
     start = time.monotonic()
@@ -3995,6 +4018,8 @@ def _execute_revit_target_pool(
                 inactivity_timeout_seconds=inactivity_timeout_seconds,
                 telemetry_history_cap=telemetry_history_cap,
                 heartbeat_seconds=heartbeat_seconds,
+                shard_granularity=shard_granularity,
+                split_threshold_seconds=split_threshold_seconds,
                 expect_shim=not is_unshimmed,
                 details_out=pool_details,
                 print_fn=print_fn,
@@ -4511,6 +4536,8 @@ def run_test_suite(
     verbose=False,
     telemetry_history_cap=None,
     heartbeat_seconds=None,
+    shard_granularity=None,
+    split_threshold_seconds=None,
 ):
     configure_utf8_streams()
     if shards is not None and shards < 1:
@@ -4533,6 +4560,12 @@ def run_test_suite(
         sys.exit(2)
     if heartbeat_seconds is not None and not (0 <= heartbeat_seconds <= 3600):
         print(f"[ERROR] --heartbeat-seconds must be between 0 and 3600 (got {heartbeat_seconds}).")
+        sys.exit(2)
+    if shard_granularity is not None and shard_granularity not in VALID_SHARD_GRANULARITIES:
+        print(f"[ERROR] --shard-granularity must be one of {', '.join(VALID_SHARD_GRANULARITIES)} (got {shard_granularity}).")
+        sys.exit(2)
+    if split_threshold_seconds is not None and split_threshold_seconds < 1:
+        print(f"[ERROR] --split-threshold-seconds must be >= 1 (got {split_threshold_seconds}).")
         sys.exit(2)
 
     workspace_path = os.getcwd()
@@ -4610,6 +4643,10 @@ def run_test_suite(
             _safe_print("[TESTS] Note: --inactivity-timeout-seconds is only used in RevitWorkerPool mode; cold runs use --timeout-seconds.")
         if worker_mode == "cold" and heartbeat_seconds is not None:
             _safe_print("[TESTS] Note: --heartbeat-seconds is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and shard_granularity is not None:
+            _safe_print("[TESTS] Note: --shard-granularity is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and split_threshold_seconds is not None:
+            _safe_print("[TESTS] Note: --split-threshold-seconds is only used in RevitWorkerPool mode; running single cold worker.")
 
     all_results = []
 
@@ -4752,6 +4789,8 @@ def run_test_suite(
                         verbose,
                         telemetry_history_cap,
                         heartbeat_seconds,
+                        shard_granularity,
+                        split_threshold_seconds,
                     ): ver
                     for ver, csproj_list in eligible_revit_targets
                 }
@@ -4936,6 +4975,20 @@ def parse_cli_args(argv=None):
         help="Live progress heartbeat interval in seconds for RevitWorkerPool (0-3600, 0 disables, default 60)",
     )
     parser.add_argument(
+        "--shard-granularity",
+        dest="shard_granularity",
+        choices=VALID_SHARD_GRANULARITIES,
+        default=None,
+        help="Fixture partitioning granularity for RevitWorkerPool (IsolatedDocMethods, ThresholdMethods, or FixtureOnly)",
+    )
+    parser.add_argument(
+        "--split-threshold-seconds",
+        dest="split_threshold_seconds",
+        type=int,
+        default=None,
+        help="Duration threshold in seconds for ThresholdMethods sharding in RevitWorkerPool (>= 1)",
+    )
+    parser.add_argument(
         "--no-auto-upgrade",
         dest="no_auto_upgrade",
         action="store_true",
@@ -4987,6 +5040,8 @@ def parse_cli_args(argv=None):
         parser.error("--telemetry-history-cap must be >= 1.")
     if args.heartbeat_seconds is not None and not (0 <= args.heartbeat_seconds <= 3600):
         parser.error("--heartbeat-seconds must be between 0 and 3600.")
+    if args.split_threshold_seconds is not None and args.split_threshold_seconds < 1:
+        parser.error("--split-threshold-seconds must be >= 1.")
 
     if args.target_version is not None:
         raw_ver = args.target_version
@@ -5026,5 +5081,7 @@ if __name__ == "__main__":
         verbose=_args.verbose,
         telemetry_history_cap=_args.telemetry_history_cap,
         heartbeat_seconds=_args.heartbeat_seconds,
+        shard_granularity=_args.shard_granularity,
+        split_threshold_seconds=_args.split_threshold_seconds,
     )
 

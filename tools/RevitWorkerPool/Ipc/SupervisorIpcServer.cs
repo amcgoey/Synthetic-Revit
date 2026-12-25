@@ -403,13 +403,15 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
                 Interlocked.Exchange(ref _detached, 1);
                 _diagnosticLogger?.Invoke($"[ipc] Progress client disconnected: {ex.Message}");
             }
-            catch (ObjectDisposedException)
+            catch (ObjectDisposedException ex)
             {
                 Interlocked.Exchange(ref _detached, 1);
+                _diagnosticLogger?.Invoke($"[ipc] Progress writer detached (ObjectDisposedException): {ex.Message}");
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException ex)
             {
                 Interlocked.Exchange(ref _detached, 1);
+                _diagnosticLogger?.Invoke($"[ipc] Progress writer detached (InvalidOperationException): {ex.Message}");
             }
             finally
             {
@@ -419,8 +421,12 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
                     {
                         _writeLock.Release();
                     }
-                    catch (ObjectDisposedException)
+                    catch (ObjectDisposedException ex)
                     {
+                        if (Volatile.Read(ref _detached) == 0)
+                        {
+                            _diagnosticLogger?.Invoke($"[ipc] Unexpected ObjectDisposedException releasing progress write lock: {ex.Message}");
+                        }
                     }
                 }
             }
@@ -454,11 +460,13 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
             {
                 _diagnosticLogger?.Invoke($"[ipc] Failed writing response (client disconnected): {ex.Message}");
             }
-            catch (ObjectDisposedException)
+            catch (ObjectDisposedException ex)
             {
+                _diagnosticLogger?.Invoke($"[ipc] Failed writing response (ObjectDisposedException): {ex.Message}");
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException ex)
             {
+                _diagnosticLogger?.Invoke($"[ipc] Failed writing response (InvalidOperationException): {ex.Message}");
             }
             finally
             {
@@ -468,8 +476,12 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
                     {
                         _writeLock.Release();
                     }
-                    catch (ObjectDisposedException)
+                    catch (ObjectDisposedException ex)
                     {
+                        if (Volatile.Read(ref _detached) == 0)
+                        {
+                            _diagnosticLogger?.Invoke($"[ipc] Unexpected ObjectDisposedException releasing response write lock: {ex.Message}");
+                        }
                     }
                 }
             }
@@ -477,14 +489,18 @@ public sealed class SupervisorIpcServer : IAsyncDisposable, IDisposable
 
         public async Task DetachAndDrainAsync()
         {
-            Interlocked.Exchange(ref _detached, 1);
+            int wasDetached = Interlocked.Exchange(ref _detached, 1);
             try
             {
                 await _writeLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
                 _writeLock.Release();
             }
-            catch (ObjectDisposedException)
+            catch (ObjectDisposedException ex)
             {
+                if (wasDetached == 0)
+                {
+                    _diagnosticLogger?.Invoke($"[ipc] Unexpected ObjectDisposedException while detaching progress writer: {ex.Message}");
+                }
             }
         }
 

@@ -930,6 +930,54 @@ public class PipeProtocolTests
         Assert.That(resp!.Success, Is.True);
     }
 
+    [Test]
+    public async Task SendStreamingAsync_MalformedNdjsonLine_LogsWarningAndReturnsFinalResult()
+    {
+        string pipeName = $"Synthetic_IpcMalformed_{Guid.NewGuid():N}";
+        using var server = new System.IO.Pipes.NamedPipeServerStream(
+            pipeName,
+            System.IO.Pipes.PipeDirection.InOut,
+            1,
+            System.IO.Pipes.PipeTransmissionMode.Byte,
+            System.IO.Pipes.PipeOptions.Asynchronous);
+
+        Task serverTask = Task.Run(async () =>
+        {
+            await server.WaitForConnectionAsync();
+            _ = await IpcFraming.ReadUtf8LineAsync(server);
+            await IpcFraming.WriteUtf8LineAsync(server, "{not-valid-json");
+            string finalLine = JsonConvert.SerializeObject(new SupervisorIpcResponse
+            {
+                Success = true,
+                ExitCode = 0,
+                RunResult = new OneShotRunResult
+                {
+                    Success = true,
+                    ExitCode = 0,
+                    Version = 2027,
+                    TotalTests = 1,
+                    PassedTests = 1,
+                    ShimEnabled = true
+                }
+            }, Formatting.None);
+            await IpcFraming.WriteUtf8LineAsync(server, finalLine);
+        });
+
+        var logs = new List<string>();
+        SupervisorIpcResponse response = await SupervisorIpcClient.SendStreamingAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.Run, StreamProgress = true },
+            TimeSpan.FromSeconds(5),
+            onProgress: null,
+            cancellationToken: CancellationToken.None,
+            diagnosticLogger: logs.Add);
+
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(response.Success, Is.True);
+        Assert.That(response.RunResult!.PassedTests, Is.EqualTo(1));
+        Assert.That(logs, Has.Some.Contains("malformed NDJSON line").And.Some.Contains("{not-valid-json"));
+    }
+
     [SupportedOSPlatform("windows")]
     private static string[] ParseWindowsCommandLine(string commandLine)
     {

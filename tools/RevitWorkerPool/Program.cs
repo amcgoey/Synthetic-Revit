@@ -558,7 +558,8 @@ public static class Program
                         WriteProgressLine(evt);
                         return Task.CompletedTask;
                     },
-                    cancellationToken).ConfigureAwait(false)
+                    cancellationToken,
+                    diagnosticLogger: logger).ConfigureAwait(false)
                 : await SupervisorIpcClient.SendAsync(
                     options.PipeName,
                     ipcRequest,
@@ -605,7 +606,7 @@ public static class Program
         {
             ThrowIfShimModeMismatch(preStatus, launchOptions.PipeName, expectedShim);
             await ApplyExplicitOrWarnMaxWorkersAsync(preStatus, launchOptions, errWriter, cancellationToken).ConfigureAwait(false);
-            WarnIfMaxConcurrentBootsMismatch(preStatus, launchOptions.PipeName, launchOptions.MaxConcurrentBoots, errWriter);
+            await ApplyExplicitOrWarnMaxConcurrentBootsAsync(preStatus, launchOptions, errWriter, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -634,7 +635,7 @@ public static class Program
         {
             ThrowIfShimModeMismatch(postStatus, launchOptions.PipeName, expectedShim);
             await ApplyExplicitOrWarnMaxWorkersAsync(postStatus, launchOptions, errWriter, cancellationToken).ConfigureAwait(false);
-            WarnIfMaxConcurrentBootsMismatch(postStatus, launchOptions.PipeName, launchOptions.MaxConcurrentBoots, errWriter);
+            await ApplyExplicitOrWarnMaxConcurrentBootsAsync(postStatus, launchOptions, errWriter, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -693,6 +694,47 @@ public static class Program
         errWriter.WriteLine(
             $"[RevitWorkerPool] Warning: supervisor PID={status.SupervisorPid} on pipe '{pipeName}' is already running with " +
             $"activeCap={status.ActiveCap} (requested maxWorkers={requested}); proceeding with active supervisor cap {status.ActiveCap}.");
+    }
+
+    private static async Task ApplyExplicitOrWarnMaxConcurrentBootsAsync(
+        PoolStatusSnapshot status,
+        SupervisorClientLaunchOptions launchOptions,
+        TextWriter errWriter,
+        CancellationToken cancellationToken)
+    {
+        if (launchOptions.ExplicitMaxConcurrentBoots is int explicitMaxBoots)
+        {
+            if (status.MaxConcurrentBoots == explicitMaxBoots)
+            {
+                return;
+            }
+
+            SupervisorIpcResponse response = await SupervisorIpcClient.SetMaxConcurrentBootsAsync(
+                launchOptions.PipeName,
+                explicitMaxBoots,
+                TimeSpan.FromSeconds(5),
+                cancellationToken).ConfigureAwait(false);
+
+            ScaleResult scaleResult = response.ScaleResult ?? new ScaleResult
+            {
+                Success = response.Success,
+                ExitCode = response.ExitCode,
+                PreviousCap = status.MaxConcurrentBoots,
+                ActiveCap = response.Status?.MaxConcurrentBoots ?? status.MaxConcurrentBoots,
+                Error = response.Error,
+                Status = response.Status
+            };
+
+            if (!scaleResult.Success)
+            {
+                throw new InvalidOperationException(
+                    scaleResult.Error ?? $"Failed to resize supervisor maxConcurrentBoots to {explicitMaxBoots}.");
+            }
+
+            return;
+        }
+
+        WarnIfMaxConcurrentBootsMismatch(status, launchOptions.PipeName, launchOptions.MaxConcurrentBoots, errWriter);
     }
 
     private static void WarnIfMaxConcurrentBootsMismatch(

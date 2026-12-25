@@ -281,14 +281,8 @@ public sealed class RevitPipeTestClient : IPipeTestClient
                     return;
                 }
 
-                try
-                {
-                    inactivityTimer?.Change(inactivityRemaining, Timeout.InfiniteTimeSpan);
-                    hardTimer?.Change(hardRemaining, Timeout.InfiniteTimeSpan);
-                }
-                catch (ObjectDisposedException)
-                {
-                }
+                inactivityTimer?.Change(inactivityRemaining, Timeout.InfiniteTimeSpan);
+                hardTimer?.Change(hardRemaining, Timeout.InfiniteTimeSpan);
             }
         }
 
@@ -331,13 +325,7 @@ public sealed class RevitPipeTestClient : IPipeTestClient
                     {
                         lastCompletedTest = completedName;
                         lastActivityTimestamp = _timeProvider.GetTimestamp();
-                        try
-                        {
-                            inactivityTimer?.Change(inactivityTimeout, Timeout.InfiniteTimeSpan);
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                        }
+                        inactivityTimer?.Change(inactivityTimeout, Timeout.InfiniteTimeSpan);
                     }
                 }
 
@@ -421,14 +409,20 @@ public sealed class RevitPipeTestClient : IPipeTestClient
         }
         finally
         {
+            ITimer? inactivityToDispose;
+            ITimer? hardToDispose;
             lock (timerSync)
             {
                 finished = true;
+                inactivityToDispose = inactivityTimer;
+                inactivityTimer = null;
+                hardToDispose = hardTimer;
+                hardTimer = null;
             }
 
             cancellationRegistration.Dispose();
-            inactivityTimer?.Dispose();
-            hardTimer?.Dispose();
+            inactivityToDispose?.Dispose();
+            hardToDispose?.Dispose();
             workerExitTimer?.Dispose();
 
             _client.ServerMessage -= OnServerMessage;

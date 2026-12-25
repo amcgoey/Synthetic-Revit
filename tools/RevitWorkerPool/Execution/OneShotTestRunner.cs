@@ -94,12 +94,6 @@ public sealed class OneShotTestRunner
 
         string projectRoot = TestExecutionHelper.ResolveProjectRoot(options.ProjectRoot, fullAssemblyPath);
 
-        TestDiscoveryResult? discovered = null;
-        string[] resolvedTestFilters;
-        bool hasFilter = options.Filters is not null && System.Linq.Enumerable.Any(options.Filters, f => !string.IsNullOrWhiteSpace(f));
-        bool hasCategory = !string.IsNullOrWhiteSpace(options.Category) ||
-            (options.Categories is not null && System.Linq.Enumerable.Any(options.Categories, c => !string.IsNullOrWhiteSpace(c)));
-
         FilterPreparationResult filterPrep = TestExecutionHelper.PrepareExecutionFilters(
             options.RevitVersion,
             fullAssemblyPath,
@@ -108,30 +102,16 @@ public sealed class OneShotTestRunner
             options.Category,
             options.Categories,
             _launcher.UsesCleanShim,
-            _diagnosticLogger);
+            _diagnosticLogger,
+            discoverWhenUnfiltered: onProgress is not null);
 
         if (!filterPrep.ShouldExecute)
         {
             return filterPrep.ImmediateResult!;
         }
 
-        resolvedTestFilters = filterPrep.ResolvedTestFilters;
-        if (onProgress is not null)
-        {
-            try
-            {
-                discovered = Ecma335TestDiscovery.DiscoverAndFilterByCategories(
-                    fullAssemblyPath,
-                    hasFilter ? options.Filters : null,
-                    hasCategory
-                        ? (options.Categories is { Count: > 0 } ? options.Categories : new[] { options.Category! })
-                        : null);
-            }
-            catch
-            {
-                discovered = null;
-            }
-        }
+        string[] resolvedTestFilters = filterPrep.ResolvedTestFilters;
+        TestDiscoveryResult? discovered = filterPrep.DiscoveryResult;
 
         int plannedTestCount = discovered?.TestFullNames.Count ?? 0;
         EmitProgressSafe(onProgress, new ProgressEvent

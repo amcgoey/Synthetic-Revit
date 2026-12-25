@@ -6823,6 +6823,187 @@ class TestWatchdogAndColdCeilings(unittest.TestCase):
         hb_idx = captured_cmds[0].index("--heartbeat-seconds")
         self.assertEqual(captured_cmds[0][hb_idx : hb_idx + 2], ["--heartbeat-seconds", "12"])
 
+    def test_shard_granularity_and_split_threshold_validation_and_forwarding(self):
+        parsed_default = te.parse_cli_args([])
+        self.assertIsNone(parsed_default.shard_granularity)
+        self.assertIsNone(parsed_default.split_threshold_seconds)
+
+        for granularity in ("IsolatedDocMethods", "ThresholdMethods", "FixtureOnly"):
+            parsed = te.parse_cli_args(["--shard-granularity", granularity, "--split-threshold-seconds", "45"])
+            self.assertEqual(parsed.shard_granularity, granularity)
+            self.assertEqual(parsed.split_threshold_seconds, 45)
+
+        for bad_args in (
+            ["--shard-granularity", "InvalidMode"],
+            ["--split-threshold-seconds", "0"],
+            ["--split-threshold-seconds", "-5"],
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(bad_args)
+            self.assertEqual(ctx.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as ctx_gran:
+            te.run_test_suite(target_version="Logic", shard_granularity="Bogus")
+        self.assertEqual(ctx_gran.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as ctx_thresh:
+            te.run_test_suite(target_version="Logic", split_threshold_seconds=0)
+        self.assertEqual(ctx_thresh.exception.code, 2)
+
+        default_cmd = te.build_worker_pool_run_command(
+            pool_cmd="RevitWorkerPool.exe",
+            version="2027",
+            assembly_path="a.dll",
+            trx_path="a.trx",
+            project_root=".",
+        )
+        self.assertNotIn("--shard-granularity", default_cmd)
+        self.assertNotIn("--split-threshold-seconds", default_cmd)
+
+        captured_cmds = []
+        with tempfile.TemporaryDirectory() as tmp:
+            te.execute_revit_tests_via_pool(
+                pool_cmd="RevitWorkerPool.exe",
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "sg.log"),
+                shard_granularity="ThresholdMethods",
+                split_threshold_seconds=15,
+                runner=lambda cmd, **kw: (
+                    captured_cmds.append(cmd)
+                    or subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps(
+                            {
+                                "type": "result",
+                                "runResult": {
+                                    "success": True,
+                                    "exitCode": 0,
+                                    "version": 2027,
+                                    "workerIds": ["w1"],
+                                    "totalTests": 1,
+                                    "passedTests": 1,
+                                    "failedTests": 0,
+                                    "skippedTests": 0,
+                                    "zeroMatches": False,
+                                    "shimEnabled": True,
+                                },
+                            }
+                        ),
+                        stderr="",
+                    )
+                ),
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=lambda *_: None,
+            )
+        sg_idx = captured_cmds[0].index("--shard-granularity")
+        self.assertEqual(captured_cmds[0][sg_idx : sg_idx + 2], ["--shard-granularity", "ThresholdMethods"])
+        st_idx = captured_cmds[0].index("--split-threshold-seconds")
+        self.assertEqual(captured_cmds[0][st_idx : st_idx + 2], ["--split-threshold-seconds", "15"])
+
+    def test_drain_stderr_exception_is_logged_and_emitted(self):
+        from unittest import mock
+
+        class _BrokenStderr:
+            def __iter__(self):
+                raise RuntimeError("boom-stderr-failure")
+
+            def close(self):
+                pass
+
+        class _FakeProc:
+            def __init__(self, payload_line):
+                self.stdout = io.StringIO(payload_line + "\n")
+                self.stderr = _BrokenStderr()
+
+            def wait(self):
+                return 0
+
+        payload = json.dumps(
+            {
+                "type": "result",
+                "runResult": {
+                    "success": True,
+                    "exitCode": 0,
+                    "version": 2027,
+                    "workerIds": ["w1"],
+                    "totalTests": 1,
+                    "passedTests": 1,
+                    "failedTests": 0,
+                    "skippedTests": 0,
+                    "zeroMatches": False,
+                    "shimEnabled": True,
+                },
+            }
+        )
+        emitted = []
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "drain_err.log")
+            with mock.patch.object(te.subprocess, "Popen", return_value=_FakeProc(payload)):
+                ran, had_err, rc = te.execute_revit_tests_via_pool(
+                    pool_cmd="RevitWorkerPool.exe",
+                    version="2027",
+                    dll_path=os.path.join(tmp, "a.dll"),
+                    trx_path=os.path.join(tmp, "a.trx"),
+                    workspace_path=tmp,
+                    out_file_path=log_path,
+                    journal_gate_fn=lambda *a, **kw: (True, ""),
+                    expect_shim=True,
+                    print_fn=emitted.append,
+                )
+            log_text = open(log_path, encoding="utf-8").read()
+        self.assertTrue(ran)
+        self.assertFalse(had_err)
+        self.assertEqual(rc, 0)
+        self.assertIn("boom-stderr-failure", log_text)
+        self.assertTrue(any("boom-stderr-failure" in line for line in emitted))
+
+    def test_locked_desktop_warning_banner_routes_through_atomic_emit(self):
+        from unittest import mock
+
+        payload = json.dumps(
+            {
+                "type": "result",
+                "runResult": {
+                    "success": False,
+                    "exitCode": 2,
+                    "version": 2027,
+                    "workerIds": [],
+                    "totalTests": 0,
+                    "passedTests": 0,
+                    "failedTests": 0,
+                    "skippedTests": 0,
+                    "zeroMatches": False,
+                    "shimEnabled": True,
+                    "lockedDesktop": True,
+                    "error": "Desktop locked",
+                },
+            }
+        )
+        emitted = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(te, "_atomic_emit", side_effect=lambda msg, print_fn=None: emitted.append(msg)):
+                ran, had_err, rc = te.execute_revit_tests_via_pool(
+                    pool_cmd="RevitWorkerPool.exe",
+                    version="2027",
+                    dll_path=os.path.join(tmp, "a.dll"),
+                    trx_path=os.path.join(tmp, "a.trx"),
+                    workspace_path=tmp,
+                    out_file_path=os.path.join(tmp, "locked.log"),
+                    runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=payload, stderr=""),
+                    journal_gate_fn=lambda *a, **kw: (True, ""),
+                    expect_shim=True,
+                    print_fn=None,
+                )
+        self.assertFalse(ran)
+        self.assertTrue(had_err)
+        self.assertEqual(rc, 2)
+        self.assertTrue(any("LOCKED DESKTOP DETECTED" in line for line in emitted))
+
 
 if __name__ == "__main__":
     unittest.main()
