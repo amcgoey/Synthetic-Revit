@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
 using Synthetic.Features.MergeDuplicates.Models;
 using Synthetic.Features.MergeDuplicates.Services;
 using Synthetic.Features.MergeDuplicates.Utilities;
@@ -208,12 +209,17 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
                 if (!committed)
                 {
                     succeededClusterKeys.Clear();
+                    string rollbackReason = wasCancelled
+                        ? "Rolled back due to batch cancellation."
+                        : "Rolled back before batch commit.";
+                    MarkReportsRolledBack(reports, rollbackReason);
                 }
             }
             catch (Exception ex)
             {
                 succeededClusterKeys.Clear();
                 batchErrorMessage = ex.Message;
+                MarkReportsRolledBack(reports, $"Rolled back due to batch error: {ex.Message}");
                 Debug.WriteLine($"[MergeDuplicates] Batch execution failed and rolled back: {ex}");
             }
 
@@ -239,11 +245,34 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
             out MergeExecutionReport report,
             ref string? deletionErrorLogPath)
         {
+            var clusterStopwatch = Stopwatch.StartNew();
             report = new MergeExecutionReport
             {
                 ClusterName = cluster.ClusterName,
                 ExecutionSuccessStatus = false
             };
+
+            try
+            {
+                return ProcessSingleClusterCore(
+                    cluster,
+                    batchFailureReport,
+                    report,
+                    ref deletionErrorLogPath);
+            }
+            finally
+            {
+                clusterStopwatch.Stop();
+                report.Duration = clusterStopwatch.Elapsed;
+            }
+        }
+
+        private bool ProcessSingleClusterCore(
+            DuplicateClusterModel cluster,
+            FailureProcessingReport batchFailureReport,
+            MergeExecutionReport report,
+            ref string? deletionErrorLogPath)
+        {
 
             DuplicateItemModel? primaryItem = cluster.SelectedPrimary;
             if (primaryItem == null || primaryItem.RevitElementId == null)
@@ -297,7 +326,10 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
                     _doc.ExecuteTransaction(
                         $"Swap Alias References: {cluster.ClusterName}",
                         FailurePipelines.DeleteAllWarningsRecorded(batchFailureReport),
-                        () => redirectionResult = AliasSwapEngine.SwapElementReferences(_doc, typeMap),
+                        () => redirectionResult = AliasSwapEngine.SwapElementReferences(
+                            _doc,
+                            typeMap,
+                            RedirectionDetailLevel.Itemized),
                         batchFailureReport);
                 }
                 catch (Exception ex)
@@ -308,6 +340,7 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
 
                 if (redirectionResult != null)
                 {
+                    report.RedirectionResult = redirectionResult;
                     report.InstancesSwappedCount = redirectionResult.InstancesCount;
                     if (redirectionResult.Errors != null && redirectionResult.Errors.Count > 0)
                     {
@@ -773,7 +806,11 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
 
             try
             {
-                var settings = new JsonSerializerSettings { Formatting = Formatting.Indented };
+                var settings = new JsonSerializerSettings
+                {
+                    Formatting = Formatting.Indented,
+                    Converters = new List<JsonConverter> { new StringEnumConverter() }
+                };
                 string json = JsonConvert.SerializeObject(summaries, settings);
                 string? logDir = Path.GetDirectoryName(logPath);
                 if (!string.IsNullOrEmpty(logDir))
@@ -860,6 +897,15 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
 
             sanitized = sanitized.Trim();
             return string.IsNullOrWhiteSpace(sanitized) ? "Unnamed_Type" : sanitized;
+        }
+
+        private static void MarkReportsRolledBack(List<MergeExecutionReport> reports, string rollbackReason)
+        {
+            for (int i = 0; i < reports.Count; i++)
+            {
+                reports[i].ExecutionSuccessStatus = false;
+                reports[i].ErrorMessage = AppendError(reports[i].ErrorMessage, rollbackReason);
+            }
         }
 
         private static string AppendError(string? existing, string addition)

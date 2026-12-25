@@ -22,6 +22,8 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
         private readonly ICoalescedRevitDispatcher<IMergeDuplicatesAdapter> _dispatcher;
         private readonly IMergeDuplicatesDialogService _dialogService;
         private readonly IUserPromptService _userPromptService;
+        private readonly IExecutionSummaryDialogService _executionSummaryDialogService;
+        private readonly IFileDialogService _fileDialogService;
 
         private ObservableCollection<DuplicateClusterModel> _scannedClusters;
         private MergeQueueViewModel _queueVM;
@@ -37,16 +39,22 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
         /// <param name="dispatcher">Coalesced Revit dispatcher bound to <see cref="IMergeDuplicatesAdapter"/>.</param>
         /// <param name="dialogService">Dialog and modeless review window service.</param>
         /// <param name="userPromptService">User prompt service for notifications.</param>
+        /// <param name="executionSummaryDialogService">Shared execution summary dialog service.</param>
+        /// <param name="fileDialogService">File dialog service for exporting summary logs.</param>
         /// <param name="initialClusters">Optional pre-scanned clusters from command startup.</param>
         public MergeDuplicatesViewModel(
             ICoalescedRevitDispatcher<IMergeDuplicatesAdapter> dispatcher,
             IMergeDuplicatesDialogService dialogService,
             IUserPromptService userPromptService,
+            IExecutionSummaryDialogService executionSummaryDialogService,
+            IFileDialogService fileDialogService,
             IEnumerable<DuplicateClusterModel>? initialClusters = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
             _userPromptService = userPromptService ?? throw new ArgumentNullException(nameof(userPromptService));
+            _executionSummaryDialogService = executionSummaryDialogService ?? throw new ArgumentNullException(nameof(executionSummaryDialogService));
+            _fileDialogService = fileDialogService ?? throw new ArgumentNullException(nameof(fileDialogService));
 
             _dispatcher.IsBusyChanged += OnDispatcherIsBusyChanged;
 
@@ -443,7 +451,15 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
             }
             finally
             {
-                IsExecutingMutation = false;
+                if (!_disposed)
+                {
+                    IsExecutingMutation = false;
+                }
+            }
+
+            if (_disposed)
+            {
+                return;
             }
 
             if (!outcome.IsSuccess)
@@ -484,20 +500,15 @@ namespace Synthetic.Features.MergeDuplicates.ViewModels
             if (!batch.Succeeded)
             {
                 StatusMessage = batch.ErrorMessage ?? "Merge completed with errors.";
-                _userPromptService.ShowMessage(
-                    batch.ErrorMessage ?? "One or more clusters failed to merge and remain in the queue.",
-                    "Merge Completed with Errors");
+                ExecutionSummaryViewModel errorSummaryVm = MergeExecutionSummaryBuilder.Build(batch, _fileDialogService);
+                _executionSummaryDialogService.Show(errorSummaryVm);
                 return;
             }
 
             ProgressValue = ProgressMax;
             StatusMessage = $"Successfully merged {batch.SucceededClusterKeys.Count} cluster(s).";
-            string reportNote = string.IsNullOrWhiteSpace(batch.Step6LogPath)
-                ? string.Empty
-                : $"\n\nReport: {batch.Step6LogPath}";
-            _userPromptService.ShowMessage(
-                $"Successfully merged {batch.SucceededClusterKeys.Count} duplicate cluster(s).{reportNote}",
-                "Merge Complete");
+            ExecutionSummaryViewModel summaryVm = MergeExecutionSummaryBuilder.Build(batch, _fileDialogService);
+            _executionSummaryDialogService.Show(summaryVm);
         }
 
         private void ExecuteCancelScan()

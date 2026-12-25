@@ -109,6 +109,8 @@ namespace SyntheticTests.Features.MergeDuplicates
                         syncDispatcher,
                         fakeDialogs,
                         fakePrompts,
+                        new FakeExecutionSummaryDialogService(),
+                        new FakeFileDialogService(),
                         new[] { sampleCluster });
                     mergeVm.QueueVM.QueuedClusters.Add(sampleCluster);
                     WpfBindingSmokeHarness.ExerciseWindow(new MergeDuplicatesWindow(ownerHandle) { DataContext = mergeVm }, clearDataContextOnClose: true);

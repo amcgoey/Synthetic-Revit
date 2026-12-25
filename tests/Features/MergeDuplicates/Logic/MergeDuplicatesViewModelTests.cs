@@ -80,21 +80,23 @@ namespace SyntheticTests.Features.MergeDuplicates
             };
         }
 
-        private static (MergeDuplicatesViewModel Vm, FakeMergeDuplicatesAdapter Adapter, SynchronousRevitDispatcher<IMergeDuplicatesAdapter> Dispatcher, FakeMergeDuplicatesDialogService Dialogs, FakeUserPromptService Prompts) CreateSut(
+        private static (MergeDuplicatesViewModel Vm, FakeMergeDuplicatesAdapter Adapter, SynchronousRevitDispatcher<IMergeDuplicatesAdapter> Dispatcher, FakeMergeDuplicatesDialogService Dialogs, FakeUserPromptService Prompts, FakeExecutionSummaryDialogService SummaryDialogs, FakeFileDialogService FileDialogs) CreateSut(
             IEnumerable<DuplicateClusterModel>? initialClusters = null)
         {
             var adapter = new FakeMergeDuplicatesAdapter();
             var dispatcher = new SynchronousRevitDispatcher<IMergeDuplicatesAdapter>(adapter);
             var dialogs = new FakeMergeDuplicatesDialogService();
             var prompts = new FakeUserPromptService();
-            var vm = new MergeDuplicatesViewModel(dispatcher, dialogs, prompts, initialClusters);
-            return (vm, adapter, dispatcher, dialogs, prompts);
+            var summaryDialogs = new FakeExecutionSummaryDialogService();
+            var fileDialogs = new FakeFileDialogService();
+            var vm = new MergeDuplicatesViewModel(dispatcher, dialogs, prompts, summaryDialogs, fileDialogs, initialClusters);
+            return (vm, adapter, dispatcher, dialogs, prompts, summaryDialogs, fileDialogs);
         }
 
         [Test]
         public void CmdScanModel_PopulatesScannedClusters_AndDeduplicatesQueuedClusters()
         {
-            var (vm, adapter, dispatcher, _, _) = CreateSut();
+            var (vm, adapter, dispatcher, _, _, _, _) = CreateSut();
 
             adapter.AllCandidates.AddRange(new[]
             {
@@ -125,7 +127,7 @@ namespace SyntheticTests.Features.MergeDuplicates
         [Test]
         public void CmdLoadSelection_DistinguishesEmptySelectionFromNonEmptySelectionWithNoDuplicates()
         {
-            var (vm, adapter, dispatcher, _, prompts) = CreateSut();
+            var (vm, adapter, dispatcher, _, prompts, _, _) = CreateSut();
 
             // Case 1: Empty Revit selection
             adapter.SelectedCandidatesResult = new SelectedCandidatesHarvestResult(0, Array.Empty<ElementModel>());
@@ -165,7 +167,7 @@ namespace SyntheticTests.Features.MergeDuplicates
         [Test]
         public void CmdAddStragglers_AppendsSelectedCandidatesAndClearsBlock()
         {
-            var (vm, adapter, _, dialogs, _) = CreateSut();
+            var (vm, adapter, _, dialogs, _, _, _) = CreateSut();
             adapter.AllCandidates.AddRange(new[]
             {
                 CreateCandidate("DoorA", "uid-1"),
@@ -189,7 +191,7 @@ namespace SyntheticTests.Features.MergeDuplicates
         [Test]
         public void CmdDetailedReview_CommitCallback_MovesClusterToQueue()
         {
-            var (vm, adapter, _, dialogs, _) = CreateSut();
+            var (vm, adapter, _, dialogs, _, _, _) = CreateSut();
             adapter.AllCandidates.AddRange(new[]
             {
                 CreateCandidate("DoorA", "uid-1"),
@@ -222,7 +224,9 @@ namespace SyntheticTests.Features.MergeDuplicates
             cluster.Items.Add(new DuplicateItemModel { ItemName = "A 1", RevitElementId = new ElementIdModel { UniqueId = "u2" } });
             cluster.UpdatePrimaryItem(cluster.Items[0]);
 
-            var vm = new MergeDuplicatesViewModel(dispatcher, dialogs, prompts);
+            var summaryDialogs = new FakeExecutionSummaryDialogService();
+            var fileDialogs = new FakeFileDialogService();
+            var vm = new MergeDuplicatesViewModel(dispatcher, dialogs, prompts, summaryDialogs, fileDialogs);
             vm.QueuedClusters!.Add(cluster);
 
             // During read turn: IsBusy = true, IsExecutingMutation = false
@@ -270,7 +274,7 @@ namespace SyntheticTests.Features.MergeDuplicates
         [Test]
         public void CmdProcessMerge_PartialFailureRetainsFailedClusters_CancellationRollsBackAll()
         {
-            var (vm, adapter, _, _, prompts) = CreateSut();
+            var (vm, adapter, _, _, prompts, summaryDialogs, _) = CreateSut();
             adapter.AllCandidates.AddRange(new[]
             {
                 CreateCandidate("Door_A", "uid-1"),
@@ -288,12 +292,16 @@ namespace SyntheticTests.Features.MergeDuplicates
             DuplicateClusterModel doorCluster = vm.QueuedClusters.First(c => c.ClusterName.Contains("Door_A"));
             string doorKey = MergePlanRequest.GetClusterKey(doorCluster);
 
-            // Partial failure: only doorCluster succeeded
+            // Partial failure: only doorCluster succeeded -> routes to ExecutionSummaryDialogService, NOT ShowMessage
             adapter.ExecuteMergePlanHandler = (req, ct, prog) => new MergeBatchOutcome(
                 succeeded: false,
                 wasCancelled: false,
                 succeededClusterKeys: new[] { doorKey },
-                clusterReports: Array.Empty<MergeExecutionReport>(),
+                clusterReports: new[]
+                {
+                    new MergeExecutionReport { ClusterName = doorCluster.ClusterName, ExecutionSuccessStatus = true, InstancesSwappedCount = 1 },
+                    new MergeExecutionReport { ClusterName = "Window_B", ExecutionSuccessStatus = false, ErrorMessage = "Window_B failed." }
+                },
                 failureRecords: Array.Empty<FailureRecord>(),
                 step6LogPath: null,
                 deletionErrorLogPath: null,
@@ -304,9 +312,11 @@ namespace SyntheticTests.Features.MergeDuplicates
             Assert.AreEqual(1, vm.QueuedClusters.Count, "Failed cluster must remain in QueuedClusters.");
             Assert.IsTrue(vm.QueuedClusters[0].ClusterName.Contains("Window_B"));
             Assert.AreEqual(0, vm.ScannedClusters.Count, "Succeeded cluster must not be returned to ScannedClusters.");
-            Assert.IsNotEmpty(prompts.ShownMessages);
+            Assert.AreEqual(1, summaryDialogs.ShownDialogs.Count, "!Succeeded batch must route to IExecutionSummaryDialogService.Show.");
+            Assert.AreEqual("Merge Completed with Errors", summaryDialogs.ShownDialogs[0].HeaderTitle);
+            Assert.AreEqual(0, prompts.ShownMessages.Count, "!Succeeded batch must not fall back to ShowMessage.");
 
-            // Cancellation rollback: zero clusters removed
+            // Cancellation rollback: zero clusters removed -> routes to ShowMessage, NOT ExecutionSummaryDialogService
             adapter.ExecuteMergePlanHandler = (req, ct, prog) => new MergeBatchOutcome(
                 succeeded: false,
                 wasCancelled: true,
@@ -319,6 +329,93 @@ namespace SyntheticTests.Features.MergeDuplicates
 
             vm.CmdProcessMerge.Execute(null);
             Assert.AreEqual(1, vm.QueuedClusters.Count, "Cancelled merge must retain all queued clusters.");
+            Assert.AreEqual(1, summaryDialogs.ShownDialogs.Count, "WasCancelled batch must not open ExecutionSummaryWindow.");
+            Assert.AreEqual(1, prompts.ShownMessages.Count, "WasCancelled batch must route to _userPromptService.ShowMessage.");
+        }
+
+        [Test]
+        public void CmdProcessMerge_Succeeded_RoutesToExecutionSummaryDialogService()
+        {
+            var (vm, adapter, _, _, prompts, summaryDialogs, _) = CreateSut();
+            adapter.AllCandidates.AddRange(new[]
+            {
+                CreateCandidate("Door_A", "uid-1"),
+                CreateCandidate("Door_A 1", "uid-2")
+            });
+            vm.CmdScanModel.Execute(null);
+            DuplicateClusterModel doorCluster = vm.ScannedClusters.Single();
+            vm.CmdAddToQueue.Execute(doorCluster);
+            string doorKey = MergePlanRequest.GetClusterKey(doorCluster);
+
+            adapter.ExecuteMergePlanHandler = (req, ct, prog) => new MergeBatchOutcome(
+                succeeded: true,
+                wasCancelled: false,
+                succeededClusterKeys: new[] { doorKey },
+                clusterReports: new[]
+                {
+                    new MergeExecutionReport
+                    {
+                        ClusterName = doorCluster.ClusterName,
+                        InstancesSwappedCount = 2,
+                        DuplicateTypesPurged = 1,
+                        ExecutionSuccessStatus = true,
+                        Duration = TimeSpan.FromMilliseconds(25)
+                    }
+                },
+                failureRecords: Array.Empty<FailureRecord>(),
+                step6LogPath: @"C:\temp\step6.json",
+                deletionErrorLogPath: null);
+
+            vm.CmdProcessMerge.Execute(null);
+
+            Assert.AreEqual(0, vm.QueuedClusters!.Count);
+            Assert.AreEqual(1, summaryDialogs.ShownDialogs.Count);
+            Assert.AreEqual("Merge Complete", summaryDialogs.ShownDialogs[0].HeaderTitle);
+            Assert.AreEqual(0, prompts.ShownMessages.Count);
+        }
+
+        [Test]
+        public void CmdProcessMerge_DisposedMidFlight_SkipsDialogPresentation()
+        {
+            var dispatcher = new ControllableDispatcher();
+            var dialogs = new FakeMergeDuplicatesDialogService();
+            var prompts = new FakeUserPromptService();
+            var summaryDialogs = new FakeExecutionSummaryDialogService();
+            var fileDialogs = new FakeFileDialogService();
+
+            var cluster = new DuplicateClusterModel { ClusterName = "Doors: Test" };
+            cluster.Items.Add(new DuplicateItemModel { ItemName = "A", RevitElementId = new ElementIdModel { UniqueId = "u1" } });
+            cluster.Items.Add(new DuplicateItemModel { ItemName = "A 1", RevitElementId = new ElementIdModel { UniqueId = "u2" } });
+            cluster.UpdatePrimaryItem(cluster.Items[0]);
+
+            var vm = new MergeDuplicatesViewModel(dispatcher, dialogs, prompts, summaryDialogs, fileDialogs);
+            vm.QueuedClusters!.Add(cluster);
+
+            var mergeTcs = new TaskCompletionSource<RevitDispatchOutcome<MergeBatchOutcome>>();
+            dispatcher.PendingMergeTcs = mergeTcs;
+
+            vm.CmdProcessMerge.Execute(null);
+            Assert.IsTrue(vm.IsExecutingMutation);
+
+            // Dispose while the dispatch await is still in flight
+            vm.Dispose();
+
+            var completedOutcome = new MergeBatchOutcome(
+                succeeded: true,
+                wasCancelled: false,
+                succeededClusterKeys: new[] { MergePlanRequest.GetClusterKey(cluster) },
+                clusterReports: new[]
+                {
+                    new MergeExecutionReport { ClusterName = cluster.ClusterName, ExecutionSuccessStatus = true }
+                },
+                failureRecords: Array.Empty<FailureRecord>(),
+                step6LogPath: null,
+                deletionErrorLogPath: null);
+
+            mergeTcs.SetResult(RevitDispatchOutcome<MergeBatchOutcome>.Succeeded(completedOutcome));
+
+            Assert.AreEqual(0, summaryDialogs.ShownDialogs.Count, "Disposed ViewModel must not open summary dialog.");
+            Assert.AreEqual(0, prompts.ShownMessages.Count, "Disposed ViewModel must not show prompt dialog.");
         }
 
         [TestCase(DispatchStatus.Cancelled)]
@@ -330,7 +427,7 @@ namespace SyntheticTests.Features.MergeDuplicates
         [TestCase(DispatchStatus.Faulted)]
         public void NonSuccessDispatchStatus_ShowsUserFacingPrompt(DispatchStatus status)
         {
-            var (vm, _, dispatcher, _, prompts) = CreateSut();
+            var (vm, _, dispatcher, _, prompts, _, _) = CreateSut();
             dispatcher.SimulatedStatus = status;
 
             vm.CmdScanModel.Execute(null);
@@ -342,7 +439,7 @@ namespace SyntheticTests.Features.MergeDuplicates
         [Test]
         public void SupersededDispatchStatus_UpdatesStatusMessageWithoutModalPrompt()
         {
-            var (vm, _, dispatcher, _, prompts) = CreateSut();
+            var (vm, _, dispatcher, _, prompts, _, _) = CreateSut();
             dispatcher.SimulatedStatus = DispatchStatus.Superseded;
 
             vm.CmdScanModel.Execute(null);
@@ -354,7 +451,7 @@ namespace SyntheticTests.Features.MergeDuplicates
         [Test]
         public void Dispose_ClosesTrackedChildWindowsAndUnsubscribesDispatcher()
         {
-            var (vm, _, _, dialogs, _) = CreateSut();
+            var (vm, _, _, dialogs, _, _, _) = CreateSut();
             vm.Dispose();
             Assert.AreEqual(1, dialogs.CloseAllChildWindowsCallCount);
         }
