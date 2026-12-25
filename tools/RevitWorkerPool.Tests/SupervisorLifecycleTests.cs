@@ -1954,6 +1954,421 @@ public class SupervisorLifecycleTests
         Assert.That(afterDrain.ExitCode, Is.EqualTo(2));
     }
 
+    [Test]
+    public async Task RunAsync_ImmediateTimeoutFailureEvent_StreamsBeforeSiblingFinishes_WithUnexecutedTests()
+    {
+        string twoFixtureDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "StreamTimeoutIsolation.dll"),
+            "StreamTimeoutIsolation",
+            """
+            using NUnit.Framework;
+
+            namespace StreamTimeoutSuite
+            {
+                [TestFixture]
+                public class SlowFixture
+                {
+                    [Test]
+                    public void DoneTest() { }
+
+                    [Test]
+                    public void HangingTest() { }
+                }
+
+                [TestFixture]
+                public class HealthyFixture
+                {
+                    [Test]
+                    public void PassingTest() { }
+                }
+            }
+            """);
+
+        var siblingStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hungStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHealthy = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hungObservedDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failureReceivedBeforeSibling = new TaskCompletionSource<ProgressEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hungClock = new WatchdogManualTimeProvider();
+        var healthyClock = new WatchdogManualTimeProvider();
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                bool isHungShard = req.TestFilters is { Length: > 0 } &&
+                    Array.Exists(req.TestFilters, f => f.Contains("SlowFixture", StringComparison.OrdinalIgnoreCase));
+
+                if (isHungShard)
+                {
+                    hungStarted.TrySetResult(true);
+                    emitTest(new TestModel
+                    {
+                        Name = "DoneTest",
+                        FullName = "StreamTimeoutSuite.SlowFixture.DoneTest",
+                        Success = true,
+                        Time = 55.0
+                    });
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                    return new TestAssemblyModel();
+                }
+
+                siblingStarted.TrySetResult(true);
+                await releaseHealthy.Task.WaitAsync(ct);
+
+                var passTest = new TestModel
+                {
+                    Name = "PassingTest",
+                    FullName = "StreamTimeoutSuite.HealthyFixture.PassingTest",
+                    Success = true,
+                    Time = 20.0
+                };
+                emitTest(passTest);
+
+                return new TestAssemblyModel
+                {
+                    FileName = req.TestPathFile ?? string.Empty,
+                    Name = "StreamTimeoutIsolation",
+                    Success = true,
+                    Tests = new List<TestTypeModel>
+                    {
+                        new()
+                        {
+                            Name = "HealthyFixture",
+                            FullName = "StreamTimeoutSuite.HealthyFixture",
+                            Success = true,
+                            Tests = new List<TestModel> { passTest }
+                        }
+                    }
+                };
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = $"TestPool_StreamTimeout_{Guid.NewGuid():N}",
+                MaxActiveWorkers = 2,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new FilterRoutingPipeClientFactory(
+                hungPredicate: req => req.TestFilters is { Length: > 0 } &&
+                    Array.Exists(req.TestFilters, f => f.Contains("SlowFixture", StringComparison.OrdinalIgnoreCase)),
+                hungTimeProvider: hungClock,
+                healthyTimeProvider: healthyClock,
+                onHungTestCompleted: test =>
+                {
+                    if (test.FullName == "StreamTimeoutSuite.SlowFixture.DoneTest")
+                    {
+                        hungObservedDone.TrySetResult(true);
+                    }
+                }),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+        supervisor.Start();
+
+        var events = new List<ProgressEvent>();
+        object eventsLock = new();
+        Task<OneShotRunResult> runTask = supervisor.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = twoFixtureDll,
+                TrxPath = Path.Combine(_tempRoot, "out", "stream_timeout.trx"),
+                Shards = 2,
+                BootTimeout = TimeSpan.FromSeconds(5),
+                InactivityTimeout = TimeSpan.FromSeconds(600),
+                ExecutionTimeout = TimeSpan.FromSeconds(3600),
+                StreamProgress = true
+            },
+            evt =>
+            {
+                lock (eventsLock)
+                {
+                    events.Add(evt);
+                }
+
+                if (evt.Kind == ProgressEventKinds.Failure && evt.TimeoutKind == PipeExecutionTimeoutException.InactivityKind)
+                {
+                    failureReceivedBeforeSibling.TrySetResult(evt);
+                }
+
+                return Task.CompletedTask;
+            });
+
+        await Task.WhenAll(hungStarted.Task, siblingStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
+        await hungObservedDone.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await hungClock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(5));
+        await healthyClock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(5));
+
+        hungClock.Advance(TimeSpan.FromSeconds(600));
+
+        // Failure event MUST stream immediately BEFORE sibling completes.
+        ProgressEvent failureEvent = await failureReceivedBeforeSibling.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(runTask.IsCompleted, Is.False);
+        Assert.That(failureEvent.TimeoutKind, Is.EqualTo(PipeExecutionTimeoutException.InactivityKind));
+        Assert.That(failureEvent.LastCompletedTest, Is.EqualTo("StreamTimeoutSuite.SlowFixture.DoneTest"));
+        Assert.That(failureEvent.SilentDurationMs, Is.GreaterThanOrEqualTo(600_000.0));
+        Assert.That(failureEvent.UnexecutedTests, Is.Not.Null);
+        Assert.That(failureEvent.UnexecutedTests, Does.Contain("StreamTimeoutSuite.SlowFixture.HangingTest"));
+        Assert.That(failureEvent.UnexecutedTests, Does.Not.Contain("StreamTimeoutSuite.SlowFixture.DoneTest"));
+
+        releaseHealthy.TrySetResult(true);
+        OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+
+        lock (eventsLock)
+        {
+            Assert.That(events.Count(e => e.Kind == ProgressEventKinds.Plan), Is.EqualTo(1));
+            Assert.That(events.Count(e => e.Kind == ProgressEventKinds.ShardStarted), Is.EqualTo(2));
+            Assert.That(events.Count(e => e.Kind == ProgressEventKinds.ShardCompleted), Is.EqualTo(2));
+            Assert.That(events.Single(e => e.Kind == ProgressEventKinds.ShardCompleted && e.Status == "timeout"), Is.Not.Null);
+        }
+    }
+
+    [Test]
+    public async Task HandleIpcRequestAsync_ConcurrentStreamingRuns_IsolateProgressCallbacksByRunId()
+    {
+        string suiteDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "ConcurrentStreamSuite.dll"),
+            "ConcurrentStreamSuite",
+            """
+            using NUnit.Framework;
+
+            namespace ConcurrentSuite
+            {
+                [TestFixture]
+                public class SampleFixture
+                {
+                    [Test]
+                    public void SampleTest() { }
+                }
+            }
+            """);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                await Task.Delay(30, ct);
+                var t = new TestModel
+                {
+                    Name = "SampleTest",
+                    FullName = "ConcurrentSuite.SampleFixture.SampleTest",
+                    Success = true,
+                    Time = 10.0
+                };
+                emitTest(t);
+                return new TestAssemblyModel
+                {
+                    FileName = req.TestPathFile ?? string.Empty,
+                    Name = "ConcurrentStreamSuite",
+                    Success = true,
+                    Tests = new List<TestTypeModel>
+                    {
+                        new()
+                        {
+                            Name = "SampleFixture",
+                            FullName = "ConcurrentSuite.SampleFixture",
+                            Success = true,
+                            Tests = new List<TestModel> { t }
+                        }
+                    }
+                };
+            };
+        });
+
+        string pipeName = $"TestPool_ConcurrentStream_{Guid.NewGuid():N}";
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = pipeName,
+                MaxActiveWorkers = 2,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+        await using var ipcServer = new SupervisorIpcServer(
+            pipeName,
+            (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
+        supervisor.AttachIpcServer(ipcServer);
+        supervisor.Start();
+        ipcServer.Start();
+
+        var eventsA = new List<ProgressEvent>();
+        var eventsB = new List<ProgressEvent>();
+
+        Task<SupervisorIpcResponse> taskA = SupervisorIpcClient.SendStreamingAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = "run-A",
+                Run = new SupervisorRunPayload
+                {
+                    Version = 2026,
+                    AssemblyPath = suiteDll,
+                    TrxPath = Path.Combine(_tempRoot, "out", "runA.trx"),
+                    RunId = "run-A"
+                }
+            },
+            TimeSpan.FromSeconds(5),
+            evt =>
+            {
+                eventsA.Add(evt);
+                return Task.CompletedTask;
+            });
+
+        Task<SupervisorIpcResponse> taskB = SupervisorIpcClient.SendStreamingAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = "run-B",
+                Run = new SupervisorRunPayload
+                {
+                    Version = 2026,
+                    AssemblyPath = suiteDll,
+                    TrxPath = Path.Combine(_tempRoot, "out", "runB.trx"),
+                    RunId = "run-B"
+                }
+            },
+            TimeSpan.FromSeconds(5),
+            evt =>
+            {
+                eventsB.Add(evt);
+                return Task.CompletedTask;
+            });
+
+        SupervisorIpcResponse[] responses = await Task.WhenAll(taskA, taskB).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(responses[0].Success, Is.True);
+        Assert.That(responses[1].Success, Is.True);
+        Assert.That(eventsA, Is.Not.Empty);
+        Assert.That(eventsB, Is.Not.Empty);
+        Assert.That(eventsA, Has.All.Matches<ProgressEvent>(e => e.RunId == "run-A"));
+        Assert.That(eventsB, Has.All.Matches<ProgressEvent>(e => e.RunId == "run-B"));
+    }
+
+    [Test]
+    public async Task RunAsync_HeartbeatTimer_EmitsDefault60sHeartbeatViaTimeProvider()
+    {
+        string suiteDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "HeartbeatSuite.dll"),
+            "HeartbeatSuite",
+            """
+            using NUnit.Framework;
+
+            namespace HeartbeatSuite
+            {
+                [TestFixture]
+                public class SampleFixture
+                {
+                    [Test]
+                    public void SlowTest() { }
+                }
+            }
+            """);
+
+        var testStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTest = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var heartbeatReceived = new TaskCompletionSource<ProgressEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new WatchdogManualTimeProvider();
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                testStarted.TrySetResult(true);
+                await releaseTest.Task.WaitAsync(ct);
+                var t = new TestModel
+                {
+                    Name = "SlowTest",
+                    FullName = "HeartbeatSuite.SampleFixture.SlowTest",
+                    Success = true,
+                    Time = 50.0
+                };
+                emitTest(t);
+                return new TestAssemblyModel
+                {
+                    FileName = req.TestPathFile ?? string.Empty,
+                    Name = "HeartbeatSuite",
+                    Success = true,
+                    Tests = new List<TestTypeModel>
+                    {
+                        new()
+                        {
+                            Name = "SampleFixture",
+                            FullName = "HeartbeatSuite.SampleFixture",
+                            Success = true,
+                            Tests = new List<TestModel> { t }
+                        }
+                    }
+                };
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = $"TestPool_Heartbeat_{Guid.NewGuid():N}",
+                MaxActiveWorkers = 2,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }),
+            timeProvider: clock);
+        supervisor.Start();
+
+        Task<OneShotRunResult> runTask = supervisor.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = suiteDll,
+                TrxPath = Path.Combine(_tempRoot, "out", "heartbeat.trx"),
+                BootTimeout = TimeSpan.FromSeconds(5),
+                StreamProgress = true
+            },
+            evt =>
+            {
+                if (evt.Kind == ProgressEventKinds.Heartbeat)
+                {
+                    heartbeatReceived.TrySetResult(evt);
+                }
+
+                return Task.CompletedTask;
+            });
+
+        await testStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(SupervisorOptions.DefaultHeartbeatSeconds));
+
+        ProgressEvent hb = await heartbeatReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(hb.TotalTests, Is.EqualTo(1));
+        Assert.That(hb.CompletedTests, Is.EqualTo(0));
+        Assert.That(hb.ActiveWorkers, Is.EqualTo(1));
+        Assert.That(hb.ElapsedSec, Is.GreaterThanOrEqualTo(60.0));
+
+        releaseTest.TrySetResult(true);
+        OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(result.Success, Is.True);
+    }
+
     [TestCase(PipeExecutionTimeoutException.InactivityKind)]
     [TestCase(PipeExecutionTimeoutException.HardKind)]
     public async Task RunAsync_SiblingShardIsolation_WhenOneShardTimesOut_HealthySiblingFinishesWithFullResults(

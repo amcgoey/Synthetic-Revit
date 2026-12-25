@@ -56,6 +56,10 @@ public sealed class OneShotRunOptions
 
     public bool JsonOutput { get; init; }
 
+    public bool StreamProgress { get; init; }
+
+    public int? HeartbeatSeconds { get; init; }
+
     public bool OneShot { get; init; }
 
     public ShardGranularity ShardGranularity { get; init; } = ShardGranularity.IsolatedDocMethods;

@@ -34,7 +34,10 @@ internal readonly record struct RunPlanPreparationResult(
     OneShotRunResult? ImmediateResult,
     IReadOnlyList<string>? Warnings = null,
     string WaveMode = DurationWeightedLptSharder.StaticWaveMode,
-    double BootDurationMs = FixtureTimingCache.DefaultBootDurationPriorMs);
+    double BootDurationMs = FixtureTimingCache.DefaultBootDurationPriorMs,
+    int UnitCount = 0,
+    int FixtureCount = 0,
+    ShardGranularity Granularity = ShardGranularity.IsolatedDocMethods);
 
 /// <summary>
 /// Completed pipe execution outcome and wall-clock timestamps for a single shard.
@@ -214,7 +217,108 @@ internal static class TestExecutionHelper
             ImmediateResult: null,
             Warnings: planResult.Warnings,
             WaveMode: planResult.WaveMode,
-            BootDurationMs: effectiveBootMs);
+            BootDurationMs: effectiveBootMs,
+            UnitCount: planResult.UnitCount,
+            FixtureCount: planResult.FixtureCount,
+            Granularity: planResult.Granularity);
+    }
+
+    /// <summary>
+    /// Computes planned test method names that have not completed yet (matching exact names
+    /// and parameterized NUnit <c>Method(args)</c> names).
+    /// </summary>
+    public static IReadOnlyList<string> ComputeUnexecutedTests(
+        IEnumerable<DiscoveredFixtureTests>? fixtures,
+        IReadOnlyList<ricaun.NUnit.Models.TestModel>? completedTests)
+    {
+        if (fixtures is null)
+        {
+            return Array.Empty<string>();
+        }
+
+        var completedNames = new List<string>();
+        if (completedTests is not null)
+        {
+            foreach (ricaun.NUnit.Models.TestModel test in completedTests)
+            {
+                if (test is not null && !string.IsNullOrWhiteSpace(test.FullName))
+                {
+                    completedNames.Add(test.FullName);
+                }
+            }
+        }
+
+        var unexecuted = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (DiscoveredFixtureTests fixture in fixtures)
+        {
+            if (fixture?.TestFullNames is null)
+            {
+                continue;
+            }
+
+            foreach (string plannedName in fixture.TestFullNames)
+            {
+                if (string.IsNullOrWhiteSpace(plannedName) || !seen.Add(plannedName))
+                {
+                    continue;
+                }
+
+                bool executed = false;
+                string parameterizedPrefix = plannedName + "(";
+                foreach (string completed in completedNames)
+                {
+                    if (string.Equals(completed, plannedName, StringComparison.Ordinal) ||
+                        completed.StartsWith(parameterizedPrefix, StringComparison.Ordinal))
+                    {
+                        executed = true;
+                        break;
+                    }
+                }
+
+                if (!executed)
+                {
+                    unexecuted.Add(plannedName);
+                }
+            }
+        }
+
+        return unexecuted;
+    }
+
+    public static (int Passed, int Failed, int Skipped) CountStreamedTestOutcomes(
+        IReadOnlyList<ricaun.NUnit.Models.TestModel>? tests)
+    {
+        if (tests is null || tests.Count == 0)
+        {
+            return (0, 0, 0);
+        }
+
+        int passed = 0;
+        int failed = 0;
+        int skipped = 0;
+        foreach (ricaun.NUnit.Models.TestModel test in tests)
+        {
+            if (test is null)
+            {
+                continue;
+            }
+
+            if (test.Skipped)
+            {
+                skipped++;
+            }
+            else if (test.Success)
+            {
+                passed++;
+            }
+            else
+            {
+                failed++;
+            }
+        }
+
+        return (passed, failed, skipped);
     }
 
     public static async Task<OneShotRunResult> ExecuteOnReadyWorkerAsync(

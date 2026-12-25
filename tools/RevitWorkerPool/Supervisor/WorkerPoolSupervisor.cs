@@ -55,6 +55,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly List<ActiveWarmRequest> _activeWarmRequests = new();
     private readonly ConcurrentDictionary<Task, byte> _backgroundTasks = new();
     private readonly ConcurrentDictionary<Guid, ActiveRunTracking> _activeRunTasks = new();
+    private readonly ConcurrentDictionary<string, Func<ProgressEvent, Task>> _progressListeners = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _supervisorCts = new();
     private readonly TaskCompletionSource<bool> _shutdownTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -491,9 +492,26 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     /// Dispatches a single test run to a ready Standby Worker (or waits for a booting worker / boots on demand),
     /// terminates the consumed worker PID tree immediately on completion, and triggers async replenishment.
     /// </summary>
-    public async Task<OneShotRunResult> RunAsync(
+    public Task<OneShotRunResult> RunAsync(
         OneShotRunOptions options,
         CancellationToken cancellationToken = default)
+    {
+        return RunAsync(options, onProgress: null, cancellationToken);
+    }
+
+    public Task<OneShotRunResult> RunAsync(
+        OneShotRunOptions options,
+        Func<ProgressEvent, Task>? onProgress,
+        CancellationToken cancellationToken = default)
+    {
+        return RunCoreAsync(options, explicitRunId: null, onProgress, cancellationToken);
+    }
+
+    private async Task<OneShotRunResult> RunCoreAsync(
+        OneShotRunOptions options,
+        string? explicitRunId,
+        Func<ProgressEvent, Task>? onProgress,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -546,11 +564,23 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         bool countingAsPreparing = false;
         bool countingAsInFlight = false;
         Guid runId = Guid.NewGuid();
+        string progressRunId = !string.IsNullOrWhiteSpace(explicitRunId)
+            ? explicitRunId.Trim()
+            : runId.ToString("N");
+        bool registeredProgressListener = false;
+        ITimer? heartbeatTimer = null;
+        int heartbeatInFlight = 0;
         var stagingDirs = new List<string>();
         ShardExecutionState[]? shardStates = null;
 
         try
         {
+            if (onProgress is not null)
+            {
+                _progressListeners[progressRunId] = onProgress;
+                registeredProgressListener = true;
+            }
+
             lock (_sync)
             {
                 if (_disposed || _draining)
@@ -658,20 +688,115 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
 
             DateTimeOffset runStart = DateTimeOffset.UtcNow;
+            long runStartTimestamp = _timeProvider.GetTimestamp();
+            int totalPlannedTests = shards.Sum(s => s.TotalMethodCount);
             using var shardRunCts = CancellationTokenSource.CreateLinkedTokenSource(runExecutionCts.Token);
             string runProjectRoot = ResolveRunProjectRoot(options.ProjectRoot, fullAssemblyPath);
             var shardTasks = new Task[shards.Count];
 
             for (int i = 0; i < shards.Count; i++)
             {
-                TestShardPlan shard = shards[i];
+                shardStates[i] = new ShardExecutionState(i, shards[i]);
+            }
+
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Plan,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                UnitCount = runPlan.UnitCount,
+                FixtureCount = runPlan.FixtureCount,
+                ShardCount = shards.Count,
+                WaveMode = runPlan.WaveMode,
+                ActiveCap = ActiveCap,
+                MaxConcurrentBoots = MaxConcurrentBoots,
+                Granularity = runPlan.Granularity.ToString(),
+                Warnings = runPlan.Warnings ?? Array.Empty<string>()
+            }).ConfigureAwait(false);
+
+            int heartbeatSeconds = options.HeartbeatSeconds ?? SupervisorOptions.DefaultHeartbeatSeconds;
+            if (registeredProgressListener && heartbeatSeconds > 0)
+            {
+                TimeSpan period = TimeSpan.FromSeconds(heartbeatSeconds);
+                heartbeatTimer = _timeProvider.CreateTimer(
+                    _ =>
+                    {
+                        if (Interlocked.CompareExchange(ref heartbeatInFlight, 1, 0) != 0)
+                        {
+                            return;
+                        }
+
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                int completed = 0;
+                                int queuedShards = 0;
+                                double remainingEstimatedMs = 0.0;
+                                foreach (ShardExecutionState st in shardStates)
+                                {
+                                    completed += st.CompletedStreamedTestCount;
+                                    if (!st.Dispatched && !st.Finished)
+                                    {
+                                        queuedShards++;
+                                        remainingEstimatedMs += st.Shard.EstimatedWeightMs;
+                                    }
+                                    else if (st.Dispatched && !st.Finished)
+                                    {
+                                        double elapsedShardMs = st.ExecutionStartTimestamp > 0
+                                            ? Math.Max(0.0, _timeProvider.GetElapsedTime(st.ExecutionStartTimestamp).TotalMilliseconds)
+                                            : 0.0;
+                                        remainingEstimatedMs += Math.Max(0.0, st.Shard.EstimatedWeightMs - elapsedShardMs);
+                                    }
+                                }
+
+                                int activeCount;
+                                int bootingCount;
+                                lock (_sync)
+                                {
+                                    activeCount = CountActiveLocked();
+                                    bootingCount = CountBootingLocked();
+                                }
+
+                                double elapsedSec = Math.Max(0.0, _timeProvider.GetElapsedTime(runStartTimestamp).TotalSeconds);
+                                double? etaSec = activeCount > 0 && remainingEstimatedMs > 0.0
+                                    ? (remainingEstimatedMs / Math.Max(1, activeCount)) / 1000.0
+                                    : null;
+
+                                await EmitProgressAsync(progressRunId, new ProgressEvent
+                                {
+                                    Kind = ProgressEventKinds.Heartbeat,
+                                    RunId = progressRunId,
+                                    Version = options.RevitVersion,
+                                    CompletedTests = completed,
+                                    TotalTests = totalPlannedTests,
+                                    ActiveWorkers = activeCount,
+                                    BootingWorkers = bootingCount,
+                                    QueuedShards = queuedShards,
+                                    ElapsedSec = elapsedSec,
+                                    EtaSec = etaSec
+                                }).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                Interlocked.Exchange(ref heartbeatInFlight, 0);
+                            }
+                        });
+                    },
+                    state: null,
+                    dueTime: period,
+                    period: period);
+            }
+
+            for (int i = 0; i < shards.Count; i++)
+            {
+                ShardExecutionState state = shardStates[i];
                 string shardAssemblyPath = shardAssemblyPaths[i];
                 string? preferredWorkerId = ResolveShardPreferredWorkerId(options.WorkerId, i, shards.Count);
-                var state = new ShardExecutionState(i, shard);
-                shardStates[i] = state;
 
                 shardTasks[i] = ExecuteShardAsync(
                     runId,
+                    progressRunId,
                     options,
                     runProjectRoot,
                     state,
@@ -681,6 +806,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
 
             await Task.WhenAll(shardTasks).ConfigureAwait(false);
+            heartbeatTimer?.Dispose();
+            heartbeatTimer = null;
             DateTimeOffset runFinish = DateTimeOffset.UtcNow;
 
             string[] workerIds = shardStates
@@ -818,6 +945,12 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         finally
         {
+            heartbeatTimer?.Dispose();
+            if (registeredProgressListener)
+            {
+                _progressListeners.TryRemove(progressRunId, out _);
+            }
+
             ShardStagingHelper.CleanupStagingDirectories(stagingDirs, _diagnosticLogger);
 
             bool anyDispatched = shardStates is not null && shardStates.Any(s => s is not null && s.Dispatched);
@@ -1137,11 +1270,20 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         return activeRuns > 0 || queuedRuns > 0 || activeWarmCalls > 0 || activeWorkers > 0;
     }
 
+    public Task<SupervisorIpcResponse> HandleIpcRequestAsync(
+        SupervisorIpcRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        return HandleIpcRequestAsync(request, onProgress: null, cancellationToken);
+    }
+
     /// <summary>
-    /// Routes a control IPC request (<c>ping</c>, <c>warm</c>, <c>run</c>, <c>status</c>, <c>drain</c>).
+    /// Routes a control IPC request (<c>ping</c>, <c>warm</c>, <c>run</c>, <c>status</c>, <c>drain</c>)
+    /// with optional per-run progress streaming callback.
     /// </summary>
     public async Task<SupervisorIpcResponse> HandleIpcRequestAsync(
         SupervisorIpcRequest request,
+        Func<ProgressEvent, Task>? onProgress,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -1294,10 +1436,20 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     Shards = request.Run.Shards,
                     Diagnostics = request.Run.Diagnostics,
                     ShardGranularity = parsedGranularity,
-                    SplitThresholdSeconds = request.Run.SplitThresholdSeconds
+                    SplitThresholdSeconds = request.Run.SplitThresholdSeconds,
+                    StreamProgress = request.StreamProgress,
+                    HeartbeatSeconds = request.Run.HeartbeatSeconds
                 };
 
-                OneShotRunResult result = await RunAsync(runOptions, cancellationToken).ConfigureAwait(false);
+                string? explicitRunId = !string.IsNullOrWhiteSpace(request.Run.RunId)
+                    ? request.Run.RunId
+                    : request.RunId;
+
+                OneShotRunResult result = await RunCoreAsync(
+                    runOptions,
+                    explicitRunId,
+                    request.StreamProgress ? onProgress : null,
+                    cancellationToken).ConfigureAwait(false);
                 return new SupervisorIpcResponse
                 {
                     RequestId = request.RequestId,
@@ -3173,8 +3325,34 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             StringComparison.OrdinalIgnoreCase);
     }
 
+    private async Task EmitProgressAsync(string progressRunId, ProgressEvent progressEvent)
+    {
+        if (!_progressListeners.TryGetValue(progressRunId, out Func<ProgressEvent, Task>? listener))
+        {
+            return;
+        }
+
+        try
+        {
+            await listener(progressEvent).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            _progressListeners.TryRemove(progressRunId, out _);
+        }
+        catch (ObjectDisposedException)
+        {
+            _progressListeners.TryRemove(progressRunId, out _);
+        }
+        catch (Exception ex)
+        {
+            Log($"[progress] Warning: progress listener error for run '{progressRunId}': {ex.Message}");
+        }
+    }
+
     private async Task ExecuteShardAsync(
         Guid runId,
+        string progressRunId,
         OneShotRunOptions options,
         string runProjectRoot,
         ShardExecutionState state,
@@ -3183,6 +3361,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         CancellationTokenSource shardRunCts)
     {
         WorkerAssignment? assignment = null;
+        long shardStartTimestamp = 0;
         if (!string.IsNullOrWhiteSpace(preferredWorkerId))
         {
             state.WorkerId = preferredWorkerId;
@@ -3201,11 +3380,24 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             state.WorkerId = assignment.Worker.WorkerId;
             state.BootDuration = assignment.Worker.BootDuration;
+            shardStartTimestamp = _timeProvider.GetTimestamp();
+            state.ExecutionStartTimestamp = shardStartTimestamp;
             state.Dispatched = true;
 
             // Lazy auto-start policy: keep at least 1 standby worker only for CURRENT_LATEST_VERSION
             // unless already warmed higher (e.g., 2). Older versions keep target=0 unless explicitly warmed.
             ApplyLazyLatestPolicyOnDispatch(options.RevitVersion);
+
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardStarted,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                TestCount = state.Shard.TotalMethodCount,
+                EstimatedMs = state.Shard.EstimatedWeightMs
+            }).ConfigureAwait(false);
 
             state.Outcome = await TestExecutionHelper.ExecuteShardOnReadyWorkerAsync(
                 assignment.Process,
@@ -3216,19 +3408,119 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 options.ExecutionTimeout,
                 _diagnosticLogger,
                 shardRunCts.Token,
-                onTestCompleted: state.RecordCompletedStreamedTest).ConfigureAwait(false);
+                onTestCompleted: test =>
+                {
+                    state.RecordCompletedStreamedTest(test);
+                    if (test is not null && !test.Success && !test.Skipped && _progressListeners.ContainsKey(progressRunId))
+                    {
+                        _ = EmitProgressAsync(progressRunId, new ProgressEvent
+                        {
+                            Kind = ProgressEventKinds.Failure,
+                            RunId = progressRunId,
+                            Version = options.RevitVersion,
+                            ShardIndex = state.ShardIndex,
+                            WorkerId = state.WorkerId,
+                            TestName = test.FullName,
+                            Reason = test.Message ?? "Test failed."
+                        });
+                    }
+                }).ConfigureAwait(false);
+
+            (int passed, int failed, int skipped) = TestExecutionHelper.CountStreamedTestOutcomes(
+                state.Outcome.Value.Execution.StreamedTests);
+            double actualMs = Math.Max(0.0, (state.Outcome.Value.FinishTime - state.Outcome.Value.StartTime).TotalMilliseconds);
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardCompleted,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                ActualMs = actualMs,
+                Passed = passed,
+                Failed = failed,
+                Skipped = skipped,
+                Status = failed > 0 ? "failed" : "passed"
+            }).ConfigureAwait(false);
         }
         catch (PipeExecutionTimeoutException ex)
         {
             state.Error = ex;
+            IReadOnlyList<ricaun.NUnit.Models.TestModel> completed = state.SnapshotCompletedStreamedTests();
+            IReadOnlyList<string> unexecuted = TestExecutionHelper.ComputeUnexecutedTests(
+                state.Shard.Fixtures,
+                completed);
+            (int passed, int failed, int skipped) = TestExecutionHelper.CountStreamedTestOutcomes(completed);
+
             Log(
                 $"[watchdog] Shard {state.ShardIndex} ({state.WorkerId ?? "unknown"}) timed out " +
                 $"({ex.TimeoutKind}, lastCompleted='{ex.LastCompletedTest}', silent={ex.SilentDuration.TotalSeconds:F1}s); " +
                 "leaving healthy sibling shards running.");
+
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Failure,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                Reason = ex.Message,
+                TimeoutKind = ex.TimeoutKind,
+                LastCompletedTest = ex.LastCompletedTest,
+                SilentDurationMs = ex.SilentDuration.TotalMilliseconds,
+                UnexecutedTests = unexecuted
+            }).ConfigureAwait(false);
+
+            double actualMs = shardStartTimestamp > 0
+                ? Math.Max(0.0, _timeProvider.GetElapsedTime(shardStartTimestamp).TotalMilliseconds)
+                : 0.0;
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardCompleted,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                ActualMs = actualMs,
+                Passed = passed,
+                Failed = failed,
+                Skipped = skipped,
+                Status = "timeout"
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             state.Error = ex;
+            IReadOnlyList<ricaun.NUnit.Models.TestModel> completed = state.SnapshotCompletedStreamedTests();
+            (int passed, int failed, int skipped) = TestExecutionHelper.CountStreamedTestOutcomes(completed);
+
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Failure,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                Reason = ex.Message
+            }).ConfigureAwait(false);
+
+            double actualMs = shardStartTimestamp > 0
+                ? Math.Max(0.0, _timeProvider.GetElapsedTime(shardStartTimestamp).TotalMilliseconds)
+                : 0.0;
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardCompleted,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                ActualMs = actualMs,
+                Passed = passed,
+                Failed = failed,
+                Skipped = skipped,
+                Status = "error"
+            }).ConfigureAwait(false);
+
             try
             {
                 shardRunCts.Cancel();
@@ -3239,6 +3531,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         finally
         {
+            state.Finished = true;
             if (assignment is not null)
             {
                 await ReleaseAndTerminateConsumedWorkerAsync(assignment.Worker).ConfigureAwait(false);
@@ -3382,6 +3675,21 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         public TimeSpan? BootDuration { get; set; }
 
         public bool Dispatched { get; set; }
+
+        public bool Finished { get; set; }
+
+        public long ExecutionStartTimestamp { get; set; }
+
+        public int CompletedStreamedTestCount
+        {
+            get
+            {
+                lock (_streamedLock)
+                {
+                    return _completedStreamedTests.Count;
+                }
+            }
+        }
 
         public ShardExecutionOutcome? Outcome { get; set; }
 

@@ -56,6 +56,7 @@ BASIC_FILE_INFO_FORMAT_RE = re.compile(r"Format:\s*(20\d{2})")
 WARNING_BANNER_MARKER = "\U0001f6a8"
 WARNING_BANNER_WIDTH = 72
 _PRINT_LOCK = threading.Lock()
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
 
 def format_warning_banner(title, reason, action, width=WARNING_BANNER_WIDTH):
@@ -2827,6 +2828,7 @@ def build_worker_pool_run_command(
     max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
+    stream_progress=True,
     python_exe=sys.executable,
 ):
     """Build the RevitWorkerPool run CLI command passing raw filter/category for ECMA-335 discovery."""
@@ -2850,6 +2852,9 @@ def build_worker_pool_run_command(
             "--diagnostics",
         ]
     )
+
+    if stream_progress:
+        cmd.append("--stream-progress")
 
     clean_filter = (target_class or "").strip()
     if clean_filter:
@@ -2889,19 +2894,153 @@ def build_worker_pool_run_command(
     return cmd
 
 
+def _atomic_emit(message, print_fn=None):
+    """Emit a line atomically using _PRINT_LOCK when no custom print_fn is provided."""
+    if print_fn is not None:
+        print_fn(message)
+    else:
+        with _PRINT_LOCK:
+            print(message, flush=True)
+
+
+def parse_worker_pool_stream_line(raw_line):
+    """
+    Parse one line from RevitWorkerPool stdout.
+
+    Returns (kind, payload) where kind is one of:
+      - "progress": payload is the inner event dict
+      - "result": payload is the inner flat OneShotRunResult dict
+      - "legacy_result": payload is a flat OneShotRunResult dict lacking a "type" envelope
+      - "empty": blank line
+      - "malformed": non-JSON or unexpected payload (never raises)
+    """
+    if raw_line is None:
+        return "empty", None
+    line = raw_line.strip()
+    if not line:
+        return "empty", None
+    if not line.startswith("{"):
+        return "malformed", None
+    try:
+        parsed = json.loads(line)
+    except ValueError:
+        return "malformed", None
+    if not isinstance(parsed, dict):
+        return "malformed", None
+
+    envelope_type = parsed.get("type")
+    if envelope_type == "progress":
+        event = parsed.get("event")
+        if isinstance(event, dict):
+            return "progress", event
+        return "malformed", None
+    if envelope_type == "result":
+        run_result = parsed.get("runResult")
+        if isinstance(run_result, dict):
+            return "result", run_result
+        return "malformed", None
+    if envelope_type is None:
+        return "legacy_result", parsed
+    return "malformed", None
+
+
+def format_progress_event_lines(version, event):
+    """Format a structured progress event dict into concise human/agent-readable line(s)."""
+    if not isinstance(event, dict):
+        return []
+    kind = event.get("kind") or ""
+    if kind == "plan":
+        shards = event.get("shardCount", 0)
+        units = event.get("unitCount", 0)
+        fixtures = event.get("fixtureCount", 0)
+        wave_mode = event.get("waveMode", "static")
+        active_cap = event.get("activeCap", "?")
+        max_boots = event.get("maxConcurrentBoots", "?")
+        granularity = event.get("granularity", "?")
+        lines = [
+            f"[POOL] Revit {version} plan: {shards} shard(s), {units} unit(s) / {fixtures} fixture(s), "
+            f"waveMode={wave_mode}, activeCap={active_cap}, maxConcurrentBoots={max_boots}, "
+            f"granularity={granularity}"
+        ]
+        for warning in event.get("warnings") or []:
+            if warning:
+                lines.append(f"[POOL] Revit {version} plan warning: {warning}")
+        return lines
+
+    if kind == "shardStarted":
+        shard_idx = event.get("shardIndex", "?")
+        worker_id = event.get("workerId") or "unknown"
+        test_count = event.get("testCount", 0)
+        est_ms = event.get("estimatedMs")
+        est_suffix = f", est={est_ms / 1000.0:.1f}s" if isinstance(est_ms, (int, float)) else ""
+        return [
+            f"[POOL] Revit {version} shard {shard_idx} started (worker={worker_id}, tests={test_count}{est_suffix})"
+        ]
+
+    if kind == "shardCompleted":
+        shard_idx = event.get("shardIndex", "?")
+        worker_id = event.get("workerId") or "unknown"
+        status = event.get("status") or "completed"
+        actual_ms = event.get("actualMs")
+        actual_str = f"{actual_ms / 1000.0:.1f}s" if isinstance(actual_ms, (int, float)) else "?"
+        passed = event.get("passed", 0)
+        failed = event.get("failed", 0)
+        skipped = event.get("skipped", 0)
+        return [
+            f"[POOL] Revit {version} shard {shard_idx} {status} "
+            f"(worker={worker_id}, {actual_str}, passed={passed}, failed={failed}, skipped={skipped})"
+        ]
+
+    if kind == "failure":
+        shard_idx = event.get("shardIndex", "?")
+        worker_id = event.get("workerId") or "unknown"
+        reason = (event.get("reason") or "failure").strip()
+        timeout_kind = event.get("timeoutKind")
+        if timeout_kind:
+            last_completed = event.get("lastCompletedTest") or "<none>"
+            silent_ms = event.get("silentDurationMs")
+            silent_str = f"{silent_ms / 1000.0:.1f}s" if isinstance(silent_ms, (int, float)) else "?"
+            unexecuted = event.get("unexecutedTests") or []
+            lines = [
+                f"[POOL] Revit {version} TIMEOUT shard {shard_idx} "
+                f"(worker={worker_id}, kind={timeout_kind}, lastCompleted={last_completed}, "
+                f"silent={silent_str}, unexecuted={len(unexecuted)}): {reason}"
+            ]
+            if unexecuted:
+                preview = ", ".join(str(t) for t in unexecuted[:10])
+                extra = f" (+{len(unexecuted) - 10} more)" if len(unexecuted) > 10 else ""
+                lines.append(f"[POOL] Revit {version} unexecuted tests (shard {shard_idx}): {preview}{extra}")
+            return lines
+
+        test_name = event.get("testName") or "<shard>"
+        return [f"[POOL] Revit {version} FAIL shard {shard_idx} ({test_name}): {reason}"]
+
+    if kind == "heartbeat":
+        completed = event.get("completedTests", 0)
+        total = event.get("totalTests", 0)
+        active = event.get("activeWorkers", 0)
+        booting = event.get("bootingWorkers", 0)
+        queued = event.get("queuedShards", 0)
+        elapsed = event.get("elapsedSec")
+        elapsed_str = f"{elapsed:.0f}s" if isinstance(elapsed, (int, float)) else "?"
+        eta = event.get("etaSec")
+        eta_suffix = f", eta={eta:.0f}s" if isinstance(eta, (int, float)) else ""
+        return [
+            f"[POOL] Revit {version} heartbeat: {completed}/{total} tests, "
+            f"active={active}, booting={booting}, queued={queued}, elapsed={elapsed_str}{eta_suffix}"
+        ]
+
+    return []
+
+
 def parse_worker_pool_json_output(stdout_text):
-    """Extract and parse the last non-empty JSON object line from RevitWorkerPool stdout."""
+    """Extract and parse the last non-empty JSON result object from RevitWorkerPool stdout."""
     if not stdout_text:
         return None
-    lines = [ln.strip() for ln in stdout_text.splitlines() if ln.strip()]
-    for line in reversed(lines):
-        if line.startswith("{"):
-            try:
-                parsed = json.loads(line)
-                if isinstance(parsed, dict):
-                    return parsed
-            except ValueError:
-                continue
+    for line in reversed(stdout_text.splitlines()):
+        kind, payload = parse_worker_pool_stream_line(line)
+        if kind in ("result", "legacy_result") and isinstance(payload, dict):
+            return payload
     return None
 
 
@@ -3059,15 +3198,19 @@ def execute_revit_tests_via_pool(
     expect_shim=None,
     details_out=None,
     print_fn=None,
+    stream_progress=True,
+    verbose=False,
 ):
     """
     Execute a Revit test target via RevitWorkerPool run, enforcing fail-closed shim
     semantics and per-shard --worker-id --assert-clean journal cleanliness gating.
     Returns (executed_target, had_error, pool_returncode).
     """
-    run_fn = subprocess.run if runner is None else runner
+    run_fn = runner
+    if run_fn is None and subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+        run_fn = subprocess.run
     gate_fn = run_worker_journal_cleanliness_gate if journal_gate_fn is None else journal_gate_fn
-    emit = print if print_fn is None else print_fn
+    emit = lambda msg: _atomic_emit(msg, print_fn=print_fn)
     details = details_out if isinstance(details_out, dict) else {}
     details.setdefault("pool_error", "")
     details.setdefault("journal_clean", True)
@@ -3096,22 +3239,118 @@ def execute_revit_tests_via_pool(
         max_concurrent_boots=max_concurrent_boots,
         timeout_seconds=timeout_seconds,
         inactivity_timeout_seconds=inactivity_timeout_seconds,
+        stream_progress=stream_progress,
     )
 
-    try:
-        res = run_fn(pool_args, capture_output=True, text=True, encoding="utf-8", errors="replace", env=build_executor_env())
-    except OSError as exc:
-        _write_pool_log(out_file_path, pool_args, str(exc), "", None)
-        msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
-        emit(msg)
-        details["pool_error"] = msg
-        return False, True, 2
+    if run_fn is not None:
+        try:
+            res = run_fn(pool_args, capture_output=True, text=True, encoding="utf-8", errors="replace", env=build_executor_env())
+        except OSError as exc:
+            _write_pool_log(out_file_path, pool_args, str(exc), "", None)
+            msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
+            emit(msg)
+            details["pool_error"] = msg
+            return False, True, 2
 
-    pool_returncode = res.returncode
-    stderr_text = res.stderr or ""
-    stdout_text = res.stdout or ""
-    parsed_json = parse_worker_pool_json_output(stdout_text)
-    _write_pool_log(out_file_path, pool_args, stderr_text, stdout_text, parsed_json)
+        pool_returncode = res.returncode
+        stderr_text = res.stderr or ""
+        stdout_text = res.stdout or ""
+        parsed_json = None
+        for raw_line in stdout_text.splitlines():
+            kind, payload = parse_worker_pool_stream_line(raw_line)
+            if kind == "progress":
+                for line in format_progress_event_lines(version, payload):
+                    emit(line)
+            elif kind in ("result", "legacy_result"):
+                parsed_json = payload
+        if verbose and stderr_text:
+            for err_line in stderr_text.splitlines():
+                if err_line.strip().startswith("[test]"):
+                    emit(f"[Revit {version}] {err_line}")
+        _write_pool_log(out_file_path, pool_args, stderr_text, stdout_text, parsed_json)
+    else:
+        stdout_lines = []
+        stderr_lines = []
+        parsed_json = None
+        log_lock = threading.Lock()
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(out_file_path)), exist_ok=True)
+            log_file = open(out_file_path, "w", encoding="utf-8")
+        except OSError as exc:
+            msg = f"[ERROR] Failed to open pool log '{out_file_path}' for Revit {version}: {exc}"
+            emit(msg)
+            details["pool_error"] = msg
+            return False, True, 2
+
+        with log_file:
+            log_file.write(f"[POOL] Command: {' '.join(pool_args)}\n")
+            log_file.write("\n=== Worker Pool Diagnostics (stderr) ===\n")
+            log_file.flush()
+
+            try:
+                proc = subprocess.Popen(
+                    pool_args,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    env=build_executor_env(),
+                )
+            except OSError as exc:
+                log_file.write(str(exc) + "\n")
+                msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
+                emit(msg)
+                details["pool_error"] = msg
+                return False, True, 2
+
+            def _drain_stderr():
+                try:
+                    if proc.stderr is None:
+                        return
+                    for raw_err in proc.stderr:
+                        stderr_lines.append(raw_err)
+                        with log_lock:
+                            log_file.write(raw_err)
+                            log_file.flush()
+                        if verbose and raw_err.strip().startswith("[test]"):
+                            emit(f"[Revit {version}] {raw_err.rstrip()}")
+                except Exception:
+                    pass
+
+            stderr_thread = threading.Thread(target=_drain_stderr, name=f"pool-stderr-{version}", daemon=True)
+            stderr_thread.start()
+
+            try:
+                if proc.stdout is not None:
+                    for raw_out in proc.stdout:
+                        stdout_lines.append(raw_out)
+                        kind, payload = parse_worker_pool_stream_line(raw_out)
+                        if kind == "progress":
+                            for line in format_progress_event_lines(version, payload):
+                                emit(line)
+                        elif kind in ("result", "legacy_result"):
+                            parsed_json = payload
+            finally:
+                pool_returncode = proc.wait()
+                stderr_thread.join(timeout=10.0)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
+
+            stdout_text = "".join(stdout_lines)
+            stderr_text = "".join(stderr_lines)
+            with log_lock:
+                log_file.write("\n=== Worker Pool Result Summary ===\n")
+                if parsed_json is not None:
+                    log_file.write(json.dumps(parsed_json, indent=2) + "\n")
+                elif stdout_text:
+                    log_file.write(stdout_text)
+                    if not stdout_text.endswith("\n"):
+                        log_file.write("\n")
+                log_file.flush()
 
     skew_reasons = detect_worker_pool_skew(
         stderr_text=stderr_text,
@@ -3190,7 +3429,7 @@ def execute_revit_tests_via_pool(
                 "Unlock the interactive Windows desktop (or reconnect the RDP session / dismiss UAC/screensaver) "
                 "and re-run."
             ),
-            print_fn=emit,
+            print_fn=print_fn,
         )
         msg = (
             f"[ERROR] RevitWorkerPool run for Revit {version} failed closed due to locked desktop "
@@ -3639,6 +3878,7 @@ def _execute_revit_target_pool(
     max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
+    verbose=False,
 ):
     """Build one Revit target under build_semaphore and immediately dispatch to RevitWorkerPool."""
     start = time.monotonic()
@@ -3735,6 +3975,7 @@ def _execute_revit_target_pool(
                 expect_shim=not is_unshimmed,
                 details_out=pool_details,
                 print_fn=print_fn,
+                verbose=verbose,
             )
 
             if not pool_details.get("journal_clean", True):
@@ -4244,6 +4485,7 @@ def run_test_suite(
     max_concurrent_boots=None,
     timeout_seconds=None,
     inactivity_timeout_seconds=None,
+    verbose=False,
 ):
     configure_utf8_streams()
     if shards is not None and shards < 1:
@@ -4474,6 +4716,7 @@ def run_test_suite(
                         max_concurrent_boots,
                         timeout_seconds,
                         inactivity_timeout_seconds,
+                        verbose,
                     ): ver
                     for ver, csproj_list in eligible_revit_targets
                 }
@@ -4664,6 +4907,13 @@ def parse_cli_args(argv=None):
         default=False,
         help="Exit 0 with a warning instead of failing when a target executes 0 matching tests",
     )
+    parser.add_argument(
+        "--verbose",
+        dest="verbose",
+        action="store_true",
+        default=False,
+        help="Mirror per-test [test] PASS/FAIL/SKIP lines from Worker Pool diagnostics to stdout",
+    )
     # Legacy positional support: test_executor.py [class] [version]
     parser.add_argument("pos_class", nargs="?", default="")
     parser.add_argument("pos_version", nargs="?", default="")
@@ -4720,5 +4970,6 @@ if __name__ == "__main__":
         max_concurrent_boots=_args.max_concurrent_boots,
         timeout_seconds=_args.timeout_seconds,
         inactivity_timeout_seconds=_args.inactivity_timeout_seconds,
+        verbose=_args.verbose,
     )
 

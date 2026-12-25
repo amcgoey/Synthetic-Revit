@@ -228,7 +228,7 @@ public static class Program
 
         await using var ipcServer = new SupervisorIpcServer(
             cliOptions.PipeName,
-            (req, ct) => supervisor.HandleIpcRequestAsync(req, ct),
+            (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct),
             logger);
 
         supervisor.AttachIpcServer(ipcServer);
@@ -380,20 +380,40 @@ public static class Program
     {
         if (!TryParseRunArguments(args, out OneShotRunOptions? options, out string? parseError))
         {
-            EmitCliError(parseError!, wantsJson, outWriter, errWriter, () => new OneShotRunResult
+            bool parseWantsStream = Array.Exists(args, a => string.Equals(a, "--stream-progress", StringComparison.OrdinalIgnoreCase));
+            var parseErrResult = new OneShotRunResult
             {
                 Success = false,
                 ExitCode = 2,
                 Error = parseError
-            });
+            };
+            if (parseWantsStream)
+            {
+                WriteStreamResultEnvelope(parseErrResult, outWriter);
+            }
+            else
+            {
+                EmitCliError(parseError!, wantsJson, outWriter, errWriter, () => parseErrResult);
+            }
             return 2;
         }
 
         Action<string>? logger = options!.Diagnostics ? msg => errWriter.WriteLine(msg) : null;
         using var cancelScope = new CancelKeyPressScope();
         CancellationToken cancellationToken = cancelScope.Token;
+        object streamWriteLock = new();
 
-        MaybeEmitNoShimBanner(options.JsonOutput, ShouldUseCleanShim(options.NoShim), options.RevitVersion, errWriter);
+        void WriteProgressLine(ProgressEvent evt)
+        {
+            string line = JsonConvert.SerializeObject(new ProgressStreamEnvelope { Event = evt }, Formatting.None);
+            lock (streamWriteLock)
+            {
+                outWriter.WriteLine(line);
+                outWriter.Flush();
+            }
+        }
+
+        MaybeEmitNoShimBanner(options.JsonOutput || options.StreamProgress, ShouldUseCleanShim(options.NoShim), options.RevitVersion, errWriter);
 
         if (options.OneShot || launcherFactory is not null || discoveryOverride is not null)
         {
@@ -418,14 +438,16 @@ public static class Program
                     clientFactory,
                     diagnosticLogger: logger);
 
-                OneShotRunResult oneShotResult = await runner.RunAsync(options, cancellationToken).ConfigureAwait(false);
-                WriteRunOutput(oneShotResult, options.JsonOutput, outWriter, errWriter);
+                OneShotRunResult oneShotResult = options.StreamProgress
+                    ? await runner.RunAsync(options, WriteProgressLine, cancellationToken).ConfigureAwait(false)
+                    : await runner.RunAsync(options, cancellationToken).ConfigureAwait(false);
+                WriteRunOutput(oneShotResult, options.JsonOutput, options.StreamProgress, outWriter, errWriter, streamWriteLock);
                 return oneShotResult.ExitCode;
             }
             catch (CleanShimLaunchException ex)
             {
                 bool shimEnabled = baseLauncher?.UsesCleanShim ?? ShouldUseCleanShim(options.NoShim);
-                if (options.JsonOutput)
+                if (options.JsonOutput || options.StreamProgress)
                 {
                     OneShotRunResult errorResult = TestExecutionHelper.InfrastructureFailureResult(
                         options.RevitVersion,
@@ -433,7 +455,7 @@ public static class Program
                         Array.Empty<string>(),
                         shimEnabled,
                         ex.Message);
-                    outWriter.WriteLine(JsonConvert.SerializeObject(errorResult, Formatting.None));
+                    WriteRunOutput(errorResult, options.JsonOutput, options.StreamProgress, outWriter, errWriter, streamWriteLock);
                 }
                 else
                 {
@@ -451,7 +473,7 @@ public static class Program
                     Array.Empty<string>(),
                     shimEnabled,
                     ex.Message);
-                WriteRunOutput(errorResult, options.JsonOutput, outWriter, errWriter);
+                WriteRunOutput(errorResult, options.JsonOutput, options.StreamProgress, outWriter, errWriter, streamWriteLock);
                 return 2;
             }
         }
@@ -484,9 +506,12 @@ public static class Program
                 errWriter,
                 cancellationToken).ConfigureAwait(false);
 
+            string? ipcRunId = options.StreamProgress ? Guid.NewGuid().ToString("N") : null;
             var ipcRequest = new SupervisorIpcRequest
             {
                 Command = SupervisorIpcCommands.Run,
+                StreamProgress = options.StreamProgress,
+                RunId = ipcRunId,
                 Run = new SupervisorRunPayload
                 {
                     Version = options.RevitVersion,
@@ -507,15 +532,28 @@ public static class Program
                     Shards = options.Shards,
                     Diagnostics = options.Diagnostics,
                     ShardGranularity = options.ShardGranularity.ToString(),
-                    SplitThresholdSeconds = options.SplitThresholdSeconds
+                    SplitThresholdSeconds = options.SplitThresholdSeconds,
+                    HeartbeatSeconds = options.HeartbeatSeconds,
+                    RunId = ipcRunId
                 }
             };
 
-            SupervisorIpcResponse response = await SupervisorIpcClient.SendAsync(
-                options.PipeName,
-                ipcRequest,
-                TimeSpan.FromSeconds(15),
-                cancellationToken).ConfigureAwait(false);
+            SupervisorIpcResponse response = options.StreamProgress
+                ? await SupervisorIpcClient.SendStreamingAsync(
+                    options.PipeName,
+                    ipcRequest,
+                    TimeSpan.FromSeconds(15),
+                    evt =>
+                    {
+                        WriteProgressLine(evt);
+                        return Task.CompletedTask;
+                    },
+                    cancellationToken).ConfigureAwait(false)
+                : await SupervisorIpcClient.SendAsync(
+                    options.PipeName,
+                    ipcRequest,
+                    TimeSpan.FromSeconds(15),
+                    cancellationToken).ConfigureAwait(false);
 
             OneShotRunResult result = response.RunResult ?? TestExecutionHelper.InfrastructureFailureResult(
                 options.RevitVersion,
@@ -524,7 +562,7 @@ public static class Program
                 expectedShim,
                 response.Error ?? "Supervisor did not return a run result.");
 
-            WriteRunOutput(result, options.JsonOutput, outWriter, errWriter);
+            WriteRunOutput(result, options.JsonOutput, options.StreamProgress, outWriter, errWriter, streamWriteLock);
             return result.ExitCode;
         }
         catch (Exception ex)
@@ -535,7 +573,7 @@ public static class Program
                 Array.Empty<string>(),
                 expectedShim,
                 ex.Message);
-            WriteRunOutput(errorResult, options.JsonOutput, outWriter, errWriter);
+            WriteRunOutput(errorResult, options.JsonOutput, options.StreamProgress, outWriter, errWriter, streamWriteLock);
             return errorResult.ExitCode;
         }
     }
@@ -988,6 +1026,7 @@ public static class Program
         int? cliMaxConcurrentBoots = null;
         bool noShim = false;
         bool jsonOutput = false;
+        bool streamProgress = false;
         bool oneShot = false;
         bool diagnostics = false;
 
@@ -1106,6 +1145,10 @@ public static class Program
                     oneShot = true;
                     break;
 
+                case "--stream-progress":
+                    streamProgress = true;
+                    break;
+
                 default:
                     error = $"Unknown option '{arg}'.";
                     return false;
@@ -1174,6 +1217,7 @@ public static class Program
             ExplicitMaxConcurrentBoots = cliMaxConcurrentBoots,
             NoShim = noShim,
             JsonOutput = jsonOutput,
+            StreamProgress = streamProgress,
             OneShot = oneShot,
             Diagnostics = diagnostics,
             ShardGranularity = shardGranularity,
@@ -1780,13 +1824,42 @@ public static class Program
             "Remove --no-shim to restore Clean-Launch Shim isolation."));
     }
 
+    private static void WriteStreamResultEnvelope(
+        OneShotRunResult result,
+        TextWriter outWriter,
+        object? writeLock = null)
+    {
+        string line = JsonConvert.SerializeObject(
+            new ResultStreamEnvelope { RunResult = result },
+            Formatting.None);
+        if (writeLock is not null)
+        {
+            lock (writeLock)
+            {
+                outWriter.WriteLine(line);
+                outWriter.Flush();
+            }
+        }
+        else
+        {
+            outWriter.WriteLine(line);
+            outWriter.Flush();
+        }
+    }
+
     private static void WriteRunOutput(
         OneShotRunResult result,
         bool jsonOutput,
+        bool streamProgress,
         TextWriter outWriter,
-        TextWriter errWriter)
+        TextWriter errWriter,
+        object? streamWriteLock = null)
     {
-        if (jsonOutput)
+        if (streamProgress)
+        {
+            WriteStreamResultEnvelope(result, outWriter, streamWriteLock);
+        }
+        else if (jsonOutput)
         {
             outWriter.WriteLine(JsonConvert.SerializeObject(result, Formatting.None));
         }
@@ -1838,7 +1911,7 @@ public static class Program
         writer.WriteLine(
             "  RevitWorkerPool run --version <Year> --assembly <DllPath> --trx <TrxPath> " +
             "[--filter <Fragment>] [--category <Name>] [--shards <N>] [--inactivity-timeout-seconds <Sec>] [--timeout-seconds <Sec>] [--boot-timeout-seconds <Sec>] " +
-            "[--worker-id <Id>] [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--json] [--diagnostics]");
+            "[--worker-id <Id>] [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--stream-progress] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool status [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(

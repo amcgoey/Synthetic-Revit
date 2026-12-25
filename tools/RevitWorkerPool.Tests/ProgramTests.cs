@@ -2076,6 +2076,263 @@ public class ProgramTests
         Assert.That(payload["error"]!.Value<string>(), Does.Contain(flag));
     }
 
+    [Test]
+    public async Task RunCliAsync_DefaultJsonRemainsSingleFlatLine_WithAllExpectedFields()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "RevitWorkerPool_DefaultJson_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string revitDir = Path.Combine(tempRoot, "Autodesk", "Revit 2026");
+            Directory.CreateDirectory(revitDir);
+            File.WriteAllText(Path.Combine(revitDir, "Revit.exe"), string.Empty);
+
+            string assemblyPath = TestAssemblyCompiler.CompileToFile(
+                Path.Combine(tempRoot, "DefaultJsonSuite.dll"),
+                "DefaultJsonSuite",
+                """
+                using NUnit.Framework;
+                namespace DefaultJsonSuite
+                {
+                    [TestFixture]
+                    public class SampleFixture
+                    {
+                        [Test]
+                        public void Pass() { }
+                    }
+                }
+                """);
+
+            var discovery = new RevitInstallationDiscovery(
+                () => new[] { Path.Combine(tempRoot, "Autodesk") },
+                () => Array.Empty<UninstallRegistryEntry>());
+
+            using var launcher = new StubWorkerProcessLauncher((server, _) =>
+            {
+                server.InitialIsBusy = false;
+                server.ExecutionHandler = (req, emitTest, _) =>
+                {
+                    var t = new ricaun.NUnit.Models.TestModel
+                    {
+                        Name = "Pass",
+                        FullName = "DefaultJsonSuite.SampleFixture.Pass",
+                        Success = true,
+                        Time = 5.0
+                    };
+                    emitTest(t);
+                    return Task.FromResult(new ricaun.NUnit.Models.TestAssemblyModel
+                    {
+                        FileName = req.TestPathFile ?? string.Empty,
+                        Name = "DefaultJsonSuite",
+                        Success = true,
+                        Tests = new()
+                        {
+                            new()
+                            {
+                                Name = "SampleFixture",
+                                FullName = "DefaultJsonSuite.SampleFixture",
+                                Success = true,
+                                Tests = new() { t }
+                            }
+                        }
+                    });
+                };
+            });
+
+            using var outWriter = new StringWriter();
+            using var errWriter = new StringWriter();
+            int exitCode = await Program.RunCliAsync(
+                new[]
+                {
+                    "run", "--version", "2026", "--assembly", assemblyPath,
+                    "--trx", Path.Combine(tempRoot, "out.trx"),
+                    "--one-shot", "--no-shim", "--json"
+                },
+                launcherFactory: _ => launcher,
+                discoveryOverride: discovery,
+                stdout: outWriter,
+                stderr: errWriter);
+
+            Assert.That(exitCode, Is.EqualTo(0), errWriter.ToString());
+            string[] lines = outWriter.ToString()
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(lines.Length, Is.EqualTo(1), "Default run --json must emit exactly one flat JSON line.");
+
+            var obj = JObject.Parse(lines[0]);
+            Assert.That(obj.ContainsKey("type"), Is.False, "Default run --json must not wrap in a streaming envelope.");
+            foreach (string requiredField in new[] { "success", "exitCode", "version", "workerIds", "totalTests", "zeroMatches", "shimEnabled" })
+            {
+                Assert.That(obj.ContainsKey(requiredField), Is.True, $"Missing required field '{requiredField}'.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RunCliAsync_StreamProgress_EmitsNdjsonProgressEnvelopesFollowedByResultEnvelope(bool oneShot)
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "RevitWorkerPool_StreamCli_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string revitDir = Path.Combine(tempRoot, "Autodesk", "Revit 2026");
+            Directory.CreateDirectory(revitDir);
+            File.WriteAllText(Path.Combine(revitDir, "Revit.exe"), string.Empty);
+
+            string assemblyPath = TestAssemblyCompiler.CompileToFile(
+                Path.Combine(tempRoot, "StreamCliSuite.dll"),
+                "StreamCliSuite",
+                """
+                using NUnit.Framework;
+                namespace StreamCliSuite
+                {
+                    [TestFixture]
+                    public class SampleFixture
+                    {
+                        [Test]
+                        public void Pass() { }
+                    }
+                }
+                """);
+
+            var discovery = new RevitInstallationDiscovery(
+                () => new[] { Path.Combine(tempRoot, "Autodesk") },
+                () => Array.Empty<UninstallRegistryEntry>());
+
+            using var launcher = new StubWorkerProcessLauncher((server, _) =>
+            {
+                server.InitialIsBusy = false;
+                server.ExecutionHandler = (req, emitTest, _) =>
+                {
+                    var t = new ricaun.NUnit.Models.TestModel
+                    {
+                        Name = "Pass",
+                        FullName = "StreamCliSuite.SampleFixture.Pass",
+                        Success = true,
+                        Time = 5.0
+                    };
+                    emitTest(t);
+                    return Task.FromResult(new ricaun.NUnit.Models.TestAssemblyModel
+                    {
+                        FileName = req.TestPathFile ?? string.Empty,
+                        Name = "StreamCliSuite",
+                        Success = true,
+                        Tests = new()
+                        {
+                            new()
+                            {
+                                Name = "SampleFixture",
+                                FullName = "StreamCliSuite.SampleFixture",
+                                Success = true,
+                                Tests = new() { t }
+                            }
+                        }
+                    });
+                };
+            });
+
+            using var outWriter = new StringWriter();
+            using var errWriter = new StringWriter();
+            int exitCode;
+
+            if (oneShot)
+            {
+                exitCode = await Program.RunCliAsync(
+                    new[]
+                    {
+                        "run", "--version", "2026", "--assembly", assemblyPath,
+                        "--trx", Path.Combine(tempRoot, "out_oneshot.trx"),
+                        "--one-shot", "--no-shim", "--json", "--stream-progress"
+                    },
+                    launcherFactory: _ => launcher,
+                    discoveryOverride: discovery,
+                    stdout: outWriter,
+                    stderr: errWriter);
+            }
+            else
+            {
+                string pipeName = $"Synthetic_StreamCli_{Guid.NewGuid():N}";
+                await using var supervisor = new WorkerPoolSupervisor(
+                    new SupervisorOptions
+                    {
+                        PipeName = pipeName,
+                        MaxActiveWorkers = 2,
+                        CurrentLatestVersion = 2026,
+                        IdleTimeout = TimeSpan.FromMinutes(25),
+                        TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                    },
+                    discovery,
+                    launcher,
+                    new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                    bundleLeaseFactory: _ => new NoOpDisposable());
+                await using var ipcServer = new SupervisorIpcServer(
+                    pipeName,
+                    (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
+                supervisor.AttachIpcServer(ipcServer);
+                supervisor.Start();
+                ipcServer.Start();
+
+                exitCode = await Program.RunCliAsync(
+                    new[]
+                    {
+                        "run", "--version", "2026", "--assembly", assemblyPath,
+                        "--trx", Path.Combine(tempRoot, "out_sup.trx"),
+                        "--pipe-name", pipeName, "--no-shim", "--json", "--stream-progress"
+                    },
+                    stdout: outWriter,
+                    stderr: errWriter);
+            }
+
+            Assert.That(exitCode, Is.EqualTo(0), errWriter.ToString());
+            string[] lines = outWriter.ToString()
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(lines.Length, Is.GreaterThanOrEqualTo(4), outWriter.ToString());
+
+            var envelopes = new System.Collections.Generic.List<JObject>();
+            foreach (string line in lines)
+            {
+                envelopes.Add(JObject.Parse(line));
+            }
+
+            // All lines except the last must be type=="progress"
+            for (int i = 0; i < envelopes.Count - 1; i++)
+            {
+                Assert.That(envelopes[i]["type"]!.Value<string>(), Is.EqualTo("progress"));
+                Assert.That(envelopes[i]["event"]?["kind"]?.Value<string>(), Is.Not.Null.And.Not.Empty);
+            }
+
+            var kinds = new System.Collections.Generic.HashSet<string>(
+                envelopes.Take(envelopes.Count - 1).Select(e => e["event"]!["kind"]!.Value<string>()!));
+            Assert.That(kinds, Does.Contain("plan"));
+            Assert.That(kinds, Does.Contain("shardStarted"));
+            Assert.That(kinds, Does.Contain("shardCompleted"));
+
+            JObject finalEnv = envelopes[^1];
+            Assert.That(finalEnv["type"]!.Value<string>(), Is.EqualTo("result"));
+            JObject runResult = (JObject)finalEnv["runResult"]!;
+            Assert.That(runResult["success"]!.Value<bool>(), Is.True);
+            Assert.That(runResult["totalTests"]!.Value<int>(), Is.EqualTo(1));
+            foreach (string requiredField in new[] { "success", "exitCode", "version", "workerIds", "totalTests", "zeroMatches", "shimEnabled" })
+            {
+                Assert.That(runResult.ContainsKey(requiredField), Is.True, $"Missing required field '{requiredField}' inside runResult.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private sealed class FakeDesktopLockProbe : IDesktopLockProbe
     {
         private readonly DesktopLockProbeResult _result;
