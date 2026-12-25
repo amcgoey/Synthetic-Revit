@@ -224,5 +224,96 @@ namespace SyntheticTests.Features.StandardsManagement
                 }
             }
         }
+
+        [Test]
+        public void Build_CapsNonAlertRedirectionRowsGlobally_RetainsAllAlerts_AndAccumulatesTruncatedCount()
+        {
+            int maxItems = RedirectionResultModel.DefaultMaxItems;
+            int firstSwappedCount = maxItems - 2;
+            int secondSwappedCount = 7;
+            int expectedOmitted = (firstSwappedCount + secondSwappedCount) - maxItems;
+
+            var model1 = new MaterialModel { Name = "Mat1", Class = "Autodesk.Revit.DB.Material" };
+            var model2 = new MaterialModel { Name = "Mat2", Class = "Autodesk.Revit.DB.Material" };
+
+            var redir1 = new RedirectionResultModel { TruncatedItemCount = 2 };
+            for (int i = 0; i < firstSwappedCount; i++)
+            {
+                redir1.Items.Add(new RedirectionAuditItem
+                {
+                    TargetElementId = (1000 + i).ToString(),
+                    TargetCategory = "Walls",
+                    ReferenceLocation = $"Param:{i}",
+                    OldId = "10",
+                    NewId = "20",
+                    Phase = RedirectionPhase.Parameters,
+                    Status = RedirectionItemStatus.Swapped,
+                    Message = "Swapped"
+                });
+            }
+            redir1.Items.Add(new RedirectionAuditItem
+            {
+                TargetElementId = "9001",
+                TargetCategory = "Walls",
+                ReferenceLocation = "Param:Warn1",
+                OldId = "10",
+                NewId = "20",
+                Phase = RedirectionPhase.Parameters,
+                Status = RedirectionItemStatus.Warning,
+                Message = "First warning"
+            });
+
+            var redir2 = new RedirectionResultModel { TruncatedItemCount = 1 };
+            for (int i = 0; i < secondSwappedCount; i++)
+            {
+                redir2.Items.Add(new RedirectionAuditItem
+                {
+                    TargetElementId = (5000 + i).ToString(),
+                    TargetCategory = "Floors",
+                    ReferenceLocation = $"Param:R2_{i}",
+                    OldId = "30",
+                    NewId = "40",
+                    Phase = RedirectionPhase.Parameters,
+                    Status = RedirectionItemStatus.Swapped,
+                    Message = "Swapped"
+                });
+            }
+            redir2.Items.Add(new RedirectionAuditItem
+            {
+                TargetElementId = "9002",
+                TargetCategory = "Floors",
+                ReferenceLocation = "Param:Fail1",
+                OldId = "30",
+                NewId = "40",
+                Phase = RedirectionPhase.Parameters,
+                Status = RedirectionItemStatus.Failed,
+                Message = "Second failure"
+            });
+
+            var results = new List<SerializationResultModel>
+            {
+                new SerializationResultModel(model1) { RedirectionResult = redir1 },
+                new SerializationResultModel(model2) { RedirectionResult = redir2 }
+            };
+
+            ExecutionSummaryViewModel vm = StandardsExecutionSummaryBuilder.Build(
+                Array.Empty<ImportLogItem>(),
+                results,
+                failureReport: null,
+                fileDialogService: new FakeFileDialogService());
+
+            int swappedRows = vm.Rows.Count(r => r.ActionOrStatus == nameof(RedirectionItemStatus.Swapped));
+            int warningRows = vm.Rows.Count(r => r.ActionOrStatus == nameof(RedirectionItemStatus.Warning));
+            int failedRows = vm.Rows.Count(r => r.ActionOrStatus == nameof(RedirectionItemStatus.Failed));
+
+            Assert.AreEqual(maxItems, swappedRows, "Non-alert rows must be capped globally at DefaultMaxItems.");
+            Assert.AreEqual(1, warningRows, "Warning rows must always be retained.");
+            Assert.AreEqual(1, failedRows, "Failed rows must always be retained.");
+            Assert.AreEqual(maxItems + 2, vm.Rows.Count);
+            Assert.AreEqual(2 + 1 + expectedOmitted, vm.TruncatedItemCount,
+                "TruncatedItemCount must combine upstream counts with globally omitted non-alert rows.");
+            Assert.IsTrue(vm.HasTruncatedNotice);
+            Assert.That(vm.TruncatedNotice, Does.Contain((2 + 1 + expectedOmitted).ToString()));
+        }
     }
 }

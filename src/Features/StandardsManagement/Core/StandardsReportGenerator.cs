@@ -33,17 +33,7 @@ namespace Synthetic.Features.StandardsManagement
             if (logItems == null) throw new ArgumentNullException(nameof(logItems));
 
             var logList = logItems.ToList();
-            int createdCount = logList.Count(item => item.Action == StandardsPipelineConstants.ActionCreated);
-            int updatedCount = logList.Count(item => item.Action == StandardsPipelineConstants.ActionUpdated);
-            int mergedAliasCount = logList.Count(item =>
-                item.Action == StandardsPipelineConstants.ActionMergedAlias ||
-                item.Action == StandardsPipelineConstants.ActionLegacyRenamed);
-            int unchangedCount = logList.Count(item => item.Action == StandardsPipelineConstants.ActionUnchanged);
-            int errorsCount = logList.Count(item =>
-                item.Action == StandardsPipelineConstants.ActionFailed ||
-                item.Action == StandardsPipelineConstants.ActionRolledBack ||
-                item.Action == StandardsPipelineConstants.ActionSaveFailed ||
-                item.Action == StandardsPipelineConstants.ActionAliasFail);
+            var (createdCount, updatedCount, unchangedCount, mergedAliasCount, errorsCount) = CountActions(logList);
 
             var sb = new StringBuilder();
             sb.AppendLine("# Project Standards Consolidation Execution Report");
@@ -93,6 +83,50 @@ namespace Synthetic.Features.StandardsManagement
             }
 
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// Tallies import log items by canonical summary KPI bucket.
+        /// </summary>
+        internal static (int Created, int Updated, int Unchanged, int MergedAlias, int Errors) CountActions(
+            IReadOnlyList<ImportLogItem> logItems)
+        {
+            int createdCount = 0;
+            int updatedCount = 0;
+            int unchangedCount = 0;
+            int mergedAliasCount = 0;
+            int errorsCount = 0;
+
+            for (int i = 0; i < logItems.Count; i++)
+            {
+                string action = logItems[i].Action ?? string.Empty;
+                if (action == StandardsPipelineConstants.ActionCreated)
+                {
+                    createdCount++;
+                }
+                else if (action == StandardsPipelineConstants.ActionUpdated)
+                {
+                    updatedCount++;
+                }
+                else if (action == StandardsPipelineConstants.ActionUnchanged)
+                {
+                    unchangedCount++;
+                }
+                else if (action == StandardsPipelineConstants.ActionMergedAlias ||
+                         action == StandardsPipelineConstants.ActionLegacyRenamed)
+                {
+                    mergedAliasCount++;
+                }
+                else if (action == StandardsPipelineConstants.ActionFailed ||
+                         action == StandardsPipelineConstants.ActionRolledBack ||
+                         action == StandardsPipelineConstants.ActionSaveFailed ||
+                         action == StandardsPipelineConstants.ActionAliasFail)
+                {
+                    errorsCount++;
+                }
+            }
+
+            return (createdCount, updatedCount, unchangedCount, mergedAliasCount, errorsCount);
         }
 
         /// <summary>

@@ -105,7 +105,7 @@ namespace Synthetic.Features.MergeDuplicates
                     ItemName = groupKey,
                     ActionOrStatus = report.ExecutionSuccessStatus ? "Merged" : "Failed",
                     Details = clusterDetails,
-                    ReferenceSummary = FormatDuration(effectiveDuration)
+                    ReferenceSummary = ExecutionSummaryMarkdownFormatter.FormatDuration(effectiveDuration)
                 });
 
                 RedirectionResultModel? redirection = report.RedirectionResult;
@@ -159,7 +159,7 @@ namespace Synthetic.Features.MergeDuplicates
                 summaryText = totalClusters == 0
                     ? "No duplicate clusters were processed."
                     : totalClusterDuration > TimeSpan.Zero
-                        ? $"Merged {totalClusters} cluster(s) in {FormatDuration(totalClusterDuration)}."
+                        ? $"Merged {totalClusters} cluster(s) in {ExecutionSummaryMarkdownFormatter.FormatDuration(totalClusterDuration)}."
                         : $"Merged {totalClusters} cluster(s).";
             }
             else
@@ -355,16 +355,6 @@ namespace Synthetic.Features.MergeDuplicates
             }
 
             return hasTarget ? $"El {item.TargetElementId}" : string.Empty;
-        }
-
-        private static string FormatDuration(TimeSpan duration)
-        {
-            if (duration.TotalMilliseconds >= 1000.0)
-            {
-                return $"{duration.TotalSeconds:F2} s";
-            }
-
-            return $"{duration.TotalMilliseconds:F1} ms";
         }
     }
 }

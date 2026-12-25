@@ -66,40 +66,8 @@ namespace Synthetic.Features.StandardsManagement
 
         private static IReadOnlyList<SummaryKpiCard> BuildKpiCards(IReadOnlyList<ImportLogItem> logItems)
         {
-            int createdCount = 0;
-            int updatedCount = 0;
-            int unchangedCount = 0;
-            int mergedAliasCount = 0;
-            int errorsCount = 0;
-
-            for (int i = 0; i < logItems.Count; i++)
-            {
-                string action = logItems[i].Action ?? string.Empty;
-                if (action == StandardsPipelineConstants.ActionCreated)
-                {
-                    createdCount++;
-                }
-                else if (action == StandardsPipelineConstants.ActionUpdated)
-                {
-                    updatedCount++;
-                }
-                else if (action == StandardsPipelineConstants.ActionUnchanged)
-                {
-                    unchangedCount++;
-                }
-                else if (action == StandardsPipelineConstants.ActionMergedAlias ||
-                         action == StandardsPipelineConstants.ActionLegacyRenamed)
-                {
-                    mergedAliasCount++;
-                }
-                else if (action == StandardsPipelineConstants.ActionFailed ||
-                         action == StandardsPipelineConstants.ActionRolledBack ||
-                         action == StandardsPipelineConstants.ActionSaveFailed ||
-                         action == StandardsPipelineConstants.ActionAliasFail)
-                {
-                    errorsCount++;
-                }
-            }
+            var (createdCount, updatedCount, unchangedCount, mergedAliasCount, errorsCount) =
+                StandardsReportGenerator.CountActions(logItems);
 
             return new List<SummaryKpiCard>(5)
             {
@@ -134,6 +102,7 @@ namespace Synthetic.Features.StandardsManagement
 
             truncatedItemCount = 0;
             totalRedirectsCount = 0;
+            int remainingSwappedBudget = RedirectionResultModel.DefaultMaxItems;
 
             for (int i = 0; i < serializationResults.Count; i++)
             {
@@ -157,6 +126,20 @@ namespace Synthetic.Features.StandardsManagement
                     if (auditItem == null)
                     {
                         continue;
+                    }
+
+                    bool isAlert = auditItem.Status == RedirectionItemStatus.Warning ||
+                                   auditItem.Status == RedirectionItemStatus.Failed;
+
+                    if (!isAlert)
+                    {
+                        if (remainingSwappedBudget <= 0)
+                        {
+                            truncatedItemCount++;
+                            continue;
+                        }
+
+                        remainingSwappedBudget--;
                     }
 
                     rows.Add(new ExecutionSummaryRow

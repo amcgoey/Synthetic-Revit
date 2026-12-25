@@ -877,15 +877,25 @@ namespace Synthetic.RevitDOM.Operations
 
                             if (!supportsOverrides) continue;
 
+                            string viewIdStr = "-1";
+                            try
+                            {
+                                viewIdStr = FormatId(view.Id);
+                            }
+                            catch (Exception ex)
+                            {
+                                System.Diagnostics.Debug.WriteLine($"[AliasSwapEngine] Failed reading view ID: {ex.Message}");
+                            }
+
                             string viewName = "Unknown View";
                             try
                             {
                                 viewName = view.Name;
                             }
-                            catch
+                            catch (Exception ex)
                             {
+                                System.Diagnostics.Debug.WriteLine($"[AliasSwapEngine] Failed reading view name for view ID {viewIdStr}: {ex.Message}");
                             }
-                            string viewIdStr = FormatId(view.Id);
 
                             // 4a. View Category Overrides
                             long viewCatStart = Stopwatch.GetTimestamp();
@@ -942,143 +952,149 @@ namespace Synthetic.RevitDOM.Operations
                             long viewFilterElemStart = Stopwatch.GetTimestamp();
                             try
                             {
-                                ICollection<ElementId>? filterIds = view.GetFilters();
-                                if (filterIds != null && filterIds.Count > 0)
-                                {
-                                    foreach (ElementId filterId in filterIds)
-                                    {
-                                        if (filterId == null || filterId == ElementId.InvalidElementId) continue;
-                                        string filterIdStr = FormatId(filterId);
-                                        try
-                                        {
-                                            OverrideGraphicSettings settings = view.GetFilterOverrides(filterId);
-                                            if (SwapPatternOverrides(
-                                                settings,
-                                                oldIdToNewIdMap,
-                                                detailLevel,
-                                                viewIdStr,
-                                                "View Filter",
-                                                $"View:{viewName}|Filter:{filterIdStr}",
-                                                RedirectionPhase.ViewFilterAndElementOverrides,
-                                                out int stagedCount,
-                                                out List<RedirectionAuditItem>? stagedItems))
-                                            {
-                                                view.SetFilterOverrides(filterId, settings);
-
-                                                // Commit staged counts and audit items only after SetFilterOverrides succeeds
-                                                result.ViewGraphicOverridesCount += stagedCount;
-                                                viewFilterAndElementSwappedCount += stagedCount;
-                                                if (stagedItems != null)
-                                                {
-                                                    foreach (RedirectionAuditItem item in stagedItems)
-                                                    {
-                                                        result.RecordAuditItem(item, detailLevel, maxItems);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        catch (Exception ex)
-                                        {
-                                            string warning = $"Error applying view filter graphic override on view '{viewName}' for filter '{filterIdStr}': {ex.Message}";
-                                            result.Warnings.Add(warning);
-                                            result.RecordAuditItem(CreateAuditItem(
-                                                viewIdStr,
-                                                "View Filter",
-                                                $"View:{viewName}|Filter:{filterIdStr}",
-                                                string.Empty,
-                                                string.Empty,
-                                                RedirectionPhase.ViewFilterAndElementOverrides,
-                                                RedirectionItemStatus.Warning,
-                                                warning), detailLevel, maxItems);
-                                        }
-                                    }
-                                }
-                            }
-                            catch
-                            {
-                                // Benign for view types that do not support filter retrieval
-                            }
-
-                            if (!view.IsTemplate)
-                            {
                                 try
                                 {
-                                    ICollection<ElementId> elementIdsInView = new FilteredElementCollector(doc, view.Id)
-                                        .WhereElementIsNotElementType()
-                                        .ToElementIds();
-
-                                    foreach (ElementId elemId in elementIdsInView)
+                                    ICollection<ElementId>? filterIds = view.GetFilters();
+                                    if (filterIds != null && filterIds.Count > 0)
                                     {
-                                        if (elemId == null || elemId == ElementId.InvalidElementId) continue;
-                                        string elemIdStr = FormatId(elemId);
-
-                                        try
+                                        foreach (ElementId filterId in filterIds)
                                         {
-                                            Element? elem = doc.GetElement(elemId);
-                                            if (elem == null || !elem.IsValidObject) continue;
-
-                                            // Skip Group instances and elements inside groups as they do not support individual view graphic overrides
-                                            if (elem is Group || (elem.GroupId != null && elem.GroupId != ElementId.InvalidElementId)) continue;
-
-                                            string elemCatName = GetCategoryName(elem);
-                                            OverrideGraphicSettings settings = view.GetElementOverrides(elemId);
-                                            if (SwapPatternOverrides(
-                                                settings,
-                                                oldIdToNewIdMap,
-                                                detailLevel,
-                                                elemIdStr,
-                                                elemCatName,
-                                                $"View:{viewName}|Element:{elemIdStr}",
-                                                RedirectionPhase.ViewFilterAndElementOverrides,
-                                                out int stagedCount,
-                                                out List<RedirectionAuditItem>? stagedItems))
+                                            if (filterId == null || filterId == ElementId.InvalidElementId) continue;
+                                            string filterIdStr = FormatId(filterId);
+                                            try
                                             {
-                                                view.SetElementOverrides(elemId, settings);
-
-                                                // Commit staged counts and audit items only after SetElementOverrides succeeds
-                                                result.ViewGraphicOverridesCount += stagedCount;
-                                                viewFilterAndElementSwappedCount += stagedCount;
-                                                if (stagedItems != null)
+                                                OverrideGraphicSettings settings = view.GetFilterOverrides(filterId);
+                                                if (SwapPatternOverrides(
+                                                    settings,
+                                                    oldIdToNewIdMap,
+                                                    detailLevel,
+                                                    viewIdStr,
+                                                    "View Filter",
+                                                    $"View:{viewName}|Filter:{filterIdStr}",
+                                                    RedirectionPhase.ViewFilterAndElementOverrides,
+                                                    out int stagedCount,
+                                                    out List<RedirectionAuditItem>? stagedItems))
                                                 {
-                                                    foreach (RedirectionAuditItem item in stagedItems)
+                                                    view.SetFilterOverrides(filterId, settings);
+
+                                                    // Commit staged counts and audit items only after SetFilterOverrides succeeds
+                                                    result.ViewGraphicOverridesCount += stagedCount;
+                                                    viewFilterAndElementSwappedCount += stagedCount;
+                                                    if (stagedItems != null)
                                                     {
-                                                        result.RecordAuditItem(item, detailLevel, maxItems);
+                                                        foreach (RedirectionAuditItem item in stagedItems)
+                                                        {
+                                                            result.RecordAuditItem(item, detailLevel, maxItems);
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        catch (Exception ex)
-                                        {
-                                            string warning = $"Error applying element graphic override on view '{viewName}' for element '{elemIdStr}': {ex.Message}";
-                                            result.Warnings.Add(warning);
-                                            result.RecordAuditItem(CreateAuditItem(
-                                                elemIdStr,
-                                                string.Empty,
-                                                $"View:{viewName}|Element:{elemIdStr}",
-                                                string.Empty,
-                                                string.Empty,
-                                                RedirectionPhase.ViewFilterAndElementOverrides,
-                                                RedirectionItemStatus.Warning,
-                                                warning), detailLevel, maxItems);
+                                            catch (Exception ex)
+                                            {
+                                                string warning = $"Error applying view filter graphic override on view '{viewName}' for filter '{filterIdStr}': {ex.Message}";
+                                                result.Warnings.Add(warning);
+                                                result.RecordAuditItem(CreateAuditItem(
+                                                    viewIdStr,
+                                                    "View Filter",
+                                                    $"View:{viewName}|Filter:{filterIdStr}",
+                                                    string.Empty,
+                                                    string.Empty,
+                                                    RedirectionPhase.ViewFilterAndElementOverrides,
+                                                    RedirectionItemStatus.Warning,
+                                                    warning), detailLevel, maxItems);
+                                            }
                                         }
                                     }
                                 }
-                                catch (Exception ex)
+                                catch
                                 {
-                                    string warning = $"Error retrieving elements in view '{viewName}': {ex.Message}";
-                                    result.Warnings.Add(warning);
-                                    result.RecordAuditItem(CreateAuditItem(
-                                        viewIdStr,
-                                        "View",
-                                        $"View:{viewName}",
-                                        string.Empty,
-                                        string.Empty,
-                                        RedirectionPhase.ViewFilterAndElementOverrides,
-                                        RedirectionItemStatus.Warning,
-                                        warning), detailLevel, maxItems);
+                                    // Benign for view types that do not support filter retrieval
+                                }
+
+                                if (!view.IsTemplate)
+                                {
+                                    try
+                                    {
+                                        ICollection<ElementId> elementIdsInView = new FilteredElementCollector(doc, view.Id)
+                                            .WhereElementIsNotElementType()
+                                            .ToElementIds();
+
+                                        foreach (ElementId elemId in elementIdsInView)
+                                        {
+                                            if (elemId == null || elemId == ElementId.InvalidElementId) continue;
+                                            string elemIdStr = FormatId(elemId);
+
+                                            try
+                                            {
+                                                Element? elem = doc.GetElement(elemId);
+                                                if (elem == null || !elem.IsValidObject) continue;
+
+                                                // Skip Group instances and elements inside groups as they do not support individual view graphic overrides
+                                                if (elem is Group || (elem.GroupId != null && elem.GroupId != ElementId.InvalidElementId)) continue;
+
+                                                string elemCatName = GetCategoryName(elem);
+                                                OverrideGraphicSettings settings = view.GetElementOverrides(elemId);
+                                                if (SwapPatternOverrides(
+                                                    settings,
+                                                    oldIdToNewIdMap,
+                                                    detailLevel,
+                                                    elemIdStr,
+                                                    elemCatName,
+                                                    $"View:{viewName}|Element:{elemIdStr}",
+                                                    RedirectionPhase.ViewFilterAndElementOverrides,
+                                                    out int stagedCount,
+                                                    out List<RedirectionAuditItem>? stagedItems))
+                                                {
+                                                    view.SetElementOverrides(elemId, settings);
+
+                                                    // Commit staged counts and audit items only after SetElementOverrides succeeds
+                                                    result.ViewGraphicOverridesCount += stagedCount;
+                                                    viewFilterAndElementSwappedCount += stagedCount;
+                                                    if (stagedItems != null)
+                                                    {
+                                                        foreach (RedirectionAuditItem item in stagedItems)
+                                                        {
+                                                            result.RecordAuditItem(item, detailLevel, maxItems);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            catch (Exception ex)
+                                            {
+                                                string warning = $"Error applying element graphic override on view '{viewName}' for element '{elemIdStr}': {ex.Message}";
+                                                result.Warnings.Add(warning);
+                                                result.RecordAuditItem(CreateAuditItem(
+                                                    elemIdStr,
+                                                    string.Empty,
+                                                    $"View:{viewName}|Element:{elemIdStr}",
+                                                    string.Empty,
+                                                    string.Empty,
+                                                    RedirectionPhase.ViewFilterAndElementOverrides,
+                                                    RedirectionItemStatus.Warning,
+                                                    warning), detailLevel, maxItems);
+                                            }
+                                        }
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        string warning = $"Error retrieving elements in view '{viewName}': {ex.Message}";
+                                        result.Warnings.Add(warning);
+                                        result.RecordAuditItem(CreateAuditItem(
+                                            viewIdStr,
+                                            "View",
+                                            $"View:{viewName}",
+                                            string.Empty,
+                                            string.Empty,
+                                            RedirectionPhase.ViewFilterAndElementOverrides,
+                                            RedirectionItemStatus.Warning,
+                                            warning), detailLevel, maxItems);
+                                    }
                                 }
                             }
-                            AddPhaseElapsed(phaseTicks, RedirectionPhase.ViewFilterAndElementOverrides, viewFilterElemStart);
+                            finally
+                            {
+                                AddPhaseElapsed(phaseTicks, RedirectionPhase.ViewFilterAndElementOverrides, viewFilterElemStart);
+                            }
                         }
                     }
                     else
@@ -1222,8 +1238,9 @@ namespace Synthetic.RevitDOM.Operations
             {
                 return element?.Category?.Name ?? string.Empty;
             }
-            catch
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"[AliasSwapEngine] Failed reading category name for element: {ex.Message}");
                 return string.Empty;
             }
         }

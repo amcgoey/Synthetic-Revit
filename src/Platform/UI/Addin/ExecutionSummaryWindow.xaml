@@ -260,6 +260,9 @@
                                             <DataTrigger Binding="{Binding ActionOrStatus}" Value="Swapped">
                                                 <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}"/>
                                             </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Merged">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}"/>
+                                            </DataTrigger>
                                             <DataTrigger Binding="{Binding ActionOrStatus}" Value="Updated">
                                                 <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.AccentActive}"/>
                                             </DataTrigger>
@@ -371,7 +374,7 @@
         <!-- 8. Inline Export Error Banner -->
         <Border Grid.Row="7"
                 Visibility="{Binding HasError, Converter={StaticResource BooleanToVisibilityConverter}}"
-                Background="#1AD37B75"
+                Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
                 BorderBrush="{DynamicResource Synthetic.Brushes.Error}"
                 BorderThickness="1"
                 CornerRadius="4"
