@@ -36,7 +36,9 @@ public sealed class SupervisorOptions
 
     public TimeSpan DefaultBootTimeout { get; init; } = TimeSpan.FromSeconds(120);
 
-    public TimeSpan DefaultExecutionTimeout { get; init; } = TimeSpan.FromSeconds(600);
+    public TimeSpan DefaultInactivityTimeout { get; init; } = TimeSpan.FromSeconds(600);
+
+    public TimeSpan DefaultExecutionTimeout { get; init; } = TimeSpan.FromSeconds(3600);
 
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(SupervisorIpcConstants.DefaultIdleTtlMinutes);
 

@@ -494,6 +494,7 @@ public static class Program
                             ? Array.Empty<string>()
                             : new[] { options.Category }),
                     BootTimeoutSeconds = options.BootTimeout.TotalSeconds,
+                    InactivityTimeoutSeconds = options.InactivityTimeout.TotalSeconds,
                     ExecutionTimeoutSeconds = options.ExecutionTimeout.TotalSeconds,
                     WorkerId = options.WorkerId,
                     ProjectRoot = resolvedProjectRoot,
@@ -948,6 +949,7 @@ public static class Program
         var filters = new List<string>();
         var categories = new List<string>();
         int? timeoutSeconds = null;
+        int? inactivityTimeoutSeconds = null;
         int? bootTimeoutSeconds = null;
         int? shards = null;
         string? workerId = null;
@@ -1029,6 +1031,12 @@ public static class Program
                     timeoutSeconds = parsedTimeout;
                     break;
 
+                case "--inactivity-timeout-seconds":
+                    if (!TryParsePositiveIntOption(args, ref i, arg, out int parsedInactivityTimeout, out error))
+                        return false;
+                    inactivityTimeoutSeconds = parsedInactivityTimeout;
+                    break;
+
                 case "--boot-timeout-seconds":
                     if (!TryParsePositiveIntOption(args, ref i, arg, out int parsedBoot, out error))
                         return false;
@@ -1083,12 +1091,13 @@ public static class Program
 
         TimeSpan executionTimeout = timeoutSeconds.HasValue
             ? TimeSpan.FromSeconds(timeoutSeconds.Value)
-            : TimeSpan.FromSeconds(600);
+            : OneShotRunOptions.DefaultExecutionTimeout;
+        TimeSpan inactivityTimeout = inactivityTimeoutSeconds.HasValue
+            ? TimeSpan.FromSeconds(inactivityTimeoutSeconds.Value)
+            : OneShotRunOptions.DefaultInactivityTimeout;
         TimeSpan bootTimeout = bootTimeoutSeconds.HasValue
             ? TimeSpan.FromSeconds(bootTimeoutSeconds.Value)
-            : (timeoutSeconds.HasValue
-                ? TimeSpan.FromSeconds(Math.Min(timeoutSeconds.Value, 120))
-                : TimeSpan.FromSeconds(120));
+            : OneShotRunOptions.DefaultBootTimeout;
 
         options = new OneShotRunOptions
         {
@@ -1099,6 +1108,7 @@ public static class Program
             Category = categories.Count > 0 ? categories[0] : null,
             Categories = categories,
             BootTimeout = bootTimeout,
+            InactivityTimeout = inactivityTimeout,
             ExecutionTimeout = executionTimeout,
             WorkerId = workerId,
             ProjectRoot = projectRoot,
@@ -1685,7 +1695,7 @@ public static class Program
             "[--max-workers <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool run --version <Year> --assembly <DllPath> --trx <TrxPath> " +
-            "[--filter <Fragment>] [--category <Name>] [--shards <N>] [--timeout-seconds <Sec>] [--boot-timeout-seconds <Sec>] " +
+            "[--filter <Fragment>] [--category <Name>] [--shards <N>] [--inactivity-timeout-seconds <Sec>] [--timeout-seconds <Sec>] [--boot-timeout-seconds <Sec>] " +
             "[--worker-id <Id>] [--max-workers <1-16>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool status [--pipe-name <Name>] [--json] [--diagnostics]");

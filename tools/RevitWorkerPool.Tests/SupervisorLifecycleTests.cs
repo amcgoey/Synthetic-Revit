@@ -1954,6 +1954,271 @@ public class SupervisorLifecycleTests
         Assert.That(afterDrain.ExitCode, Is.EqualTo(2));
     }
 
+    [TestCase(PipeExecutionTimeoutException.InactivityKind)]
+    [TestCase(PipeExecutionTimeoutException.HardKind)]
+    public async Task RunAsync_SiblingShardIsolation_WhenOneShardTimesOut_HealthySiblingFinishesWithFullResults(
+        string timeoutKind)
+    {
+        string twoFixtureDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, $"TwoFixtureIsolation_{timeoutKind}.dll"),
+            $"TwoFixtureIsolation_{timeoutKind}",
+            """
+            using NUnit.Framework;
+
+            namespace IsolationSuite
+            {
+                [TestFixture]
+                public class SlowFixture
+                {
+                    [Test]
+                    public void HangingTest() { }
+                }
+
+                [TestFixture]
+                public class HealthyFixture
+                {
+                    [Test]
+                    public void PassingTest() { }
+                }
+            }
+            """);
+
+        var siblingStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hungStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHealthy = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hungObservedTest = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool healthyWasCancelled = false;
+        var hungClock = new WatchdogManualTimeProvider();
+        var healthyClock = new WatchdogManualTimeProvider();
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                bool isHungShard = req.TestFilters is { Length: > 0 } &&
+                    Array.Exists(req.TestFilters, f => f.Contains("SlowFixture", StringComparison.OrdinalIgnoreCase));
+
+                if (isHungShard)
+                {
+                    hungStarted.TrySetResult(true);
+                    if (timeoutKind == PipeExecutionTimeoutException.HardKind)
+                    {
+                        emitTest(new TestModel
+                        {
+                            Name = "TrickleStep",
+                            FullName = "IsolationSuite.SlowFixture.TrickleStep",
+                            Success = true,
+                            Time = 100
+                        });
+                        hungObservedTest.TrySetResult(true);
+                    }
+
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                    return new TestAssemblyModel();
+                }
+
+                siblingStarted.TrySetResult(true);
+                try
+                {
+                    await releaseHealthy.Task.WaitAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    healthyWasCancelled = true;
+                    throw;
+                }
+
+                var passTest = new TestModel
+                {
+                    Name = "PassingTest",
+                    FullName = "IsolationSuite.HealthyFixture.PassingTest",
+                    Success = true,
+                    Time = 42.5
+                };
+                emitTest(passTest);
+
+                return new TestAssemblyModel
+                {
+                    FileName = req.TestPathFile ?? string.Empty,
+                    Name = $"TwoFixtureIsolation_{timeoutKind}",
+                    Success = true,
+                    Tests = new List<TestTypeModel>
+                    {
+                        new()
+                        {
+                            Name = "HealthyFixture",
+                            FullName = "IsolationSuite.HealthyFixture",
+                            Success = true,
+                            Tests = new List<TestModel> { passTest }
+                        }
+                    }
+                };
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = $"TestPool_SiblingIso_{Guid.NewGuid():N}",
+                MaxActiveWorkers = 2,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new FilterRoutingPipeClientFactory(
+                hungPredicate: req => req.TestFilters is { Length: > 0 } &&
+                    Array.Exists(req.TestFilters, f => f.Contains("SlowFixture", StringComparison.OrdinalIgnoreCase)),
+                hungTimeProvider: hungClock,
+                healthyTimeProvider: healthyClock),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+        supervisor.Start();
+
+        string trxPath = Path.Combine(_tempRoot, "out", $"sibling_iso_{timeoutKind}.trx");
+        TimeSpan inactivity = timeoutKind == PipeExecutionTimeoutException.InactivityKind
+            ? TimeSpan.FromSeconds(600)
+            : TimeSpan.FromSeconds(900);
+        TimeSpan hard = timeoutKind == PipeExecutionTimeoutException.HardKind
+            ? TimeSpan.FromSeconds(300)
+            : TimeSpan.FromSeconds(3600);
+
+        Task<OneShotRunResult> runTask = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = twoFixtureDll,
+            TrxPath = trxPath,
+            Shards = 2,
+            BootTimeout = TimeSpan.FromSeconds(5),
+            InactivityTimeout = inactivity,
+            ExecutionTimeout = hard
+        });
+
+        await Task.WhenAll(hungStarted.Task, siblingStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
+        await hungClock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(5));
+        await healthyClock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(5));
+
+        if (timeoutKind == PipeExecutionTimeoutException.HardKind)
+        {
+            await hungObservedTest.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            hungClock.Advance(TimeSpan.FromSeconds(300));
+        }
+        else
+        {
+            hungClock.Advance(TimeSpan.FromSeconds(600));
+        }
+
+        // Give any accidental sibling cancellation a moment to propagate before releasing healthy shard.
+        await Task.Delay(100);
+        Assert.That(runTask.IsCompleted, Is.False, "Healthy sibling shard must still be running.");
+
+        releaseHealthy.TrySetResult(true);
+        OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(healthyWasCancelled, Is.False);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        Assert.That(result.WorkerIds.Count, Is.EqualTo(2));
+        Assert.That(result.TotalTests, Is.EqualTo(1));
+        Assert.That(result.PassedTests, Is.EqualTo(1));
+        Assert.That(File.Exists(trxPath), Is.True);
+        Assert.That(File.ReadAllText(trxPath), Does.Contain("PassingTest"));
+        Assert.That(result.Error, Does.Contain(timeoutKind));
+        Assert.That(
+            result.Error,
+            Does.Contain(timeoutKind == PipeExecutionTimeoutException.InactivityKind
+                ? "<none>"
+                : "IsolationSuite.SlowFixture.TrickleStep"));
+    }
+
+    private sealed class FilterRoutingPipeClientFactory : IPipeTestClientFactory
+    {
+        private readonly Func<TestRequest, bool> _hungPredicate;
+        private readonly TimeProvider _hungTimeProvider;
+        private readonly TimeProvider _healthyTimeProvider;
+
+        public FilterRoutingPipeClientFactory(
+            Func<TestRequest, bool> hungPredicate,
+            TimeProvider hungTimeProvider,
+            TimeProvider healthyTimeProvider)
+        {
+            _hungPredicate = hungPredicate;
+            _hungTimeProvider = hungTimeProvider;
+            _healthyTimeProvider = healthyTimeProvider;
+        }
+
+        public IPipeTestClient CreateClient(LaunchedWorkerProcess worker)
+            => new FilterRoutingPipeClient(worker.PipeName, _hungPredicate, _hungTimeProvider, _healthyTimeProvider);
+
+        private sealed class FilterRoutingPipeClient : IPipeTestClient
+        {
+            private readonly string _pipeName;
+            private readonly Func<TestRequest, bool> _hungPredicate;
+            private readonly TimeProvider _hungTimeProvider;
+            private readonly TimeProvider _healthyTimeProvider;
+            private RevitPipeTestClient? _active;
+            private LaunchedWorkerProcess? _worker;
+            private TimeSpan _bootTimeout;
+
+            public FilterRoutingPipeClient(
+                string pipeName,
+                Func<TestRequest, bool> hungPredicate,
+                TimeProvider hungTimeProvider,
+                TimeProvider healthyTimeProvider)
+            {
+                _pipeName = pipeName;
+                _hungPredicate = hungPredicate;
+                _hungTimeProvider = hungTimeProvider;
+                _healthyTimeProvider = healthyTimeProvider;
+            }
+
+            public bool IsConnected => _active?.IsConnected ?? true;
+
+            public event Action? Disconnected
+            {
+                add { }
+                remove { }
+            }
+
+            public Task ConnectAndWaitForReadyAsync(
+                LaunchedWorkerProcess worker,
+                TimeSpan bootTimeout,
+                CancellationToken cancellationToken = default)
+            {
+                _worker = worker;
+                _bootTimeout = bootTimeout;
+                return Task.CompletedTask;
+            }
+
+            public async Task<PipeTestExecutionResult> ExecuteTestsAsync(
+                TestRequest request,
+                LaunchedWorkerProcess worker,
+                TimeSpan inactivityTimeout,
+                TimeSpan hardTimeout,
+                Action<TestModel>? onTestCompleted = null,
+                CancellationToken cancellationToken = default)
+            {
+                TimeProvider clock = _hungPredicate(request) ? _hungTimeProvider : _healthyTimeProvider;
+                _active = new RevitPipeTestClient(_pipeName, timeProvider: clock);
+                await _active.ConnectAndWaitForReadyAsync(_worker ?? worker, _bootTimeout, cancellationToken)
+                    .ConfigureAwait(false);
+                return await _active.ExecuteTestsAsync(
+                        request,
+                        worker,
+                        inactivityTimeout,
+                        hardTimeout,
+                        onTestCompleted,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            public void Dispose() => _active?.Dispose();
+
+            public ValueTask DisposeAsync() => _active?.DisposeAsync() ?? ValueTask.CompletedTask;
+        }
+    }
+
     private WorkerPoolSupervisor CreateSupervisor(
         string pipeName,
         IWorkerProcessLauncher launcher,
@@ -2440,7 +2705,8 @@ public class SupervisorLifecycleTests
         public Task<PipeTestExecutionResult> ExecuteTestsAsync(
             TestRequest request,
             LaunchedWorkerProcess worker,
-            TimeSpan executionTimeout,
+            TimeSpan inactivityTimeout,
+            TimeSpan hardTimeout,
             Action<TestModel>? onTestCompleted = null,
             CancellationToken cancellationToken = default)
         {

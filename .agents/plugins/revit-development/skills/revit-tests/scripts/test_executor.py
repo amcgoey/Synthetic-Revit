@@ -47,6 +47,8 @@ DEFAULT_TEMPLATE_UPGRADE_LOCK_TIMEOUT_MS = 1800000
 WORKER_POOL_BUILD_MUTEX_NAME = r"Local\Synthetic_WorkerPoolBuild"
 DEFAULT_WORKER_POOL_BUILD_LOCK_TIMEOUT_MS = 600000
 DEFAULT_WORKER_POOL_BUILD_TIMEOUT_SECONDS = 600.0
+DEFAULT_TEST_TIMEOUT_SECONDS = 3600
+DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 600
 TEST_TEMPLATE_FILE_RE = re.compile(r"^TestTemplate(20\d{2})?\.rvt$", re.IGNORECASE)
 TRAILING_YEAR_RE = re.compile(r"(20\d{2})$")
 BASIC_FILE_INFO_FORMAT_MARKER = "Format:".encode("utf-16-le")
@@ -1657,13 +1659,15 @@ def build_executor_env(base_env=None):
     return env
 
 
-def build_worker_env(workspace_path, run_id, base_env=None):
+def build_worker_env(workspace_path, run_id, base_env=None, timeout_seconds=DEFAULT_TEST_TIMEOUT_SECONDS):
     """Build isolated child environment variables for Revit test worker processes."""
     env = build_executor_env(base_env=base_env)
     env["SYNTHETIC_PROJECT_ROOT"] = workspace_path
     env["SYNTHETIC_TEST_WORKER"] = "1"
     env["SYNTHETIC_TEST_RUN_ID"] = str(run_id)
     env["RICAUN_REVITTEST_CONSOLE_PROCESS_ARGUMENTS"] = "/nosplash"
+    effective_timeout = DEFAULT_TEST_TIMEOUT_SECONDS if timeout_seconds is None else int(timeout_seconds)
+    env["RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT"] = f"{effective_timeout / 60.0:g}"
     return env
 
 
@@ -2496,7 +2500,7 @@ def _execute_revit_test_attempt(
     run_id=None,
     journals_dir=None,
     known_journals=None,
-    timeout=660,
+    timeout=DEFAULT_TEST_TIMEOUT_SECONDS,
     startup_hold_cap=DEFAULT_STARTUP_GATE_HOLD_SECONDS,
     poll_interval=DEFAULT_STARTUP_POLL_INTERVAL_SECONDS,
     acquire_timeout_ms=DEFAULT_STARTUP_GATE_ACQUIRE_TIMEOUT_MS,
@@ -2650,7 +2654,7 @@ def execute_revit_test_with_startup_gate(
     journals_dir=None,
     known_journals=None,
     snapshot_path=None,
-    timeout=660,
+    timeout=DEFAULT_TEST_TIMEOUT_SECONDS,
     startup_hold_cap=DEFAULT_STARTUP_GATE_HOLD_SECONDS,
     poll_interval=DEFAULT_STARTUP_POLL_INTERVAL_SECONDS,
     acquire_timeout_ms=DEFAULT_STARTUP_GATE_ACQUIRE_TIMEOUT_MS,
@@ -2744,7 +2748,7 @@ def execute_revit_test_process(
     cmd,
     out_f,
     worker_env,
-    timeout=660,
+    timeout=DEFAULT_TEST_TIMEOUT_SECONDS,
     popen_fn=subprocess.Popen,
     tree_killer=kill_process_tree,
     version=None,
@@ -2820,6 +2824,8 @@ def build_worker_pool_run_command(
     no_shim=False,
     pipe_name=None,
     max_workers=None,
+    timeout_seconds=None,
+    inactivity_timeout_seconds=None,
     python_exe=sys.executable,
 ):
     """Build the RevitWorkerPool run CLI command passing raw filter/category for ECMA-335 discovery."""
@@ -2857,6 +2863,12 @@ def build_worker_pool_run_command(
 
     if max_workers is not None:
         cmd.extend(["--max-workers", str(max_workers)])
+
+    if timeout_seconds is not None:
+        cmd.extend(["--timeout-seconds", str(timeout_seconds)])
+
+    if inactivity_timeout_seconds is not None:
+        cmd.extend(["--inactivity-timeout-seconds", str(inactivity_timeout_seconds)])
 
     if no_shim:
         cmd.append("--no-shim")
@@ -3035,6 +3047,8 @@ def execute_revit_tests_via_pool(
     shards=None,
     no_shim=False,
     max_workers=None,
+    timeout_seconds=None,
+    inactivity_timeout_seconds=None,
     runner=None,
     journal_gate_fn=None,
     expect_shim=None,
@@ -3074,6 +3088,8 @@ def execute_revit_tests_via_pool(
         shards=shards,
         no_shim=no_shim,
         max_workers=max_workers,
+        timeout_seconds=timeout_seconds,
+        inactivity_timeout_seconds=inactivity_timeout_seconds,
     )
 
     try:
@@ -3614,6 +3630,8 @@ def _execute_revit_target_pool(
     max_workers=None,
     tests_dir="",
     defer_fallback=False,
+    timeout_seconds=None,
+    inactivity_timeout_seconds=None,
 ):
     """Build one Revit target under build_semaphore and immediately dispatch to RevitWorkerPool."""
     start = time.monotonic()
@@ -3704,6 +3722,8 @@ def _execute_revit_target_pool(
                 shards=shards,
                 no_shim=no_shim,
                 max_workers=max_workers,
+                timeout_seconds=timeout_seconds,
+                inactivity_timeout_seconds=inactivity_timeout_seconds,
                 expect_shim=not is_unshimmed,
                 details_out=pool_details,
                 print_fn=print_fn,
@@ -3801,6 +3821,7 @@ def _execute_revit_target_pool(
             only_items=result.fallback_items,
             existing_result=result,
             artifact_suffix="_cold_fallback",
+            timeout_seconds=timeout_seconds,
         )
 
     _collect_target_trx_results(result)
@@ -3862,6 +3883,7 @@ def _execute_revit_target_cold(
     only_items=None,
     existing_result=None,
     artifact_suffix="",
+    timeout_seconds=None,
 ):
     """Build and execute one Revit target sequentially using an isolated cold dotnet test worker."""
     start = time.monotonic()
@@ -3974,9 +3996,14 @@ def _execute_revit_target_cold(
             snapshot_name = _with_filename_suffix(f"known_journals_{ver}.json", artifact_suffix)
             snapshot_path = os.path.join(run_results_dir, snapshot_name)
             snapshot_known_journals(ver, snapshot_path)
-            worker_env = build_worker_env(workspace_path, run_id)
+            effective_timeout = (
+                DEFAULT_TEST_TIMEOUT_SECONDS
+                if timeout_seconds is None
+                else int(timeout_seconds)
+            )
+            worker_env = build_worker_env(workspace_path, run_id, timeout_seconds=effective_timeout)
             isolated_test_outdir = os.path.join(target_build_root, "bin", f"{proj_name}_{run_id}")
-            timeout = 660  # 11 min: matches 10m NUnit.Timeout + 60s Revit boot buffer
+            timeout = effective_timeout
 
             with open(out_file_path, "w", encoding="utf-8") as out_f:
                 with RicaunBundleLease(testadapter_search_dirs=[isolated_test_outdir]):
@@ -4206,6 +4233,8 @@ def run_test_suite(
     max_workers=None,
     allow_empty=False,
     allow_visible_revit=False,
+    timeout_seconds=None,
+    inactivity_timeout_seconds=None,
 ):
     configure_utf8_streams()
     if shards is not None and shards < 1:
@@ -4213,6 +4242,12 @@ def run_test_suite(
         sys.exit(2)
     if max_workers is not None and not (1 <= max_workers <= 16):
         print(f"[ERROR] --max-workers must be between 1 and 16 (got {max_workers}).")
+        sys.exit(2)
+    if timeout_seconds is not None and timeout_seconds < 1:
+        print(f"[ERROR] --timeout-seconds must be >= 1 (got {timeout_seconds}).")
+        sys.exit(2)
+    if inactivity_timeout_seconds is not None and inactivity_timeout_seconds < 1:
+        print(f"[ERROR] --inactivity-timeout-seconds must be >= 1 (got {inactivity_timeout_seconds}).")
         sys.exit(2)
 
     workspace_path = os.getcwd()
@@ -4284,6 +4319,8 @@ def run_test_suite(
             _safe_print("[TESTS] Note: --shards is only used in RevitWorkerPool mode; running single cold worker.")
         if worker_mode == "cold" and max_workers is not None:
             _safe_print("[TESTS] Note: --max-workers is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and inactivity_timeout_seconds is not None:
+            _safe_print("[TESTS] Note: --inactivity-timeout-seconds is only used in RevitWorkerPool mode; cold runs use --timeout-seconds.")
 
     all_results = []
 
@@ -4420,6 +4457,8 @@ def run_test_suite(
                         max_workers,
                         test_dir,
                         True,
+                        timeout_seconds,
+                        inactivity_timeout_seconds,
                     ): ver
                     for ver, csproj_list in eligible_revit_targets
                 }
@@ -4467,6 +4506,7 @@ def run_test_suite(
                             only_items=res.fallback_items,
                             existing_result=res,
                             artifact_suffix="_cold_fallback",
+                            timeout_seconds=timeout_seconds,
                         )
                         if fail_fast and not res.succeeded:
                             fail_fast_event.set()
@@ -4486,6 +4526,7 @@ def run_test_suite(
                     run_id=run_id,
                     dotnet_exe=dotnet_exe,
                     print_fn=_safe_print,
+                    timeout_seconds=timeout_seconds,
                 )
                 all_results.append(res)
                 if fail_fast and not res.succeeded:
@@ -4567,6 +4608,20 @@ def parse_cli_args(argv=None):
         help="Override Worker Pool max active workers (1-16); triggers live resize on a running supervisor",
     )
     parser.add_argument(
+        "--inactivity-timeout-seconds",
+        dest="inactivity_timeout_seconds",
+        type=int,
+        default=None,
+        help="Per-test inactivity watchdog timeout in seconds for RevitWorkerPool (>= 1, default 600)",
+    )
+    parser.add_argument(
+        "--timeout-seconds",
+        dest="timeout_seconds",
+        type=int,
+        default=None,
+        help="Hard outer wall-clock timeout in seconds for RevitWorkerPool shards and cold runs (>= 1, default 3600)",
+    )
+    parser.add_argument(
         "--no-auto-upgrade",
         dest="no_auto_upgrade",
         action="store_true",
@@ -4601,6 +4656,10 @@ def parse_cli_args(argv=None):
         parser.error("--shards must be >= 1.")
     if args.max_workers is not None and not (1 <= args.max_workers <= 16):
         parser.error("--max-workers must be between 1 and 16.")
+    if args.timeout_seconds is not None and args.timeout_seconds < 1:
+        parser.error("--timeout-seconds must be >= 1.")
+    if args.inactivity_timeout_seconds is not None and args.inactivity_timeout_seconds < 1:
+        parser.error("--inactivity-timeout-seconds must be >= 1.")
 
     if args.target_version is not None:
         raw_ver = args.target_version
@@ -4634,5 +4693,7 @@ if __name__ == "__main__":
         max_workers=_args.max_workers,
         allow_empty=_args.allow_empty,
         allow_visible_revit=_args.allow_visible_revit,
+        timeout_seconds=_args.timeout_seconds,
+        inactivity_timeout_seconds=_args.inactivity_timeout_seconds,
     )
 

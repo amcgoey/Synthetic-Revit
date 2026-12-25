@@ -188,7 +188,8 @@ internal static class TestExecutionHelper
         string fullAssemblyPath,
         string fullTrxPath,
         IReadOnlyList<string> resolvedTestFilters,
-        TimeSpan executionTimeout,
+        TimeSpan inactivityTimeout,
+        TimeSpan hardTimeout,
         bool shimEnabled,
         Action<string>? logger,
         CancellationToken cancellationToken)
@@ -198,7 +199,8 @@ internal static class TestExecutionHelper
             pipeClient,
             fullAssemblyPath,
             resolvedTestFilters,
-            executionTimeout,
+            inactivityTimeout,
+            hardTimeout,
             logger,
             cancellationToken).ConfigureAwait(false);
 
@@ -237,7 +239,8 @@ internal static class TestExecutionHelper
         IPipeTestClient pipeClient,
         string shardAssemblyPath,
         IReadOnlyList<string> resolvedTestFilters,
-        TimeSpan executionTimeout,
+        TimeSpan inactivityTimeout,
+        TimeSpan hardTimeout,
         Action<string>? logger,
         CancellationToken cancellationToken)
     {
@@ -256,7 +259,8 @@ internal static class TestExecutionHelper
         PipeTestExecutionResult execution = await pipeClient.ExecuteTestsAsync(
             testRequest,
             worker,
-            executionTimeout,
+            inactivityTimeout,
+            hardTimeout,
             onTestCompleted: test =>
             {
                 string status = test.Skipped ? "SKIP" : (test.Success ? "PASS" : "FAIL");
