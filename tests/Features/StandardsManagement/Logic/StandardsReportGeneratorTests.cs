@@ -82,5 +82,51 @@ namespace SyntheticTests.Features.StandardsManagement.Logic
             Assert.That(markdown, Does.Contain("| **Errors / Failed** | 1 |"));
             Assert.That(markdown, Does.Contain("| Rolled Back | TextNoteType | 1/4 Arial | Rolled back due to failure in another item. |"));
         }
+
+        [Test]
+        public void GenerateMarkdown_CountsMergedAliasAndLegacyRenamedTogether()
+        {
+            var items = new List<ImportLogItem>
+            {
+                new ImportLogItem
+                {
+                    Action = "Merged Alias",
+                    Class = "Material",
+                    ElementName = "Primary Concrete",
+                    Message = "Merged alias 'Old Concrete'."
+                },
+                new ImportLogItem
+                {
+                    Action = "Renamed",
+                    Class = "TextNoteType",
+                    ElementName = "Legacy Alias",
+                    Message = "Renamed legacy alias."
+                }
+            };
+
+            string markdown = StandardsReportGenerator.GenerateMarkdown(items);
+
+            Assert.That(markdown, Does.Contain("| **Aliases Merged** | 2 |"));
+            Assert.That(markdown, Does.Not.Contain("Aliases Renamed"));
+        }
+
+        [Test]
+        public void GenerateMarkdown_CountsAliasFailAndSaveFailedAndFailedAndRolledBackInErrors()
+        {
+            var items = new List<ImportLogItem>
+            {
+                new ImportLogItem { Action = "Alias Fail", Class = "Material", ElementName = "MatA", Message = "Swap failed." },
+                new ImportLogItem { Action = StandardsPipelineConstants.ActionSaveFailed, Class = "Material", ElementName = "MatB", Message = "Save failed." },
+                new ImportLogItem { Action = StandardsPipelineConstants.ActionFailed, Class = "Material", ElementName = "MatC", Message = "Failed." },
+                new ImportLogItem { Action = StandardsPipelineConstants.ActionRolledBack, Class = "Material", ElementName = "MatD", Message = "Rolled back." },
+                new ImportLogItem { Action = StandardsPipelineConstants.ActionUnchanged, Class = "Material", ElementName = "MatE", Message = "Unchanged." }
+            };
+
+            string markdown = StandardsReportGenerator.GenerateMarkdown(items);
+
+            Assert.That(markdown, Does.Contain("| **Elements Unchanged** | 1 |"));
+            Assert.That(markdown, Does.Contain("| **Errors / Failed** | 4 |"));
+            Assert.That(markdown, Does.Contain("| Alias Fail | Material | MatA | Swap failed. |"));
+        }
     }
 }
