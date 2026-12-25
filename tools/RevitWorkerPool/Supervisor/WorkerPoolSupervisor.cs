@@ -136,7 +136,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         _startupProtector = startupProtector;
         _timingCache = timingCache ?? new FixtureTimingCache(
             _options.TimingCacheDirectory,
-            diagnosticLogger: diagnosticLogger);
+            diagnosticLogger: diagnosticLogger,
+            timeProvider: _timeProvider);
         _memoryProbe = memoryProbe ?? _options.MemoryProbe ?? new Win32MemoryProbe();
         _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
         _lastActivityUtc = _timeProvider.GetUtcNow();
@@ -2847,6 +2848,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 shardRunCts.Token).ConfigureAwait(false);
 
             state.WorkerId = assignment.Worker.WorkerId;
+            state.BootDuration = assignment.Worker.BootDuration;
             state.Dispatched = true;
 
             // Lazy auto-start policy: keep at least 1 standby worker only for CURRENT_LATEST_VERSION
@@ -2861,7 +2863,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 options.InactivityTimeout,
                 options.ExecutionTimeout,
                 _diagnosticLogger,
-                shardRunCts.Token).ConfigureAwait(false);
+                shardRunCts.Token,
+                onTestCompleted: state.RecordCompletedStreamedTest).ConfigureAwait(false);
         }
         catch (PipeExecutionTimeoutException ex)
         {
@@ -2897,14 +2900,25 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     {
         try
         {
-            var completedShards = shardStates
-                .Where(s => s is not null && s.Outcome.HasValue)
-                .Select(s => (
-                    s.Outcome!.Value.Execution.AssemblyResult,
-                    (IReadOnlyList<ricaun.NUnit.Models.TestModel>?)s.Outcome.Value.Execution.StreamedTests,
-                    (IReadOnlyList<DiscoveredFixtureTests>?)s.Shard.Fixtures));
+            var observations = shardStates
+                .Where(s => s is not null)
+                .Select(s =>
+                {
+                    bool succeeded = s.Error is null && s.Outcome.HasValue;
+                    IReadOnlyList<ricaun.NUnit.Models.TestModel>? streamedTests = s.Outcome.HasValue
+                        ? s.Outcome.Value.Execution.StreamedTests
+                        : s.SnapshotCompletedStreamedTests();
 
-            _timingCache.UpdateFromCompletedShards(revitVersion, completedShards);
+                    return new ShardTimingObservation(
+                        ShardFixtures: s.Shard.Fixtures,
+                        Succeeded: succeeded,
+                        AssemblyModel: s.Outcome?.Execution.AssemblyResult,
+                        StreamedTests: streamedTests,
+                        MethodCategories: null,
+                        BootDuration: s.BootDuration);
+                });
+
+            _timingCache.UpdateFromShardObservations(revitVersion, observations);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
         {
@@ -2933,6 +2947,9 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
     private sealed class ShardExecutionState
     {
+        private readonly object _streamedLock = new();
+        private readonly List<ricaun.NUnit.Models.TestModel> _completedStreamedTests = new();
+
         public ShardExecutionState(int shardIndex, TestShardPlan shard)
         {
             ShardIndex = shardIndex;
@@ -2945,11 +2962,36 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         public string? WorkerId { get; set; }
 
+        public TimeSpan? BootDuration { get; set; }
+
         public bool Dispatched { get; set; }
 
         public ShardExecutionOutcome? Outcome { get; set; }
 
         public Exception? Error { get; set; }
+
+        public void RecordCompletedStreamedTest(ricaun.NUnit.Models.TestModel test)
+        {
+            if (test is null)
+            {
+                return;
+            }
+
+            lock (_streamedLock)
+            {
+                _completedStreamedTests.Add(test);
+            }
+        }
+
+        public IReadOnlyList<ricaun.NUnit.Models.TestModel> SnapshotCompletedStreamedTests()
+        {
+            lock (_streamedLock)
+            {
+                return _completedStreamedTests.Count == 0
+                    ? Array.Empty<ricaun.NUnit.Models.TestModel>()
+                    : _completedStreamedTests.ToArray();
+            }
+        }
     }
 
     internal sealed record WorkerAssignment(

@@ -243,7 +243,8 @@ internal static class TestExecutionHelper
         TimeSpan inactivityTimeout,
         TimeSpan hardTimeout,
         Action<string>? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<ricaun.NUnit.Models.TestModel>? onTestCompleted = null)
     {
         DateTimeOffset runStart = DateTimeOffset.UtcNow;
         string[] testFilters = resolvedTestFilters is null || resolvedTestFilters.Count == 0
@@ -264,6 +265,7 @@ internal static class TestExecutionHelper
             hardTimeout,
             onTestCompleted: test =>
             {
+                onTestCompleted?.Invoke(test);
                 string status = test.Skipped ? "SKIP" : (test.Success ? "PASS" : "FAIL");
                 logger?.Invoke($"[test] {status}: {test.FullName} ({test.Time:F1}ms)");
             },
