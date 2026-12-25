@@ -216,7 +216,8 @@ public static class Program
             IdleTimeout = TimeSpan.FromMinutes(cliOptions.IdleTtlMinutes),
             ShimEnabled = effectiveLauncher.UsesCleanShim,
             ProjectRoot = cliOptions.ProjectRoot,
-            Diagnostics = cliOptions.Diagnostics
+            Diagnostics = cliOptions.Diagnostics,
+            TelemetryHistoryCap = cliOptions.TelemetryHistoryCap ?? SupervisorOptions.DefaultTelemetryHistoryCap
         };
 
         await using var supervisor = new WorkerPoolSupervisor(
@@ -534,7 +535,8 @@ public static class Program
                     ShardGranularity = options.ShardGranularity.ToString(),
                     SplitThresholdSeconds = options.SplitThresholdSeconds,
                     HeartbeatSeconds = options.HeartbeatSeconds,
-                    RunId = ipcRunId
+                    RunId = ipcRunId,
+                    TelemetryHistoryCap = options.TelemetryHistoryCap
                 }
             };
 
@@ -1018,6 +1020,7 @@ public static class Program
         int? shards = null;
         ShardGranularity shardGranularity = ShardGranularity.IsolatedDocMethods;
         int splitThresholdSeconds = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
+        int? cliTelemetryHistoryCap = null;
         string? workerId = null;
         string? projectRoot = null;
         string? cliPipeName = null;
@@ -1136,6 +1139,12 @@ public static class Program
                     splitThresholdSeconds = parsedThreshold;
                     break;
 
+                case "--telemetry-history-cap":
+                    if (!TryParsePositiveIntOption(args, ref i, arg, out int parsedHistoryCap, out error))
+                        return false;
+                    cliTelemetryHistoryCap = parsedHistoryCap;
+                    break;
+
                 case "--worker-id":
                     if (!TryConsumeValue(args, ref i, arg, out workerId, out error))
                         return false;
@@ -1161,6 +1170,11 @@ public static class Program
         }
 
         if (!TryResolveMaxConcurrentBoots(cliMaxConcurrentBoots, getEnvironmentVariable, out int? resolvedMaxConcurrentBoots, out error))
+        {
+            return false;
+        }
+
+        if (!TryResolveTelemetryHistoryCap(cliTelemetryHistoryCap, getEnvironmentVariable, out int? resolvedTelemetryHistoryCap, out error))
         {
             return false;
         }
@@ -1221,7 +1235,8 @@ public static class Program
             OneShot = oneShot,
             Diagnostics = diagnostics,
             ShardGranularity = shardGranularity,
-            SplitThresholdSeconds = splitThresholdSeconds
+            SplitThresholdSeconds = splitThresholdSeconds,
+            TelemetryHistoryCap = resolvedTelemetryHistoryCap
         };
 
         return true;
@@ -1344,6 +1359,7 @@ public static class Program
         int idleTtlMinutes = SupervisorIpcConstants.DefaultIdleTtlMinutes;
         int? cliMaxWorkers = null;
         int? cliMaxConcurrentBoots = null;
+        int? cliTelemetryHistoryCap = null;
         string? projectRoot = null;
         bool noShim = false;
         bool jsonOutput = false;
@@ -1377,6 +1393,17 @@ public static class Program
                 }
             }
 
+            if (arg == "--telemetry-history-cap")
+            {
+                if (!TryParsePositiveIntOption(args, ref i, arg, out int parsedCap, out error))
+                {
+                    return false;
+                }
+
+                cliTelemetryHistoryCap = parsedCap;
+                continue;
+            }
+
             error = $"Unknown option '{arg}' for --supervisor.";
             return false;
         }
@@ -1391,6 +1418,11 @@ public static class Program
             return false;
         }
 
+        if (!TryResolveTelemetryHistoryCap(cliTelemetryHistoryCap, getEnvironmentVariable, out int? resolvedTelemetryHistoryCap, out error))
+        {
+            return false;
+        }
+
         string pipeName = ResolvePipeName(cliPipeName, getEnvironmentVariable);
 
         options = new SupervisorCliOptions(
@@ -1400,7 +1432,8 @@ public static class Program
             projectRoot,
             diagnostics,
             resolvedMaxWorkers,
-            resolvedMaxConcurrentBoots);
+            resolvedMaxConcurrentBoots,
+            resolvedTelemetryHistoryCap);
         return true;
     }
 
@@ -1744,6 +1777,52 @@ public static class Program
         return true;
     }
 
+    private static bool TryResolveTelemetryHistoryCap(
+        int? cliTelemetryHistoryCap,
+        Func<string, string?>? getEnvironmentVariable,
+        out int? resolvedTelemetryHistoryCap,
+        out string? error)
+    {
+        error = null;
+        if (cliTelemetryHistoryCap.HasValue)
+        {
+            if (cliTelemetryHistoryCap.Value < SupervisorOptions.MinTelemetryHistoryCap)
+            {
+                resolvedTelemetryHistoryCap = null;
+                error = $"--telemetry-history-cap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {cliTelemetryHistoryCap.Value}).";
+                return false;
+            }
+
+            resolvedTelemetryHistoryCap = cliTelemetryHistoryCap.Value;
+            return true;
+        }
+
+        Func<string, string?> envLookup = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+        string? rawEnv = envLookup("SYNTHETIC_WORKER_POOL_TELEMETRY_HISTORY_CAP");
+        if (string.IsNullOrWhiteSpace(rawEnv))
+        {
+            resolvedTelemetryHistoryCap = null;
+            return true;
+        }
+
+        if (!int.TryParse(rawEnv.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int envValue))
+        {
+            resolvedTelemetryHistoryCap = null;
+            error = $"Invalid SYNTHETIC_WORKER_POOL_TELEMETRY_HISTORY_CAP value '{rawEnv}' (must be >= {SupervisorOptions.MinTelemetryHistoryCap}).";
+            return false;
+        }
+
+        if (envValue < SupervisorOptions.MinTelemetryHistoryCap)
+        {
+            resolvedTelemetryHistoryCap = null;
+            error = $"SYNTHETIC_WORKER_POOL_TELEMETRY_HISTORY_CAP must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {envValue}).";
+            return false;
+        }
+
+        resolvedTelemetryHistoryCap = envValue;
+        return true;
+    }
+
     private static bool TryParseIntOption(
         IReadOnlyList<string> args,
         ref int index,
@@ -1911,7 +1990,7 @@ public static class Program
         writer.WriteLine(
             "  RevitWorkerPool run --version <Year> --assembly <DllPath> --trx <TrxPath> " +
             "[--filter <Fragment>] [--category <Name>] [--shards <N>] [--inactivity-timeout-seconds <Sec>] [--timeout-seconds <Sec>] [--boot-timeout-seconds <Sec>] " +
-            "[--worker-id <Id>] [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--stream-progress] [--json] [--diagnostics]");
+            "[--worker-id <Id>] [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--telemetry-history-cap <N>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--stream-progress] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool status [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
@@ -1919,7 +1998,7 @@ public static class Program
         writer.WriteLine(
             "  RevitWorkerPool drain [--when-idle | --force] [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
-            "  RevitWorkerPool --supervisor [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
+            "  RevitWorkerPool --supervisor [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--telemetry-history-cap <N>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
     }
 
     internal sealed record WarmCliOptions(
@@ -1950,7 +2029,8 @@ public static class Program
         string? ProjectRoot,
         bool Diagnostics,
         int? MaxWorkers = null,
-        int? MaxConcurrentBoots = null);
+        int? MaxConcurrentBoots = null,
+        int? TelemetryHistoryCap = null);
 
     internal sealed record PipeControlCliOptions(
         string PipeName,

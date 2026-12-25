@@ -6702,6 +6702,39 @@ class TestWatchdogAndColdCeilings(unittest.TestCase):
             self.assertIn("LOCKED DESKTOP DETECTED — REVIT 2027 BOOT STALLED", joined_double)
             self.assertIn("🚨 WARNING:", joined_double)
 
+    def test_telemetry_filename_isolation_and_history_cap_forwarding(self):
+        self.assertEqual(te.build_telemetry_filename("2027"), "telemetry_2027.json")
+        self.assertEqual(
+            te.build_telemetry_filename("2027", tfm="net10.0-windows8.0", is_multi_tfm=True),
+            "telemetry_2027_net10.0-windows8.0.json",
+        )
+        self.assertEqual(
+            te.build_telemetry_filename("2027", tfm="net8.0-windows8.0", is_multi_tfm=True),
+            "telemetry_2027_net8.0-windows8.0.json",
+        )
+        self.assertEqual(
+            te.build_telemetry_filename("2027", tfm="net10.0-windows8.0", is_multi_tfm=False),
+            "telemetry_2027.json",
+        )
+
+        self.assertIsNone(te.parse_cli_args([]).telemetry_history_cap)
+        self.assertEqual(te.parse_cli_args(["--telemetry-history-cap", "25"]).telemetry_history_cap, 25)
+        for bad in ("0", "-3"):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(["--telemetry-history-cap", bad])
+            self.assertEqual(ctx.exception.code, 2)
+
+        cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2027",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\results_2027_net10.0-windows8.0.trx",
+            project_root=r"C:\repo",
+            telemetry_history_cap=25,
+        )
+        idx = cmd.index("--telemetry-history-cap")
+        self.assertEqual(cmd[idx : idx + 2], ["--telemetry-history-cap", "25"])
+
 
 if __name__ == "__main__":
     unittest.main()

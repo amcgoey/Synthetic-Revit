@@ -272,6 +272,9 @@ public sealed class SupervisorRunPayload
 
     [JsonProperty("runId", NullValueHandling = NullValueHandling.Ignore)]
     public string? RunId { get; init; }
+
+    [JsonProperty("telemetryHistoryCap", NullValueHandling = NullValueHandling.Ignore)]
+    public int? TelemetryHistoryCap { get; init; }
 }
 
 /// <summary>
