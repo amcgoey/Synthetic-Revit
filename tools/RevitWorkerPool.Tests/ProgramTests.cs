@@ -1915,6 +1915,27 @@ public class ProgramTests
     }
 
     [Test]
+    public void SupervisorLaunchCommandLine_ForwardsHeartbeatSecondsWhenSpecified()
+    {
+        SupervisorLaunchCommand withHeartbeat = SupervisorLaunchCommandLine.Resolve(
+            new SupervisorClientLaunchOptions
+            {
+                PipeName = "TestPipe",
+                HeartbeatSeconds = 0
+            },
+            processPathOverride: @"C:\tools\RevitWorkerPool.exe");
+        Assert.That(withHeartbeat.Arguments, Does.Contain("--heartbeat-seconds 0"));
+
+        SupervisorLaunchCommand withoutHeartbeat = SupervisorLaunchCommandLine.Resolve(
+            new SupervisorClientLaunchOptions
+            {
+                PipeName = "TestPipe"
+            },
+            processPathOverride: @"C:\tools\RevitWorkerPool.exe");
+        Assert.That(withoutHeartbeat.Arguments, Does.Not.Contain("--heartbeat-seconds"));
+    }
+
+    [Test]
     public async Task WarmCommand_AmbientMaxConcurrentBootsMismatch_WarnsAndProceeds()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"SyntheticBootWarn_{Guid.NewGuid():N}");
@@ -2323,6 +2344,162 @@ public class ProgramTests
             {
                 Assert.That(runResult.ContainsKey(requiredField), Is.True, $"Missing required field '{requiredField}' inside runResult.");
             }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Test]
+    public void TryParseHeartbeatArguments_ValidatesRangeAndOptionalRunId()
+    {
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "0" }, out Program.HeartbeatCliOptions? zero, out string? err), Is.True, err);
+        Assert.That(zero!.Seconds, Is.EqualTo(0));
+        Assert.That(zero.RunId, Is.Null);
+
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "3600", "--run-id", "run-123", "--json" }, out Program.HeartbeatCliOptions? full, out err), Is.True, err);
+        Assert.That(full!.Seconds, Is.EqualTo(3600));
+        Assert.That(full.RunId, Is.EqualTo("run-123"));
+        Assert.That(full.JsonOutput, Is.True);
+
+        Assert.That(Program.TryParseHeartbeatArguments(Array.Empty<string>(), out _, out _), Is.False);
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "-1" }, out _, out _), Is.False);
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "3601" }, out _, out _), Is.False);
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "10", "--run-id", "   " }, out _, out _), Is.False);
+    }
+
+    [Test]
+    public void TryParseHeartbeatSeconds_AcrossRunWarmAndSupervisor_DefaultsNullAndRejectsOutOfRange()
+    {
+        string[] baseRunArgs = { "--version", "2026", "--assembly", "a.dll", "--trx", "t.trx" };
+
+        Assert.That(Program.TryParseRunArguments(baseRunArgs, out OneShotRunOptions? defaultRun, out string? err), Is.True, err);
+        Assert.That(defaultRun!.HeartbeatSeconds, Is.Null);
+
+        string[] overrideRunArgs = baseRunArgs.Concat(new[] { "--heartbeat-seconds", "15" }).ToArray();
+        Assert.That(Program.TryParseRunArguments(overrideRunArgs, out OneShotRunOptions? overrideRun, out err), Is.True, err);
+        Assert.That(overrideRun!.HeartbeatSeconds, Is.EqualTo(15));
+
+        string[] zeroRunArgs = baseRunArgs.Concat(new[] { "--heartbeat-seconds", "0" }).ToArray();
+        Assert.That(Program.TryParseRunArguments(zeroRunArgs, out OneShotRunOptions? zeroRun, out err), Is.True, err);
+        Assert.That(zeroRun!.HeartbeatSeconds, Is.EqualTo(0));
+
+        Assert.That(Program.TryParseRunArguments(baseRunArgs.Concat(new[] { "--heartbeat-seconds", "-1" }).ToArray(), out _, out _), Is.False);
+        Assert.That(Program.TryParseRunArguments(baseRunArgs.Concat(new[] { "--heartbeat-seconds", "3601" }).ToArray(), out _, out _), Is.False);
+
+        Assert.That(Program.TryParseWarmArguments(new[] { "--heartbeat-seconds", "20" }, out Program.WarmCliOptions? warm, out err), Is.True, err);
+        Assert.That(warm!.HeartbeatSeconds, Is.EqualTo(20));
+        Assert.That(Program.TryParseWarmArguments(new[] { "--heartbeat-seconds", "3601" }, out _, out _), Is.False);
+
+        Assert.That(Program.TryParseSupervisorArguments(new[] { "--heartbeat-seconds", "0" }, out Program.SupervisorCliOptions? sup, out err), Is.True, err);
+        Assert.That(sup!.HeartbeatSeconds, Is.EqualTo(0));
+        Assert.That(Program.TryParseSupervisorArguments(new[] { "--heartbeat-seconds", "-5" }, out _, out _), Is.False);
+    }
+
+    [Test]
+    public async Task RunCliAsync_Heartbeat_ValidatesStoppedOutOfRangeDraining_AndUpdatesLiveSupervisor()
+    {
+        string pipeName = $"Synthetic_HbCli_{Guid.NewGuid():N}";
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"SyntheticHbCli_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // Out of range -> exit 2
+            var badOut = new StringWriter();
+            var badErr = new StringWriter();
+            int badExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "4000", "--pipe-name", pipeName, "--json" },
+                stdout: badOut,
+                stderr: badErr);
+            Assert.That(badExit, Is.EqualTo(2));
+            Assert.That(JObject.Parse(badOut.ToString())["exitCode"]!.Value<int>(), Is.EqualTo(2));
+
+            // Supervisor not running -> exit 2
+            var stoppedOut = new StringWriter();
+            var stoppedErr = new StringWriter();
+            int stoppedExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "10", "--pipe-name", pipeName, "--json" },
+                stdout: stoppedOut,
+                stderr: stoppedErr);
+            Assert.That(stoppedExit, Is.EqualTo(2));
+            Assert.That(JObject.Parse(stoppedOut.ToString())["success"]!.Value<bool>(), Is.False);
+
+            // Invalid --heartbeat-seconds on run -> exit 2
+            var badRunOut = new StringWriter();
+            var badRunErr = new StringWriter();
+            int badRunExit = await Program.RunCliAsync(
+                new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "t.trx", "--heartbeat-seconds", "9999", "--json" },
+                stdout: badRunOut,
+                stderr: badRunErr);
+            Assert.That(badRunExit, Is.EqualTo(2));
+
+            // Start live supervisor
+            var discovery = new RevitInstallationDiscovery();
+            using var launcher = new StubWorkerProcessLauncher();
+            await using var supervisor = new WorkerPoolSupervisor(
+                new SupervisorOptions
+                {
+                    PipeName = pipeName,
+                    MaxActiveWorkers = 2,
+                    CurrentLatestVersion = 2026,
+                    IdleTimeout = TimeSpan.FromMinutes(25),
+                    TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                },
+                discovery,
+                launcher,
+                new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                bundleLeaseFactory: _ => new NoOpDisposable());
+            await using var ipcServer = new SupervisorIpcServer(
+                pipeName,
+                (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
+            supervisor.AttachIpcServer(ipcServer);
+            supervisor.Start();
+            ipcServer.Start();
+
+            // Wait for AcceptLoopAsync to create the named pipe before running CLI
+            DateTime readyDeadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < readyDeadline &&
+                   await SupervisorIpcClient.TryPingAsync(pipeName, TimeSpan.FromMilliseconds(200)) is null)
+            {
+                await Task.Delay(10);
+            }
+
+            // Valid default update -> exit 0
+            var okOut = new StringWriter();
+            var okErr = new StringWriter();
+            int okExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "12", "--pipe-name", pipeName, "--json" },
+                stdout: okOut,
+                stderr: okErr);
+            Assert.That(okExit, Is.EqualTo(0), $"stdout={okOut} stderr={okErr}");
+            JObject okJson = JObject.Parse(okOut.ToString());
+            Assert.That(okJson["success"]!.Value<bool>(), Is.True);
+            Assert.That(okJson["previousHeartbeatSeconds"]!.Value<int>(), Is.EqualTo(60));
+            Assert.That(okJson["heartbeatSeconds"]!.Value<int>(), Is.EqualTo(12));
+
+            // Text output mode -> exit 0
+            var textOut = new StringWriter();
+            var textErr = new StringWriter();
+            int textExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "0", "--pipe-name", pipeName },
+                stdout: textOut,
+                stderr: textErr);
+            Assert.That(textExit, Is.EqualTo(0), textErr.ToString());
+            Assert.That(textOut.ToString(), Does.Contain("12s -> 0s"));
+
+            // Drain supervisor -> heartbeat rejects with exit 2
+            await supervisor.DrainAsync(DrainMode.Force, CancellationToken.None);
+            var drainedOut = new StringWriter();
+            var drainedErr = new StringWriter();
+            int drainedExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "10", "--pipe-name", pipeName, "--json" },
+                stdout: drainedOut,
+                stderr: drainedErr);
+            Assert.That(drainedExit, Is.EqualTo(2));
         }
         finally
         {

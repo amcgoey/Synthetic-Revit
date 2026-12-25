@@ -2198,12 +2198,7 @@ public class SupervisorLifecycleTests
             launcher,
             new RevitPipeTestClientFactory(),
             bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
-        await using var ipcServer = new SupervisorIpcServer(
-            pipeName,
-            (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
-        supervisor.AttachIpcServer(ipcServer);
-        supervisor.Start();
-        ipcServer.Start();
+        await using var ipcServer = StartServer(pipeName, supervisor);
 
         var eventsA = new List<ProgressEvent>();
         var eventsB = new List<ProgressEvent>();
@@ -2367,6 +2362,489 @@ public class SupervisorLifecycleTests
         releaseTest.TrySetResult(true);
         OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.That(result.Success, Is.True);
+    }
+
+    [Test]
+    public async Task SetHeartbeatSeconds_OverIpc_ValidatesRange_UnknownRun_AndRejectsDuringDrain()
+    {
+        string pipeName = $"TestPool_HbValidate_{Guid.NewGuid():N}";
+        var runStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRun = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                runStarted.TrySetResult(true);
+                await releaseRun.Task.WaitAsync(ct);
+                var test = new TestModel { Name = "T", FullName = "Ns.F.T", Success = true, Time = 5.0 };
+                emitTest(test);
+                return BuildAssemblyModel(req, test);
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = pipeName,
+                MaxActiveWorkers = 2,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
+        await using var ipcServer = StartServer(pipeName, supervisor);
+
+        // Missing heartbeatSeconds -> exit 2
+        SupervisorIpcResponse missingResp = await SupervisorIpcClient.SendAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.SetHeartbeatSeconds },
+            TimeSpan.FromSeconds(5));
+        Assert.That(missingResp.Success, Is.False);
+        Assert.That(missingResp.ExitCode, Is.EqualTo(2));
+
+        // Out of range (-1 and 3601) -> exit 2
+        foreach (int bad in new[] { -1, 3601 })
+        {
+            SupervisorIpcResponse badResp = await SupervisorIpcClient.SetHeartbeatSecondsAsync(
+                pipeName,
+                bad,
+                runId: null,
+                TimeSpan.FromSeconds(5));
+            Assert.That(badResp.Success, Is.False);
+            Assert.That(badResp.ExitCode, Is.EqualTo(2));
+        }
+
+        // Unknown runId -> exit 2
+        SupervisorIpcResponse unknownRunResp = await SupervisorIpcClient.SetHeartbeatSecondsAsync(
+            pipeName,
+            15,
+            runId: "does-not-exist",
+            TimeSpan.FromSeconds(5));
+        Assert.That(unknownRunResp.Success, Is.False);
+        Assert.That(unknownRunResp.ExitCode, Is.EqualTo(2));
+
+        // Valid default update -> exit 0
+        SupervisorIpcResponse okResp = await SupervisorIpcClient.SetHeartbeatSecondsAsync(
+            pipeName,
+            15,
+            runId: null,
+            TimeSpan.FromSeconds(5));
+        Assert.That(okResp.Success, Is.True, okResp.Error);
+        Assert.That(okResp.ExitCode, Is.EqualTo(0));
+        Assert.That(okResp.HeartbeatResult!.PreviousHeartbeatSeconds, Is.EqualTo(60));
+        Assert.That(okResp.HeartbeatResult.HeartbeatSeconds, Is.EqualTo(15));
+        Assert.That(okResp.HeartbeatResult.UpdatedRuns, Is.EqualTo(0));
+
+        // Enter DrainingWhenIdle -> rejects with exit 2
+        Task<SupervisorIpcResponse> activeRun = SendRunAsync(
+            pipeName,
+            2026,
+            Path.Combine(_tempRoot, "out", "hb_drain.trx"),
+            shards: 1);
+        await runStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Task<SupervisorIpcResponse> drainTask = SupervisorIpcClient.SendAsync(
+            pipeName,
+            new SupervisorIpcRequest { Command = SupervisorIpcCommands.Drain, WhenIdle = true },
+            TimeSpan.FromSeconds(5));
+        await WaitForStatusAsync(pipeName, s => s.DrainingWhenIdle);
+
+        SupervisorIpcResponse drainingResp = await SupervisorIpcClient.SetHeartbeatSecondsAsync(
+            pipeName,
+            10,
+            runId: null,
+            TimeSpan.FromSeconds(5));
+        Assert.That(drainingResp.Success, Is.False);
+        Assert.That(drainingResp.ExitCode, Is.EqualTo(2));
+        Assert.That(drainingResp.Error, Does.Contain("draining when idle"));
+
+        releaseRun.TrySetResult(true);
+        await activeRun.WaitAsync(TimeSpan.FromSeconds(5));
+        await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // After drain completes -> rejects with exit 2
+        HeartbeatResult afterDrain = supervisor.SetHeartbeatSeconds(10);
+        Assert.That(afterDrain.Success, Is.False);
+        Assert.That(afterDrain.ExitCode, Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task SetHeartbeatSeconds_InstantWakeups_ZeroToTenAndSixtyToFiveAndBackToZero()
+    {
+        string suiteDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "HeartbeatWakeupSuite.dll"),
+            "HeartbeatWakeupSuite",
+            """
+            using NUnit.Framework;
+
+            namespace HeartbeatWakeupSuite
+            {
+                [TestFixture]
+                public class SampleFixture
+                {
+                    [Test]
+                    public void SlowTest() { }
+                }
+            }
+            """);
+
+        var testStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTest = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new WatchdogManualTimeProvider();
+        int heartbeatCount = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                testStarted.TrySetResult(true);
+                await releaseTest.Task.WaitAsync(ct);
+                var t = new TestModel
+                {
+                    Name = "SlowTest",
+                    FullName = "HeartbeatWakeupSuite.SampleFixture.SlowTest",
+                    Success = true,
+                    Time = 50.0
+                };
+                emitTest(t);
+                return BuildAssemblyModel(req, t);
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = $"TestPool_HbWake_{Guid.NewGuid():N}",
+                MaxActiveWorkers = 2,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }),
+            timeProvider: clock);
+        supervisor.Start();
+
+        Task<OneShotRunResult> runTask = supervisor.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = suiteDll,
+                TrxPath = Path.Combine(_tempRoot, "out", "hb_wake_0_10.trx"),
+                BootTimeout = TimeSpan.FromSeconds(5),
+                StreamProgress = true,
+                HeartbeatSeconds = 0
+            },
+            evt =>
+            {
+                if (evt.Kind == ProgressEventKinds.Heartbeat)
+                {
+                    Interlocked.Increment(ref heartbeatCount);
+                }
+
+                return Task.CompletedTask;
+            });
+
+        await testStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // 0 -> advance 120s -> still 0 heartbeats
+        clock.Advance(TimeSpan.FromSeconds(120));
+        await Task.Delay(50);
+        Assert.That(Volatile.Read(ref heartbeatCount), Is.EqualTo(0));
+
+        // 0 -> 10s via explicit run-id update -> wakes after 10s
+        HeartbeatResult zeroToTen = supervisor.SetHeartbeatSeconds(10, runId: null);
+        // Note: run had explicit 0 override so default update must NOT touch it!
+        Assert.That(zeroToTen.UpdatedRuns, Is.EqualTo(0));
+        // Find nothing changed -> still 0 after 20s
+        clock.Advance(TimeSpan.FromSeconds(20));
+        await Task.Delay(50);
+        Assert.That(Volatile.Read(ref heartbeatCount), Is.EqualTo(0));
+
+        releaseTest.TrySetResult(true);
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Now test 0 -> 10s and 60s -> 5s -> 0 on a run WITHOUT explicit override
+        testStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        releaseTest = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref heartbeatCount, 0);
+
+        HeartbeatResult resetDefaultZero = supervisor.SetHeartbeatSeconds(0);
+        Assert.That(resetDefaultZero.Success, Is.True);
+
+        var secondHb1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondHb2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondHb3 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task<OneShotRunResult> runTask2 = supervisor.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = suiteDll,
+                TrxPath = Path.Combine(_tempRoot, "out", "hb_wake_live.trx"),
+                BootTimeout = TimeSpan.FromSeconds(5),
+                StreamProgress = true
+            },
+            evt =>
+            {
+                if (evt.Kind == ProgressEventKinds.Heartbeat)
+                {
+                    int n = Interlocked.Increment(ref heartbeatCount);
+                    if (n == 1) secondHb1.TrySetResult(true);
+                    if (n == 2) secondHb2.TrySetResult(true);
+                    if (n == 3) secondHb3.TrySetResult(true);
+                }
+
+                return Task.CompletedTask;
+            });
+
+        await testStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(120));
+        await Task.Delay(50);
+        Assert.That(Volatile.Read(ref heartbeatCount), Is.EqualTo(0));
+
+        // 0 -> 10s wakes immediately on next 10s tick
+        HeartbeatResult toTen = supervisor.SetHeartbeatSeconds(10);
+        Assert.That(toTen.Success, Is.True);
+        Assert.That(toTen.UpdatedRuns, Is.EqualTo(1));
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await secondHb1.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // 10s -> 60s, then after 1s switch 60s -> 5s -> must wake at +5s (NOT remaining 59s!)
+        supervisor.SetHeartbeatSeconds(60);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await Task.Delay(30);
+        Assert.That(Volatile.Read(ref heartbeatCount), Is.EqualTo(1));
+
+        HeartbeatResult toFive = supervisor.SetHeartbeatSeconds(5);
+        Assert.That(toFive.Success, Is.True);
+        Assert.That(toFive.PreviousHeartbeatSeconds, Is.EqualTo(60));
+        Assert.That(toFive.HeartbeatSeconds, Is.EqualTo(5));
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await secondHb2.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await secondHb3.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // 5s -> 0 disables immediately
+        supervisor.SetHeartbeatSeconds(0);
+        clock.Advance(TimeSpan.FromSeconds(120));
+        await Task.Delay(50);
+        Assert.That(Volatile.Read(ref heartbeatCount), Is.EqualTo(3));
+
+        releaseTest.TrySetResult(true);
+        OneShotRunResult result2 = await runTask2.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(result2.Success, Is.True);
+    }
+
+    [Test]
+    public async Task SetHeartbeatSeconds_DefaultPrecedence_VsExplicitOverride_AndRunIdTargeting()
+    {
+        string suiteDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "HeartbeatPrecedenceSuite.dll"),
+            "HeartbeatPrecedenceSuite",
+            """
+            using NUnit.Framework;
+
+            namespace HeartbeatPrecedenceSuite
+            {
+                [TestFixture]
+                public class SampleFixture
+                {
+                    [Test]
+                    public void SlowTest() { }
+                }
+            }
+            """);
+
+        string pipeName = $"TestPool_HbPrec_{Guid.NewGuid():N}";
+        int startedCount = 0;
+        var twoStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var threeStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new WatchdogManualTimeProvider();
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                int n = Interlocked.Increment(ref startedCount);
+                if (n == 2) twoStarted.TrySetResult(true);
+                if (n == 3) threeStarted.TrySetResult(true);
+                await releaseAll.Task.WaitAsync(ct);
+                var t = new TestModel
+                {
+                    Name = "SlowTest",
+                    FullName = "HeartbeatPrecedenceSuite.SampleFixture.SlowTest",
+                    Success = true,
+                    Time = 50.0
+                };
+                emitTest(t);
+                return BuildAssemblyModel(req, t);
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = pipeName,
+                MaxActiveWorkers = 2,
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+            },
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new CountingDisposable(static () => { }),
+            timeProvider: clock);
+        await using var ipcServer = StartServer(pipeName, supervisor);
+
+        int defaultRunBeats = 0;
+        int overrideRunBeats = 0;
+        int queuedRunBeats = 0;
+        var defaultBeat1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var overrideBeat1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queuedBeat1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Run A: active, uses supervisor default (no explicit override)
+        Task<SupervisorIpcResponse> runDefault = SupervisorIpcClient.SendStreamingAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = "run-default",
+                Run = new SupervisorRunPayload
+                {
+                    Version = 2026,
+                    AssemblyPath = suiteDll,
+                    TrxPath = Path.Combine(_tempRoot, "out", "hb_default.trx"),
+                    BootTimeoutSeconds = 5,
+                    RunId = "run-default"
+                }
+            },
+            TimeSpan.FromSeconds(5),
+            evt =>
+            {
+                if (evt.Kind == ProgressEventKinds.Heartbeat)
+                {
+                    Interlocked.Increment(ref defaultRunBeats);
+                    defaultBeat1.TrySetResult(true);
+                }
+                return Task.CompletedTask;
+            });
+
+        // Run B: active, explicit per-run override (0 = muted)
+        Task<SupervisorIpcResponse> runOverride = SupervisorIpcClient.SendStreamingAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = "run-override",
+                Run = new SupervisorRunPayload
+                {
+                    Version = 2026,
+                    AssemblyPath = suiteDll,
+                    TrxPath = Path.Combine(_tempRoot, "out", "hb_override.trx"),
+                    BootTimeoutSeconds = 5,
+                    HeartbeatSeconds = 0,
+                    RunId = "run-override"
+                }
+            },
+            TimeSpan.FromSeconds(5),
+            evt =>
+            {
+                if (evt.Kind == ProgressEventKinds.Heartbeat)
+                {
+                    Interlocked.Increment(ref overrideRunBeats);
+                    overrideBeat1.TrySetResult(true);
+                }
+                return Task.CompletedTask;
+            });
+
+        await twoStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Run C: queued behind MaxActiveWorkers=2, uses supervisor default
+        var queuedPlanEmitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<SupervisorIpcResponse> runQueued = SupervisorIpcClient.SendStreamingAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.Run,
+                StreamProgress = true,
+                RunId = "run-queued",
+                Run = new SupervisorRunPayload
+                {
+                    Version = 2026,
+                    AssemblyPath = suiteDll,
+                    TrxPath = Path.Combine(_tempRoot, "out", "hb_queued.trx"),
+                    BootTimeoutSeconds = 5,
+                    RunId = "run-queued"
+                }
+            },
+            TimeSpan.FromSeconds(5),
+            evt =>
+            {
+                if (evt.Kind == ProgressEventKinds.Plan)
+                {
+                    queuedPlanEmitted.TrySetResult(true);
+                }
+                else if (evt.Kind == ProgressEventKinds.Heartbeat)
+                {
+                    Interlocked.Increment(ref queuedRunBeats);
+                    queuedBeat1.TrySetResult(true);
+                }
+                return Task.CompletedTask;
+            });
+
+        await queuedPlanEmitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Update supervisor default 60 -> 8: updates BOTH Run A (active) and Run C (queued), NOT Run B (explicit 0)
+        SupervisorIpcResponse defaultUpdate = await SupervisorIpcClient.SetHeartbeatSecondsAsync(
+            pipeName,
+            8,
+            runId: null,
+            TimeSpan.FromSeconds(5));
+        Assert.That(defaultUpdate.Success, Is.True, defaultUpdate.Error);
+        Assert.That(defaultUpdate.HeartbeatResult!.UpdatedRuns, Is.EqualTo(2));
+
+        clock.Advance(TimeSpan.FromSeconds(8));
+        await defaultBeat1.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await queuedBeat1.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await Task.Delay(50);
+        Assert.That(Volatile.Read(ref overrideRunBeats), Is.EqualTo(0));
+
+        // Target Run B explicitly with --run-id: enables Run B at 4s WITHOUT changing supervisor default (8s)
+        SupervisorIpcResponse targetedUpdate = await SupervisorIpcClient.SetHeartbeatSecondsAsync(
+            pipeName,
+            4,
+            runId: "run-override",
+            TimeSpan.FromSeconds(5));
+        Assert.That(targetedUpdate.Success, Is.True, targetedUpdate.Error);
+        Assert.That(targetedUpdate.HeartbeatResult!.UpdatedRuns, Is.EqualTo(1));
+        Assert.That(targetedUpdate.HeartbeatResult.RunId, Is.EqualTo("run-override"));
+        Assert.That(targetedUpdate.HeartbeatResult.HeartbeatSeconds, Is.EqualTo(4));
+        Assert.That(targetedUpdate.HeartbeatResult.PreviousHeartbeatSeconds, Is.EqualTo(0));
+
+        clock.Advance(TimeSpan.FromSeconds(4));
+        await overrideBeat1.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await Task.Delay(50);
+        // Default runs are still at 1 beat each (only 4s of their 8s interval elapsed)
+        Assert.That(Volatile.Read(ref defaultRunBeats), Is.EqualTo(1));
+        Assert.That(Volatile.Read(ref queuedRunBeats), Is.EqualTo(1));
+
+        releaseAll.TrySetResult(true);
+        await Task.WhenAll(runDefault, runOverride, runQueued).WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [TestCase(PipeExecutionTimeoutException.InactivityKind)]
@@ -2688,7 +3166,7 @@ public class SupervisorLifecycleTests
     {
         var server = new SupervisorIpcServer(
             pipeName,
-            (req, ct) => supervisor.HandleIpcRequestAsync(req, ct));
+            (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
         supervisor.AttachIpcServer(server);
         supervisor.Start();
         server.Start();

@@ -17,6 +17,8 @@ public sealed class SupervisorOptions
     public const int MinMaxConcurrentBoots = 1;
     public const int MaxMaxConcurrentBoots = 16;
     public const int DefaultMaxConcurrentBootsCap = 8;
+    public const int MinHeartbeatSeconds = 0;
+    public const int MaxHeartbeatSeconds = 3600;
     public const int DefaultHeartbeatSeconds = 60;
     public const int MinTelemetryHistoryCap = RunTelemetryStore.MinHistoryCap;
     public const int DefaultTelemetryHistoryCap = RunTelemetryStore.DefaultHistoryCap;
@@ -78,4 +80,6 @@ public sealed class SupervisorOptions
     public int SplitThresholdSeconds { get; init; } = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
 
     public int TelemetryHistoryCap { get; init; } = DefaultTelemetryHistoryCap;
+
+    public int HeartbeatSeconds { get; init; } = DefaultHeartbeatSeconds;
 }
