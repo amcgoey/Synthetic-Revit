@@ -1919,7 +1919,7 @@ public class SupervisorLifecycleTests
         Assert.That(upResp.ScaleResult.ActiveCap, Is.EqualTo(16));
         Assert.That(upResp.Status!.ActiveCap, Is.EqualTo(16));
         Assert.That(upResp.Status.AdmissionFloor, Is.EqualTo(4));
-        Assert.That(upResp.Status.MaxConcurrentBoots, Is.EqualTo(4));
+        Assert.That(upResp.Status.MaxConcurrentBoots, Is.EqualTo(8));
         Assert.That(upResp.Status.AvailableMemoryBytes, Is.EqualTo(16UL * 1024 * 1024 * 1024));
         Assert.That(upResp.Status.RamAdmissionAllowed, Is.True);
         Assert.That(upResp.Status.BootThrottled, Is.False);

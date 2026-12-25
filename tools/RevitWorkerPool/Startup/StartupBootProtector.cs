@@ -35,7 +35,8 @@ public sealed record ProtectedWorkerBootResult(
     IPipeTestClient PipeClient,
     int AttemptsUsed,
     int ModalAbortCount,
-    IReadOnlyList<string> AbortedWorkerIds);
+    IReadOnlyList<string> AbortedWorkerIds,
+    TimeSpan BootDuration = default);
 
 public sealed class StartupModalDetectedException : InvalidOperationException
 {
@@ -70,17 +71,20 @@ public sealed class StartupBootProtector
     private readonly ProtectedWorkerBootOptions _defaultOptions;
     private readonly Action<string>? _diagnosticLogger;
     private readonly IDesktopLockProbe _desktopLockProbe;
+    private readonly TimeProvider _timeProvider;
 
     public StartupBootProtector(
         StartupModalWatchdog? watchdog = null,
         ProtectedWorkerBootOptions? defaultOptions = null,
         Action<string>? diagnosticLogger = null,
-        IDesktopLockProbe? desktopLockProbe = null)
+        IDesktopLockProbe? desktopLockProbe = null,
+        TimeProvider? timeProvider = null)
     {
         _watchdog = watchdog ?? new StartupModalWatchdog();
         _defaultOptions = defaultOptions ?? new ProtectedWorkerBootOptions();
         _diagnosticLogger = diagnosticLogger;
         _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public ProtectedWorkerBootOptions DefaultOptions => _defaultOptions;
@@ -156,6 +160,7 @@ public sealed class StartupBootProtector
             LaunchedWorkerProcess? worker = null;
             IPipeTestClient? pipeClient = null;
             StartupModalDetection? modalDetection = null;
+            TimeSpan bootDuration = TimeSpan.Zero;
 
             try
             {
@@ -164,6 +169,7 @@ public sealed class StartupBootProtector
                     ignoredJournals,
                     attemptWorkerId);
 
+                long bootStartTimestamp = _timeProvider.GetTimestamp();
                 worker = await launcher.LaunchAsync(attemptRequest, cancellationToken).ConfigureAwait(false);
                 _diagnosticLogger?.Invoke(
                     $"[startup-protector] Launched worker PID={worker.ProcessId}, workerId={worker.WorkerId}, pipe='{worker.PipeName}'.");
@@ -203,6 +209,7 @@ public sealed class StartupBootProtector
                         try
                         {
                             await connectTask.ConfigureAwait(false);
+                            bootDuration = _timeProvider.GetElapsedTime(bootStartTimestamp);
                         }
                         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                         {
@@ -233,6 +240,7 @@ public sealed class StartupBootProtector
                     try
                     {
                         await connectTask.ConfigureAwait(false);
+                        bootDuration = _timeProvider.GetElapsedTime(bootStartTimestamp);
                         watchdogCts.Cancel();
                         StartupModalDetection? lateModal = await ObserveWatchdogTaskAsync(watchdogTask).ConfigureAwait(false);
                         if (lateModal is not null)
@@ -313,7 +321,8 @@ public sealed class StartupBootProtector
                     readyPipeClient,
                     attempt + 1,
                     abortedWorkerIds.Count,
-                    abortedWorkerIds.ToArray());
+                    abortedWorkerIds.ToArray(),
+                    bootDuration);
             }
             finally
             {

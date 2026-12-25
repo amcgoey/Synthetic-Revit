@@ -13,7 +13,9 @@ public sealed class SupervisorOptions
     public const int DefaultMaxActiveWorkers = 8;
     public const int DefaultWarmWorkerCount = 2;
     public const int DefaultAdmissionFloor = 4;
-    public const int MaxConcurrentBoots = 4;
+    public const int MinMaxConcurrentBoots = 1;
+    public const int MaxMaxConcurrentBoots = 16;
+    public const int DefaultMaxConcurrentBootsCap = 8;
     public const ulong DefaultAdmissionMinAvailableMemoryBytes = 10UL * 1024 * 1024 * 1024;
     public const ulong DefaultBootMemoryReservationBytes = 2UL * 1024 * 1024 * 1024;
     public const ulong DefaultLookaheadMinAvailableMemoryBytes = 12UL * 1024 * 1024 * 1024;
@@ -21,6 +23,19 @@ public sealed class SupervisorOptions
     public string PipeName { get; init; } = SupervisorIpcConstants.DefaultPipeName;
 
     public int MaxActiveWorkers { get; init; } = DefaultMaxActiveWorkers;
+
+    /// <summary>
+    /// Optional explicit cap on concurrent worker boots (<c>1..16</c>).
+    /// When <see langword="null"/>, defaults dynamically to <c>min(ActiveCap, 8)</c>
+    /// and recalculates on live <c>setMaxWorkers</c> updates.
+    /// </summary>
+    public int? MaxConcurrentBoots { get; init; }
+
+    public static int ComputeDefaultMaxConcurrentBoots(int maxActiveWorkers) =>
+        Math.Clamp(
+            Math.Min(maxActiveWorkers, DefaultMaxConcurrentBootsCap),
+            MinMaxConcurrentBoots,
+            MaxMaxConcurrentBoots);
 
     public int DefaultWarmCount { get; init; } = DefaultWarmWorkerCount;
 

@@ -69,6 +69,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private SupervisorIpcServer? _ipcServer;
     private DateTimeOffset _lastActivityUtc;
     private int _maxActiveWorkers;
+    private int _maxConcurrentBoots;
+    private readonly bool _maxConcurrentBootsIsExplicit;
     private int _preparingRuns;
     private int _inFlightRuns;
     private int _activeWarmCalls;
@@ -105,6 +107,25 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         _maxActiveWorkers = _options.MaxActiveWorkers;
 
+        if (_options.MaxConcurrentBoots is int explicitMaxConcurrentBoots)
+        {
+            if (explicitMaxConcurrentBoots < SupervisorOptions.MinMaxConcurrentBoots ||
+                explicitMaxConcurrentBoots > SupervisorOptions.MaxMaxConcurrentBoots)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(options),
+                    $"MaxConcurrentBoots must be between {SupervisorOptions.MinMaxConcurrentBoots} and {SupervisorOptions.MaxMaxConcurrentBoots} (got {explicitMaxConcurrentBoots}).");
+            }
+
+            _maxConcurrentBoots = explicitMaxConcurrentBoots;
+            _maxConcurrentBootsIsExplicit = true;
+        }
+        else
+        {
+            _maxConcurrentBoots = SupervisorOptions.ComputeDefaultMaxConcurrentBoots(_maxActiveWorkers);
+            _maxConcurrentBootsIsExplicit = false;
+        }
+
         _discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
         _pipeClientFactory = pipeClientFactory ?? throw new ArgumentNullException(nameof(pipeClientFactory));
@@ -128,6 +149,17 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             lock (_sync)
             {
                 return _maxActiveWorkers;
+            }
+        }
+    }
+
+    private int MaxConcurrentBoots
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _maxConcurrentBoots;
             }
         }
     }
@@ -813,6 +845,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             int previousCap = _maxActiveWorkers;
             _maxActiveWorkers = newMaxWorkers;
+            if (!_maxConcurrentBootsIsExplicit)
+            {
+                _maxConcurrentBoots = SupervisorOptions.ComputeDefaultMaxConcurrentBoots(newMaxWorkers);
+            }
+
             TouchActivityLocked();
 
             if (newMaxWorkers > previousCap)
@@ -1480,7 +1517,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 continue;
             }
 
-            if (CountBootingLocked() >= SupervisorOptions.MaxConcurrentBoots)
+            if (CountBootingLocked() >= _maxConcurrentBoots)
             {
                 break;
             }
@@ -1526,7 +1563,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         if (!_drainingWhenIdle &&
             CountActiveLocked() == ActiveCap &&
             CountTotalSlotsLocked() < ActiveCap + 1 &&
-            CountBootingLocked() < SupervisorOptions.MaxConcurrentBoots &&
+            CountBootingLocked() < _maxConcurrentBoots &&
             _launcher.UsesCleanShim &&
             _scheduler.TryPeekNextBootCandidate(out int lookaheadVersion, out PendingWorkItem? lookaheadItem) &&
             lookaheadItem is not null &&
@@ -1552,7 +1589,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     continue;
                 }
 
-                if (CountBootingLocked() >= SupervisorOptions.MaxConcurrentBoots)
+                if (CountBootingLocked() >= _maxConcurrentBoots)
                 {
                     break;
                 }
@@ -1565,7 +1602,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
                 while (currentStandbyAndBooting < targetCount &&
                        CountTotalSlotsLocked() < ActiveCap &&
-                       CountBootingLocked() < SupervisorOptions.MaxConcurrentBoots &&
+                       CountBootingLocked() < _maxConcurrentBoots &&
                        IsRamAdmissionAllowedLocked())
                 {
                     LaunchWorkerLocked(
@@ -1908,6 +1945,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         worker.WorkerId = process.WorkerId;
                         worker.Process = process;
                         worker.PipeClient = pipeClient;
+                        worker.BootDuration = bootResult.BootDuration;
                         shouldAbortProtected = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
                         if (shouldAbortProtected)
                         {
@@ -1924,12 +1962,15 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 }
                 else
                 {
+                    long? postGateLaunchTimestamp = null;
                     process = await TestExecutionHelper.LaunchWithJournalCreationGateAsync(
                         _launcher,
                         launchRequest,
                         worker.BootTimeout,
                         _diagnosticLogger,
-                        worker.BootCts.Token).ConfigureAwait(false);
+                        worker.BootCts.Token,
+                        maxConcurrentBoots: MaxConcurrentBoots,
+                        onBeforePostGateLaunch: () => postGateLaunchTimestamp = _timeProvider.GetTimestamp()).ConfigureAwait(false);
 
                     bool shouldAbort;
                     lock (_sync)
@@ -1975,6 +2016,14 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     {
                         await pipeClient.ConnectAndWaitForReadyAsync(process, worker.BootTimeout, timeoutCts.Token)
                             .ConfigureAwait(false);
+                        if (postGateLaunchTimestamp is long startTimestamp)
+                        {
+                            TimeSpan measuredBoot = _timeProvider.GetElapsedTime(startTimestamp);
+                            lock (_sync)
+                            {
+                                worker.BootDuration = measuredBoot;
+                            }
+                        }
                     }
                     catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !IsBootCancellationRequestedSafe(worker))
                     {
@@ -2628,11 +2677,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             TotalResident = booting + readyStandby + active,
             ActiveCap = ActiveCap,
             AdmissionFloor = admissionFloor,
-            MaxConcurrentBoots = SupervisorOptions.MaxConcurrentBoots,
+            MaxConcurrentBoots = _maxConcurrentBoots,
             AvailableMemoryBytes = availableBytes,
             EffectiveAvailableMemoryBytes = effectiveAvailableBytes,
             RamAdmissionAllowed = ramAdmissionAllowed,
-            BootThrottled = booting >= SupervisorOptions.MaxConcurrentBoots,
+            BootThrottled = booting >= _maxConcurrentBoots,
             QueuedRuns = _scheduler.PendingCount,
             ActiveRuns = _inFlightRuns + _preparingRuns,
             ActiveWarmCalls = _activeWarmCalls,
@@ -2902,6 +2951,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public WorkerState State { get; set; }
+
+        public TimeSpan? BootDuration { get; set; }
 
         public LaunchedWorkerProcess? Process { get; set; }
 

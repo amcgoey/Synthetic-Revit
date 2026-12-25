@@ -39,6 +39,10 @@ public sealed class OneShotRunOptions
 
     public int? ExplicitMaxWorkers { get; init; }
 
+    public int? MaxConcurrentBoots { get; init; }
+
+    public int? ExplicitMaxConcurrentBoots { get; init; }
+
     public bool NoShim { get; init; }
 
     public bool Diagnostics { get; init; }

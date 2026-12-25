@@ -23,6 +23,10 @@ public sealed class SupervisorClientLaunchOptions
 
     public int? ExplicitMaxWorkers { get; init; }
 
+    public int? MaxConcurrentBoots { get; init; }
+
+    public int? ExplicitMaxConcurrentBoots { get; init; }
+
     public bool NoShim { get; init; }
 
     public string? ProjectRoot { get; init; }

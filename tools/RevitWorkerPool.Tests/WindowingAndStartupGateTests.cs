@@ -1005,6 +1005,310 @@ public class WindowingAndStartupGateTests
         Assert.That(launcher.Workers.Single().IsTerminated, Is.True);
     }
 
+    [TestCase(1, 45)]
+    [TestCase(4, 45)]
+    [TestCase(5, 50)]
+    [TestCase(8, 80)]
+    [TestCase(16, 160)]
+    public void ComputeJournalCreationGateAcquireTimeout_ScalesWithMaxConcurrentBoots(int maxConcurrentBoots, int expectedSeconds)
+    {
+        TimeSpan timeout = TestExecutionHelper.ComputeJournalCreationGateAcquireTimeout(maxConcurrentBoots);
+        Assert.That(timeout, Is.EqualTo(TimeSpan.FromSeconds(expectedSeconds)));
+    }
+
+    [Test]
+    public async Task LaunchWithJournalCreationGateAsync_FailsClosedOnAcquireTimeout_WithoutLaunchingUnserialized()
+    {
+        string journalsDir = Path.Combine(_tempRoot, "JournalsGateFailClosed");
+        Directory.CreateDirectory(journalsDir);
+        string mutexPrefix = $@"Local\Synthetic_TestJournalGateFailClosed_{Guid.NewGuid():N}_";
+
+        using var heldGate = await StartupGateMutex.AcquireAsync(
+            2026,
+            mutexPrefix,
+            acquireTimeout: TimeSpan.FromSeconds(5),
+            holdCap: TimeSpan.FromSeconds(10));
+
+        int launchCount = 0;
+        using var launcher = new StubWorkerProcessLauncher((_, _) => Interlocked.Increment(ref launchCount));
+
+        TimeoutException? ex = Assert.CatchAsync<TimeoutException>(async () =>
+            await TestExecutionHelper.LaunchWithJournalCreationGateAsync(
+                launcher,
+                new WorkerLaunchRequest { RevitVersion = 2026, ExecutablePath = _fakeAssemblyPath, WorkerId = "w_jg_timeout" },
+                TimeSpan.FromSeconds(5),
+                logger: null,
+                CancellationToken.None,
+                journalsDirectoryOverride: journalsDir,
+                mutexPrefix: mutexPrefix,
+                journalWaitCapOverride: TimeSpan.FromSeconds(5),
+                bypassExecutableCheck: true,
+                maxConcurrentBoots: 16,
+                gateAcquireTimeoutOverride: TimeSpan.FromMilliseconds(100)));
+
+        Assert.That(ex, Is.Not.Null);
+        Assert.That(Volatile.Read(ref launchCount), Is.EqualTo(0),
+            "Journal-creation gate timeout must fail closed and never launch unserialized.");
+        Assert.That(launcher.Workers.Count, Is.EqualTo(0));
+    }
+
+    [Test]
+    public async Task LaunchWithJournalCreationGateAsync_AtMaxConcurrentBoots16_SerializesConcurrentLaunches()
+    {
+        string journalsDir = Path.Combine(_tempRoot, "JournalsGate16");
+        Directory.CreateDirectory(journalsDir);
+        string mutexPrefix = $@"Local\Synthetic_TestJournalGate16_{Guid.NewGuid():N}_";
+
+        int activeInCriticalSection = 0;
+        int peakInCriticalSection = 0;
+        int journalSeq = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            int now = Interlocked.Increment(ref activeInCriticalSection);
+            if (now > Volatile.Read(ref peakInCriticalSection))
+            {
+                Interlocked.Exchange(ref peakInCriticalSection, now);
+            }
+
+            int seq = Interlocked.Increment(ref journalSeq);
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(15).ConfigureAwait(false);
+                File.WriteAllText(Path.Combine(journalsDir, $"journal.{seq:D4}.txt"), $"' {seq}\r\n");
+                Interlocked.Decrement(ref activeInCriticalSection);
+            });
+        });
+
+        Task<LaunchedWorkerProcess>[] tasks = Enumerable.Range(1, 6)
+            .Select(i => TestExecutionHelper.LaunchWithJournalCreationGateAsync(
+                launcher,
+                new WorkerLaunchRequest { RevitVersion = 2026, ExecutablePath = _fakeAssemblyPath, WorkerId = $"w_jg16_{i}" },
+                TimeSpan.FromSeconds(5),
+                logger: null,
+                CancellationToken.None,
+                journalsDirectoryOverride: journalsDir,
+                mutexPrefix: mutexPrefix,
+                journalWaitCapOverride: TimeSpan.FromSeconds(5),
+                bypassExecutableCheck: true,
+                maxConcurrentBoots: 16))
+            .ToArray();
+
+        LaunchedWorkerProcess[] processes = await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(processes.Length, Is.EqualTo(6));
+        Assert.That(Volatile.Read(ref peakInCriticalSection), Is.EqualTo(1),
+            "All concurrent launches at MaxConcurrentBoots=16 must serialize through the per-version journal gate.");
+
+        foreach (LaunchedWorkerProcess p in processes)
+        {
+            p.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task BootWorkerWithStartupProtectionAsync_BootDuration_ExcludesStartupGateWait()
+    {
+        string journalsDir = Path.Combine(_tempRoot, "JournalsBootDurGate");
+        Directory.CreateDirectory(journalsDir);
+        string mutexPrefix = $@"Local\Synthetic_TestBootDurGate_{Guid.NewGuid():N}_";
+
+        var timeProvider = new ManualTimeProvider();
+        using var heldGate = await StartupGateMutex.AcquireAsync(
+            2026,
+            mutexPrefix,
+            acquireTimeout: TimeSpan.FromSeconds(5),
+            holdCap: TimeSpan.FromSeconds(10));
+
+        var launchStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            launchStarted.TrySetResult(true);
+            // Simulate 3s launch + 4s connect-to-ready.
+            timeProvider.Advance(TimeSpan.FromSeconds(3));
+            server.InitialIsBusy = true;
+            _ = Task.Run(async () =>
+            {
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                timeProvider.Advance(TimeSpan.FromSeconds(4));
+                server.PushStatus(isBusy: false);
+            });
+        });
+
+        var protector = new StartupBootProtector(
+            new StartupModalWatchdog(),
+            new ProtectedWorkerBootOptions
+            {
+                MutexPrefix = mutexPrefix,
+                JournalsDirectory = journalsDir,
+                GateAcquireTimeout = TimeSpan.FromSeconds(5),
+                GateHoldCap = TimeSpan.FromSeconds(10),
+                PollInterval = TimeSpan.FromMilliseconds(20),
+                BootTimeout = TimeSpan.FromSeconds(5)
+            },
+            timeProvider: timeProvider);
+
+        Task<ProtectedWorkerBootResult> bootTask = protector.BootWorkerWithStartupProtectionAsync(
+            launcher,
+            new RevitPipeTestClientFactory(),
+            new WorkerLaunchRequest
+            {
+                RevitVersion = 2026,
+                ExecutablePath = _fakeAssemblyPath,
+                WorkerId = "w_bootdur_gate"
+            });
+
+        // Hold the gate while advancing simulated clock by 25s — must NOT count in BootDuration.
+        await Task.Delay(60);
+        Assert.That(launchStarted.Task.IsCompleted, Is.False, "Launcher must wait for Startup Gate.");
+        timeProvider.Advance(TimeSpan.FromSeconds(25));
+        heldGate.Release();
+
+        ProtectedWorkerBootResult result = await bootTask.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            Assert.That(result.AttemptsUsed, Is.EqualTo(1));
+            Assert.That(result.BootDuration, Is.EqualTo(TimeSpan.FromSeconds(7)),
+                "BootDuration must strictly exclude Startup Gate acquisition wait.");
+        }
+        finally
+        {
+            await TestExecutionHelper.TerminateAndDisposeWorkerAsync(result.Worker, result.PipeClient);
+        }
+    }
+
+    [Test]
+    public async Task BootWorkerWithStartupProtectionAsync_BootDuration_MeasuresOnlyWinningAttempt()
+    {
+        string journalsDir = Path.Combine(_tempRoot, "JournalsBootDurRetry");
+        Directory.CreateDirectory(journalsDir);
+        string mutexPrefix = $@"Local\Synthetic_TestBootDurRetry_{Guid.NewGuid():N}_";
+
+        var timeProvider = new ManualTimeProvider();
+        int attemptCount = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, req) =>
+        {
+            int idx = Interlocked.Increment(ref attemptCount);
+            if (idx == 1)
+            {
+                // Attempt 1 takes 12s and fails with a startup failure modal marker in journal.
+                timeProvider.Advance(TimeSpan.FromSeconds(12));
+                server.InitialIsBusy = true;
+                File.WriteAllText(
+                    Path.Combine(journalsDir, "journal.0001.txt"),
+                    $"SYNTHETIC_WORKER_ID:{req.WorkerId}\r\n{StartupModalWatchdog.StartupFailureDialogId}\r\n");
+                return;
+            }
+
+            // Attempt 2 (winning) takes 2s launch + 3s ready.
+            timeProvider.Advance(TimeSpan.FromSeconds(2));
+            server.InitialIsBusy = true;
+            _ = Task.Run(async () =>
+            {
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                timeProvider.Advance(TimeSpan.FromSeconds(3));
+                server.PushStatus(isBusy: false);
+            });
+        });
+
+        var protector = new StartupBootProtector(
+            new StartupModalWatchdog(),
+            new ProtectedWorkerBootOptions
+            {
+                MutexPrefix = mutexPrefix,
+                JournalsDirectory = journalsDir,
+                GateAcquireTimeout = TimeSpan.FromSeconds(5),
+                GateHoldCap = TimeSpan.FromSeconds(10),
+                PollInterval = TimeSpan.FromMilliseconds(20),
+                MaxRetries = 1,
+                BootTimeout = TimeSpan.FromSeconds(5)
+            },
+            timeProvider: timeProvider);
+
+        ProtectedWorkerBootResult result = await protector.BootWorkerWithStartupProtectionAsync(
+            launcher,
+            new RevitPipeTestClientFactory(),
+            new WorkerLaunchRequest
+            {
+                RevitVersion = 2026,
+                ExecutablePath = _fakeAssemblyPath,
+                WorkerId = "w_bootdur_retry"
+            }).WaitAsync(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            Assert.That(result.AttemptsUsed, Is.EqualTo(2));
+            Assert.That(result.ModalAbortCount, Is.EqualTo(1));
+            Assert.That(result.BootDuration, Is.EqualTo(TimeSpan.FromSeconds(5)),
+                "BootDuration must measure only the winning attempt from LaunchAsync to ready.");
+        }
+        finally
+        {
+            await TestExecutionHelper.TerminateAndDisposeWorkerAsync(result.Worker, result.PipeClient);
+        }
+    }
+
+    [Test]
+    public async Task LaunchWithJournalCreationGateAsync_InvokesPostGateCallbackOnlyAfterAcquiringGate()
+    {
+        string journalsDir = Path.Combine(_tempRoot, "JournalsPostGateCb");
+        Directory.CreateDirectory(journalsDir);
+        string mutexPrefix = $@"Local\Synthetic_TestPostGateCb_{Guid.NewGuid():N}_";
+
+        using var heldGate = await StartupGateMutex.AcquireAsync(
+            2026,
+            mutexPrefix,
+            acquireTimeout: TimeSpan.FromSeconds(5),
+            holdCap: TimeSpan.FromSeconds(10));
+
+        var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var launcher = new StubWorkerProcessLauncher((server, req) =>
+        {
+            events.Enqueue("launch");
+            File.WriteAllText(Path.Combine(journalsDir, "journal.0001.txt"), "' ok\r\n");
+        });
+
+        Task<LaunchedWorkerProcess> task = TestExecutionHelper.LaunchWithJournalCreationGateAsync(
+            launcher,
+            new WorkerLaunchRequest { RevitVersion = 2026, ExecutablePath = _fakeAssemblyPath, WorkerId = "w_cb" },
+            TimeSpan.FromSeconds(5),
+            logger: null,
+            CancellationToken.None,
+            journalsDirectoryOverride: journalsDir,
+            mutexPrefix: mutexPrefix,
+            journalWaitCapOverride: TimeSpan.FromSeconds(5),
+            bypassExecutableCheck: true,
+            onBeforePostGateLaunch: () => events.Enqueue("postGateStart"));
+
+        await Task.Delay(60);
+        Assert.That(events, Is.Empty, "onBeforePostGateLaunch must not fire while blocked on journal gate.");
+
+        events.Enqueue("gateReleased");
+        heldGate.Release();
+
+        using LaunchedWorkerProcess process = await task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(events.ToArray(), Is.EqualTo(new[] { "gateReleased", "postGateStart", "launch" }));
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
+    }
+
     [TestCase("Default", false)]
     [TestCase("default", false)]
     [TestCase("Winlogon", true)]
