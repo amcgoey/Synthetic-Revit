@@ -1,3 +1,6 @@
+using System;
+using Synthetic.RevitDOM.Models;
+
 namespace Synthetic.Features.MergeDuplicates.Models
 {
     /// <summary>
@@ -29,5 +32,15 @@ namespace Synthetic.Features.MergeDuplicates.Models
         /// Gets or sets the error message if the execution failed.
         /// </summary>
         public string? ErrorMessage { get; set; }
+
+        /// <summary>
+        /// Gets or sets the itemized redirection telemetry captured during Alias Swapping for this cluster, if executed.
+        /// </summary>
+        public RedirectionResultModel? RedirectionResult { get; set; }
+
+        /// <summary>
+        /// Gets or sets the elapsed execution duration for this cluster.
+        /// </summary>
+        public TimeSpan Duration { get; set; }
     }
 }

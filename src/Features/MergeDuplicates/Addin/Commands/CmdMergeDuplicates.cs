@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Threading;
 using System.Windows;
+using System.Windows.Interop;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -94,12 +95,41 @@ namespace Synthetic.Features.MergeDuplicates.Commands
                     (app, pinnedDoc) => new RevitMergeDuplicatesAdapter(pinnedDoc, app.ActiveUIDocument),
                     pinnedDocument: doc,
                     bindingMode: DocumentBindingMode.PinnedDocument,
+                    cancelOnDispose: true,
                     handlerName: "Merge Duplicates");
 
-                var dialogService = new WindowsMergeDuplicatesDialogService(uiapp.MainWindowHandle);
-                var vm = new MergeDuplicatesViewModel(dispatcher, dialogService, promptService, clusters);
+                MergeDuplicatesWindow? window = null;
+                Func<IntPtr> resolveOwnerHandle = () =>
+                {
+                    if (window != null && window.IsLoaded)
+                    {
+                        IntPtr windowHandle = new WindowInteropHelper(window).Handle;
+                        if (windowHandle != IntPtr.Zero)
+                        {
+                            return windowHandle;
+                        }
+                    }
 
-                var window = new MergeDuplicatesWindow(uiapp.MainWindowHandle)
+                    return uiapp.MainWindowHandle != IntPtr.Zero
+                        ? uiapp.MainWindowHandle
+                        : RevitWindowHelper.MainWindowHandle;
+                };
+
+                var dialogService = new WindowsMergeDuplicatesDialogService(uiapp.MainWindowHandle);
+                var executionSummaryDialogService = new SuppressibleExecutionSummaryDialogService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsExecutionSummaryDialogService(resolveOwnerHandle));
+                var fileDialogService = new WindowsFileDialogService();
+
+                var vm = new MergeDuplicatesViewModel(
+                    dispatcher,
+                    dialogService,
+                    promptService,
+                    executionSummaryDialogService,
+                    fileDialogService,
+                    clusters);
+
+                window = new MergeDuplicatesWindow(uiapp.MainWindowHandle)
                 {
                     DataContext = vm
                 };

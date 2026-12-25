@@ -514,6 +514,15 @@ namespace SyntheticTests.Features.MergeDuplicates
             JArray reportArray = JArray.Parse(File.ReadAllText(step6Path));
             Assert.AreEqual(1, reportArray.Count);
             Assert.IsTrue(reportArray[0]["ExecutionSuccessStatus"]!.Value<bool>());
+            Assert.IsNotNull(reportArray[0]["Duration"]);
+            Assert.IsNotNull(reportArray[0]["RedirectionResult"]);
+            JObject redirJson = (JObject)reportArray[0]["RedirectionResult"]!;
+            Assert.IsNull(redirJson["Items"], "Items must remain excluded from Step 6 JSON via [JsonIgnore].");
+            Assert.AreEqual("InstanceAndTypeRemapping", redirJson["PhaseMetrics"]![0]!["Phase"]!.Value<string>());
+            Assert.AreEqual(1, outcome.ClusterReports.Count);
+            Assert.IsTrue(outcome.ClusterReports[0].Duration > TimeSpan.Zero);
+            Assert.IsNotNull(outcome.ClusterReports[0].RedirectionResult);
+            Assert.AreEqual(6, outcome.ClusterReports[0].RedirectionResult!.PhaseMetrics.Count);
         }
 
         [Test]
@@ -776,6 +785,72 @@ namespace SyntheticTests.Features.MergeDuplicates
             Assert.IsTrue(outcome.WasCancelled);
             Assert.IsEmpty(outcome.SucceededClusterKeys);
             Assert.IsNotNull(doc.GetElement(duplicateGroupType.Id), "Cancelled batch must roll back cleanly.");
+        }
+
+        [Test]
+        public void ExecuteMergePlan_MidBatchRollback_MarksPriorReportsFailedBeforeWritingStep6Json()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            GroupType sourceGroup1 = null!;
+            GroupType dupGroup1 = null!;
+            GroupType sourceGroup2 = null!;
+            GroupType dupGroup2 = null!;
+            doc.ExecuteTransaction(
+                "Create Two Group Pairs for Mid-Batch Rollback",
+                FailurePipelines.ObserveOnly(),
+                () =>
+                {
+                    CreateTestModelGroupPair(doc, "RollbackGroupA", out sourceGroup1, out dupGroup1, out _, out _);
+                    CreateTestModelGroupPair(doc, "RollbackGroupB", out sourceGroup2, out dupGroup2, out _, out _);
+                });
+
+            RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out string step6Path, out _);
+            var clusters = MergeAnalysisEngine.BuildClustersFromModels(
+                adapter.HarvestAllCandidates(CancellationToken.None),
+                CancellationToken.None);
+
+            DuplicateClusterModel cluster1 = clusters.First(c => c.ClusterName.Contains("RollbackGroupA"));
+            DuplicateClusterModel cluster2 = clusters.First(c => c.ClusterName.Contains("RollbackGroupB"));
+
+            MergeAnalysisEngine.RunDeepScan(cluster1, CancellationToken.None);
+            MergeAnalysisEngine.GenerateRecommendations(cluster1);
+            cluster1.UpdatePrimaryItem(cluster1.Items.First(i => i.RevitElementId!.ToElementId() == sourceGroup1.Id));
+            cluster1.Items.First(i => i.RevitElementId!.ToElementId() == dupGroup1.Id).IsIncludedForMerge = true;
+
+            MergeAnalysisEngine.RunDeepScan(cluster2, CancellationToken.None);
+            MergeAnalysisEngine.GenerateRecommendations(cluster2);
+            cluster2.UpdatePrimaryItem(cluster2.Items.First(i => i.RevitElementId!.ToElementId() == sourceGroup2.Id));
+            cluster2.Items.First(i => i.RevitElementId!.ToElementId() == dupGroup2.Id).IsIncludedForMerge = true;
+
+            using var cts = new CancellationTokenSource();
+            var progress = new SynchronousTestProgress(state =>
+            {
+                if (state.ProgressIndex == 1)
+                {
+                    cts.Cancel();
+                }
+            });
+
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { cluster1, cluster2 }),
+                cts.Token,
+                progress);
+
+            Assert.IsFalse(outcome.Succeeded);
+            Assert.IsTrue(outcome.WasCancelled);
+            Assert.IsEmpty(outcome.SucceededClusterKeys);
+            Assert.AreEqual(1, outcome.ClusterReports.Count, "First cluster executed before cancellation.");
+            Assert.IsFalse(outcome.ClusterReports[0].ExecutionSuccessStatus, "Prior report must be marked failed on mid-batch rollback.");
+            StringAssert.Contains("Rolled back", outcome.ClusterReports[0].ErrorMessage);
+            Assert.IsNotNull(doc.GetElement(dupGroup1.Id), "First cluster changes must be rolled back.");
+            Assert.IsNotNull(doc.GetElement(dupGroup2.Id), "Second cluster must never commit.");
+
+            Assert.IsTrue(File.Exists(step6Path));
+            JArray reportArray = JArray.Parse(File.ReadAllText(step6Path));
+            Assert.AreEqual(1, reportArray.Count);
+            Assert.IsFalse(reportArray[0]["ExecutionSuccessStatus"]!.Value<bool>(), "Step 6 JSON must reflect rolled-back failure status.");
+            StringAssert.Contains("Rolled back", reportArray[0]["ErrorMessage"]!.Value<string>());
         }
 
         [Test]
