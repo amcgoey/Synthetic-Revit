@@ -657,6 +657,70 @@ public class OneShotTestRunnerTests
         Assert.That(failure.UnexecutedTests, Is.EquivalentTo(new[] { "OneShotReuseSuite.ReuseFixture.HangingTest" }));
     }
 
+    [Test]
+    public async Task RunAsync_WhenProgressCallbackThrowsStreamException_LogsDiagnosticAndContinues()
+    {
+        var logs = new List<string>();
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = (req, emitTest, _) =>
+            {
+                var test = new TestModel
+                {
+                    Name = "SmokeTest",
+                    FullName = "SyntheticTests.Platform.Host.BootstrapWorkerIsolationRevitTests.SmokeTest",
+                    Success = true,
+                    Time = 1.0
+                };
+                emitTest(test);
+                return Task.FromResult(new TestAssemblyModel
+                {
+                    FileName = req.TestPathFile ?? string.Empty,
+                    Name = "Synthetic.RevitTests.2026",
+                    Success = true,
+                    Tests = new List<TestTypeModel>
+                    {
+                        new()
+                        {
+                            Name = "BootstrapWorkerIsolationRevitTests",
+                            FullName = "SyntheticTests.Platform.Host.BootstrapWorkerIsolationRevitTests",
+                            Success = true,
+                            Tests = new List<TestModel> { test }
+                        }
+                    }
+                });
+            };
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new NoOpDisposable(),
+            diagnosticLogger: msg => logs.Add(msg));
+
+        OneShotRunResult result = await runner.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = _fakeAssemblyPath,
+                TrxPath = Path.Combine(_tempRoot, "out", "progress_err.trx"),
+                Filters = new[] { "SmokeTest" },
+                BootTimeout = TimeSpan.FromSeconds(5),
+                InactivityTimeout = TimeSpan.FromSeconds(30),
+                ExecutionTimeout = TimeSpan.FromSeconds(60),
+                OneShot = true,
+                StreamProgress = true
+            },
+            _ => throw new IOException("pipe broken"));
+
+        Assert.That(result.Success, Is.True);
+        Assert.That(
+            logs,
+            Has.Some.Contain("[runner] Progress emission failed (plan): IOException: pipe broken"));
+    }
+
     private sealed class ObservingPipeClientFactory : IPipeTestClientFactory
     {
         private readonly RevitPipeTestClientFactory _inner;

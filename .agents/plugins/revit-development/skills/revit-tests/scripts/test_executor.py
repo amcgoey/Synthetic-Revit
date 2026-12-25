@@ -3355,8 +3355,8 @@ def execute_revit_tests_via_pool(
                         with log_lock:
                             log_file.write(drain_err)
                             log_file.flush()
-                    except Exception:
-                        pass
+                    except Exception as log_exc:
+                        emit(f"[WARN] Failed to record stderr drain error for Revit {version}: {log_exc}")
                     emit(drain_err.rstrip())
 
             stderr_thread = threading.Thread(target=_drain_stderr, name=f"pool-stderr-{version}", daemon=True)

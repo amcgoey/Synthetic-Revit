@@ -421,7 +421,7 @@ public sealed class OneShotTestRunner
         }
     }
 
-    private static void EmitProgressSafe(Action<ProgressEvent>? onProgress, ProgressEvent evt)
+    private void EmitProgressSafe(Action<ProgressEvent>? onProgress, ProgressEvent evt)
     {
         if (onProgress is null)
         {
@@ -432,11 +432,9 @@ public sealed class OneShotTestRunner
         {
             onProgress(evt);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {
-        }
-        catch (ObjectDisposedException)
-        {
+            Log($"[runner] Progress emission failed ({evt.Kind}): {ex.GetType().Name}: {ex.Message}");
         }
     }
 
