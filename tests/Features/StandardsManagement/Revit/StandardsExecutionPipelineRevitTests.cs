@@ -338,7 +338,7 @@ namespace SyntheticTests.Features.StandardsManagement
             public IEnumerable<DuplicateClusterModel> Analyze(IEnumerable<ObjectModel> models, Document doc, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
                 => Array.Empty<DuplicateClusterModel>();
 
-            public IEnumerable<SerializationResultModel> ToRevit(IEnumerable<ObjectModel> models, Document doc, IProgress<string>? progress = null, CancellationToken cancellationToken = default, IFailuresPreprocessor? failuresPreprocessor = null)
+            public IEnumerable<SerializationResultModel> ToRevit(IEnumerable<ObjectModel> models, Document doc, IProgress<string>? progress = null, CancellationToken cancellationToken = default, IFailuresPreprocessor? failuresPreprocessor = null, RedirectionDetailLevel detailLevel = RedirectionDetailLevel.SummaryOnly)
             {
                 if (ToRevitHandler != null)
                 {

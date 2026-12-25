@@ -64,22 +64,31 @@ namespace SyntheticTests.RevitDOM
             return (Material)doc.GetElement(matId);
         }
 
-        private static RedirectionResultModel SwapInTransaction(Document doc, ElementId oldId, ElementId newId)
+        private static RedirectionResultModel SwapInTransaction(
+            Document doc,
+            ElementId oldId,
+            ElementId newId,
+            RedirectionDetailLevel detailLevel = RedirectionDetailLevel.SummaryOnly,
+            int maxItems = RedirectionResultModel.DefaultMaxItems)
         {
             RedirectionResultModel result = null!;
             doc.ExecuteTransaction("Swap Element References", FailurePipelines.ObserveOnly(), () =>
             {
-                result = AliasSwapEngine.SwapElementReferences(doc, oldId, newId);
+                result = AliasSwapEngine.SwapElementReferences(doc, oldId, newId, detailLevel, maxItems);
             });
             return result;
         }
 
-        private static RedirectionResultModel SwapInTransaction(Document doc, IDictionary<ElementId, ElementId> map)
+        private static RedirectionResultModel SwapInTransaction(
+            Document doc,
+            IDictionary<ElementId, ElementId> map,
+            RedirectionDetailLevel detailLevel = RedirectionDetailLevel.SummaryOnly,
+            int maxItems = RedirectionResultModel.DefaultMaxItems)
         {
             RedirectionResultModel result = null!;
             doc.ExecuteTransaction("Swap Element References", FailurePipelines.ObserveOnly(), () =>
             {
-                result = AliasSwapEngine.SwapElementReferences(doc, map);
+                result = AliasSwapEngine.SwapElementReferences(doc, map, detailLevel, maxItems);
             });
             return result;
         }
@@ -357,11 +366,13 @@ namespace SyntheticTests.RevitDOM
                     // Act
                     RedirectionResultModel result = SwapInTransaction(doc, level1.Id, level2.Id);
 
-                    // Assert
+                    // Assert - swapping a Level only updates ElementId parameters, never InstancesCount
                     Assert.IsNotNull(result, "RedirectionResultModel should not be null.");
                     Assert.IsTrue(result.ParametersCount > 0, "ParametersCount should be greater than 0.");
-                    Assert.IsTrue(result.InstancesCount > 0, "InstancesCount should be greater than 0.");
+                    Assert.AreEqual(0, result.InstancesCount, "Parameter-only swaps must not increment InstancesCount.");
                     Assert.AreEqual(result.TotalSwappedCount, result.ParametersCount + result.CategoryStylesCount + result.CompoundStructureLayersCount + result.ViewGraphicOverridesCount);
+                    Assert.AreEqual(result.InstancesCount + result.TotalSwappedCount, result.TotalRedirectsCount);
+                    Assert.AreEqual(6, result.PhaseMetrics.Count);
 
                     tg.RollBack();
                 }
@@ -869,11 +880,153 @@ namespace SyntheticTests.RevitDOM
                 });
                 Assert.IsNotNull(emptyResult);
                 Assert.AreEqual(0, emptyResult.InstancesCount);
+                Assert.AreEqual(0, emptyResult.TotalRedirectsCount);
+                Assert.AreEqual(6, emptyResult.PhaseMetrics.Count);
+                Assert.IsTrue(emptyResult.PhaseMetrics.All(m => m.SwappedCount == 0 && m.Duration == TimeSpan.Zero));
+                Assert.AreEqual(TimeSpan.Zero, emptyResult.TotalDuration);
+                Assert.IsEmpty(emptyResult.Items);
 
                 Assert.Throws<ArgumentNullException>(() =>
                 {
                     AliasSwapEngine.SwapElementReferences(doc, (IDictionary<ElementId, ElementId>)null!);
                 });
+            });
+        }
+
+        [Test]
+        public void SwapElementReferences_ParameterOnlySwap_DoesNotIncrementInstancesCount_AndCapturesItemizedAuditLog()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                using (var tg = new TransactionGroup(doc, "Parameter Only Audit Test"))
+                {
+                    tg.Start();
+
+                    Level level1, level2;
+                    Wall wall;
+                    using (var t = new Transaction(doc, "Create Wall"))
+                    {
+                        t.Start();
+                        wall = CreateWall(doc, out level1, out level2);
+                        t.Commit();
+                    }
+
+                    RedirectionResultModel result = SwapInTransaction(doc, level1.Id, level2.Id, RedirectionDetailLevel.Itemized);
+
+                    Assert.AreEqual(0, result.InstancesCount, "Parameter-only swap must not increment InstancesCount.");
+                    Assert.IsTrue(result.ParametersCount > 0, "ParametersCount should be greater than 0.");
+                    Assert.AreEqual(result.TotalSwappedCount, result.TotalRedirectsCount);
+                    Assert.AreEqual(6, result.PhaseMetrics.Count);
+                    Assert.AreEqual(result.ParametersCount, result.PhaseMetrics.Single(m => m.Phase == RedirectionPhase.Parameters).SwappedCount);
+                    Assert.AreEqual(0, result.PhaseMetrics.Single(m => m.Phase == RedirectionPhase.InstanceAndTypeRemapping).SwappedCount);
+                    Assert.IsTrue(result.TotalDuration >= TimeSpan.Zero);
+
+                    var wallBaseSwap = result.Items.FirstOrDefault(i =>
+                        i.Status == RedirectionItemStatus.Swapped &&
+                        i.Phase == RedirectionPhase.Parameters &&
+                        i.TargetElementId == GetRawIdValue(wall.Id).ToString() &&
+                        i.OldId == GetRawIdValue(level1.Id).ToString() &&
+                        i.NewId == GetRawIdValue(level2.Id).ToString());
+                    Assert.IsNotNull(wallBaseSwap, "Itemized audit log should include the wall base constraint parameter swap with string ElementIds.");
+
+                    tg.RollBack();
+                }
+            });
+        }
+
+        [Test]
+        public void SwapElementReferences_FailedCompoundStructureSetter_DoesNotInflateCounts_AndRetainsFailureInSummaryOnly()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                using (var tg = new TransactionGroup(doc, "Failed CompoundStructure Setter Test"))
+                {
+                    tg.Start();
+
+                    Material mat1;
+                    Level invalidTargetLevel;
+                    WallType newWallType;
+                    using (var t = new Transaction(doc, "Create WallType with Material"))
+                    {
+                        t.Start();
+                        mat1 = CreateMaterial(doc, "MatFail_" + Guid.NewGuid().ToString().Substring(0, 8));
+                        invalidTargetLevel = Level.Create(doc, 25.0);
+
+                        WallType defaultWallType = new FilteredElementCollector(doc)
+                            .OfClass(typeof(WallType))
+                            .Cast<WallType>()
+                            .First();
+                        newWallType = (WallType)defaultWallType.Duplicate("FailCompoundWallType_" + Guid.NewGuid().ToString().Substring(0, 8));
+
+                        CompoundStructure cs = CompoundStructure.CreateSimpleCompoundStructure(new List<CompoundStructureLayer>
+                        {
+                            new CompoundStructureLayer(0.5, MaterialFunctionAssignment.Structure, mat1.Id)
+                        });
+                        newWallType.SetCompoundStructure(cs);
+                        t.Commit();
+                    }
+
+                    // Act: map Material -> Level in SummaryOnly mode so SetCompoundStructure fails
+                    RedirectionResultModel result = SwapInTransaction(doc, mat1.Id, invalidTargetLevel.Id, RedirectionDetailLevel.SummaryOnly);
+
+                    Assert.AreEqual(0, result.CompoundStructureLayersCount, "Failed SetCompoundStructure must not inflate CompoundStructureLayersCount.");
+                    Assert.AreEqual(0, result.PhaseMetrics.Single(m => m.Phase == RedirectionPhase.CompoundStructures).SwappedCount);
+                    Assert.IsNotEmpty(result.Errors, "Failed SetCompoundStructure should record an error.");
+                    Assert.AreEqual(0, result.Items.Count(i => i.Status == RedirectionItemStatus.Swapped), "SummaryOnly must omit Swapped audit entries.");
+                    Assert.IsTrue(result.Items.Any(i => i.Status == RedirectionItemStatus.Failed && i.Phase == RedirectionPhase.CompoundStructures),
+                        "SummaryOnly must still retain Failed audit entries.");
+                    Assert.AreEqual(0, result.TruncatedItemCount);
+
+                    // Original material must remain intact
+                    Assert.AreEqual(mat1.Id, newWallType.GetCompoundStructure().GetLayers()[0].MaterialId);
+
+                    tg.RollBack();
+                }
+            });
+        }
+
+        [Test]
+        public void SwapElementReferences_FailedViewOverrideSetter_DoesNotInflateCounts_AndRetainsWarningInSummaryOnly()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                using (var tg = new TransactionGroup(doc, "Failed View Override Setter Test"))
+                {
+                    tg.Start();
+
+                    LinePatternElement sourceLinePattern;
+                    Level invalidTargetLevel;
+                    using (var t = new Transaction(doc, "Create Pattern & View Override"))
+                    {
+                        t.Start();
+                        sourceLinePattern = CreateLinePattern(doc, "PatternFail_" + Guid.NewGuid().ToString().Substring(0, 8));
+                        invalidTargetLevel = Level.Create(doc, 30.0);
+
+                        View view = new FilteredElementCollector(doc)
+                            .OfClass(typeof(View))
+                            .Cast<View>()
+                            .First(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan);
+
+                        Category wallsCat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Walls);
+                        OverrideGraphicSettings ogs = new OverrideGraphicSettings();
+                        ogs.SetProjectionLinePatternId(sourceLinePattern.Id);
+                        view.SetCategoryOverrides(wallsCat.Id, ogs);
+                        t.Commit();
+                    }
+
+                    // Act: map LinePattern -> Level in SummaryOnly mode so SetCategoryOverrides fails
+                    RedirectionResultModel result = SwapInTransaction(doc, sourceLinePattern.Id, invalidTargetLevel.Id, RedirectionDetailLevel.SummaryOnly);
+
+                    Assert.AreEqual(0, result.ViewGraphicOverridesCount, "Failed SetCategoryOverrides must not inflate ViewGraphicOverridesCount.");
+                    Assert.AreEqual(0, result.PhaseMetrics.Single(m => m.Phase == RedirectionPhase.ViewCategoryOverrides).SwappedCount);
+                    Assert.IsNotEmpty(result.Warnings, "Failed view category override setter should record a warning.");
+                    Assert.AreEqual(0, result.Items.Count(i => i.Status == RedirectionItemStatus.Swapped), "SummaryOnly must omit Swapped audit entries.");
+                    Assert.IsTrue(result.Items.Any(i => i.Status == RedirectionItemStatus.Warning && i.Phase == RedirectionPhase.ViewCategoryOverrides),
+                        "SummaryOnly must still retain Warning audit entries.");
+                    Assert.AreEqual(0, result.TruncatedItemCount);
+
+                    tg.RollBack();
+                }
             });
         }
 

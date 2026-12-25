@@ -116,13 +116,16 @@ namespace Synthetic.RevitDOM.Operations
         /// <param name="doc">The active Revit document.</param>
         /// <param name="progress">Optional progress reporting delegate.</param>
         /// <param name="cancellationToken">Optional cancellation token.</param>
+        /// <param name="failuresPreprocessor">Optional failures preprocessor for guarded transactions.</param>
+        /// <param name="detailLevel">Optional telemetry detail level forwarded to <see cref="AliasSwapEngine.SwapElementReferences(Document, ElementId, ElementId, RedirectionDetailLevel, int)"/>.</param>
         /// <returns>A collection of serialization results.</returns>
         public IEnumerable<SerializationResultModel> ToRevit(
             IEnumerable<ObjectModel> models,
             Document doc,
             IProgress<string>? progress = null,
             CancellationToken cancellationToken = default,
-            IFailuresPreprocessor? failuresPreprocessor = null)
+            IFailuresPreprocessor? failuresPreprocessor = null,
+            RedirectionDetailLevel detailLevel = RedirectionDetailLevel.SummaryOnly)
         {
             if (models == null) throw new ArgumentNullException(nameof(models));
             if (doc == null) throw new ArgumentNullException(nameof(doc));
@@ -397,7 +400,7 @@ namespace Synthetic.RevitDOM.Operations
                                 RedirectionResultModel swapResult = null;
                                 doc.ExecuteTransaction("Swap Element References", effectivePreprocessor, () =>
                                 {
-                                    swapResult = AliasSwapEngine.SwapElementReferences(doc, aliasId, primaryId);
+                                    swapResult = AliasSwapEngine.SwapElementReferences(doc, aliasId, primaryId, detailLevel);
                                 });
 
                                 // Delete the redundant alias element wrapped in a transaction
