@@ -116,6 +116,11 @@ public static class Program
             return await ExecuteScaleCommandAsync(args[1..], wantsJson, outWriter, errWriter).ConfigureAwait(false);
         }
 
+        if (string.Equals(command, "heartbeat", StringComparison.OrdinalIgnoreCase))
+        {
+            return await ExecuteHeartbeatCommandAsync(args[1..], wantsJson, outWriter, errWriter).ConfigureAwait(false);
+        }
+
         if (string.Equals(command, "drain", StringComparison.OrdinalIgnoreCase))
         {
             return await ExecuteDrainCommandAsync(args[1..], wantsJson, outWriter, errWriter).ConfigureAwait(false);
@@ -217,7 +222,8 @@ public static class Program
             ShimEnabled = effectiveLauncher.UsesCleanShim,
             ProjectRoot = cliOptions.ProjectRoot,
             Diagnostics = cliOptions.Diagnostics,
-            TelemetryHistoryCap = cliOptions.TelemetryHistoryCap ?? SupervisorOptions.DefaultTelemetryHistoryCap
+            TelemetryHistoryCap = cliOptions.TelemetryHistoryCap ?? SupervisorOptions.DefaultTelemetryHistoryCap,
+            HeartbeatSeconds = cliOptions.HeartbeatSeconds ?? SupervisorOptions.DefaultHeartbeatSeconds
         };
 
         await using var supervisor = new WorkerPoolSupervisor(
@@ -295,6 +301,7 @@ public static class Program
                 ExplicitMaxWorkers = options.ExplicitMaxWorkers,
                 MaxConcurrentBoots = options.MaxConcurrentBoots,
                 ExplicitMaxConcurrentBoots = options.ExplicitMaxConcurrentBoots,
+                HeartbeatSeconds = options.HeartbeatSeconds,
                 NoShim = !expectedShim,
                 ProjectRoot = options.ProjectRoot ?? RevitInstallationDiscovery.FindRepositoryRoot(),
                 Diagnostics = options.Diagnostics
@@ -494,6 +501,7 @@ public static class Program
                 ExplicitMaxWorkers = options.ExplicitMaxWorkers,
                 MaxConcurrentBoots = options.MaxConcurrentBoots,
                 ExplicitMaxConcurrentBoots = options.ExplicitMaxConcurrentBoots,
+                HeartbeatSeconds = options.HeartbeatSeconds,
                 NoShim = !expectedShim,
                 ProjectRoot = resolvedProjectRoot,
                 Diagnostics = options.Diagnostics
@@ -906,6 +914,98 @@ public static class Program
         }
     }
 
+    private static async Task<int> ExecuteHeartbeatCommandAsync(
+        string[] args,
+        bool wantsJson,
+        TextWriter outWriter,
+        TextWriter errWriter)
+    {
+        if (!TryParseHeartbeatArguments(args, out HeartbeatCliOptions? options, out string? parseError))
+        {
+            EmitCliError(parseError!, wantsJson, outWriter, errWriter, () => new HeartbeatResult
+            {
+                Success = false,
+                ExitCode = 2,
+                Error = parseError
+            });
+            return 2;
+        }
+
+        using var cancelScope = new CancelKeyPressScope();
+        CancellationToken cancellationToken = cancelScope.Token;
+
+        try
+        {
+            SupervisorIpcResponse? ping = await SupervisorIpcClient.TryPingAsync(
+                options!.PipeName,
+                TimeSpan.FromMilliseconds(500),
+                cancellationToken).ConfigureAwait(false);
+
+            if (ping is null)
+            {
+                string notRunningErr =
+                    $"Worker pool supervisor is not running on pipe '{options.PipeName}'. Start it via 'warm' or 'run' before calling 'heartbeat'.";
+                EmitCliError(notRunningErr, options.JsonOutput, outWriter, errWriter, () => new HeartbeatResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    RunId = options.RunId,
+                    Error = notRunningErr
+                });
+                return 2;
+            }
+
+            SupervisorIpcResponse response = await SupervisorIpcClient.SetHeartbeatSecondsAsync(
+                options.PipeName,
+                options.Seconds,
+                options.RunId,
+                TimeSpan.FromSeconds(5),
+                cancellationToken).ConfigureAwait(false);
+
+            HeartbeatResult hbResult = response.HeartbeatResult ?? new HeartbeatResult
+            {
+                Success = response.Success,
+                ExitCode = response.ExitCode,
+                HeartbeatSeconds = options.Seconds,
+                RunId = options.RunId,
+                Error = response.Error,
+                Status = response.Status
+            };
+
+            if (options.JsonOutput)
+            {
+                outWriter.WriteLine(JsonConvert.SerializeObject(hbResult, Formatting.None));
+            }
+            else if (hbResult.Success)
+            {
+                string targetLabel = string.IsNullOrWhiteSpace(hbResult.RunId)
+                    ? "supervisor default"
+                    : $"run '{hbResult.RunId}'";
+                outWriter.WriteLine(
+                    $"[RevitWorkerPool] Updated heartbeat ({targetLabel}) on pipe '{options.PipeName}': " +
+                    $"{hbResult.PreviousHeartbeatSeconds}s -> {hbResult.HeartbeatSeconds}s " +
+                    $"(updatedRuns={hbResult.UpdatedRuns}).");
+            }
+            else
+            {
+                errWriter.WriteLine($"[RevitWorkerPool] Heartbeat update failed: {hbResult.Error}");
+            }
+
+            return hbResult.ExitCode;
+        }
+        catch (Exception ex)
+        {
+            EmitCliError(ex.Message, options!.JsonOutput, outWriter, errWriter, () => new HeartbeatResult
+            {
+                Success = false,
+                ExitCode = 2,
+                RunId = options.RunId,
+                Error = ex.Message
+            });
+            return 2;
+        }
+    }
+
     private static async Task<int> ExecuteDrainCommandAsync(
         string[] args,
         bool wantsJson,
@@ -1027,6 +1127,7 @@ public static class Program
         int idleTtlMinutes = SupervisorIpcConstants.DefaultIdleTtlMinutes;
         int? cliMaxWorkers = null;
         int? cliMaxConcurrentBoots = null;
+        int? cliHeartbeatSeconds = null;
         bool noShim = false;
         bool jsonOutput = false;
         bool streamProgress = false;
@@ -1043,6 +1144,7 @@ public static class Program
                     ref idleTtlMinutes,
                     ref cliMaxWorkers,
                     ref cliMaxConcurrentBoots,
+                    ref cliHeartbeatSeconds,
                     ref noShim,
                     ref projectRoot,
                     ref jsonOutput,
@@ -1232,6 +1334,7 @@ public static class Program
             NoShim = noShim,
             JsonOutput = jsonOutput,
             StreamProgress = streamProgress,
+            HeartbeatSeconds = cliHeartbeatSeconds,
             OneShot = oneShot,
             Diagnostics = diagnostics,
             ShardGranularity = shardGranularity,
@@ -1258,6 +1361,7 @@ public static class Program
         int idleTtlMinutes = SupervisorIpcConstants.DefaultIdleTtlMinutes;
         int? cliMaxWorkers = null;
         int? cliMaxConcurrentBoots = null;
+        int? cliHeartbeatSeconds = null;
         string? projectRoot = null;
         bool noShim = false;
         bool jsonOutput = false;
@@ -1273,6 +1377,7 @@ public static class Program
                     ref idleTtlMinutes,
                     ref cliMaxWorkers,
                     ref cliMaxConcurrentBoots,
+                    ref cliHeartbeatSeconds,
                     ref noShim,
                     ref projectRoot,
                     ref jsonOutput,
@@ -1342,7 +1447,8 @@ public static class Program
             resolvedMaxWorkers,
             cliMaxWorkers,
             resolvedMaxConcurrentBoots,
-            cliMaxConcurrentBoots);
+            cliMaxConcurrentBoots,
+            cliHeartbeatSeconds);
         return true;
     }
 
@@ -1359,6 +1465,7 @@ public static class Program
         int idleTtlMinutes = SupervisorIpcConstants.DefaultIdleTtlMinutes;
         int? cliMaxWorkers = null;
         int? cliMaxConcurrentBoots = null;
+        int? cliHeartbeatSeconds = null;
         int? cliTelemetryHistoryCap = null;
         string? projectRoot = null;
         bool noShim = false;
@@ -1375,6 +1482,7 @@ public static class Program
                     ref idleTtlMinutes,
                     ref cliMaxWorkers,
                     ref cliMaxConcurrentBoots,
+                    ref cliHeartbeatSeconds,
                     ref noShim,
                     ref projectRoot,
                     ref jsonOutput,
@@ -1433,7 +1541,8 @@ public static class Program
             diagnostics,
             resolvedMaxWorkers,
             resolvedMaxConcurrentBoots,
-            resolvedTelemetryHistoryCap);
+            resolvedTelemetryHistoryCap,
+            cliHeartbeatSeconds);
         return true;
     }
 
@@ -1501,6 +1610,85 @@ public static class Program
 
         string pipeName = ResolvePipeName(cliPipeName, getEnvironmentVariable);
         options = new ScaleCliOptions(maxWorkers, pipeName, jsonOutput, diagnostics);
+        return true;
+    }
+
+    internal static bool TryParseHeartbeatArguments(
+        IReadOnlyList<string> args,
+        out HeartbeatCliOptions? options,
+        out string? error,
+        Func<string, string?>? getEnvironmentVariable = null)
+    {
+        options = null;
+        error = null;
+
+        int? cliSeconds = null;
+        string? runId = null;
+        string? cliPipeName = null;
+        bool jsonOutput = false;
+        bool diagnostics = false;
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--seconds":
+                    if (!TryParseIntOption(args, ref i, arg, out int parsedSeconds, out error))
+                        return false;
+                    if (parsedSeconds < SupervisorOptions.MinHeartbeatSeconds ||
+                        parsedSeconds > SupervisorOptions.MaxHeartbeatSeconds)
+                    {
+                        error = $"--seconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {parsedSeconds}).";
+                        return false;
+                    }
+                    cliSeconds = parsedSeconds;
+                    break;
+
+                case "--run-id":
+                    if (!TryConsumeValue(args, ref i, arg, out string? parsedRunId, out error))
+                        return false;
+                    if (string.IsNullOrWhiteSpace(parsedRunId))
+                    {
+                        error = "--run-id must not be empty.";
+                        return false;
+                    }
+                    runId = parsedRunId.Trim();
+                    break;
+
+                case "--pipe-name":
+                    if (!TryConsumeValue(args, ref i, arg, out string? parsedPipe, out error))
+                        return false;
+                    if (string.IsNullOrWhiteSpace(parsedPipe))
+                    {
+                        error = "--pipe-name must not be empty.";
+                        return false;
+                    }
+                    cliPipeName = parsedPipe.Trim();
+                    break;
+
+                case "--json":
+                    jsonOutput = true;
+                    break;
+
+                case "--diagnostics":
+                    diagnostics = true;
+                    break;
+
+                default:
+                    error = $"Unknown option '{arg}' for heartbeat command.";
+                    return false;
+            }
+        }
+
+        if (cliSeconds is not int seconds)
+        {
+            error = $"--seconds <{SupervisorOptions.MinHeartbeatSeconds}-{SupervisorOptions.MaxHeartbeatSeconds}> is required for heartbeat command.";
+            return false;
+        }
+
+        string pipeName = ResolvePipeName(cliPipeName, getEnvironmentVariable);
+        options = new HeartbeatCliOptions(seconds, runId, pipeName, jsonOutput, diagnostics);
         return true;
     }
 
@@ -1577,6 +1765,7 @@ public static class Program
         ref int idleTtlMinutes,
         ref int? maxWorkers,
         ref int? maxConcurrentBoots,
+        ref int? heartbeatSeconds,
         ref bool noShim,
         ref string? projectRoot,
         ref bool jsonOutput,
@@ -1638,6 +1827,19 @@ public static class Program
                     return false;
                 }
                 maxConcurrentBoots = parsedMaxConcurrentBoots;
+                return true;
+
+            case "--heartbeat-seconds":
+                matched = true;
+                if (!TryParseIntOption(args, ref index, arg, out int parsedHeartbeatSeconds, out error))
+                    return false;
+                if (parsedHeartbeatSeconds < SupervisorOptions.MinHeartbeatSeconds ||
+                    parsedHeartbeatSeconds > SupervisorOptions.MaxHeartbeatSeconds)
+                {
+                    error = $"--heartbeat-seconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {parsedHeartbeatSeconds}).";
+                    return false;
+                }
+                heartbeatSeconds = parsedHeartbeatSeconds;
                 return true;
 
             case "--no-shim":
@@ -1986,19 +2188,21 @@ public static class Program
         writer.WriteLine("Usage:");
         writer.WriteLine(
             "  RevitWorkerPool warm [--version <Year>] [--count <N>] [--boot-timeout-seconds <Sec>] " +
-            "[--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
+            "[--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool run --version <Year> --assembly <DllPath> --trx <TrxPath> " +
             "[--filter <Fragment>] [--category <Name>] [--shards <N>] [--inactivity-timeout-seconds <Sec>] [--timeout-seconds <Sec>] [--boot-timeout-seconds <Sec>] " +
-            "[--worker-id <Id>] [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--telemetry-history-cap <N>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--stream-progress] [--json] [--diagnostics]");
+            "[--worker-id <Id>] [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--telemetry-history-cap <N>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--stream-progress] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool status [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool scale --max-workers <1-16> [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
+            "  RevitWorkerPool heartbeat --seconds <0-3600> [--run-id <Id>] [--pipe-name <Name>] [--json] [--diagnostics]");
+        writer.WriteLine(
             "  RevitWorkerPool drain [--when-idle | --force] [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
-            "  RevitWorkerPool --supervisor [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--telemetry-history-cap <N>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
+            "  RevitWorkerPool --supervisor [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--telemetry-history-cap <N>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
     }
 
     internal sealed record WarmCliOptions(
@@ -2014,10 +2218,18 @@ public static class Program
         int? MaxWorkers = null,
         int? ExplicitMaxWorkers = null,
         int? MaxConcurrentBoots = null,
-        int? ExplicitMaxConcurrentBoots = null);
+        int? ExplicitMaxConcurrentBoots = null,
+        int? HeartbeatSeconds = null);
 
     internal sealed record ScaleCliOptions(
         int MaxWorkers,
+        string PipeName,
+        bool JsonOutput,
+        bool Diagnostics);
+
+    internal sealed record HeartbeatCliOptions(
+        int Seconds,
+        string? RunId,
         string PipeName,
         bool JsonOutput,
         bool Diagnostics);
@@ -2030,7 +2242,8 @@ public static class Program
         bool Diagnostics,
         int? MaxWorkers = null,
         int? MaxConcurrentBoots = null,
-        int? TelemetryHistoryCap = null);
+        int? TelemetryHistoryCap = null,
+        int? HeartbeatSeconds = null);
 
     internal sealed record PipeControlCliOptions(
         string PipeName,

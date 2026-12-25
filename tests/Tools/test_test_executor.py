@@ -6735,6 +6735,94 @@ class TestWatchdogAndColdCeilings(unittest.TestCase):
         idx = cmd.index("--telemetry-history-cap")
         self.assertEqual(cmd[idx : idx + 2], ["--telemetry-history-cap", "25"])
 
+    def test_heartbeat_seconds_validation_and_pool_forwarding(self):
+        self.assertIsNone(te.parse_cli_args([]).heartbeat_seconds)
+        self.assertEqual(te.parse_cli_args(["--heartbeat-seconds", "0"]).heartbeat_seconds, 0)
+        self.assertEqual(te.parse_cli_args(["--heartbeat-seconds", "60"]).heartbeat_seconds, 60)
+        self.assertEqual(te.parse_cli_args(["--heartbeat-seconds", "3600"]).heartbeat_seconds, 3600)
+
+        for bad in ("-1", "3601"):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(["--heartbeat-seconds", bad])
+            self.assertEqual(ctx.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as ctx:
+            te.run_test_suite(target_version="Logic", heartbeat_seconds=3601)
+        self.assertEqual(ctx.exception.code, 2)
+
+        default_cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2027",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\a.trx",
+            project_root=r"C:\repo",
+        )
+        self.assertNotIn("--heartbeat-seconds", default_cmd)
+
+        override_cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2027",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\a.trx",
+            project_root=r"C:\repo",
+            heartbeat_seconds=15,
+        )
+        idx = override_cmd.index("--heartbeat-seconds")
+        self.assertEqual(override_cmd[idx : idx + 2], ["--heartbeat-seconds", "15"])
+
+        zero_cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2027",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\a.trx",
+            project_root=r"C:\repo",
+            heartbeat_seconds=0,
+        )
+        z_idx = zero_cmd.index("--heartbeat-seconds")
+        self.assertEqual(zero_cmd[z_idx : z_idx + 2], ["--heartbeat-seconds", "0"])
+
+        captured_cmds = []
+        with tempfile.TemporaryDirectory() as tmp:
+            te.execute_revit_tests_via_pool(
+                pool_cmd=r"C:\repo\RevitWorkerPool.exe",
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "hb.log"),
+                heartbeat_seconds=12,
+                runner=lambda cmd, **kw: (
+                    captured_cmds.append(cmd)
+                    or subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps(
+                            {
+                                "type": "result",
+                                "runResult": {
+                                    "success": True,
+                                    "exitCode": 0,
+                                    "version": 2027,
+                                    "workerIds": ["w1"],
+                                    "totalTests": 1,
+                                    "passedTests": 1,
+                                    "failedTests": 0,
+                                    "skippedTests": 0,
+                                    "zeroMatches": False,
+                                    "shimEnabled": True,
+                                },
+                            }
+                        ),
+                        stderr="",
+                    )
+                ),
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=lambda *_: None,
+            )
+        hb_idx = captured_cmds[0].index("--heartbeat-seconds")
+        self.assertEqual(captured_cmds[0][hb_idx : hb_idx + 2], ["--heartbeat-seconds", "12"])
+
 
 if __name__ == "__main__":
     unittest.main()

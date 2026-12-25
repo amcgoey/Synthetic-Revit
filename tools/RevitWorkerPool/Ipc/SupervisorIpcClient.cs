@@ -28,6 +28,8 @@ public sealed class SupervisorClientLaunchOptions
 
     public int? ExplicitMaxConcurrentBoots { get; init; }
 
+    public int? HeartbeatSeconds { get; init; }
+
     public bool NoShim { get; init; }
 
     public string? ProjectRoot { get; init; }
@@ -83,6 +85,25 @@ public static class SupervisorIpcClient
             {
                 Command = SupervisorIpcCommands.SetMaxWorkers,
                 MaxWorkers = maxWorkers
+            },
+            connectTimeout,
+            cancellationToken);
+    }
+
+    public static Task<SupervisorIpcResponse> SetHeartbeatSecondsAsync(
+        string pipeName,
+        int heartbeatSeconds,
+        string? runId,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken = default)
+    {
+        return SendAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.SetHeartbeatSeconds,
+                HeartbeatSeconds = heartbeatSeconds,
+                RunId = string.IsNullOrWhiteSpace(runId) ? null : runId.Trim()
             },
             connectTimeout,
             cancellationToken);

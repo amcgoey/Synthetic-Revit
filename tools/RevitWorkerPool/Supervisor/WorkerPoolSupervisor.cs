@@ -57,6 +57,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly ConcurrentDictionary<Task, byte> _backgroundTasks = new();
     private readonly ConcurrentDictionary<Guid, ActiveRunTracking> _activeRunTasks = new();
     private readonly ConcurrentDictionary<string, Func<ProgressEvent, Task>> _progressListeners = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RunHeartbeatState> _runHeartbeats = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _supervisorCts = new();
     private readonly TaskCompletionSource<bool> _shutdownTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -75,6 +76,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private int _maxActiveWorkers;
     private int _maxConcurrentBoots;
     private readonly bool _maxConcurrentBootsIsExplicit;
+    private int _defaultHeartbeatSeconds;
     private int _preparingRuns;
     private int _inFlightRuns;
     private int _activeWarmCalls;
@@ -144,6 +146,16 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 nameof(options),
                 $"TelemetryHistoryCap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {_options.TelemetryHistoryCap}).");
         }
+
+        if (_options.HeartbeatSeconds < SupervisorOptions.MinHeartbeatSeconds ||
+            _options.HeartbeatSeconds > SupervisorOptions.MaxHeartbeatSeconds)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"HeartbeatSeconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {_options.HeartbeatSeconds}).");
+        }
+
+        _defaultHeartbeatSeconds = _options.HeartbeatSeconds;
 
         _timingCache = timingCache ?? new FixtureTimingCache(
             _options.TimingCacheDirectory,
@@ -532,6 +544,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             ? explicitRunId.Trim()
             : runId.ToString("N");
         bool registeredProgressListener = false;
+        RunHeartbeatState? heartbeatState = null;
         long runStartTimestamp = _timeProvider.GetTimestamp();
         DateTimeOffset runTimestampUtc = _timeProvider.GetUtcNow();
         var stagingDirs = new List<string>();
@@ -581,6 +594,17 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     Array.Empty<string>(),
                     EffectiveShimEnabled,
                     $"--telemetry-history-cap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {invalidCap}).",
+                    shardCount: 0);
+            }
+            else if (options.HeartbeatSeconds is int invalidHb &&
+                     (invalidHb < SupervisorOptions.MinHeartbeatSeconds || invalidHb > SupervisorOptions.MaxHeartbeatSeconds))
+            {
+                runResult = TestExecutionHelper.InfrastructureFailureResult(
+                    options.RevitVersion,
+                    fullTrxPath,
+                    Array.Empty<string>(),
+                    EffectiveShimEnabled,
+                    $"--heartbeat-seconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {invalidHb}).",
                     shardCount: 0);
             }
             else
@@ -672,6 +696,13 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         {
                             _preparingRuns++;
                             countingAsPreparing = true;
+                            if (registeredProgressListener)
+                            {
+                                bool hasExplicitOverride = options.HeartbeatSeconds.HasValue;
+                                int effectiveSeconds = options.HeartbeatSeconds ?? _defaultHeartbeatSeconds;
+                                heartbeatState = new RunHeartbeatState(progressRunId, hasExplicitOverride, effectiveSeconds);
+                                _runHeartbeats[progressRunId] = heartbeatState;
+                            }
                             if (_started)
                             {
                                 TouchActivityLocked();
@@ -686,6 +717,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         runId,
                         progressRunId,
                         registeredProgressListener,
+                        heartbeatState,
                         options,
                         fullAssemblyPath!,
                         fullTrxPath,
@@ -727,6 +759,18 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         finally
         {
+            if (heartbeatState is not null)
+            {
+                ITimer? timerToDispose;
+                lock (_sync)
+                {
+                    _runHeartbeats.Remove(progressRunId);
+                    timerToDispose = heartbeatState.DetachAndMarkDisposed();
+                }
+
+                timerToDispose?.Dispose();
+            }
+
             if (registeredProgressListener)
             {
                 _progressListeners.TryRemove(progressRunId, out _);
@@ -810,6 +854,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         Guid runId,
         string progressRunId,
         bool registeredProgressListener,
+        RunHeartbeatState? heartbeatState,
         OneShotRunOptions options,
         string fullAssemblyPath,
         string fullTrxPath,
@@ -929,10 +974,18 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 Warnings = runPlan.Warnings ?? Array.Empty<string>()
             }).ConfigureAwait(false);
 
-            int heartbeatSeconds = options.HeartbeatSeconds ?? SupervisorOptions.DefaultHeartbeatSeconds;
-            if (registeredProgressListener && heartbeatSeconds > 0)
+            if (registeredProgressListener && heartbeatState is not null)
             {
-                TimeSpan period = TimeSpan.FromSeconds(heartbeatSeconds);
+                int initialSeconds;
+                lock (_sync)
+                {
+                    initialSeconds = heartbeatState.EffectiveSeconds;
+                }
+
+                TimeSpan initialDueAndPeriod = initialSeconds > 0
+                    ? TimeSpan.FromSeconds(initialSeconds)
+                    : Timeout.InfiniteTimeSpan;
+
                 heartbeatTimer = _timeProvider.CreateTimer(
                     _ =>
                     {
@@ -999,8 +1052,31 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         });
                     },
                     state: null,
-                    dueTime: period,
-                    period: period);
+                    dueTime: initialDueAndPeriod,
+                    period: initialDueAndPeriod);
+
+                bool disposeImmediately = false;
+                lock (_sync)
+                {
+                    if (heartbeatState.Disposed)
+                    {
+                        disposeImmediately = true;
+                    }
+                    else
+                    {
+                        heartbeatState.Timer = heartbeatTimer;
+                        if (heartbeatState.EffectiveSeconds != initialSeconds)
+                        {
+                            heartbeatState.ApplyInterval(heartbeatState.EffectiveSeconds);
+                        }
+                    }
+                }
+
+                if (disposeImmediately)
+                {
+                    heartbeatTimer.Dispose();
+                    heartbeatTimer = null;
+                }
             }
 
             for (int i = 0; i < shards.Count; i++)
@@ -1022,7 +1098,10 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
 
             await Task.WhenAll(shardTasks).ConfigureAwait(false);
-            heartbeatTimer?.Dispose();
+            ITimer? finishedTimer = heartbeatState is not null
+                ? DetachHeartbeatTimer(heartbeatState)
+                : heartbeatTimer;
+            finishedTimer?.Dispose();
             heartbeatTimer = null;
             DateTimeOffset runFinish = DateTimeOffset.UtcNow;
 
@@ -1144,13 +1223,140 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         finally
         {
-            heartbeatTimer?.Dispose();
+            ITimer? timerToDispose = heartbeatState is not null
+                ? DetachHeartbeatTimer(heartbeatState)
+                : heartbeatTimer;
+            timerToDispose?.Dispose();
             if (registeredProgressListener)
             {
                 _progressListeners.TryRemove(progressRunId, out _);
             }
 
             ShardStagingHelper.CleanupStagingDirectories(stagingDirs, _diagnosticLogger);
+        }
+    }
+
+    private ITimer? DetachHeartbeatTimer(RunHeartbeatState heartbeatState)
+    {
+        lock (_sync)
+        {
+            return heartbeatState.DetachAndMarkDisposed();
+        }
+    }
+
+    /// <summary>
+    /// Live-updates the progress heartbeat interval (<c>0..3600</c> seconds; <c>0</c> disables).
+    /// When <paramref name="runId"/> is omitted, updates the supervisor default and applies immediately
+    /// to active and queued runs without an explicit per-run override. When <paramref name="runId"/>
+    /// is specified, targets that run directly without changing the supervisor default.
+    /// </summary>
+    public HeartbeatResult SetHeartbeatSeconds(int heartbeatSeconds, string? runId = null)
+    {
+        if (heartbeatSeconds < SupervisorOptions.MinHeartbeatSeconds ||
+            heartbeatSeconds > SupervisorOptions.MaxHeartbeatSeconds)
+        {
+            lock (_sync)
+            {
+                return new HeartbeatResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousHeartbeatSeconds = _defaultHeartbeatSeconds,
+                    HeartbeatSeconds = _defaultHeartbeatSeconds,
+                    RunId = string.IsNullOrWhiteSpace(runId) ? null : runId.Trim(),
+                    Error = $"heartbeatSeconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {heartbeatSeconds}).",
+                    Status = GetStatusLocked()
+                };
+            }
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _draining)
+            {
+                return new HeartbeatResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousHeartbeatSeconds = _defaultHeartbeatSeconds,
+                    HeartbeatSeconds = _defaultHeartbeatSeconds,
+                    RunId = string.IsNullOrWhiteSpace(runId) ? null : runId.Trim(),
+                    Error = "Worker pool supervisor is draining.",
+                    Status = GetStatusLocked()
+                };
+            }
+
+            if (_drainingWhenIdle)
+            {
+                return new HeartbeatResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousHeartbeatSeconds = _defaultHeartbeatSeconds,
+                    HeartbeatSeconds = _defaultHeartbeatSeconds,
+                    RunId = string.IsNullOrWhiteSpace(runId) ? null : runId.Trim(),
+                    Error = DrainingWhenIdleErrorMessage,
+                    Status = GetStatusLocked()
+                };
+            }
+
+            if (!string.IsNullOrWhiteSpace(runId))
+            {
+                string trimmedRunId = runId.Trim();
+                if (!_runHeartbeats.TryGetValue(trimmedRunId, out RunHeartbeatState? targetState))
+                {
+                    return new HeartbeatResult
+                    {
+                        Success = false,
+                        ExitCode = 2,
+                        PreviousHeartbeatSeconds = _defaultHeartbeatSeconds,
+                        HeartbeatSeconds = _defaultHeartbeatSeconds,
+                        RunId = trimmedRunId,
+                        Error = $"Run '{trimmedRunId}' was not found or is no longer active.",
+                        Status = GetStatusLocked()
+                    };
+                }
+
+                int previousRunSeconds = targetState.EffectiveSeconds;
+                targetState.HasExplicitOverride = true;
+                targetState.ApplyInterval(heartbeatSeconds);
+                TouchActivityLocked();
+
+                return new HeartbeatResult
+                {
+                    Success = true,
+                    ExitCode = 0,
+                    PreviousHeartbeatSeconds = previousRunSeconds,
+                    HeartbeatSeconds = heartbeatSeconds,
+                    RunId = trimmedRunId,
+                    UpdatedRuns = 1,
+                    Status = GetStatusLocked()
+                };
+            }
+
+            int previousDefault = _defaultHeartbeatSeconds;
+            _defaultHeartbeatSeconds = heartbeatSeconds;
+            int updatedRuns = 0;
+            foreach (RunHeartbeatState state in _runHeartbeats.Values)
+            {
+                if (!state.HasExplicitOverride)
+                {
+                    state.ApplyInterval(heartbeatSeconds);
+                    updatedRuns++;
+                }
+            }
+
+            TouchActivityLocked();
+
+            return new HeartbeatResult
+            {
+                Success = true,
+                ExitCode = 0,
+                PreviousHeartbeatSeconds = previousDefault,
+                HeartbeatSeconds = heartbeatSeconds,
+                UpdatedRuns = updatedRuns,
+                Status = GetStatusLocked()
+            };
         }
     }
 
@@ -1523,6 +1729,54 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 };
             }
 
+            case var cmd when string.Equals(cmd, SupervisorIpcCommands.SetHeartbeatSeconds, StringComparison.OrdinalIgnoreCase):
+            {
+                if (request.HeartbeatSeconds is not int requestedHeartbeatSeconds)
+                {
+                    PoolStatusSnapshot status = GetStatus();
+                    int currentDefault;
+                    lock (_sync)
+                    {
+                        currentDefault = _defaultHeartbeatSeconds;
+                    }
+
+                    var missingErr = new HeartbeatResult
+                    {
+                        Success = false,
+                        ExitCode = 2,
+                        PreviousHeartbeatSeconds = currentDefault,
+                        HeartbeatSeconds = currentDefault,
+                        RunId = string.IsNullOrWhiteSpace(request.RunId) ? null : request.RunId.Trim(),
+                        Error = $"heartbeatSeconds ({SupervisorOptions.MinHeartbeatSeconds}..{SupervisorOptions.MaxHeartbeatSeconds}) is required.",
+                        Status = status
+                    };
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = missingErr.Error,
+                        IsDraining = status.Draining,
+                        IsDrainingWhenIdle = status.DrainingWhenIdle,
+                        Status = status,
+                        HeartbeatResult = missingErr
+                    };
+                }
+
+                HeartbeatResult hb = SetHeartbeatSeconds(requestedHeartbeatSeconds, request.RunId);
+                return new SupervisorIpcResponse
+                {
+                    RequestId = request.RequestId,
+                    Success = hb.Success,
+                    ExitCode = hb.ExitCode,
+                    Error = hb.Error,
+                    IsDraining = hb.Status?.Draining ?? IsDraining,
+                    IsDrainingWhenIdle = hb.Status?.DrainingWhenIdle ?? IsDrainingWhenIdle,
+                    Status = hb.Status,
+                    HeartbeatResult = hb
+                };
+            }
+
             case SupervisorIpcCommands.Warm:
             {
                 TimeSpan? bootTimeout = request.BootTimeoutSeconds is > 0
@@ -1591,6 +1845,19 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         Success = false,
                         ExitCode = 2,
                         Error = $"--telemetry-history-cap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {requestedCap})."
+                    };
+                }
+
+                if (request.Run.HeartbeatSeconds is int requestedHeartbeat &&
+                    (requestedHeartbeat < SupervisorOptions.MinHeartbeatSeconds ||
+                     requestedHeartbeat > SupervisorOptions.MaxHeartbeatSeconds))
+                {
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = $"--heartbeat-seconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {requestedHeartbeat})."
                     };
                 }
 
@@ -4439,5 +4706,52 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
 
         public CancellationTokenSource ExecutionCts { get; }
+    }
+
+    private sealed class RunHeartbeatState
+    {
+        public RunHeartbeatState(string runId, bool hasExplicitOverride, int effectiveSeconds)
+        {
+            RunId = runId;
+            HasExplicitOverride = hasExplicitOverride;
+            EffectiveSeconds = effectiveSeconds;
+        }
+
+        public string RunId { get; }
+
+        public bool HasExplicitOverride { get; set; }
+
+        public int EffectiveSeconds { get; set; }
+
+        public ITimer? Timer { get; set; }
+
+        public bool Disposed { get; set; }
+
+        public void ApplyInterval(int seconds)
+        {
+            EffectiveSeconds = seconds;
+            if (Timer is null || Disposed)
+            {
+                return;
+            }
+
+            if (seconds <= 0)
+            {
+                Timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            }
+            else
+            {
+                TimeSpan period = TimeSpan.FromSeconds(seconds);
+                Timer.Change(period, period);
+            }
+        }
+
+        public ITimer? DetachAndMarkDisposed()
+        {
+            Disposed = true;
+            ITimer? timer = Timer;
+            Timer = null;
+            return timer;
+        }
     }
 }

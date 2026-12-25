@@ -17,6 +17,7 @@ public static class SupervisorIpcCommands
     public const string Status = "status";
     public const string Drain = "drain";
     public const string SetMaxWorkers = "setMaxWorkers";
+    public const string SetHeartbeatSeconds = "setHeartbeatSeconds";
 }
 
 /// <summary>
@@ -207,6 +208,9 @@ public sealed class SupervisorIpcRequest
     [JsonProperty("maxWorkers")]
     public int? MaxWorkers { get; init; }
 
+    [JsonProperty("heartbeatSeconds", NullValueHandling = NullValueHandling.Ignore)]
+    public int? HeartbeatSeconds { get; init; }
+
     [JsonProperty("streamProgress")]
     public bool StreamProgress { get; init; }
 
@@ -317,6 +321,9 @@ public sealed class SupervisorIpcResponse
 
     [JsonProperty("scaleResult")]
     public ScaleResult? ScaleResult { get; init; }
+
+    [JsonProperty("heartbeatResult", NullValueHandling = NullValueHandling.Ignore)]
+    public HeartbeatResult? HeartbeatResult { get; init; }
 }
 
 /// <summary>
@@ -495,6 +502,36 @@ public sealed class ScaleResult
 
     [JsonProperty("activeCap")]
     public int ActiveCap { get; init; }
+
+    [JsonProperty("error")]
+    public string? Error { get; init; }
+
+    [JsonProperty("status")]
+    public PoolStatusSnapshot? Status { get; init; }
+}
+
+/// <summary>
+/// Result returned from a supervisor <c>setHeartbeatSeconds</c> / <c>heartbeat</c> request.
+/// </summary>
+public sealed class HeartbeatResult
+{
+    [JsonProperty("success")]
+    public bool Success { get; init; }
+
+    [JsonProperty("exitCode")]
+    public int ExitCode { get; init; }
+
+    [JsonProperty("previousHeartbeatSeconds")]
+    public int PreviousHeartbeatSeconds { get; init; }
+
+    [JsonProperty("heartbeatSeconds")]
+    public int HeartbeatSeconds { get; init; }
+
+    [JsonProperty("runId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? RunId { get; init; }
+
+    [JsonProperty("updatedRuns")]
+    public int UpdatedRuns { get; init; }
 
     [JsonProperty("error")]
     public string? Error { get; init; }

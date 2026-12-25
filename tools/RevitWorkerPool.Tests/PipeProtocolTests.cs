@@ -684,6 +684,47 @@ public class PipeProtocolTests
     }
 
     [Test]
+    public void SetHeartbeatSeconds_WireContract_SerializesCamelCaseCommandAndHeartbeatResult()
+    {
+        Assert.That(SupervisorIpcCommands.SetHeartbeatSeconds, Is.EqualTo("setHeartbeatSeconds"));
+
+        var req = new SupervisorIpcRequest
+        {
+            Command = SupervisorIpcCommands.SetHeartbeatSeconds,
+            HeartbeatSeconds = 10,
+            RunId = "run-abc"
+        };
+
+        var reqObj = JObject.Parse(JsonConvert.SerializeObject(req, Formatting.None));
+        Assert.That(reqObj["command"]!.Value<string>(), Is.EqualTo("setHeartbeatSeconds"));
+        Assert.That(reqObj["heartbeatSeconds"]!.Value<int>(), Is.EqualTo(10));
+        Assert.That(reqObj["runId"]!.Value<string>(), Is.EqualTo("run-abc"));
+
+        var heartbeatResult = new HeartbeatResult
+        {
+            Success = true,
+            ExitCode = 0,
+            PreviousHeartbeatSeconds = 60,
+            HeartbeatSeconds = 10,
+            RunId = "run-abc",
+            UpdatedRuns = 1
+        };
+
+        var resp = new SupervisorIpcResponse
+        {
+            Success = true,
+            ExitCode = 0,
+            HeartbeatResult = heartbeatResult
+        };
+
+        var respObj = JObject.Parse(JsonConvert.SerializeObject(resp, Formatting.None));
+        Assert.That(respObj["heartbeatResult"]!["previousHeartbeatSeconds"]!.Value<int>(), Is.EqualTo(60));
+        Assert.That(respObj["heartbeatResult"]!["heartbeatSeconds"]!.Value<int>(), Is.EqualTo(10));
+        Assert.That(respObj["heartbeatResult"]!["runId"]!.Value<string>(), Is.EqualTo("run-abc"));
+        Assert.That(respObj["heartbeatResult"]!["updatedRuns"]!.Value<int>(), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task SendStreamingAsync_SerializesConcurrentProgressFrames_AndReturnsFinalResult()
     {
         string pipeName = $"Synthetic_IpcStream_{Guid.NewGuid():N}";
