@@ -2011,7 +2011,6 @@ public class SupervisorLifecycleTests
                             Success = true,
                             Time = 100
                         });
-                        hungObservedTest.TrySetResult(true);
                     }
 
                     await Task.Delay(Timeout.InfiniteTimeSpan, ct);
@@ -2072,7 +2071,14 @@ public class SupervisorLifecycleTests
                 hungPredicate: req => req.TestFilters is { Length: > 0 } &&
                     Array.Exists(req.TestFilters, f => f.Contains("SlowFixture", StringComparison.OrdinalIgnoreCase)),
                 hungTimeProvider: hungClock,
-                healthyTimeProvider: healthyClock),
+                healthyTimeProvider: healthyClock,
+                onHungTestCompleted: test =>
+                {
+                    if (test.FullName == "IsolationSuite.SlowFixture.TrickleStep")
+                    {
+                        hungObservedTest.TrySetResult(true);
+                    }
+                }),
             bundleLeaseFactory: _ => new CountingDisposable(static () => { }));
         supervisor.Start();
 
@@ -2137,19 +2143,27 @@ public class SupervisorLifecycleTests
         private readonly Func<TestRequest, bool> _hungPredicate;
         private readonly TimeProvider _hungTimeProvider;
         private readonly TimeProvider _healthyTimeProvider;
+        private readonly Action<TestModel>? _onHungTestCompleted;
 
         public FilterRoutingPipeClientFactory(
             Func<TestRequest, bool> hungPredicate,
             TimeProvider hungTimeProvider,
-            TimeProvider healthyTimeProvider)
+            TimeProvider healthyTimeProvider,
+            Action<TestModel>? onHungTestCompleted = null)
         {
             _hungPredicate = hungPredicate;
             _hungTimeProvider = hungTimeProvider;
             _healthyTimeProvider = healthyTimeProvider;
+            _onHungTestCompleted = onHungTestCompleted;
         }
 
         public IPipeTestClient CreateClient(LaunchedWorkerProcess worker)
-            => new FilterRoutingPipeClient(worker.PipeName, _hungPredicate, _hungTimeProvider, _healthyTimeProvider);
+            => new FilterRoutingPipeClient(
+                worker.PipeName,
+                _hungPredicate,
+                _hungTimeProvider,
+                _healthyTimeProvider,
+                _onHungTestCompleted);
 
         private sealed class FilterRoutingPipeClient : IPipeTestClient
         {
@@ -2157,6 +2171,7 @@ public class SupervisorLifecycleTests
             private readonly Func<TestRequest, bool> _hungPredicate;
             private readonly TimeProvider _hungTimeProvider;
             private readonly TimeProvider _healthyTimeProvider;
+            private readonly Action<TestModel>? _onHungTestCompleted;
             private RevitPipeTestClient? _active;
             private LaunchedWorkerProcess? _worker;
             private TimeSpan _bootTimeout;
@@ -2165,12 +2180,14 @@ public class SupervisorLifecycleTests
                 string pipeName,
                 Func<TestRequest, bool> hungPredicate,
                 TimeProvider hungTimeProvider,
-                TimeProvider healthyTimeProvider)
+                TimeProvider healthyTimeProvider,
+                Action<TestModel>? onHungTestCompleted = null)
             {
                 _pipeName = pipeName;
                 _hungPredicate = hungPredicate;
                 _hungTimeProvider = hungTimeProvider;
                 _healthyTimeProvider = healthyTimeProvider;
+                _onHungTestCompleted = onHungTestCompleted;
             }
 
             public bool IsConnected => _active?.IsConnected ?? true;
@@ -2199,7 +2216,15 @@ public class SupervisorLifecycleTests
                 Action<TestModel>? onTestCompleted = null,
                 CancellationToken cancellationToken = default)
             {
-                TimeProvider clock = _hungPredicate(request) ? _hungTimeProvider : _healthyTimeProvider;
+                bool isHung = _hungPredicate(request);
+                TimeProvider clock = isHung ? _hungTimeProvider : _healthyTimeProvider;
+                Action<TestModel>? callback = isHung && _onHungTestCompleted is not null
+                    ? test =>
+                    {
+                        onTestCompleted?.Invoke(test);
+                        _onHungTestCompleted(test);
+                    }
+                    : onTestCompleted;
                 _active = new RevitPipeTestClient(_pipeName, timeProvider: clock);
                 await _active.ConnectAndWaitForReadyAsync(_worker ?? worker, _bootTimeout, cancellationToken)
                     .ConfigureAwait(false);
@@ -2208,7 +2233,7 @@ public class SupervisorLifecycleTests
                         worker,
                         inactivityTimeout,
                         hardTimeout,
-                        onTestCompleted,
+                        callback,
                         cancellationToken)
                     .ConfigureAwait(false);
             }
