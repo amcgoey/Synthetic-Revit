@@ -143,9 +143,6 @@ namespace SyntheticTests.Features.MergeDuplicates
                     }
 
                     // 4. Additional StandardsManagement views
-                    var importSummaryVm = new ImportSummaryViewModel(new ObservableCollection<Synthetic.Features.StandardsManagement.ImportLogItem>());
-                    WpfBindingSmokeHarness.ExerciseWindow(new ImportSummaryWindow(ownerHandle, importSummaryVm), clearDataContextOnClose: true);
-
                     var selectDocVm = new SelectRevitDocumentViewModel(new[]
                     {
                         new Synthetic.Features.StandardsManagement.Models.RevitDocumentDescriptor

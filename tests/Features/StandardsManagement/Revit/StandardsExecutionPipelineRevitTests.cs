@@ -274,7 +274,7 @@ namespace SyntheticTests.Features.StandardsManagement
         }
 
         [Test]
-        public void Execute_PassesDeleteAllWarningsRecordedPreprocessor_AndSurfacesReportInImportSummaryViewModel()
+        public void Execute_PassesDeleteAllWarningsRecordedPreprocessor_AndSurfacesReportInExecutionSummaryViewModel()
         {
             WithRolledBackDocument(doc =>
             {
@@ -321,7 +321,11 @@ namespace SyntheticTests.Features.StandardsManagement
                 Assert.AreEqual(1, result.FailureReport.Records.Count);
                 Assert.That(result.ReportMarkdown, Does.Contain("Host warning captured"));
 
-                var summaryVm = new ImportSummaryViewModel(new ObservableCollection<ImportLogItem>(), failureReport: result.FailureReport);
+                var summaryVm = StandardsExecutionSummaryBuilder.Build(
+                    Array.Empty<ImportLogItem>(),
+                    Array.Empty<SerializationResultModel>(),
+                    result.FailureReport,
+                    fileDialogService: null);
                 Assert.IsTrue(summaryVm.HasWarnings);
                 Assert.AreEqual(1, summaryVm.WarningsCount);
                 Assert.That(summaryVm.GenerateMarkdown(), Does.Contain("Host warning captured"));

@@ -24,7 +24,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private readonly IProjectStandardsDashboard _parent;
         private readonly IFileDialogService _dialogService;
         private readonly IStandardsExportService _exportService;
-        private readonly IStandardsDialogService _standardsDialogService;
+        private readonly IExecutionSummaryDialogService _executionSummaryDialogService;
         private readonly IUserPromptService _userPromptService;
         private readonly ICoalescedRevitDispatcher<IStandardsManagementAdapter>? _dispatcher;
         private readonly Func<ActiveDocumentContext>? _activeDocumentContextProvider;
@@ -115,7 +115,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             IProjectStandardsDashboard parent,
             IFileDialogService dialogService,
             IStandardsExportService exportService,
-            IStandardsDialogService standardsDialogService,
+            IExecutionSummaryDialogService executionSummaryDialogService,
             IUserPromptService userPromptService,
             ICoalescedRevitDispatcher<IStandardsManagementAdapter>? dispatcher = null,
             Func<ActiveDocumentContext>? activeDocumentContextProvider = null,
@@ -124,7 +124,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _parent = parent ?? throw new ArgumentNullException(nameof(parent));
             _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
             _exportService = exportService ?? throw new ArgumentNullException(nameof(exportService));
-            _standardsDialogService = standardsDialogService ?? throw new ArgumentNullException(nameof(standardsDialogService));
+            _executionSummaryDialogService = executionSummaryDialogService ?? throw new ArgumentNullException(nameof(executionSummaryDialogService));
             _userPromptService = userPromptService ?? throw new ArgumentNullException(nameof(userPromptService));
             _dispatcher = dispatcher;
             _activeDocumentContextProvider = activeDocumentContextProvider;
@@ -309,8 +309,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             if (tracker.Count > 0)
             {
-                var summaryVM = new ImportSummaryViewModel(tracker, _dialogService, failureReport);
-                _standardsDialogService.ShowImportSummary(summaryVM);
+                ExecutionSummaryViewModel summaryVM = StandardsExecutionSummaryBuilder.Build(
+                    tracker,
+                    allResults,
+                    failureReport,
+                    _dialogService);
+                _executionSummaryDialogService.Show(summaryVM);
             }
 
             ReconcileQueueItems(stagedItems, allResults, itemKeyByModel);

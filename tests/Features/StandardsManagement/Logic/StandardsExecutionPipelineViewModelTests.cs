@@ -27,6 +27,7 @@ namespace SyntheticTests.Features.StandardsManagement
         private FakeStandardsManagementAdapter _adapter = null!;
         private SynchronousRevitDispatcher<IStandardsManagementAdapter> _dispatcher = null!;
         private FakeStandardsDialogService _standardsDialogService = null!;
+        private FakeExecutionSummaryDialogService _executionSummaryDialogService = null!;
         private FakeFileDialogService _fileDialogService = null!;
         private FakeGuardrailPromptService _guardrailService = null!;
         private FakeUserPromptService _userPromptService = null!;
@@ -39,6 +40,7 @@ namespace SyntheticTests.Features.StandardsManagement
             _adapter = new FakeStandardsManagementAdapter();
             _dispatcher = new SynchronousRevitDispatcher<IStandardsManagementAdapter>(_adapter);
             _standardsDialogService = new FakeStandardsDialogService();
+            _executionSummaryDialogService = new FakeExecutionSummaryDialogService();
             _fileDialogService = new FakeFileDialogService();
             _guardrailService = new FakeGuardrailPromptService(GuardrailResult.Overwrite);
             _userPromptService = new FakeUserPromptService();
@@ -66,6 +68,7 @@ namespace SyntheticTests.Features.StandardsManagement
             return new ProjectStandardsDashboardViewModel(
                 _dispatcher,
                 _standardsDialogService,
+                _executionSummaryDialogService,
                 _fileDialogService,
                 _exportService,
                 _userPromptService,
@@ -95,7 +98,8 @@ namespace SyntheticTests.Features.StandardsManagement
             Assert.IsTrue(File.Exists(_tempSavePath), "Save-only execution must write JSON on UI thread.");
             string logPath = Path.ChangeExtension(_tempSavePath, ".log.md");
             Assert.IsTrue(File.Exists(logPath), "Save-only execution must write .log.md on UI thread.");
-            Assert.AreEqual(1, _standardsDialogService.ShownImportSummaries.Count, "Import summary dialog must be shown.");
+            Assert.AreEqual(1, _executionSummaryDialogService.ShownDialogs.Count, "Execution summary dialog must be shown.");
+            Assert.AreEqual(5, _executionSummaryDialogService.ShownDialogs[0].KpiCards.Count, "Standards summary must emit 5 KPI cards.");
             Assert.AreEqual(0, dashboard.StagingQueue.Count, "Saved item should be purged from staging queue.");
         }
 
@@ -166,8 +170,8 @@ namespace SyntheticTests.Features.StandardsManagement
             Assert.AreEqual(1, _adapter.ExecuteStandardsPlanCallCount);
             Assert.IsTrue(_guardrailService.PromptedPaths.Count > 0, "ProtectedPaths from ActiveDocumentContext must trigger guardrail on UI thread.");
             Assert.IsTrue(File.Exists(_tempSavePath), "Phase 2 JSON must be written on UI thread.");
-            Assert.AreEqual(1, _standardsDialogService.ShownImportSummaries.Count);
-            Assert.AreEqual(1, _standardsDialogService.ShownImportSummaries[0].WarningsCount);
+            Assert.AreEqual(1, _executionSummaryDialogService.ShownDialogs.Count);
+            Assert.AreEqual(1, _executionSummaryDialogService.ShownDialogs[0].WarningsCount);
             Assert.AreEqual(0, dashboard.StagingQueue.Count, "Succeeded item must be purged by ItemKey.");
         }
 
@@ -259,6 +263,7 @@ namespace SyntheticTests.Features.StandardsManagement
             var dashboard = new ProjectStandardsDashboardViewModel(
                 pendingDispatcher,
                 _standardsDialogService,
+                _executionSummaryDialogService,
                 _fileDialogService,
                 _exportService,
                 _userPromptService,
@@ -284,7 +289,7 @@ namespace SyntheticTests.Features.StandardsManagement
             await runTask;
 
             Assert.IsFalse(File.Exists(_tempSavePath), "Disposed dashboard must suppress post-await Phase 2 export.");
-            Assert.AreEqual(0, _standardsDialogService.ShownImportSummaries.Count);
+            Assert.AreEqual(0, _executionSummaryDialogService.ShownDialogs.Count);
             Assert.AreEqual(1, dashboard.StagingQueue.Count);
         }
 
@@ -383,11 +388,19 @@ namespace SyntheticTests.Features.StandardsManagement
 
             vm.RunQueueCommand.Execute(null!);
 
-            Assert.AreEqual(1, _standardsDialogService.ShownImportSummaries.Count);
-            var logItems = _standardsDialogService.ShownImportSummaries[0].LogItems;
-            Assert.AreEqual(2, logItems.Count);
-            Assert.AreEqual("Merged Alias", logItems[0].Action);
-            Assert.AreEqual("Alias Fail", logItems[1].Action);
+            Assert.AreEqual(1, _executionSummaryDialogService.ShownDialogs.Count);
+            ExecutionSummaryViewModel summaryVm = _executionSummaryDialogService.ShownDialogs[0];
+            Assert.AreEqual(5, summaryVm.KpiCards.Count);
+            Assert.AreEqual("Merged Alias", summaryVm.KpiCards[3].Label);
+            Assert.AreEqual(1, summaryVm.KpiCards[3].Value);
+            Assert.AreEqual("Errors", summaryVm.KpiCards[4].Label);
+            Assert.AreEqual(1, summaryVm.KpiCards[4].Value);
+            var rows = summaryVm.Rows;
+            Assert.AreEqual(2, rows.Count);
+            Assert.AreEqual("Merged Alias", rows[0].ActionOrStatus);
+            Assert.AreEqual("Alias Fail", rows[1].ActionOrStatus);
+            Assert.That(summaryVm.GenerateMarkdown(), Does.Contain("| **Aliases Merged** | 1 |"));
+            Assert.That(summaryVm.GenerateMarkdown(), Does.Contain("| **Errors / Failed** | 1 |"));
         }
 
         private sealed class PendingDispatcherStub : ICoalescedRevitDispatcher<IStandardsManagementAdapter>
