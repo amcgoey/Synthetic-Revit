@@ -1306,6 +1306,159 @@ public class ShardingAndTrxMergerTests
         Assert.That(launcher.Workers.All(w => w.IsTerminated), Is.True);
     }
 
+    [Test]
+    public void CreatePlanWithDiagnostics_BootCostGatedWaveModes_SelectsStaticExplicitOrHybridDeterministically()
+    {
+        const ulong TwelveGiB = 12UL * 1024 * 1024 * 1024;
+        const int activeCap = 4;
+
+        // 12 isolated-doc units with distinct weights (100s, 95s, ..., 45s -> total = 870s, perWorker = 217.5s >= 4 * 15s = 60s).
+        var units12 = Enumerable.Range(1, 12)
+            .Select(i => new DiscoveredFixtureTests(
+                $"WaveSuite.Iso{i:D2}",
+                new[] { $"WaveSuite.Iso{i:D2}.Run" },
+                TotalMethodsInFixture: 1,
+                MethodCategories: new Dictionary<string, IReadOnlyCollection<string>>
+                {
+                    [$"WaveSuite.Iso{i:D2}.Run"] = new[] { "RevitIsolatedDoc" }
+                },
+                FixtureCategories: new[] { "RevitIsolatedDoc" }))
+            .ToArray();
+
+        var heavyMethodDurations = Enumerable.Range(1, 12)
+            .ToDictionary(
+                i => $"WaveSuite.Iso{i:D2}.Run",
+                i => (105.0 - i * 5.0) * 1000.0); // 100s down to 45s
+
+        var heavyPriors = new ShardTimingPriors(TargetMethodDurationsMs: heavyMethodDurations);
+
+        // Gate 1: explicit --shards -> "explicit", chunkCount <= ActiveCap
+        ShardPlanResult explicitPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            heavyPriors,
+            requestedShards: 3,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(explicitPlan.WaveMode, Is.EqualTo(DurationWeightedLptSharder.ExplicitWaveMode));
+        Assert.That(explicitPlan.Shards.Count, Is.EqualTo(3));
+
+        // Gate 2: --no-shim -> "static", chunkCount <= ActiveCap
+        ShardPlanResult noShimPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: false,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(noShimPlan.WaveMode, Is.EqualTo(DurationWeightedLptSharder.StaticWaveMode));
+        Assert.That(noShimPlan.Shards.Count, Is.LessThanOrEqualTo(activeCap));
+
+        // Gate 3: initial available RAM < 12 GiB -> "static", chunkCount <= ActiveCap
+        ShardPlanResult lowRamPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB - 1);
+        Assert.That(lowRamPlan.WaveMode, Is.EqualTo(DurationWeightedLptSharder.StaticWaveMode));
+        Assert.That(lowRamPlan.Shards.Count, Is.LessThanOrEqualTo(activeCap));
+
+        // Gate 4: estimated per-worker work < 4 * B_boot (cold prior 15,000 ms => threshold 60,000 ms).
+        // Total = 4 * 59,000 = 236,000 ms => perWorker = 59,000 < 60,000 => "static".
+        var shortPriors = new ShardTimingPriors(
+            TargetMethodDurationsMs: Enumerable.Range(1, 12)
+                .ToDictionary(i => $"WaveSuite.Iso{i:D2}.Run", _ => 236_000.0 / 12.0));
+        ShardPlanResult shortColdPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            shortPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(shortColdPlan.WaveMode, Is.EqualTo(DurationWeightedLptSharder.StaticWaveMode));
+        Assert.That(shortColdPlan.Shards.Count, Is.LessThanOrEqualTo(activeCap));
+
+        // Empirical B_boot override: total = 4 * 80,000 = 320,000 ms => perWorker = 80,000 ms.
+        // With B_boot = 25,000 ms (4 * B_boot = 100,000 ms), 80,000 < 100,000 => "static".
+        // With B_boot = 20,000 ms (4 * B_boot = 80,000 ms), 80,000 >= 80,000 => "hybrid".
+        var boundaryDurations = Enumerable.Range(1, 12)
+            .ToDictionary(i => $"WaveSuite.Iso{i:D2}.Run", _ => 320_000.0 / 12.0);
+        ShardPlanResult highBootStatic = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            new ShardTimingPriors(TargetMethodDurationsMs: boundaryDurations, BootDurationMs: 25_000.0),
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(highBootStatic.WaveMode, Is.EqualTo(DurationWeightedLptSharder.StaticWaveMode));
+        Assert.That(highBootStatic.Shards.Count, Is.LessThanOrEqualTo(activeCap));
+
+        ShardPlanResult exactBoundaryHybrid = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            new ShardTimingPriors(TargetMethodDurationsMs: boundaryDurations, BootDurationMs: 20_000.0),
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(exactBoundaryHybrid.WaveMode, Is.EqualTo(DurationWeightedLptSharder.HybridWaveMode));
+        Assert.That(exactBoundaryHybrid.Shards.Count, Is.EqualTo(Math.Min(12, 2 * activeCap)));
+
+        // All gates false: "hybrid" mode, min(unitCount=12, 2 * ActiveCap=8) = 8 LPT-ordered chunks,
+        // heaviest first in Wave 1 (non-increasing EstimatedWeightMs), deterministic across calls.
+        ShardPlanResult hybridPlanA = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        ShardPlanResult hybridPlanB = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12.Reverse().ToArray(),
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+
+        Assert.That(hybridPlanA.WaveMode, Is.EqualTo(DurationWeightedLptSharder.HybridWaveMode));
+        Assert.That(hybridPlanA.Shards.Count, Is.EqualTo(8));
+        for (int i = 0; i < hybridPlanA.Shards.Count; i++)
+        {
+            Assert.That(hybridPlanA.Shards[i].ShardIndex, Is.EqualTo(i));
+            Assert.That(hybridPlanA.Shards[i].RicaunTestFilters, Is.EqualTo(hybridPlanB.Shards[i].RicaunTestFilters));
+            if (i > 0)
+            {
+                Assert.That(
+                    hybridPlanA.Shards[i - 1].EstimatedWeightMs,
+                    Is.GreaterThanOrEqualTo(hybridPlanA.Shards[i].EstimatedWeightMs),
+                    "Hybrid chunks must be ordered heaviest-first so Wave 1 runs the heaviest chunks.");
+            }
+        }
+
+        // Fewer units than 2 * ActiveCap: chunkCount == min(unitCount=5, 2 * 4) = 5.
+        var fiveUnits = units12.Take(5).ToArray();
+        ShardPlanResult hybridFive = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            fiveUnits,
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(hybridFive.WaveMode, Is.EqualTo(DurationWeightedLptSharder.HybridWaveMode));
+        Assert.That(hybridFive.Shards.Count, Is.EqualTo(5));
+    }
+
     private sealed class NoOpDisposable : IDisposable
     {
         public void Dispose()

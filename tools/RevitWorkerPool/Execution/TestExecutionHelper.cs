@@ -32,7 +32,9 @@ internal readonly record struct RunPlanPreparationResult(
     bool ShouldExecute,
     IReadOnlyList<TestShardPlan> Shards,
     OneShotRunResult? ImmediateResult,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null,
+    string WaveMode = DurationWeightedLptSharder.StaticWaveMode,
+    double BootDurationMs = FixtureTimingCache.DefaultBootDurationPriorMs);
 
 /// <summary>
 /// Completed pipe execution outcome and wall-clock timestamps for a single shard.
@@ -130,7 +132,8 @@ internal static class TestExecutionHelper
         bool shimEnabled,
         Action<string>? logger,
         ShardGranularity shardGranularity = ShardGranularity.IsolatedDocMethods,
-        int splitThresholdSeconds = DurationWeightedLptSharder.DefaultSplitThresholdSeconds)
+        int splitThresholdSeconds = DurationWeightedLptSharder.DefaultSplitThresholdSeconds,
+        ulong? initialAvailableBytes = null)
     {
         ArgumentNullException.ThrowIfNull(timingCache);
 
@@ -181,6 +184,9 @@ internal static class TestExecutionHelper
         }
 
         ShardTimingPriors priors = timingCache.BuildTimingPriors(revitVersion);
+        double effectiveBootMs = priors.BootDurationMs is double b && double.IsFinite(b) && b > 0.0
+            ? b
+            : FixtureTimingCache.DefaultBootDurationPriorMs;
 
         ShardPlanResult planResult = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
             discoveryResult.Fixtures,
@@ -188,7 +194,9 @@ internal static class TestExecutionHelper
             requestedShards,
             maxActiveWorkers,
             shardGranularity,
-            splitThresholdSeconds);
+            splitThresholdSeconds,
+            shimEnabled,
+            initialAvailableBytes);
 
         foreach (string warning in planResult.Warnings)
         {
@@ -198,13 +206,15 @@ internal static class TestExecutionHelper
         logger?.Invoke(
             $"[runner] Planned {planResult.Shards.Count} shard(s) across {planResult.UnitCount} unit(s) " +
             $"/ {planResult.FixtureCount} fixture(s) ({discoveryResult.TestFullNames.Count} test method(s), " +
-            $"granularity={planResult.Granularity}).");
+            $"granularity={planResult.Granularity}, waveMode={planResult.WaveMode}).");
 
         return new RunPlanPreparationResult(
             ShouldExecute: true,
             Shards: planResult.Shards,
             ImmediateResult: null,
-            Warnings: planResult.Warnings);
+            Warnings: planResult.Warnings,
+            WaveMode: planResult.WaveMode,
+            BootDurationMs: effectiveBootMs);
     }
 
     public static async Task<OneShotRunResult> ExecuteOnReadyWorkerAsync(
