@@ -10,7 +10,13 @@ namespace Synthetic.RevitDOM.Operations
     {
         IEnumerable<ObjectModel> ByRevit(IEnumerable<Element> elements, Document doc, bool isTemplate, IProgress<string>? progress = null, CancellationToken cancellationToken = default);
         IEnumerable<DuplicateClusterModel> Analyze(IEnumerable<ObjectModel> models, Document doc, IProgress<string>? progress = null, CancellationToken cancellationToken = default);
-        IEnumerable<SerializationResultModel> ToRevit(IEnumerable<ObjectModel> models, Document doc, IProgress<string>? progress = null, CancellationToken cancellationToken = default, IFailuresPreprocessor? failuresPreprocessor = null);
+        IEnumerable<SerializationResultModel> ToRevit(
+            IEnumerable<ObjectModel> models,
+            Document doc,
+            IProgress<string>? progress = null,
+            CancellationToken cancellationToken = default,
+            IFailuresPreprocessor? failuresPreprocessor = null,
+            RedirectionDetailLevel detailLevel = RedirectionDetailLevel.SummaryOnly);
         ObjectModel? ExtractCategory(Category category, Document doc, bool isTemplate);
         IEnumerable<Element> GatherRootElements(Document doc, IReadOnlyCollection<string>? selectedGroupings = null, CancellationToken cancellationToken = default);
     }

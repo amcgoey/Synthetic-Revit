@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using Autodesk.Revit.DB;
 using RevitView = Autodesk.Revit.DB.View;
 
 using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Translation;
 
 namespace Synthetic.RevitDOM.Operations
 {
@@ -14,15 +17,32 @@ namespace Synthetic.RevitDOM.Operations
     /// </summary>
     public static class AliasSwapEngine
     {
-        private static readonly (Func<OverrideGraphicSettings, ElementId> GetPattern, Action<OverrideGraphicSettings, ElementId> SetPattern)[] PatternCheckers =
-            new (Func<OverrideGraphicSettings, ElementId> GetPattern, Action<OverrideGraphicSettings, ElementId> SetPattern)[]
+        private readonly struct PatternChecker
+        {
+            public PatternChecker(
+                string name,
+                Func<OverrideGraphicSettings, ElementId> getPattern,
+                Action<OverrideGraphicSettings, ElementId> setPattern)
             {
-                (s => s.ProjectionLinePatternId, (s, id) => s.SetProjectionLinePatternId(id)),
-                (s => s.CutLinePatternId, (s, id) => s.SetCutLinePatternId(id)),
-                (s => s.SurfaceForegroundPatternId, (s, id) => s.SetSurfaceForegroundPatternId(id)),
-                (s => s.SurfaceBackgroundPatternId, (s, id) => s.SetSurfaceBackgroundPatternId(id)),
-                (s => s.CutForegroundPatternId, (s, id) => s.SetCutForegroundPatternId(id)),
-                (s => s.CutBackgroundPatternId, (s, id) => s.SetCutBackgroundPatternId(id))
+                Name = name;
+                GetPattern = getPattern;
+                SetPattern = setPattern;
+            }
+
+            public string Name { get; }
+            public Func<OverrideGraphicSettings, ElementId> GetPattern { get; }
+            public Action<OverrideGraphicSettings, ElementId> SetPattern { get; }
+        }
+
+        private static readonly PatternChecker[] PatternCheckers =
+            new PatternChecker[]
+            {
+                new PatternChecker("ProjectionLinePatternId", s => s.ProjectionLinePatternId, (s, id) => s.SetProjectionLinePatternId(id)),
+                new PatternChecker("CutLinePatternId", s => s.CutLinePatternId, (s, id) => s.SetCutLinePatternId(id)),
+                new PatternChecker("SurfaceForegroundPatternId", s => s.SurfaceForegroundPatternId, (s, id) => s.SetSurfaceForegroundPatternId(id)),
+                new PatternChecker("SurfaceBackgroundPatternId", s => s.SurfaceBackgroundPatternId, (s, id) => s.SetSurfaceBackgroundPatternId(id)),
+                new PatternChecker("CutForegroundPatternId", s => s.CutForegroundPatternId, (s, id) => s.SetCutForegroundPatternId(id)),
+                new PatternChecker("CutBackgroundPatternId", s => s.CutBackgroundPatternId, (s, id) => s.SetCutBackgroundPatternId(id))
             };
 
         /// <summary>
@@ -32,15 +52,23 @@ namespace Synthetic.RevitDOM.Operations
         /// <param name="doc">The Revit document.</param>
         /// <param name="oldId">The old element ID (alias to replace).</param>
         /// <param name="newId">The new element ID (standard to use).</param>
-        /// <returns>A <see cref="RedirectionResultModel"/> capturing count metrics and telemetry logs.</returns>
-        public static RedirectionResultModel SwapElementReferences(Document doc, ElementId oldId, ElementId newId)
+        /// <param name="detailLevel">Controls whether itemized <see cref="RedirectionItemStatus.Swapped"/> audit entries are recorded.</param>
+        /// <param name="maxItems">Maximum number of <see cref="RedirectionItemStatus.Swapped"/> audit entries retained when <paramref name="detailLevel"/> is <see cref="RedirectionDetailLevel.Itemized"/>.</param>
+        /// <returns>A <see cref="RedirectionResultModel"/> capturing count metrics, phase timings, and telemetry logs.</returns>
+        public static RedirectionResultModel SwapElementReferences(
+            Document doc,
+            ElementId oldId,
+            ElementId newId,
+            RedirectionDetailLevel detailLevel = RedirectionDetailLevel.SummaryOnly,
+            int maxItems = RedirectionResultModel.DefaultMaxItems)
         {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             if (oldId == null) throw new ArgumentNullException(nameof(oldId));
             if (newId == null) throw new ArgumentNullException(nameof(newId));
+            if (maxItems < 0) throw new ArgumentOutOfRangeException(nameof(maxItems), "maxItems must be non-negative.");
 
             var map = new Dictionary<ElementId, ElementId> { { oldId, newId } };
-            return SwapElementReferences(doc, map);
+            return SwapElementReferences(doc, map, detailLevel, maxItems);
         }
 
         /// <summary>
@@ -49,11 +77,18 @@ namespace Synthetic.RevitDOM.Operations
         /// </summary>
         /// <param name="doc">The Revit document.</param>
         /// <param name="oldIdToNewIdMap">Dictionary mapping old element IDs (aliases) to new element IDs (standards).</param>
-        /// <returns>A <see cref="RedirectionResultModel"/> capturing count metrics and telemetry logs.</returns>
-        public static RedirectionResultModel SwapElementReferences(Document doc, IDictionary<ElementId, ElementId> oldIdToNewIdMap)
+        /// <param name="detailLevel">Controls whether itemized <see cref="RedirectionItemStatus.Swapped"/> audit entries are recorded.</param>
+        /// <param name="maxItems">Maximum number of <see cref="RedirectionItemStatus.Swapped"/> audit entries retained when <paramref name="detailLevel"/> is <see cref="RedirectionDetailLevel.Itemized"/>.</param>
+        /// <returns>A <see cref="RedirectionResultModel"/> capturing count metrics, phase timings, and telemetry logs.</returns>
+        public static RedirectionResultModel SwapElementReferences(
+            Document doc,
+            IDictionary<ElementId, ElementId> oldIdToNewIdMap,
+            RedirectionDetailLevel detailLevel = RedirectionDetailLevel.SummaryOnly,
+            int maxItems = RedirectionResultModel.DefaultMaxItems)
         {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             if (oldIdToNewIdMap == null) throw new ArgumentNullException(nameof(oldIdToNewIdMap));
+            if (maxItems < 0) throw new ArgumentOutOfRangeException(nameof(maxItems), "maxItems must be non-negative.");
             if (!doc.IsModifiable)
             {
                 throw new InvalidOperationException("AliasSwapEngine.SwapElementReferences must be called within an active modifiable transaction.");
@@ -63,523 +98,1033 @@ namespace Synthetic.RevitDOM.Operations
             if (oldIdToNewIdMap.Count == 0) return result;
 
             List<Category> allCats = GetAllCategories(doc);
-            ExecuteSwapPhases(doc, oldIdToNewIdMap, allCats, result);
+            ExecuteSwapPhases(doc, oldIdToNewIdMap, allCats, result, detailLevel, maxItems);
 
             return result;
         }
 
         /// <summary>
-        /// Executes all 4 reference swapping phases across elements, category styles, compound structures, and view graphic overrides for the redirection dictionary.
+        /// Executes all 4 outer collection passes covering the 6 redirection phases across elements,
+        /// category styles, compound structures, and view graphic overrides for the redirection dictionary.
         /// </summary>
-        /// <param name="doc">The Revit document.</param>
-        /// <param name="oldIdToNewIdMap">Dictionary mapping old element IDs to target standard element IDs.</param>
-        /// <param name="allCats">Pre-gathered list of all categories and subcategories in the document.</param>
-        /// <param name="result">The redirection result model to update with telemetry metrics.</param>
-        private static void ExecuteSwapPhases(Document doc, IDictionary<ElementId, ElementId> oldIdToNewIdMap, List<Category> allCats, RedirectionResultModel result)
+        private static void ExecuteSwapPhases(
+            Document doc,
+            IDictionary<ElementId, ElementId> oldIdToNewIdMap,
+            List<Category> allCats,
+            RedirectionResultModel result,
+            RedirectionDetailLevel detailLevel,
+            int maxItems)
         {
-            // 1a. Remap Group and AssemblyInstance element types
-            try
-            {
-                var groups = new FilteredElementCollector(doc)
-                    .OfClass(typeof(Group))
-                    .Cast<Group>();
-
-                bool groupsChanged = false;
-                foreach (Group group in groups)
-                {
-                    if (group == null || !group.IsValidObject) continue;
-                    ElementId groupTypeId = group.GetTypeId();
-                    if (groupTypeId != null && oldIdToNewIdMap.TryGetValue(groupTypeId, out ElementId targetId))
-                    {
-                        GroupType targetGroupType = doc.GetElement(targetId) as GroupType;
-                        if (targetGroupType != null)
-                        {
-                            try
-                            {
-                                group.GroupType = targetGroupType;
-                                result.InstancesCount++;
-                                groupsChanged = true;
-                            }
-                            catch (Exception ex)
-                            {
-                                result.Warnings.Add($"Error setting GroupType for group {group.Id}: {ex.Message}");
-                            }
-                        }
-                    }
-                }
-
-                if (groupsChanged)
-                {
-                    doc.Regenerate();
-                }
-            }
-            catch (Exception ex)
-            {
-                result.Errors.Add($"Error remapping groups: {ex.Message}");
-            }
+            long totalStart = Stopwatch.GetTimestamp();
+            long[] phaseTicks = new long[6];
+            int viewCategorySwappedCount = 0;
+            int viewFilterAndElementSwappedCount = 0;
 
             try
             {
-                var assemblies = new FilteredElementCollector(doc)
-                    .OfClass(typeof(AssemblyInstance))
-                    .Cast<AssemblyInstance>();
-
-                bool assembliesChanged = false;
-                foreach (AssemblyInstance assembly in assemblies)
+                // 1a. Remap Group and AssemblyInstance element types (InstanceAndTypeRemapping)
+                long phaseStart = Stopwatch.GetTimestamp();
+                try
                 {
-                    if (assembly == null || !assembly.IsValidObject) continue;
-                    ElementId asmTypeId = assembly.GetTypeId();
-                    if (asmTypeId != null && oldIdToNewIdMap.TryGetValue(asmTypeId, out ElementId targetId))
+                    var groups = new FilteredElementCollector(doc)
+                        .OfClass(typeof(Group))
+                        .Cast<Group>();
+
+                    bool groupsChanged = false;
+                    foreach (Group group in groups)
                     {
-                        AssemblyType targetAssemblyType = doc.GetElement(targetId) as AssemblyType;
-                        if (targetAssemblyType != null)
+                        if (group == null || !group.IsValidObject) continue;
+                        ElementId groupTypeId = group.GetTypeId();
+                        if (groupTypeId != null && oldIdToNewIdMap.TryGetValue(groupTypeId, out ElementId targetId))
                         {
-                            try
+                            GroupType? targetGroupType = doc.GetElement(targetId) as GroupType;
+                            if (targetGroupType != null)
                             {
-                                assembly.ChangeTypeId(targetId);
-                                result.InstancesCount++;
-                                assembliesChanged = true;
-                            }
-                            catch (Exception ex)
-                            {
-                                result.Warnings.Add($"Error changing type for assembly instance {assembly.Id}: {ex.Message}");
-                            }
-                        }
-                    }
-                }
+                                string targetElemId = FormatId(group.Id);
+                                string targetCategory = GetCategoryName(group);
+                                string oldIdStr = FormatId(groupTypeId);
+                                string newIdStr = FormatId(targetId);
 
-                if (assembliesChanged)
-                {
-                    doc.Regenerate();
-                }
-            }
-            catch (Exception ex)
-            {
-                result.Errors.Add($"Error remapping assemblies: {ex.Message}");
-            }
-
-            // 1b. Swap FamilyInstance symbols and ElementId parameters of all elements
-            try
-            {
-                var familyInstances = new FilteredElementCollector(doc)
-                    .OfClass(typeof(FamilyInstance))
-                    .Cast<FamilyInstance>()
-                    .Where(fi => fi != null && fi.IsValidObject)
-                    .ToList();
-
-                var activatedSymbols = new HashSet<ElementId>();
-
-                foreach (FamilyInstance fi in familyInstances)
-                {
-                    // Skip family instances inside a group to prevent group definition corruption
-                    if (fi.GroupId != null && fi.GroupId != ElementId.InvalidElementId) continue;
-
-                    ElementId currentTypeId = fi.GetTypeId();
-                    if (currentTypeId != null && oldIdToNewIdMap.TryGetValue(currentTypeId, out ElementId targetId))
-                    {
-                        FamilySymbol targetSymbol = doc.GetElement(targetId) as FamilySymbol;
-                        if (targetSymbol != null)
-                        {
-                            try
-                            {
-                                if (!targetSymbol.IsActive && !activatedSymbols.Contains(targetSymbol.Id))
-                                {
-                                    targetSymbol.Activate();
-                                    doc.Regenerate();
-                                    activatedSymbols.Add(targetSymbol.Id);
-                                }
-
-                                fi.Symbol = targetSymbol;
-                                result.InstancesCount++;
-                            }
-                            catch (Exception ex)
-                            {
-                                result.Warnings.Add($"Error remapping FamilyInstance {fi.Id} symbol: {ex.Message}");
-                            }
-                        }
-                    }
-                }
-
-                // Swap in all writeable ElementId parameters of all elements (instances and types)
-                var instances = new FilteredElementCollector(doc)
-                    .WhereElementIsNotElementType()
-                    .ToElements();
-                var types = new FilteredElementCollector(doc)
-                    .WhereElementIsElementType()
-                    .ToElements();
-
-                var allElements = instances.Concat(types).ToList();
-
-                foreach (Element elem in allElements)
-                {
-                    if (elem == null || !elem.IsValidObject) continue;
-
-                    // Skip internal C++ unmanaged elements or elements without valid categories
-                    try
-                    {
-                        if (elem.Category == null) continue;
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    // Skip Group instances, Group types, Assemblies, and member elements inside a group to avoid corrupting group definition consistency
-                    if (elem is Group || elem is GroupType || elem is AssemblyInstance || elem is AssemblyType) continue;
-                    try
-                    {
-                        if (elem.GroupId != null && elem.GroupId != ElementId.InvalidElementId) continue;
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        ElementId catId = elem.Category.Id;
-                        if (catId == new ElementId(BuiltInCategory.OST_IOSModelGroups) ||
-                            catId == new ElementId(BuiltInCategory.OST_IOSDetailGroups))
-                        {
-                            continue;
-                        }
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    ParameterSet? paramSet = null;
-                    try
-                    {
-                        paramSet = elem.Parameters;
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    if (paramSet == null) continue;
-
-                    bool elemModified = false;
-                    foreach (Parameter param in paramSet)
-                    {
-                        try
-                        {
-                            if (param == null || !param.HasValue || param.IsReadOnly || param.StorageType != StorageType.ElementId) continue;
-
-                            // Skip internal group management or type definition built-in parameters
-                            if (param.Definition is InternalDefinition internalDef)
-                            {
-                                BuiltInParameter bip = internalDef.BuiltInParameter;
-                                if (bip == BuiltInParameter.ELEM_TYPE_PARAM ||
-                                    bip == BuiltInParameter.ELEM_CATEGORY_PARAM ||
-                                    bip == BuiltInParameter.ELEM_FAMILY_PARAM ||
-                                    bip == BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM)
-                                {
-                                    continue;
-                                }
-                            }
-
-                            ElementId valId = param.AsElementId();
-                            if (valId != null && oldIdToNewIdMap.TryGetValue(valId, out ElementId targetId))
-                            {
                                 try
                                 {
-                                    param.Set(targetId);
-                                    result.ParametersCount++;
-                                    elemModified = true;
+                                    group.GroupType = targetGroupType;
+                                    result.InstancesCount++;
+                                    groupsChanged = true;
+
+                                    if (detailLevel == RedirectionDetailLevel.Itemized)
+                                    {
+                                        result.RecordAuditItem(CreateAuditItem(
+                                            targetElemId,
+                                            targetCategory,
+                                            "GroupType",
+                                            oldIdStr,
+                                            newIdStr,
+                                            RedirectionPhase.InstanceAndTypeRemapping,
+                                            RedirectionItemStatus.Swapped,
+                                            $"Remapped GroupType from {oldIdStr} to {newIdStr}."), detailLevel, maxItems);
+                                    }
                                 }
                                 catch (Exception ex)
                                 {
-                                    result.Warnings.Add($"Parameter set error on element {elem.Id}: {ex.Message}");
+                                    string warning = $"Error setting GroupType for group {targetElemId}: {ex.Message}";
+                                    result.Warnings.Add(warning);
+                                    result.RecordAuditItem(CreateAuditItem(
+                                        targetElemId,
+                                        targetCategory,
+                                        "GroupType",
+                                        oldIdStr,
+                                        newIdStr,
+                                        RedirectionPhase.InstanceAndTypeRemapping,
+                                        RedirectionItemStatus.Warning,
+                                        warning), detailLevel, maxItems);
                                 }
+                            }
+                        }
+                    }
+
+                    if (groupsChanged)
+                    {
+                        doc.Regenerate();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    string err = $"Error remapping groups: {ex.Message}";
+                    result.Errors.Add(err);
+                    result.RecordAuditItem(CreateAuditItem(
+                        string.Empty,
+                        string.Empty,
+                        "Groups",
+                        string.Empty,
+                        string.Empty,
+                        RedirectionPhase.InstanceAndTypeRemapping,
+                        RedirectionItemStatus.Failed,
+                        err), detailLevel, maxItems);
+                }
+
+                try
+                {
+                    var assemblies = new FilteredElementCollector(doc)
+                        .OfClass(typeof(AssemblyInstance))
+                        .Cast<AssemblyInstance>();
+
+                    bool assembliesChanged = false;
+                    foreach (AssemblyInstance assembly in assemblies)
+                    {
+                        if (assembly == null || !assembly.IsValidObject) continue;
+                        ElementId asmTypeId = assembly.GetTypeId();
+                        if (asmTypeId != null && oldIdToNewIdMap.TryGetValue(asmTypeId, out ElementId targetId))
+                        {
+                            AssemblyType? targetAssemblyType = doc.GetElement(targetId) as AssemblyType;
+                            if (targetAssemblyType != null)
+                            {
+                                string targetElemId = FormatId(assembly.Id);
+                                string targetCategory = GetCategoryName(assembly);
+                                string oldIdStr = FormatId(asmTypeId);
+                                string newIdStr = FormatId(targetId);
+
+                                try
+                                {
+                                    assembly.ChangeTypeId(targetId);
+                                    result.InstancesCount++;
+                                    assembliesChanged = true;
+
+                                    if (detailLevel == RedirectionDetailLevel.Itemized)
+                                    {
+                                        result.RecordAuditItem(CreateAuditItem(
+                                            targetElemId,
+                                            targetCategory,
+                                            "AssemblyType",
+                                            oldIdStr,
+                                            newIdStr,
+                                            RedirectionPhase.InstanceAndTypeRemapping,
+                                            RedirectionItemStatus.Swapped,
+                                            $"Remapped AssemblyType from {oldIdStr} to {newIdStr}."), detailLevel, maxItems);
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    string warning = $"Error changing type for assembly instance {targetElemId}: {ex.Message}";
+                                    result.Warnings.Add(warning);
+                                    result.RecordAuditItem(CreateAuditItem(
+                                        targetElemId,
+                                        targetCategory,
+                                        "AssemblyType",
+                                        oldIdStr,
+                                        newIdStr,
+                                        RedirectionPhase.InstanceAndTypeRemapping,
+                                        RedirectionItemStatus.Warning,
+                                        warning), detailLevel, maxItems);
+                                }
+                            }
+                        }
+                    }
+
+                    if (assembliesChanged)
+                    {
+                        doc.Regenerate();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    string err = $"Error remapping assemblies: {ex.Message}";
+                    result.Errors.Add(err);
+                    result.RecordAuditItem(CreateAuditItem(
+                        string.Empty,
+                        string.Empty,
+                        "Assemblies",
+                        string.Empty,
+                        string.Empty,
+                        RedirectionPhase.InstanceAndTypeRemapping,
+                        RedirectionItemStatus.Failed,
+                        err), detailLevel, maxItems);
+                }
+
+                // 1b. Swap FamilyInstance symbols (InstanceAndTypeRemapping) and ElementId parameters of all elements (Parameters + ChangeTypeId)
+                try
+                {
+                    var familyInstances = new FilteredElementCollector(doc)
+                        .OfClass(typeof(FamilyInstance))
+                        .Cast<FamilyInstance>()
+                        .Where(fi => fi != null && fi.IsValidObject)
+                        .ToList();
+
+                    var activatedSymbols = new HashSet<ElementId>();
+
+                    foreach (FamilyInstance fi in familyInstances)
+                    {
+                        // Skip family instances inside a group to prevent group definition corruption
+                        if (fi.GroupId != null && fi.GroupId != ElementId.InvalidElementId) continue;
+
+                        ElementId currentTypeId = fi.GetTypeId();
+                        if (currentTypeId != null && oldIdToNewIdMap.TryGetValue(currentTypeId, out ElementId targetId))
+                        {
+                            FamilySymbol? targetSymbol = doc.GetElement(targetId) as FamilySymbol;
+                            if (targetSymbol != null)
+                            {
+                                string targetElemId = FormatId(fi.Id);
+                                string targetCategory = GetCategoryName(fi);
+                                string oldIdStr = FormatId(currentTypeId);
+                                string newIdStr = FormatId(targetId);
+
+                                try
+                                {
+                                    if (!targetSymbol.IsActive && !activatedSymbols.Contains(targetSymbol.Id))
+                                    {
+                                        targetSymbol.Activate();
+                                        doc.Regenerate();
+                                        activatedSymbols.Add(targetSymbol.Id);
+                                    }
+
+                                    fi.Symbol = targetSymbol;
+                                    result.InstancesCount++;
+
+                                    if (detailLevel == RedirectionDetailLevel.Itemized)
+                                    {
+                                        result.RecordAuditItem(CreateAuditItem(
+                                            targetElemId,
+                                            targetCategory,
+                                            "FamilySymbol",
+                                            oldIdStr,
+                                            newIdStr,
+                                            RedirectionPhase.InstanceAndTypeRemapping,
+                                            RedirectionItemStatus.Swapped,
+                                            $"Remapped FamilySymbol from {oldIdStr} to {newIdStr}."), detailLevel, maxItems);
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    string warning = $"Error remapping FamilyInstance {targetElemId} symbol: {ex.Message}";
+                                    result.Warnings.Add(warning);
+                                    result.RecordAuditItem(CreateAuditItem(
+                                        targetElemId,
+                                        targetCategory,
+                                        "FamilySymbol",
+                                        oldIdStr,
+                                        newIdStr,
+                                        RedirectionPhase.InstanceAndTypeRemapping,
+                                        RedirectionItemStatus.Warning,
+                                        warning), detailLevel, maxItems);
+                                }
+                            }
+                        }
+                    }
+
+                    AddPhaseElapsed(phaseTicks, RedirectionPhase.InstanceAndTypeRemapping, phaseStart);
+
+                    // Swap in all writeable ElementId parameters of all elements (instances and types) in a single outer collector pass
+                    long elemPassStart = Stopwatch.GetTimestamp();
+                    var instances = new FilteredElementCollector(doc)
+                        .WhereElementIsNotElementType()
+                        .ToElements();
+                    var types = new FilteredElementCollector(doc)
+                        .WhereElementIsElementType()
+                        .ToElements();
+
+                    var allElements = instances.Concat(types).ToList();
+                    AddPhaseElapsed(phaseTicks, RedirectionPhase.Parameters, elemPassStart);
+
+                    foreach (Element elem in allElements)
+                    {
+                        if (elem == null || !elem.IsValidObject) continue;
+
+                        // Skip internal C++ unmanaged elements or elements without valid categories
+                        Category? elemCategory;
+                        try
+                        {
+                            elemCategory = elem.Category;
+                            if (elemCategory == null) continue;
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        // Skip Group instances, Group types, Assemblies, and member elements inside a group to avoid corrupting group definition consistency
+                        if (elem is Group || elem is GroupType || elem is AssemblyInstance || elem is AssemblyType) continue;
+                        try
+                        {
+                            if (elem.GroupId != null && elem.GroupId != ElementId.InvalidElementId) continue;
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            ElementId catId = elemCategory.Id;
+                            if (catId == BuiltInIdHelper.ToElementId(BuiltInCategory.OST_IOSModelGroups) ||
+                                catId == BuiltInIdHelper.ToElementId(BuiltInCategory.OST_IOSDetailGroups))
+                            {
+                                continue;
                             }
                         }
                         catch
                         {
-                            // Skip any unmanaged native C++ parameter read failures safely
                             continue;
                         }
-                    }
 
-                    if (!(elem is ElementType))
-                    {
+                        string elemIdStr = FormatId(elem.Id);
+                        string elemCategoryName = elemCategory.Name ?? string.Empty;
+
+                        long paramStart = Stopwatch.GetTimestamp();
+                        ParameterSet? paramSet = null;
                         try
                         {
-                            ElementId typeId = elem.GetTypeId();
-                            if (typeId != null && oldIdToNewIdMap.TryGetValue(typeId, out ElementId targetTypeId))
+                            paramSet = elem.Parameters;
+                        }
+                        catch
+                        {
+                            AddPhaseElapsed(phaseTicks, RedirectionPhase.Parameters, paramStart);
+                            continue;
+                        }
+
+                        if (paramSet != null)
+                        {
+                            foreach (Parameter param in paramSet)
                             {
-                                if (elem.IsValidType(targetTypeId))
+                                try
                                 {
-                                    elem.ChangeTypeId(targetTypeId);
-                                    elemModified = true;
+                                    if (param == null || !param.HasValue || param.IsReadOnly || param.StorageType != StorageType.ElementId) continue;
+
+                                    // Skip internal group management or type definition built-in parameters
+                                    if (param.Definition is InternalDefinition internalDef)
+                                    {
+                                        BuiltInParameter bip = internalDef.BuiltInParameter;
+                                        if (bip == BuiltInParameter.ELEM_TYPE_PARAM ||
+                                            bip == BuiltInParameter.ELEM_CATEGORY_PARAM ||
+                                            bip == BuiltInParameter.ELEM_FAMILY_PARAM ||
+                                            bip == BuiltInParameter.ELEM_FAMILY_AND_TYPE_PARAM)
+                                        {
+                                            continue;
+                                        }
+                                    }
+
+                                    ElementId valId = param.AsElementId();
+                                    if (valId != null && oldIdToNewIdMap.TryGetValue(valId, out ElementId targetId))
+                                    {
+                                        string paramName = param.Definition?.Name ?? "UnknownParameter";
+                                        string oldIdStr = FormatId(valId);
+                                        string newIdStr = FormatId(targetId);
+
+                                        try
+                                        {
+                                            param.Set(targetId);
+                                            result.ParametersCount++;
+
+                                            if (detailLevel == RedirectionDetailLevel.Itemized)
+                                            {
+                                                result.RecordAuditItem(CreateAuditItem(
+                                                    elemIdStr,
+                                                    elemCategoryName,
+                                                    $"Parameter:{paramName}",
+                                                    oldIdStr,
+                                                    newIdStr,
+                                                    RedirectionPhase.Parameters,
+                                                    RedirectionItemStatus.Swapped,
+                                                    $"Swapped parameter '{paramName}' from {oldIdStr} to {newIdStr}."), detailLevel, maxItems);
+                                            }
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            string warning = $"Parameter set error on element {elemIdStr}: {ex.Message}";
+                                            result.Warnings.Add(warning);
+                                            result.RecordAuditItem(CreateAuditItem(
+                                                elemIdStr,
+                                                elemCategoryName,
+                                                $"Parameter:{paramName}",
+                                                oldIdStr,
+                                                newIdStr,
+                                                RedirectionPhase.Parameters,
+                                                RedirectionItemStatus.Warning,
+                                                warning), detailLevel, maxItems);
+                                        }
+                                    }
+                                }
+                                catch
+                                {
+                                    // Skip any unmanaged native C++ parameter read failures safely
+                                    continue;
                                 }
                             }
                         }
-                        catch (Exception ex)
+                        AddPhaseElapsed(phaseTicks, RedirectionPhase.Parameters, paramStart);
+
+                        if (!(elem is ElementType))
                         {
-                            result.Warnings.Add($"ChangeTypeId error on element {elem.Id}: {ex.Message}");
-                        }
-                    }
-
-                    if (elemModified && !(elem is ElementType))
-                    {
-                        result.InstancesCount++;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                result.Errors.Add($"Error swapping parameters or family instances: {ex.Message}");
-            }
-
-            // 2. Swap in Category default styles (Material, LinePatternId for cut/projection)
-            try
-            {
-                foreach (Category cat in allCats)
-                {
-                    if (cat == null) continue;
-
-                    // Swap Material reference
-                    if (cat.Material != null && oldIdToNewIdMap.TryGetValue(cat.Material.Id, out ElementId newMatId))
-                    {
-                        try
-                        {
-                            cat.Material = doc.GetElement(newMatId) as Material;
-                            result.CategoryStylesCount++;
-                        }
-                        catch (Exception ex)
-                        {
-                            result.Warnings.Add($"Error setting category material on category '{cat?.Name ?? "Unknown Category"}': {ex.Message}");
-                        }
-                    }
-
-                    // Swap projection/cut LinePatternId references
-                    try
-                    {
-                        ElementId projPatternId = cat.GetLinePatternId(GraphicsStyleType.Projection);
-                        if (projPatternId != null && oldIdToNewIdMap.TryGetValue(projPatternId, out ElementId newProjId))
-                        {
-                            cat.SetLinePatternId(newProjId, GraphicsStyleType.Projection);
-                            result.CategoryStylesCount++;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        result.Warnings.Add($"Error setting projection line pattern on category '{cat?.Name ?? "Unknown Category"}': {ex.Message}");
-                    }
-
-                    try
-                    {
-                        ElementId cutPatternId = cat.GetLinePatternId(GraphicsStyleType.Cut);
-                        if (cutPatternId != null && oldIdToNewIdMap.TryGetValue(cutPatternId, out ElementId newCutId))
-                        {
-                            cat.SetLinePatternId(newCutId, GraphicsStyleType.Cut);
-                            result.CategoryStylesCount++;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        result.Warnings.Add($"Error setting cut line pattern on category '{cat?.Name ?? "Unknown Category"}': {ex.Message}");
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                result.Errors.Add($"Error swapping categories: {ex.Message}");
-            }
-
-            // 3. Swap in Compound Structures (WallTypes, FloorTypes, RoofTypes, CeilingTypes)
-            try
-            {
-                var hostTypes = new FilteredElementCollector(doc)
-                    .OfClass(typeof(HostObjAttributes))
-                    .Cast<HostObjAttributes>()
-                    .ToList();
-
-                foreach (HostObjAttributes hostType in hostTypes)
-                {
-                    if (hostType == null || !hostType.IsValidObject) continue;
-
-                    CompoundStructure cs = hostType.GetCompoundStructure();
-                    if (cs != null)
-                    {
-                        IList<CompoundStructureLayer> layers = cs.GetLayers();
-                        bool changed = false;
-
-                        for (int i = 0; i < layers.Count; i++)
-                        {
-                            CompoundStructureLayer layer = layers[i];
-                            if (layer.MaterialId != null && oldIdToNewIdMap.TryGetValue(layer.MaterialId, out ElementId newMatId))
-                            {
-                                layer.MaterialId = newMatId;
-                                changed = true;
-                                result.CompoundStructureLayersCount++;
-                            }
-                            if (layer.DeckProfileId != null && oldIdToNewIdMap.TryGetValue(layer.DeckProfileId, out ElementId newProfileId))
-                            {
-                                layer.DeckProfileId = newProfileId;
-                                changed = true;
-                                result.CompoundStructureLayersCount++;
-                            }
-                        }
-
-                        if (changed)
-                        {
+                            long changeTypeStart = Stopwatch.GetTimestamp();
+                            string oldTypeIdStr = string.Empty;
+                            string newTypeIdStr = string.Empty;
                             try
                             {
-                                cs.SetLayers(layers);
-                                hostType.SetCompoundStructure(cs);
+                                ElementId typeId = elem.GetTypeId();
+                                if (typeId != null && oldIdToNewIdMap.TryGetValue(typeId, out ElementId targetTypeId))
+                                {
+                                    oldTypeIdStr = FormatId(typeId);
+                                    newTypeIdStr = FormatId(targetTypeId);
+                                    if (elem.IsValidType(targetTypeId))
+                                    {
+                                        elem.ChangeTypeId(targetTypeId);
+                                        result.InstancesCount++;
+
+                                        if (detailLevel == RedirectionDetailLevel.Itemized)
+                                        {
+                                            result.RecordAuditItem(CreateAuditItem(
+                                                elemIdStr,
+                                                elemCategoryName,
+                                                "ElementType",
+                                                oldTypeIdStr,
+                                                newTypeIdStr,
+                                                RedirectionPhase.InstanceAndTypeRemapping,
+                                                RedirectionItemStatus.Swapped,
+                                                $"Changed element type from {oldTypeIdStr} to {newTypeIdStr}."), detailLevel, maxItems);
+                                        }
+                                    }
+                                }
                             }
                             catch (Exception ex)
                             {
-                                result.Errors.Add($"Error setting compound structure for '{hostType.Name}': {ex.Message}");
+                                string warning = $"ChangeTypeId error on element {elemIdStr}: {ex.Message}";
+                                result.Warnings.Add(warning);
+                                result.RecordAuditItem(CreateAuditItem(
+                                    elemIdStr,
+                                    elemCategoryName,
+                                    "ElementType",
+                                    oldTypeIdStr,
+                                    newTypeIdStr,
+                                    RedirectionPhase.InstanceAndTypeRemapping,
+                                    RedirectionItemStatus.Warning,
+                                    warning), detailLevel, maxItems);
+                            }
+                            finally
+                            {
+                                AddPhaseElapsed(phaseTicks, RedirectionPhase.InstanceAndTypeRemapping, changeTypeStart);
                             }
                         }
                     }
                 }
-            }
-            catch (Exception ex)
-            {
-                result.Errors.Add($"Error swapping compound structures: {ex.Message}");
-            }
-
-            // 4. Swap in View Graphic Overrides (only if map contains LinePattern or FillPattern elements)
-            try
-            {
-                bool hasPatternKeys = oldIdToNewIdMap.Keys.Any(id =>
+                catch (Exception ex)
                 {
-                    if (id == null || id == ElementId.InvalidElementId) return false;
-                    Element e = doc.GetElement(id);
-                    return e is LinePatternElement || e is FillPatternElement;
-                });
+                    string err = $"Error swapping parameters or family instances: {ex.Message}";
+                    result.Errors.Add(err);
+                    result.RecordAuditItem(CreateAuditItem(
+                        string.Empty,
+                        string.Empty,
+                        "ElementsAndParameters",
+                        string.Empty,
+                        string.Empty,
+                        RedirectionPhase.Parameters,
+                        RedirectionItemStatus.Failed,
+                        err), detailLevel, maxItems);
+                }
 
-                if (hasPatternKeys)
+                // 2. Swap in Category default styles (Material, LinePatternId for cut/projection)
+                long catStart = Stopwatch.GetTimestamp();
+                try
                 {
-                    var views = new FilteredElementCollector(doc)
-                        .OfClass(typeof(RevitView))
-                        .Cast<RevitView>()
-                        .ToList();
-
-                    foreach (RevitView view in views)
-                {
-                    if (view == null || !view.IsValidObject) continue;
-
-                    if (!IsAllowedGraphicalViewType(view.ViewType))
-                    {
-                        continue;
-                    }
-
-                    bool supportsOverrides = false;
-                    try
-                    {
-                        supportsOverrides = view.IsTemplate || view.AreGraphicsOverridesAllowed();
-                    }
-                    catch
-                    {
-                        // Some view types throw on AreGraphicsOverridesAllowed
-                    }
-
-                    if (!supportsOverrides) continue;
-
                     foreach (Category cat in allCats)
                     {
                         if (cat == null) continue;
-                        try
-                        {
-                            OverrideGraphicSettings settings = view.GetCategoryOverrides(cat.Id);
-                            if (SwapPatternOverrides(settings, oldIdToNewIdMap, result, PatternCheckers))
-                            {
-                                view.SetCategoryOverrides(cat.Id, settings);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            result.Warnings.Add($"Error applying view graphic override on view '{view?.Name ?? "Unknown View"}' for category '{cat?.Name ?? "Unknown Category"}': {ex.Message}");
-                        }
-                    }
+                        string catName = cat.Name ?? "Unknown Category";
+                        string catIdStr = FormatId(cat.Id);
 
-                    // Filter overrides
-                    try
-                    {
-                        ICollection<ElementId> filterIds = view.GetFilters();
-                        if (filterIds != null && filterIds.Count > 0)
+                        // Swap Material reference
+                        if (cat.Material != null && oldIdToNewIdMap.TryGetValue(cat.Material.Id, out ElementId newMatId))
                         {
-                            foreach (ElementId filterId in filterIds)
+                            string oldMatIdStr = FormatId(cat.Material.Id);
+                            string newMatIdStr = FormatId(newMatId);
+                            try
                             {
-                                if (filterId == null || filterId == ElementId.InvalidElementId) continue;
-                                try
+                                cat.Material = doc.GetElement(newMatId) as Material;
+                                result.CategoryStylesCount++;
+
+                                if (detailLevel == RedirectionDetailLevel.Itemized)
                                 {
-                                    OverrideGraphicSettings settings = view.GetFilterOverrides(filterId);
-                                    if (SwapPatternOverrides(settings, oldIdToNewIdMap, result, PatternCheckers))
-                                    {
-                                        view.SetFilterOverrides(filterId, settings);
-                                    }
-                                }
-                                catch (Exception ex)
-                                {
-                                    result.Warnings.Add($"Error applying view filter graphic override on view '{view.Name}' for filter '{filterId}': {ex.Message}");
+                                    result.RecordAuditItem(CreateAuditItem(
+                                        catIdStr,
+                                        catName,
+                                        "Category.Material",
+                                        oldMatIdStr,
+                                        newMatIdStr,
+                                        RedirectionPhase.CategoryDefaultStyles,
+                                        RedirectionItemStatus.Swapped,
+                                        $"Swapped category material on '{catName}' from {oldMatIdStr} to {newMatIdStr}."), detailLevel, maxItems);
                                 }
                             }
-                        }
-                    }
-                    catch
-                    {
-                        // Benign for view types that do not support filter retrieval
-                    }
-
-                    // 4b. Element-Level Graphic Overrides
-                    if (!view.IsTemplate)
-                    {
-                        string viewName = "Unknown View";
-                        try
-                        {
-                            viewName = view.Name;
-                        }
-                        catch { }
-
-                        try
-                        {
-                            ICollection<ElementId> elementIdsInView = new FilteredElementCollector(doc, view.Id)
-                                .WhereElementIsNotElementType()
-                                .ToElementIds();
-
-                            foreach (ElementId elemId in elementIdsInView)
+                            catch (Exception ex)
                             {
-                                if (elemId == null || elemId == ElementId.InvalidElementId) continue;
+                                string warning = $"Error setting category material on category '{catName}': {ex.Message}";
+                                result.Warnings.Add(warning);
+                                result.RecordAuditItem(CreateAuditItem(
+                                    catIdStr,
+                                    catName,
+                                    "Category.Material",
+                                    oldMatIdStr,
+                                    newMatIdStr,
+                                    RedirectionPhase.CategoryDefaultStyles,
+                                    RedirectionItemStatus.Warning,
+                                    warning), detailLevel, maxItems);
+                            }
+                        }
 
-                                try
+                        // Swap projection/cut LinePatternId references
+                        string oldProjIdStr = string.Empty;
+                        string newProjIdStr = string.Empty;
+                        try
+                        {
+                            ElementId projPatternId = cat.GetLinePatternId(GraphicsStyleType.Projection);
+                            if (projPatternId != null && oldIdToNewIdMap.TryGetValue(projPatternId, out ElementId newProjId))
+                            {
+                                oldProjIdStr = FormatId(projPatternId);
+                                newProjIdStr = FormatId(newProjId);
+                                cat.SetLinePatternId(newProjId, GraphicsStyleType.Projection);
+                                result.CategoryStylesCount++;
+
+                                if (detailLevel == RedirectionDetailLevel.Itemized)
                                 {
-                                    Element elem = doc.GetElement(elemId);
-                                    if (elem == null || !elem.IsValidObject) continue;
-
-                                    // Skip Group instances and elements inside groups as they do not support individual view graphic overrides
-                                    if (elem is Group || (elem.GroupId != null && elem.GroupId != ElementId.InvalidElementId)) continue;
-
-                                    OverrideGraphicSettings settings = view.GetElementOverrides(elemId);
-                                    if (SwapPatternOverrides(settings, oldIdToNewIdMap, result, PatternCheckers))
-                                    {
-                                        view.SetElementOverrides(elemId, settings);
-                                    }
-                                }
-                                catch (Exception ex)
-                                {
-                                    result.Warnings.Add($"Error applying element graphic override on view '{viewName}' for element '{elemId}': {ex.Message}");
+                                    result.RecordAuditItem(CreateAuditItem(
+                                        catIdStr,
+                                        catName,
+                                        "Category.LinePattern.Projection",
+                                        oldProjIdStr,
+                                        newProjIdStr,
+                                        RedirectionPhase.CategoryDefaultStyles,
+                                        RedirectionItemStatus.Swapped,
+                                        $"Swapped projection line pattern on '{catName}' from {oldProjIdStr} to {newProjIdStr}."), detailLevel, maxItems);
                                 }
                             }
                         }
                         catch (Exception ex)
                         {
-                            result.Warnings.Add($"Error retrieving elements in view '{viewName}': {ex.Message}");
+                            string warning = $"Error setting projection line pattern on category '{catName}': {ex.Message}";
+                            result.Warnings.Add(warning);
+                            result.RecordAuditItem(CreateAuditItem(
+                                catIdStr,
+                                catName,
+                                "Category.LinePattern.Projection",
+                                oldProjIdStr,
+                                newProjIdStr,
+                                RedirectionPhase.CategoryDefaultStyles,
+                                RedirectionItemStatus.Warning,
+                                warning), detailLevel, maxItems);
+                        }
+
+                        string oldCutIdStr = string.Empty;
+                        string newCutIdStr = string.Empty;
+                        try
+                        {
+                            ElementId cutPatternId = cat.GetLinePatternId(GraphicsStyleType.Cut);
+                            if (cutPatternId != null && oldIdToNewIdMap.TryGetValue(cutPatternId, out ElementId newCutId))
+                            {
+                                oldCutIdStr = FormatId(cutPatternId);
+                                newCutIdStr = FormatId(newCutId);
+                                cat.SetLinePatternId(newCutId, GraphicsStyleType.Cut);
+                                result.CategoryStylesCount++;
+
+                                if (detailLevel == RedirectionDetailLevel.Itemized)
+                                {
+                                    result.RecordAuditItem(CreateAuditItem(
+                                        catIdStr,
+                                        catName,
+                                        "Category.LinePattern.Cut",
+                                        oldCutIdStr,
+                                        newCutIdStr,
+                                        RedirectionPhase.CategoryDefaultStyles,
+                                        RedirectionItemStatus.Swapped,
+                                        $"Swapped cut line pattern on '{catName}' from {oldCutIdStr} to {newCutIdStr}."), detailLevel, maxItems);
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            string warning = $"Error setting cut line pattern on category '{catName}': {ex.Message}";
+                            result.Warnings.Add(warning);
+                            result.RecordAuditItem(CreateAuditItem(
+                                catIdStr,
+                                catName,
+                                "Category.LinePattern.Cut",
+                                oldCutIdStr,
+                                newCutIdStr,
+                                RedirectionPhase.CategoryDefaultStyles,
+                                RedirectionItemStatus.Warning,
+                                warning), detailLevel, maxItems);
                         }
                     }
                 }
+                catch (Exception ex)
+                {
+                    string err = $"Error swapping categories: {ex.Message}";
+                    result.Errors.Add(err);
+                    result.RecordAuditItem(CreateAuditItem(
+                        string.Empty,
+                        string.Empty,
+                        "CategoryDefaultStyles",
+                        string.Empty,
+                        string.Empty,
+                        RedirectionPhase.CategoryDefaultStyles,
+                        RedirectionItemStatus.Failed,
+                        err), detailLevel, maxItems);
+                }
+                finally
+                {
+                    AddPhaseElapsed(phaseTicks, RedirectionPhase.CategoryDefaultStyles, catStart);
+                }
+
+                // 3. Swap in Compound Structures (WallTypes, FloorTypes, RoofTypes, CeilingTypes)
+                long csStart = Stopwatch.GetTimestamp();
+                try
+                {
+                    var hostTypes = new FilteredElementCollector(doc)
+                        .OfClass(typeof(HostObjAttributes))
+                        .Cast<HostObjAttributes>()
+                        .ToList();
+
+                    foreach (HostObjAttributes hostType in hostTypes)
+                    {
+                        if (hostType == null || !hostType.IsValidObject) continue;
+
+                        CompoundStructure? cs = hostType.GetCompoundStructure();
+                        if (cs != null)
+                        {
+                            IList<CompoundStructureLayer> layers = cs.GetLayers();
+                            int pendingLayerSwaps = 0;
+                            List<RedirectionAuditItem>? stagedItems = null;
+                            string hostTypeIdStr = FormatId(hostType.Id);
+                            string hostTypeCategory = GetCategoryName(hostType);
+
+                            try
+                            {
+                                for (int i = 0; i < layers.Count; i++)
+                                {
+                                    CompoundStructureLayer layer = layers[i];
+                                    if (layer.MaterialId != null && oldIdToNewIdMap.TryGetValue(layer.MaterialId, out ElementId newMatId))
+                                    {
+                                        string oldMatIdStr = FormatId(layer.MaterialId);
+                                        string newMatIdStr = FormatId(newMatId);
+                                        layer.MaterialId = newMatId;
+                                        pendingLayerSwaps++;
+
+                                        if (detailLevel == RedirectionDetailLevel.Itemized)
+                                        {
+                                            stagedItems ??= new List<RedirectionAuditItem>();
+                                            stagedItems.Add(CreateAuditItem(
+                                                hostTypeIdStr,
+                                                hostTypeCategory,
+                                                $"CompoundStructure.Layer[{i}].MaterialId",
+                                                oldMatIdStr,
+                                                newMatIdStr,
+                                                RedirectionPhase.CompoundStructures,
+                                                RedirectionItemStatus.Swapped,
+                                                $"Swapped layer {i} MaterialId on '{hostType.Name}' from {oldMatIdStr} to {newMatIdStr}."));
+                                        }
+                                    }
+                                    if (layer.DeckProfileId != null && oldIdToNewIdMap.TryGetValue(layer.DeckProfileId, out ElementId newProfileId))
+                                    {
+                                        string oldProfileIdStr = FormatId(layer.DeckProfileId);
+                                        string newProfileIdStr = FormatId(newProfileId);
+                                        layer.DeckProfileId = newProfileId;
+                                        pendingLayerSwaps++;
+
+                                        if (detailLevel == RedirectionDetailLevel.Itemized)
+                                        {
+                                            stagedItems ??= new List<RedirectionAuditItem>();
+                                            stagedItems.Add(CreateAuditItem(
+                                                hostTypeIdStr,
+                                                hostTypeCategory,
+                                                $"CompoundStructure.Layer[{i}].DeckProfileId",
+                                                oldProfileIdStr,
+                                                newProfileIdStr,
+                                                RedirectionPhase.CompoundStructures,
+                                                RedirectionItemStatus.Swapped,
+                                                $"Swapped layer {i} DeckProfileId on '{hostType.Name}' from {oldProfileIdStr} to {newProfileIdStr}."));
+                                        }
+                                    }
+                                }
+
+                                if (pendingLayerSwaps > 0)
+                                {
+                                    cs.SetLayers(layers);
+                                    hostType.SetCompoundStructure(cs);
+
+                                    // Commit staged counts and audit items only after SetCompoundStructure succeeds
+                                    result.CompoundStructureLayersCount += pendingLayerSwaps;
+                                    if (stagedItems != null)
+                                    {
+                                        foreach (RedirectionAuditItem item in stagedItems)
+                                        {
+                                            result.RecordAuditItem(item, detailLevel, maxItems);
+                                        }
+                                    }
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                string err = $"Error setting compound structure for '{hostType.Name}': {ex.Message}";
+                                result.Errors.Add(err);
+                                result.RecordAuditItem(CreateAuditItem(
+                                    hostTypeIdStr,
+                                    hostTypeCategory,
+                                    "CompoundStructure",
+                                    string.Empty,
+                                    string.Empty,
+                                    RedirectionPhase.CompoundStructures,
+                                    RedirectionItemStatus.Failed,
+                                    err), detailLevel, maxItems);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    string err = $"Error swapping compound structures: {ex.Message}";
+                    result.Errors.Add(err);
+                    result.RecordAuditItem(CreateAuditItem(
+                        string.Empty,
+                        string.Empty,
+                        "CompoundStructures",
+                        string.Empty,
+                        string.Empty,
+                        RedirectionPhase.CompoundStructures,
+                        RedirectionItemStatus.Failed,
+                        err), detailLevel, maxItems);
+                }
+                finally
+                {
+                    AddPhaseElapsed(phaseTicks, RedirectionPhase.CompoundStructures, csStart);
+                }
+
+                // 4. Swap in View Graphic Overrides (single outer views pass, split into ViewCategoryOverrides and ViewFilterAndElementOverrides timings)
+                long viewSetupStart = Stopwatch.GetTimestamp();
+                bool viewSetupTimed = false;
+                try
+                {
+                    bool hasPatternKeys = oldIdToNewIdMap.Keys.Any(id =>
+                    {
+                        if (id == null || id == ElementId.InvalidElementId) return false;
+                        Element? e = doc.GetElement(id);
+                        return e is LinePatternElement || e is FillPatternElement;
+                    });
+
+                    if (hasPatternKeys)
+                    {
+                        var views = new FilteredElementCollector(doc)
+                            .OfClass(typeof(RevitView))
+                            .Cast<RevitView>()
+                            .ToList();
+
+                        AddPhaseElapsed(phaseTicks, RedirectionPhase.ViewCategoryOverrides, viewSetupStart);
+                        viewSetupTimed = true;
+
+                        foreach (RevitView view in views)
+                        {
+                            if (view == null || !view.IsValidObject) continue;
+
+                            if (!IsAllowedGraphicalViewType(view.ViewType))
+                            {
+                                continue;
+                            }
+
+                            bool supportsOverrides = false;
+                            try
+                            {
+                                supportsOverrides = view.IsTemplate || view.AreGraphicsOverridesAllowed();
+                            }
+                            catch
+                            {
+                                // Some view types throw on AreGraphicsOverridesAllowed
+                            }
+
+                            if (!supportsOverrides) continue;
+
+                            string viewName = "Unknown View";
+                            try
+                            {
+                                viewName = view.Name;
+                            }
+                            catch
+                            {
+                            }
+                            string viewIdStr = FormatId(view.Id);
+
+                            // 4a. View Category Overrides
+                            long viewCatStart = Stopwatch.GetTimestamp();
+                            foreach (Category cat in allCats)
+                            {
+                                if (cat == null) continue;
+                                string catName = cat.Name ?? "Unknown Category";
+                                try
+                                {
+                                    OverrideGraphicSettings settings = view.GetCategoryOverrides(cat.Id);
+                                    if (SwapPatternOverrides(
+                                        settings,
+                                        oldIdToNewIdMap,
+                                        detailLevel,
+                                        viewIdStr,
+                                        catName,
+                                        $"View:{viewName}|Category:{catName}",
+                                        RedirectionPhase.ViewCategoryOverrides,
+                                        out int stagedCount,
+                                        out List<RedirectionAuditItem>? stagedItems))
+                                    {
+                                        view.SetCategoryOverrides(cat.Id, settings);
+
+                                        // Commit staged counts and audit items only after SetCategoryOverrides succeeds
+                                        result.ViewGraphicOverridesCount += stagedCount;
+                                        viewCategorySwappedCount += stagedCount;
+                                        if (stagedItems != null)
+                                        {
+                                            foreach (RedirectionAuditItem item in stagedItems)
+                                            {
+                                                result.RecordAuditItem(item, detailLevel, maxItems);
+                                            }
+                                        }
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    string warning = $"Error applying view graphic override on view '{viewName}' for category '{catName}': {ex.Message}";
+                                    result.Warnings.Add(warning);
+                                    result.RecordAuditItem(CreateAuditItem(
+                                        viewIdStr,
+                                        catName,
+                                        $"View:{viewName}|Category:{catName}",
+                                        string.Empty,
+                                        string.Empty,
+                                        RedirectionPhase.ViewCategoryOverrides,
+                                        RedirectionItemStatus.Warning,
+                                        warning), detailLevel, maxItems);
+                                }
+                            }
+                            AddPhaseElapsed(phaseTicks, RedirectionPhase.ViewCategoryOverrides, viewCatStart);
+
+                            // 4b. View Filter & Element-Level Graphic Overrides
+                            long viewFilterElemStart = Stopwatch.GetTimestamp();
+                            try
+                            {
+                                ICollection<ElementId>? filterIds = view.GetFilters();
+                                if (filterIds != null && filterIds.Count > 0)
+                                {
+                                    foreach (ElementId filterId in filterIds)
+                                    {
+                                        if (filterId == null || filterId == ElementId.InvalidElementId) continue;
+                                        string filterIdStr = FormatId(filterId);
+                                        try
+                                        {
+                                            OverrideGraphicSettings settings = view.GetFilterOverrides(filterId);
+                                            if (SwapPatternOverrides(
+                                                settings,
+                                                oldIdToNewIdMap,
+                                                detailLevel,
+                                                viewIdStr,
+                                                "View Filter",
+                                                $"View:{viewName}|Filter:{filterIdStr}",
+                                                RedirectionPhase.ViewFilterAndElementOverrides,
+                                                out int stagedCount,
+                                                out List<RedirectionAuditItem>? stagedItems))
+                                            {
+                                                view.SetFilterOverrides(filterId, settings);
+
+                                                // Commit staged counts and audit items only after SetFilterOverrides succeeds
+                                                result.ViewGraphicOverridesCount += stagedCount;
+                                                viewFilterAndElementSwappedCount += stagedCount;
+                                                if (stagedItems != null)
+                                                {
+                                                    foreach (RedirectionAuditItem item in stagedItems)
+                                                    {
+                                                        result.RecordAuditItem(item, detailLevel, maxItems);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            string warning = $"Error applying view filter graphic override on view '{viewName}' for filter '{filterIdStr}': {ex.Message}";
+                                            result.Warnings.Add(warning);
+                                            result.RecordAuditItem(CreateAuditItem(
+                                                viewIdStr,
+                                                "View Filter",
+                                                $"View:{viewName}|Filter:{filterIdStr}",
+                                                string.Empty,
+                                                string.Empty,
+                                                RedirectionPhase.ViewFilterAndElementOverrides,
+                                                RedirectionItemStatus.Warning,
+                                                warning), detailLevel, maxItems);
+                                        }
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                // Benign for view types that do not support filter retrieval
+                            }
+
+                            if (!view.IsTemplate)
+                            {
+                                try
+                                {
+                                    ICollection<ElementId> elementIdsInView = new FilteredElementCollector(doc, view.Id)
+                                        .WhereElementIsNotElementType()
+                                        .ToElementIds();
+
+                                    foreach (ElementId elemId in elementIdsInView)
+                                    {
+                                        if (elemId == null || elemId == ElementId.InvalidElementId) continue;
+                                        string elemIdStr = FormatId(elemId);
+
+                                        try
+                                        {
+                                            Element? elem = doc.GetElement(elemId);
+                                            if (elem == null || !elem.IsValidObject) continue;
+
+                                            // Skip Group instances and elements inside groups as they do not support individual view graphic overrides
+                                            if (elem is Group || (elem.GroupId != null && elem.GroupId != ElementId.InvalidElementId)) continue;
+
+                                            string elemCatName = GetCategoryName(elem);
+                                            OverrideGraphicSettings settings = view.GetElementOverrides(elemId);
+                                            if (SwapPatternOverrides(
+                                                settings,
+                                                oldIdToNewIdMap,
+                                                detailLevel,
+                                                elemIdStr,
+                                                elemCatName,
+                                                $"View:{viewName}|Element:{elemIdStr}",
+                                                RedirectionPhase.ViewFilterAndElementOverrides,
+                                                out int stagedCount,
+                                                out List<RedirectionAuditItem>? stagedItems))
+                                            {
+                                                view.SetElementOverrides(elemId, settings);
+
+                                                // Commit staged counts and audit items only after SetElementOverrides succeeds
+                                                result.ViewGraphicOverridesCount += stagedCount;
+                                                viewFilterAndElementSwappedCount += stagedCount;
+                                                if (stagedItems != null)
+                                                {
+                                                    foreach (RedirectionAuditItem item in stagedItems)
+                                                    {
+                                                        result.RecordAuditItem(item, detailLevel, maxItems);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            string warning = $"Error applying element graphic override on view '{viewName}' for element '{elemIdStr}': {ex.Message}";
+                                            result.Warnings.Add(warning);
+                                            result.RecordAuditItem(CreateAuditItem(
+                                                elemIdStr,
+                                                string.Empty,
+                                                $"View:{viewName}|Element:{elemIdStr}",
+                                                string.Empty,
+                                                string.Empty,
+                                                RedirectionPhase.ViewFilterAndElementOverrides,
+                                                RedirectionItemStatus.Warning,
+                                                warning), detailLevel, maxItems);
+                                        }
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    string warning = $"Error retrieving elements in view '{viewName}': {ex.Message}";
+                                    result.Warnings.Add(warning);
+                                    result.RecordAuditItem(CreateAuditItem(
+                                        viewIdStr,
+                                        "View",
+                                        $"View:{viewName}",
+                                        string.Empty,
+                                        string.Empty,
+                                        RedirectionPhase.ViewFilterAndElementOverrides,
+                                        RedirectionItemStatus.Warning,
+                                        warning), detailLevel, maxItems);
+                                }
+                            }
+                            AddPhaseElapsed(phaseTicks, RedirectionPhase.ViewFilterAndElementOverrides, viewFilterElemStart);
+                        }
+                    }
+                    else
+                    {
+                        AddPhaseElapsed(phaseTicks, RedirectionPhase.ViewCategoryOverrides, viewSetupStart);
+                        viewSetupTimed = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (!viewSetupTimed)
+                    {
+                        AddPhaseElapsed(phaseTicks, RedirectionPhase.ViewCategoryOverrides, viewSetupStart);
+                    }
+                    string err = $"Error swapping view overrides: {ex.Message}";
+                    result.Errors.Add(err);
+                    result.RecordAuditItem(CreateAuditItem(
+                        string.Empty,
+                        string.Empty,
+                        "ViewOverrides",
+                        string.Empty,
+                        string.Empty,
+                        RedirectionPhase.ViewCategoryOverrides,
+                        RedirectionItemStatus.Failed,
+                        err), detailLevel, maxItems);
+                }
             }
-        }
-        catch (Exception ex)
+            finally
             {
-                result.Errors.Add($"Error swapping view overrides: {ex.Message}");
+                double ticksScale = (double)TimeSpan.TicksPerSecond / Stopwatch.Frequency;
+                result.TotalDuration = TimeSpan.FromTicks((long)((Stopwatch.GetTimestamp() - totalStart) * ticksScale));
+
+                foreach (RedirectionPhaseMetric metric in result.PhaseMetrics)
+                {
+                    metric.Duration = TimeSpan.FromTicks((long)(phaseTicks[(int)metric.Phase] * ticksScale));
+                    metric.SwappedCount = metric.Phase switch
+                    {
+                        RedirectionPhase.InstanceAndTypeRemapping => result.InstancesCount,
+                        RedirectionPhase.Parameters => result.ParametersCount,
+                        RedirectionPhase.CategoryDefaultStyles => result.CategoryStylesCount,
+                        RedirectionPhase.CompoundStructures => result.CompoundStructureLayersCount,
+                        RedirectionPhase.ViewCategoryOverrides => viewCategorySwappedCount,
+                        RedirectionPhase.ViewFilterAndElementOverrides => viewFilterAndElementSwappedCount,
+                        _ => 0
+                    };
+                }
             }
         }
 
@@ -609,32 +1154,101 @@ namespace Synthetic.RevitDOM.Operations
         }
 
         /// <summary>
-        /// Swaps graphic line pattern overrides within OverrideGraphicSettings based on the redirection dictionary.
+        /// Swaps graphic pattern overrides within <see cref="OverrideGraphicSettings"/> and stages counts and audit items
+        /// so callers commit telemetry only after the Revit setter succeeds.
         /// </summary>
-        /// <param name="settings">The OverrideGraphicSettings instance to inspect and update.</param>
-        /// <param name="oldIdToNewIdMap">Dictionary mapping old element IDs to target standard element IDs.</param>
-        /// <param name="result">The redirection result model to accumulate metrics.</param>
-        /// <param name="PatternCheckers">Delegates to get and set pattern properties.</param>
-        /// <returns>True if any pattern override was modified; otherwise false.</returns>
         private static bool SwapPatternOverrides(
-            OverrideGraphicSettings settings,
+            OverrideGraphicSettings? settings,
             IDictionary<ElementId, ElementId> oldIdToNewIdMap,
-            RedirectionResultModel result,
-            (Func<OverrideGraphicSettings, ElementId> GetPattern, Action<OverrideGraphicSettings, ElementId> SetPattern)[] PatternCheckers)
+            RedirectionDetailLevel detailLevel,
+            string targetElementId,
+            string targetCategory,
+            string referencePrefix,
+            RedirectionPhase phase,
+            out int stagedCount,
+            out List<RedirectionAuditItem>? stagedItems)
         {
+            stagedCount = 0;
+            stagedItems = null;
             if (settings == null) return false;
-            bool changed = false;
-            foreach (var (getPattern, setPattern) in PatternCheckers)
+
+            foreach (PatternChecker checker in PatternCheckers)
             {
-                ElementId patternId = getPattern(settings);
+                ElementId patternId = checker.GetPattern(settings);
                 if (patternId != null && oldIdToNewIdMap.TryGetValue(patternId, out ElementId newId))
                 {
-                    setPattern(settings, newId);
-                    changed = true;
-                    result.ViewGraphicOverridesCount++;
+                    string oldIdStr = FormatId(patternId);
+                    string newIdStr = FormatId(newId);
+                    checker.SetPattern(settings, newId);
+                    stagedCount++;
+
+                    if (detailLevel == RedirectionDetailLevel.Itemized)
+                    {
+                        stagedItems ??= new List<RedirectionAuditItem>();
+                        stagedItems.Add(CreateAuditItem(
+                            targetElementId,
+                            targetCategory,
+                            $"{referencePrefix}.{checker.Name}",
+                            oldIdStr,
+                            newIdStr,
+                            phase,
+                            RedirectionItemStatus.Swapped,
+                            $"Swapped {checker.Name} from {oldIdStr} to {newIdStr}."));
+                    }
                 }
             }
-            return changed;
+
+            return stagedCount > 0;
+        }
+
+        private static void AddPhaseElapsed(long[] phaseTicks, RedirectionPhase phase, long startTimestamp)
+        {
+            phaseTicks[(int)phase] += Stopwatch.GetTimestamp() - startTimestamp;
+        }
+
+        private static string FormatId(ElementId? id)
+        {
+            if (id == null || id == ElementId.InvalidElementId)
+            {
+                return "-1";
+            }
+
+            return BuiltInIdHelper.GetIdValue(id).ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static string GetCategoryName(Element? element)
+        {
+            try
+            {
+                return element?.Category?.Name ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static RedirectionAuditItem CreateAuditItem(
+            string targetElementId,
+            string targetCategory,
+            string referenceLocation,
+            string oldId,
+            string newId,
+            RedirectionPhase phase,
+            RedirectionItemStatus status,
+            string message)
+        {
+            return new RedirectionAuditItem
+            {
+                TargetElementId = targetElementId,
+                TargetCategory = targetCategory,
+                ReferenceLocation = referenceLocation,
+                OldId = oldId,
+                NewId = newId,
+                Phase = phase,
+                Status = status,
+                Message = message
+            };
         }
 
         /// <summary>
