@@ -34,7 +34,8 @@ internal readonly record struct RunPlanPreparationResult(
     OneShotRunResult? ImmediateResult,
     IReadOnlyList<string>? Warnings = null,
     string WaveMode = DurationWeightedLptSharder.StaticWaveMode,
-    double BootDurationMs = FixtureTimingCache.DefaultBootDurationPriorMs);
+    double BootDurationMs = FixtureTimingCache.DefaultBootDurationPriorMs,
+    int UnitCount = 0);
 
 /// <summary>
 /// Completed pipe execution outcome and wall-clock timestamps for a single shard.
@@ -214,7 +215,8 @@ internal static class TestExecutionHelper
             ImmediateResult: null,
             Warnings: planResult.Warnings,
             WaveMode: planResult.WaveMode,
-            BootDurationMs: effectiveBootMs);
+            BootDurationMs: effectiveBootMs,
+            UnitCount: planResult.UnitCount);
     }
 
     public static async Task<OneShotRunResult> ExecuteOnReadyWorkerAsync(

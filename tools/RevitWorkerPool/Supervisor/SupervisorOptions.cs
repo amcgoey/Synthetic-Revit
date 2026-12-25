@@ -17,6 +17,8 @@ public sealed class SupervisorOptions
     public const int MinMaxConcurrentBoots = 1;
     public const int MaxMaxConcurrentBoots = 16;
     public const int DefaultMaxConcurrentBootsCap = 8;
+    public const int MinTelemetryHistoryCap = RunTelemetryStore.MinHistoryCap;
+    public const int DefaultTelemetryHistoryCap = RunTelemetryStore.DefaultHistoryCap;
     public const ulong DefaultAdmissionMinAvailableMemoryBytes = 10UL * 1024 * 1024 * 1024;
     public const ulong DefaultBootMemoryReservationBytes = 2UL * 1024 * 1024 * 1024;
     public const ulong DefaultLookaheadMinAvailableMemoryBytes = 12UL * 1024 * 1024 * 1024;
@@ -73,4 +75,6 @@ public sealed class SupervisorOptions
     public ShardGranularity ShardGranularity { get; init; } = ShardGranularity.IsolatedDocMethods;
 
     public int SplitThresholdSeconds { get; init; } = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
+
+    public int TelemetryHistoryCap { get; init; } = DefaultTelemetryHistoryCap;
 }
