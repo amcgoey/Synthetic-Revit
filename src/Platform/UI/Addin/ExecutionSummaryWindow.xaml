@@ -1,0 +1,399 @@
+<Window x:Class="Synthetic.Platform.UI.ExecutionSummaryWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Synthetic.Platform.UI;assembly=Synthetic.Core"
+        xmlns:theme="clr-namespace:Synthetic.Platform.UI"
+        Title="{Binding WindowTitle}"
+        Height="660" Width="940" MinHeight="480" MinWidth="680"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip" ShowInTaskbar="False"
+        Style="{DynamicResource SyntheticWindowStyle}"
+        local:WindowChromeBehavior.EnableWindowCommands="True">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <theme:SyntheticThemeDictionary />
+            </ResourceDictionary.MergedDictionaries>
+
+            <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+
+            <CollectionViewSource x:Key="GroupedRows" Source="{Binding FilteredRows}">
+                <CollectionViewSource.GroupDescriptions>
+                    <PropertyGroupDescription PropertyName="GroupKey"/>
+                </CollectionViewSource.GroupDescriptions>
+            </CollectionViewSource>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/> <!-- Header -->
+            <RowDefinition Height="Auto"/> <!-- KPI Cards -->
+            <RowDefinition Height="Auto"/> <!-- Phase Timings Expander -->
+            <RowDefinition Height="Auto"/> <!-- Truncation Banner -->
+            <RowDefinition Height="Auto"/> <!-- Search & Status Filter Toolbar -->
+            <RowDefinition Height="*"/>    <!-- Grouped DataGrid -->
+            <RowDefinition Height="Auto"/> <!-- Failure Notices Expander -->
+            <RowDefinition Height="Auto"/> <!-- Inline Export Error -->
+            <RowDefinition Height="Auto"/> <!-- Footer Buttons -->
+        </Grid.RowDefinitions>
+
+        <!-- 1. Header -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="{Binding HeaderTitle}"
+                       FontSize="16" FontWeight="Bold"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"
+                       TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding SummaryText}"
+                       FontSize="12"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                       TextWrapping="Wrap"
+                       Margin="0,3,0,0"/>
+        </StackPanel>
+
+        <!-- 2. Dynamic KPI Cards Strip -->
+        <ItemsControl Grid.Row="1"
+                      ItemsSource="{Binding KpiCards}"
+                      Margin="-4,0,-4,12">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <UniformGrid Rows="1"/>
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Border Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                            BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Margin="4,0"
+                            Padding="10,8">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="{Binding Value}"
+                                       FontSize="22" FontWeight="Bold"
+                                       HorizontalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SemanticKind}" Value="Success">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding SemanticKind}" Value="Warning">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Warning}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding SemanticKind}" Value="Error">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Error}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding SemanticKind}" Value="Info">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.AccentActive}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding SemanticKind}" Value="Neutral">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Text="{Binding Label}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                                       HorizontalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- 3. Collapsible Phase Timings (hidden when empty) -->
+        <Expander Grid.Row="2"
+                  IsExpanded="False"
+                  Visibility="{Binding HasPhaseMetrics, Converter={StaticResource BooleanToVisibilityConverter}}"
+                  Margin="0,0,0,10">
+            <Expander.Header>
+                <TextBlock Text="{Binding PhaseMetricsHeader}"
+                           FontSize="12" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+            </Expander.Header>
+            <DataGrid ItemsSource="{Binding PhaseMetrics}"
+                      AutoGenerateColumns="False"
+                      CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True"
+                      HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                      RowHeaderWidth="0" MaxHeight="180" Margin="0,6,0,0">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Phase" Binding="{Binding PhaseName}" Width="2.5*"/>
+                    <DataGridTextColumn Header="Swapped" Binding="{Binding SwappedCount}" Width="*"/>
+                    <DataGridTextColumn Header="Duration" Binding="{Binding Duration, StringFormat='{}{0:mm\:ss\.fff}'}" Width="*"/>
+                </DataGrid.Columns>
+            </DataGrid>
+        </Expander>
+
+        <!-- 4. Truncation Banner -->
+        <Border Grid.Row="3"
+                Visibility="{Binding HasTruncatedNotice, Converter={StaticResource BooleanToVisibilityConverter}}"
+                Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                BorderBrush="{DynamicResource Synthetic.Brushes.Warning}"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="10,8"
+                Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Path Grid.Column="0"
+                      Data="{StaticResource Synthetic.Geometries.Warning}"
+                      Fill="{DynamicResource Synthetic.Brushes.Warning}"
+                      Width="16" Height="16" Stretch="Uniform"
+                      VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBlock Grid.Column="1"
+                           Text="{Binding TruncatedNotice}"
+                           FontSize="11.5"
+                           Foreground="{DynamicResource Synthetic.Brushes.Warning}"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"/>
+            </Grid>
+        </Border>
+
+        <!-- 5. Search & Status Filter Toolbar -->
+        <Grid Grid.Row="4" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="170"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <TextBlock Grid.Column="0" Text="Search:"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                       FontSize="12" Margin="0,0,8,0"/>
+            <TextBox Grid.Column="1"
+                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=150}"
+                     Margin="0,0,12,0"/>
+
+            <TextBlock Grid.Column="2" Text="Status:"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                       FontSize="12" Margin="0,0,8,0"/>
+            <ComboBox Grid.Column="3"
+                      ItemsSource="{Binding StatusOptions}"
+                      SelectedItem="{Binding StatusFilter, Mode=TwoWay}"
+                      Margin="0,0,12,0"/>
+
+            <TextBlock Grid.Column="4"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                       FontSize="11.5">
+                <Run Text="{Binding FilteredRows.Count, Mode=OneWay}"/>
+                <Run Text=" / "/>
+                <Run Text="{Binding Rows.Count, Mode=OneWay}"/>
+                <Run Text=" rows"/>
+            </TextBlock>
+        </Grid>
+
+        <!-- 6. Grouped Virtualized Detail DataGrid -->
+        <DataGrid Grid.Row="5"
+                  ItemsSource="{Binding Source={StaticResource GroupedRows}}"
+                  AutoGenerateColumns="False"
+                  CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True"
+                  HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                  RowHeaderWidth="0"
+                  VirtualizingPanel.IsVirtualizingWhenGrouping="True"
+                  EnableRowVirtualization="True"
+                  VirtualizingPanel.VirtualizationMode="Recycling"
+                  ScrollViewer.CanContentScroll="True"
+                  Margin="0,0,0,12">
+            <DataGrid.GroupStyle>
+                <GroupStyle>
+                    <GroupStyle.ContainerStyle>
+                        <Style TargetType="{x:Type GroupItem}">
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="{x:Type GroupItem}">
+                                        <Expander IsExpanded="True"
+                                                  Background="Transparent"
+                                                  BorderBrush="{DynamicResource Synthetic.Brushes.BorderNormal}"
+                                                  BorderThickness="0,0,0,1"
+                                                  Margin="0,0,0,4">
+                                            <Expander.Header>
+                                                <StackPanel Orientation="Horizontal" Margin="4,2">
+                                                    <TextBlock Text="{Binding Name}"
+                                                               Foreground="{DynamicResource Synthetic.Brushes.AccentActive}"
+                                                               FontWeight="Bold"/>
+                                                    <TextBlock Foreground="{DynamicResource Synthetic.Brushes.TextSecondary}"
+                                                               Margin="6,0,0,0">
+                                                        <Run Text="("/>
+                                                        <Run Text="{Binding ItemCount, Mode=OneWay}"/>
+                                                        <Run Text=")"/>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                            </Expander.Header>
+                                            <ItemsPresenter/>
+                                        </Expander>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </GroupStyle.ContainerStyle>
+                </GroupStyle>
+            </DataGrid.GroupStyle>
+
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Header="Status" Width="1.1*">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding ActionOrStatus}"
+                                       FontWeight="SemiBold"
+                                       Padding="8,4"
+                                       VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Created">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Swapped">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Merged">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Success}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Updated">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.AccentActive}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Merged Alias">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Warning}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Renamed">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Warning}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Warning">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Warning}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Failed">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Error}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Alias Fail">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Error}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Rolled Back">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Error}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Save Failed">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.Error}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Unchanged">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ActionOrStatus}" Value="Canceled">
+                                                <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTextColumn Header="Category" Binding="{Binding Category}" Width="1.3*">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Padding" Value="8,4"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+
+                <DataGridTextColumn Header="Item" Binding="{Binding ItemName}" Width="1.8*">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Padding" Value="8,4"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+
+                <DataGridTextColumn Header="Details" Binding="{Binding Details}" Width="2.8*">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Padding" Value="8,4"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                            <Setter Property="TextWrapping" Value="Wrap"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+
+                <DataGridTextColumn Header="References" Binding="{Binding ReferenceSummary}" Width="1.4*">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Padding" Value="8,4"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Synthetic.Brushes.TextSecondary}"/>
+                            <Setter Property="TextWrapping" Value="Wrap"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <!-- 7. Collapsed Failure Notices Expander -->
+        <Expander Grid.Row="6"
+                  IsExpanded="False"
+                  Visibility="{Binding HasWarnings, Converter={StaticResource BooleanToVisibilityConverter}}"
+                  Margin="0,0,0,10">
+            <Expander.Header>
+                <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource Synthetic.Brushes.Warning}">
+                    <Run Text="Captured Warnings / Failures ("/>
+                    <Run Text="{Binding WarningsCount, Mode=OneWay}"/>
+                    <Run Text=")"/>
+                </TextBlock>
+            </Expander.Header>
+            <DataGrid ItemsSource="{Binding FailureNotices}"
+                      AutoGenerateColumns="False"
+                      CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True"
+                      HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                      RowHeaderWidth="0" MaxHeight="140" Margin="0,6,0,0">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="80"/>
+                    <DataGridTextColumn Header="Action" Binding="{Binding ActionTaken}" Width="110"/>
+                    <DataGridTextColumn Header="Element IDs" Binding="{Binding ElementIdsDisplay}" Width="130"/>
+                    <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="*"/>
+                </DataGrid.Columns>
+            </DataGrid>
+        </Expander>
+
+        <!-- 8. Inline Export Error Banner -->
+        <Border Grid.Row="7"
+                Visibility="{Binding HasError, Converter={StaticResource BooleanToVisibilityConverter}}"
+                Background="{DynamicResource Synthetic.Brushes.ControlSurface}"
+                BorderBrush="{DynamicResource Synthetic.Brushes.Error}"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="10,6"
+                Margin="0,0,0,10">
+            <TextBlock Text="{Binding ErrorMessage}"
+                       Foreground="{DynamicResource Synthetic.Brushes.Error}"
+                       FontSize="11.5"
+                       TextWrapping="Wrap"/>
+        </Border>
+
+        <!-- 9. Footer Action Buttons -->
+        <StackPanel Grid.Row="8" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Export Log"
+                    Command="{Binding ExportLogCommand}"
+                    Style="{DynamicResource Synthetic.Styles.PrimaryButton.Right}"/>
+            <Button Content="Close"
+                    Command="{Binding CloseCommand}"
+                    IsCancel="True"/>
+        </StackPanel>
+    </Grid>
+</Window>

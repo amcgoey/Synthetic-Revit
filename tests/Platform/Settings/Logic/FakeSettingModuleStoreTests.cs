@@ -23,20 +23,30 @@ namespace SyntheticTests.Platform.Settings
         [Test]
         public void SaveIsOverriddenAndDelete_TracksOverrideLifecycleAndClonesReads()
         {
-            var store = new FakeSettingModuleStore();
-            Assert.IsFalse(store.IsOverridden(StandardsSettings.Name));
+            bool previous = SettingsRuntimeOptions.SuppressFirmwideDiskFallback;
+            try
+            {
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = true;
 
-            var saved = new StandardsSettings { StandardsFilePath = @"C:\Firm\standards.json" };
-            store.Save(saved);
-            saved.StandardsFilePath = @"C:\Mutated\later.json";
+                var store = new FakeSettingModuleStore();
+                Assert.IsFalse(store.IsOverridden(StandardsSettings.Name));
 
-            Assert.IsTrue(store.IsOverridden(StandardsSettings.Name));
-            StandardsSettings loaded = store.Get<StandardsSettings>();
-            Assert.AreEqual(@"C:\Firm\standards.json", loaded.StandardsFilePath);
+                var saved = new StandardsSettings { StandardsFilePath = @"C:\Firm\standards.json" };
+                store.Save(saved);
+                saved.StandardsFilePath = @"C:\Mutated\later.json";
 
-            store.Delete(StandardsSettings.Name);
-            Assert.IsFalse(store.IsOverridden(StandardsSettings.Name));
-            Assert.AreEqual(string.Empty, store.Get<StandardsSettings>().StandardsFilePath);
+                Assert.IsTrue(store.IsOverridden(StandardsSettings.Name));
+                StandardsSettings loaded = store.Get<StandardsSettings>();
+                Assert.AreEqual(@"C:\Firm\standards.json", loaded.StandardsFilePath);
+
+                store.Delete(StandardsSettings.Name);
+                Assert.IsFalse(store.IsOverridden(StandardsSettings.Name));
+                Assert.AreEqual(string.Empty, store.Get<StandardsSettings>().StandardsFilePath);
+            }
+            finally
+            {
+                SettingsRuntimeOptions.SuppressFirmwideDiskFallback = previous;
+            }
         }
 
         [Test]

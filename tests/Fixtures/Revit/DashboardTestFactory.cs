@@ -27,7 +27,8 @@ namespace SyntheticTests.Modules.StandardsManagement
             IPocoIdentityService? pocoIdentityService = null,
             IStandardSerializationEngine? serializationEngine = null,
             IStandardsExecutionPipeline? pipeline = null,
-            IStandardsDialogService? standardsDialogService = null)
+            IStandardsDialogService? standardsDialogService = null,
+            IExecutionSummaryDialogService? executionSummaryDialogService = null)
         {
             dialogService ??= new FakeFileDialogService();
             if (exportService == null)
@@ -42,6 +43,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             orchestrator ??= new StandardsExtractionOrchestrator(new RevitIdentityService(), serializationEngine);
             pipeline ??= new StandardsExecutionPipeline(serializationEngine, exportService, new FakeFamilyEnforcer());
             standardsDialogService ??= new FakeStandardsDialogService();
+            executionSummaryDialogService ??= new FakeExecutionSummaryDialogService();
 
             var adapter = new RevitStandardsManagementAdapter(
                 null,
@@ -69,6 +71,7 @@ namespace SyntheticTests.Modules.StandardsManagement
             return new ProjectStandardsDashboardViewModel(
                 dispatcher,
                 standardsDialogService,
+                executionSummaryDialogService,
                 dialogService,
                 exportService,
                 userPromptService,

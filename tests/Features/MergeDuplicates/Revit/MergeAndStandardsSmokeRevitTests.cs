@@ -109,6 +109,8 @@ namespace SyntheticTests.Features.MergeDuplicates
                         syncDispatcher,
                         fakeDialogs,
                         fakePrompts,
+                        new FakeExecutionSummaryDialogService(),
+                        new FakeFileDialogService(),
                         new[] { sampleCluster });
                     mergeVm.QueueVM.QueuedClusters.Add(sampleCluster);
                     WpfBindingSmokeHarness.ExerciseWindow(new MergeDuplicatesWindow(ownerHandle) { DataContext = mergeVm }, clearDataContextOnClose: true);
@@ -143,9 +145,6 @@ namespace SyntheticTests.Features.MergeDuplicates
                     }
 
                     // 4. Additional StandardsManagement views
-                    var importSummaryVm = new ImportSummaryViewModel(new ObservableCollection<Synthetic.Features.StandardsManagement.ImportLogItem>());
-                    WpfBindingSmokeHarness.ExerciseWindow(new ImportSummaryWindow(ownerHandle, importSummaryVm), clearDataContextOnClose: true);
-
                     var selectDocVm = new SelectRevitDocumentViewModel(new[]
                     {
                         new Synthetic.Features.StandardsManagement.Models.RevitDocumentDescriptor

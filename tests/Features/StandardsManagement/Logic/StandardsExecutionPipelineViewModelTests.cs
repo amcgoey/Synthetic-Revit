@@ -27,6 +27,7 @@ namespace SyntheticTests.Features.StandardsManagement
         private FakeStandardsManagementAdapter _adapter = null!;
         private SynchronousRevitDispatcher<IStandardsManagementAdapter> _dispatcher = null!;
         private FakeStandardsDialogService _standardsDialogService = null!;
+        private FakeExecutionSummaryDialogService _executionSummaryDialogService = null!;
         private FakeFileDialogService _fileDialogService = null!;
         private FakeGuardrailPromptService _guardrailService = null!;
         private FakeUserPromptService _userPromptService = null!;
@@ -39,6 +40,7 @@ namespace SyntheticTests.Features.StandardsManagement
             _adapter = new FakeStandardsManagementAdapter();
             _dispatcher = new SynchronousRevitDispatcher<IStandardsManagementAdapter>(_adapter);
             _standardsDialogService = new FakeStandardsDialogService();
+            _executionSummaryDialogService = new FakeExecutionSummaryDialogService();
             _fileDialogService = new FakeFileDialogService();
             _guardrailService = new FakeGuardrailPromptService(GuardrailResult.Overwrite);
             _userPromptService = new FakeUserPromptService();
@@ -66,6 +68,7 @@ namespace SyntheticTests.Features.StandardsManagement
             return new ProjectStandardsDashboardViewModel(
                 _dispatcher,
                 _standardsDialogService,
+                _executionSummaryDialogService,
                 _fileDialogService,
                 _exportService,
                 _userPromptService,
@@ -95,7 +98,8 @@ namespace SyntheticTests.Features.StandardsManagement
             Assert.IsTrue(File.Exists(_tempSavePath), "Save-only execution must write JSON on UI thread.");
             string logPath = Path.ChangeExtension(_tempSavePath, ".log.md");
             Assert.IsTrue(File.Exists(logPath), "Save-only execution must write .log.md on UI thread.");
-            Assert.AreEqual(1, _standardsDialogService.ShownImportSummaries.Count, "Import summary dialog must be shown.");
+            Assert.AreEqual(1, _executionSummaryDialogService.ShownDialogs.Count, "Execution summary dialog must be shown.");
+            Assert.AreEqual(5, _executionSummaryDialogService.ShownDialogs[0].KpiCards.Count, "Standards summary must emit 5 KPI cards.");
             Assert.AreEqual(0, dashboard.StagingQueue.Count, "Saved item should be purged from staging queue.");
         }
 
@@ -166,8 +170,8 @@ namespace SyntheticTests.Features.StandardsManagement
             Assert.AreEqual(1, _adapter.ExecuteStandardsPlanCallCount);
             Assert.IsTrue(_guardrailService.PromptedPaths.Count > 0, "ProtectedPaths from ActiveDocumentContext must trigger guardrail on UI thread.");
             Assert.IsTrue(File.Exists(_tempSavePath), "Phase 2 JSON must be written on UI thread.");
-            Assert.AreEqual(1, _standardsDialogService.ShownImportSummaries.Count);
-            Assert.AreEqual(1, _standardsDialogService.ShownImportSummaries[0].WarningsCount);
+            Assert.AreEqual(1, _executionSummaryDialogService.ShownDialogs.Count);
+            Assert.AreEqual(1, _executionSummaryDialogService.ShownDialogs[0].WarningsCount);
             Assert.AreEqual(0, dashboard.StagingQueue.Count, "Succeeded item must be purged by ItemKey.");
         }
 
@@ -259,6 +263,7 @@ namespace SyntheticTests.Features.StandardsManagement
             var dashboard = new ProjectStandardsDashboardViewModel(
                 pendingDispatcher,
                 _standardsDialogService,
+                _executionSummaryDialogService,
                 _fileDialogService,
                 _exportService,
                 _userPromptService,
@@ -284,8 +289,118 @@ namespace SyntheticTests.Features.StandardsManagement
             await runTask;
 
             Assert.IsFalse(File.Exists(_tempSavePath), "Disposed dashboard must suppress post-await Phase 2 export.");
-            Assert.AreEqual(0, _standardsDialogService.ShownImportSummaries.Count);
+            Assert.AreEqual(0, _executionSummaryDialogService.ShownDialogs.Count);
             Assert.AreEqual(1, dashboard.StagingQueue.Count);
+        }
+
+        [Test]
+        public void ImportLogItemMapper_MapsAllActionBranchesAndFormatsFieldsConsistently()
+        {
+            var aliasMergedModel = new MaterialModel { Name = "PrimaryMat", Class = "Autodesk.Revit.DB.Material" };
+            var aliasFailModel = new MaterialModel { Name = "BrokenAliasMat", Class = "Autodesk.Revit.DB.Material" };
+            var rolledBackModel = new MaterialModel { Name = "RolledBackMat", Class = "Autodesk.Revit.DB.Material" };
+            var fileFailModel = new MaterialModel { Name = "SaveFailMat", Class = "Autodesk.Revit.DB.Material" };
+            var dbFailModel = new MaterialModel { Name = "DbFailMat", Class = "Autodesk.Revit.DB.Material" };
+            var fileSaveModel = new MaterialModel { Name = "SavedMat", Class = "Autodesk.Revit.DB.Material" };
+            var enforcedModel = new MaterialModel { Name = "CreatedMat", Class = "Autodesk.Revit.DB.Material" };
+            var nonEnforcedModel = new MaterialModel { Name = "UpdatedMat", Class = "Autodesk.Revit.DB.Material" };
+
+            var aliasMergedResult = new SerializationResultModel(aliasMergedModel)
+            {
+                Action = "Merged Alias",
+                Message = "Merged alias successfully."
+            };
+            aliasMergedResult.Warnings.Add("Warn1");
+            aliasMergedResult.Warnings.Add("Warn2");
+
+            var results = new List<SerializationResultModel>
+            {
+                aliasMergedResult,
+                new SerializationResultModel(aliasFailModel, "Swap blew up") { Action = "Alias Swap Failed" },
+                new SerializationResultModel(rolledBackModel, "Batch rolled back") { Action = StandardsPipelineConstants.ActionRolledBack },
+                new SerializationResultModel(fileFailModel, "Disk full") { OperationTarget = StandardsPipelineConstants.TargetFile },
+                new SerializationResultModel(dbFailModel, "DB error") { OperationTarget = StandardsPipelineConstants.TargetDatabase },
+                new SerializationResultModel(fileSaveModel) { OperationTarget = StandardsPipelineConstants.TargetFile },
+                new SerializationResultModel(enforcedModel) { OperationTarget = StandardsPipelineConstants.TargetDatabase },
+                new SerializationResultModel(nonEnforcedModel) { OperationTarget = StandardsPipelineConstants.TargetDatabase }
+            };
+
+            List<ImportLogItem> mapped = ImportLogItemMapper.MapAll(results, model => ReferenceEquals(model, enforcedModel));
+
+            Assert.AreEqual(8, mapped.Count);
+            Assert.AreEqual("Merged Alias", mapped[0].Action);
+            Assert.AreEqual("Material", mapped[0].Class);
+            Assert.AreEqual("PrimaryMat", mapped[0].ElementName);
+            Assert.AreEqual("Merged alias successfully. Warnings: Warn1, Warn2", mapped[0].Message);
+
+            Assert.AreEqual("Alias Fail", mapped[1].Action);
+            Assert.AreEqual("Swap blew up", mapped[1].Message);
+
+            Assert.AreEqual(StandardsPipelineConstants.ActionRolledBack, mapped[2].Action);
+            Assert.AreEqual(StandardsPipelineConstants.ActionSaveFailed, mapped[3].Action);
+            Assert.AreEqual(StandardsPipelineConstants.ActionFailed, mapped[4].Action);
+            Assert.AreEqual(StandardsPipelineConstants.ActionSaved, mapped[5].Action);
+            Assert.AreEqual("Operation completed successfully.", mapped[5].Message);
+            Assert.AreEqual(StandardsPipelineConstants.ActionCreated, mapped[6].Action);
+            Assert.AreEqual(StandardsPipelineConstants.ActionUpdated, mapped[7].Action);
+        }
+
+        [Test]
+        public void RunQueue_UsesSharedImportLogItemMapperForAliasOutcomes()
+        {
+            var initialContext = new ActiveDocumentContext
+            {
+                HasActiveDocument = true,
+                DocumentKey = "doc-1",
+                DefaultSaveFilePath = _tempSavePath
+            };
+            _adapter.ActiveDocument = initialContext;
+            using var dashboard = CreateDashboard(initialContext);
+            var vm = dashboard.StandardsExecutionPipelineViewModel;
+
+            var mergedModel = new MaterialModel { Name = "PrimaryMat", Class = "Autodesk.Revit.DB.Material" };
+            var failedModel = new MaterialModel { Name = "FailedAliasMat", Class = "Autodesk.Revit.DB.Material" };
+            dashboard.StagingQueue.Add(new QueueItemModel(mergedModel, willEnforce: true, willSave: false));
+            dashboard.StagingQueue.Add(new QueueItemModel(failedModel, willEnforce: true, willSave: false));
+
+            _adapter.ExecuteStandardsPlanHandler = (req, ct, progress) =>
+            {
+                return new StandardsExecutionResult
+                {
+                    Success = false,
+                    Items = req.Items.ToList(),
+                    RawResults = new List<SerializationResultModel>
+                    {
+                        new SerializationResultModel(req.Items[0].Model)
+                        {
+                            OperationTarget = StandardsPipelineConstants.TargetDatabase,
+                            Action = "Merged Alias",
+                            Message = "Merged old alias."
+                        },
+                        new SerializationResultModel(req.Items[1].Model, "Alias swap failed.")
+                        {
+                            OperationTarget = StandardsPipelineConstants.TargetDatabase,
+                            Action = "Alias Swap Failed"
+                        }
+                    }
+                };
+            };
+
+            vm.RunQueueCommand.Execute(null!);
+
+            Assert.AreEqual(1, _executionSummaryDialogService.ShownDialogs.Count);
+            ExecutionSummaryViewModel summaryVm = _executionSummaryDialogService.ShownDialogs[0];
+            Assert.AreEqual(5, summaryVm.KpiCards.Count);
+            Assert.AreEqual("Merged Alias", summaryVm.KpiCards[3].Label);
+            Assert.AreEqual(1, summaryVm.KpiCards[3].Value);
+            Assert.AreEqual("Errors", summaryVm.KpiCards[4].Label);
+            Assert.AreEqual(1, summaryVm.KpiCards[4].Value);
+            var rows = summaryVm.Rows;
+            Assert.AreEqual(2, rows.Count);
+            Assert.AreEqual("Merged Alias", rows[0].ActionOrStatus);
+            Assert.AreEqual("Alias Fail", rows[1].ActionOrStatus);
+            Assert.That(summaryVm.GenerateMarkdown(), Does.Contain("| **Aliases Merged** | 1 |"));
+            Assert.That(summaryVm.GenerateMarkdown(), Does.Contain("| **Errors / Failed** | 1 |"));
         }
 
         private sealed class PendingDispatcherStub : ICoalescedRevitDispatcher<IStandardsManagementAdapter>

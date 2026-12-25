@@ -250,6 +250,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         public ProjectStandardsDashboardViewModel(
             ICoalescedRevitDispatcher<IStandardsManagementAdapter>? standardsDispatcher,
             IStandardsDialogService standardsDialogService,
+            IExecutionSummaryDialogService executionSummaryDialogService,
             IFileDialogService dialogService,
             IStandardsExportService exportService,
             IUserPromptService userPromptService,
@@ -291,7 +292,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
                 this,
                 dialogService,
                 exportService,
-                standardsDialogService,
+                executionSummaryDialogService,
                 userPromptService,
                 standardsDispatcher,
                 () => _activeDocumentContext,

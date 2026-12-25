@@ -24,7 +24,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
         private readonly IProjectStandardsDashboard _parent;
         private readonly IFileDialogService _dialogService;
         private readonly IStandardsExportService _exportService;
-        private readonly IStandardsDialogService _standardsDialogService;
+        private readonly IExecutionSummaryDialogService _executionSummaryDialogService;
         private readonly IUserPromptService _userPromptService;
         private readonly ICoalescedRevitDispatcher<IStandardsManagementAdapter>? _dispatcher;
         private readonly Func<ActiveDocumentContext>? _activeDocumentContextProvider;
@@ -115,7 +115,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             IProjectStandardsDashboard parent,
             IFileDialogService dialogService,
             IStandardsExportService exportService,
-            IStandardsDialogService standardsDialogService,
+            IExecutionSummaryDialogService executionSummaryDialogService,
             IUserPromptService userPromptService,
             ICoalescedRevitDispatcher<IStandardsManagementAdapter>? dispatcher = null,
             Func<ActiveDocumentContext>? activeDocumentContextProvider = null,
@@ -124,7 +124,7 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             _parent = parent ?? throw new ArgumentNullException(nameof(parent));
             _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
             _exportService = exportService ?? throw new ArgumentNullException(nameof(exportService));
-            _standardsDialogService = standardsDialogService ?? throw new ArgumentNullException(nameof(standardsDialogService));
+            _executionSummaryDialogService = executionSummaryDialogService ?? throw new ArgumentNullException(nameof(executionSummaryDialogService));
             _userPromptService = userPromptService ?? throw new ArgumentNullException(nameof(userPromptService));
             _dispatcher = dispatcher;
             _activeDocumentContextProvider = activeDocumentContextProvider;
@@ -309,8 +309,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
 
             if (tracker.Count > 0)
             {
-                var summaryVM = new ImportSummaryViewModel(tracker, _dialogService, failureReport);
-                _standardsDialogService.ShowImportSummary(summaryVM);
+                ExecutionSummaryViewModel summaryVM = StandardsExecutionSummaryBuilder.Build(
+                    tracker,
+                    allResults,
+                    failureReport,
+                    _dialogService);
+                _executionSummaryDialogService.Show(summaryVM);
             }
 
             ReconcileQueueItems(stagedItems, allResults, itemKeyByModel);
@@ -356,70 +360,12 @@ namespace Synthetic.Features.StandardsManagement.ViewModels
             Dictionary<ObjectModel, Guid> itemKeyByModel)
         {
             var stagedByKey = stagedItems.ToDictionary(i => i.ItemKey);
-            var tracker = new ObservableCollection<ImportLogItem>();
-
-            foreach (SerializationResultModel res in allResults)
-            {
-                ObjectModel? model = res.Model;
-                string action = StandardsPipelineConstants.ActionUpdated;
-
-                if (!res.Success)
-                {
-                    if (res.Action == "Alias Swap Failed")
-                    {
-                        action = "Alias Fail";
-                    }
-                    else if (res.Action == StandardsPipelineConstants.ActionRolledBack)
-                    {
-                        action = StandardsPipelineConstants.ActionRolledBack;
-                    }
-                    else
-                    {
-                        action = res.OperationTarget == StandardsPipelineConstants.TargetFile
-                            ? StandardsPipelineConstants.ActionSaveFailed
-                            : StandardsPipelineConstants.ActionFailed;
-                    }
-                }
-                else if (!string.IsNullOrEmpty(res.Action))
-                {
-                    action = res.Action;
-                }
-                else if (res.OperationTarget == StandardsPipelineConstants.TargetFile)
-                {
-                    action = StandardsPipelineConstants.ActionSaved;
-                }
-                else if (model != null && itemKeyByModel.TryGetValue(model, out Guid itemKey) && stagedByKey.TryGetValue(itemKey, out QueueItemModel? queueItem) && queueItem.WillEnforce)
-                {
-                    action = StandardsPipelineConstants.ActionCreated;
-                }
-
-                string name = (model is ElementModel em) ? (em.Name ?? "Unnamed") : (model?.GetType().Name ?? "Unnamed");
-                string className = (model is ElementModel emClass) ? (emClass.Class ?? "Unknown") : (model?.GetType().Name ?? "Unknown");
-                if (className.Contains("."))
-                {
-                    className = className.Split('.').Last();
-                }
-
-                string message = res.Success ? "Operation completed successfully." : (res.ErrorMessage ?? "Unknown error occurred.");
-                if (!string.IsNullOrEmpty(res.Message))
-                {
-                    message = res.Message;
-                }
-                if (res.Warnings != null && res.Warnings.Count > 0)
-                {
-                    message += " Warnings: " + string.Join(", ", res.Warnings);
-                }
-
-                tracker.Add(new ImportLogItem
-                {
-                    Action = action,
-                    Class = className,
-                    ElementName = name,
-                    Message = message
-                });
-            }
-
-            return tracker;
+            List<ImportLogItem> mapped = ImportLogItemMapper.MapAll(allResults, model =>
+                model != null &&
+                itemKeyByModel.TryGetValue(model, out Guid itemKey) &&
+                stagedByKey.TryGetValue(itemKey, out QueueItemModel? queueItem) &&
+                queueItem.WillEnforce);
+            return new ObservableCollection<ImportLogItem>(mapped);
         }
 
         private void ReconcileQueueItems(

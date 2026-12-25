@@ -210,15 +210,29 @@ namespace SyntheticTests.Features.StandardsManagement
             var fakeFileDialog = new IntegrationFakeFileDialogService();
             var fakeGuardrail = new IntegrationFakeGuardrailPromptService(GuardrailResult.Overwrite);
             var fakeStandardsDialog = new FakeStandardsDialogService();
+            var fakeExecutionSummaryDialog = new FakeExecutionSummaryDialogService();
 
             WithRolledBackDocument(doc =>
             {
-                // Create the alias material in a transaction
-                ElementId aliasMaterialId;
-                using (Transaction t = new Transaction(doc, "Create Alias Material"))
+                // Create the alias material and reference it from a duplicated WallType compound structure
+                // so AliasSwapEngine emits itemized redirection audit rows.
+                using (Transaction t = new Transaction(doc, "Create Alias Material And Reference"))
                 {
                     t.Start();
-                    aliasMaterialId = Material.Create(doc, "AliasMaterial_DashboardTest");
+                    ElementId aliasMaterialId = Material.Create(doc, "AliasMaterial_DashboardTest");
+                    WallType? sourceWallType = new FilteredElementCollector(doc)
+                        .OfClass(typeof(WallType))
+                        .Cast<WallType>()
+                        .FirstOrDefault(wt => wt.Kind == WallKind.Basic && wt.GetCompoundStructure() != null);
+                    Assert.IsNotNull(sourceWallType, "Expected a Basic WallType with CompoundStructure in baseline doc.");
+
+                    var testWallType = (WallType)sourceWallType!.Duplicate("WallType_AliasRef_DashboardTest");
+                    CompoundStructure cs = testWallType.GetCompoundStructure();
+                    if (cs.LayerCount > 0)
+                    {
+                        cs.SetMaterialId(0, aliasMaterialId);
+                        testWallType.SetCompoundStructure(cs);
+                    }
                     t.Commit();
                 }
 
@@ -228,7 +242,8 @@ namespace SyntheticTests.Features.StandardsManagement
                     dialogService: fakeFileDialog,
                     exportService: new StandardsExportService(fakeGuardrail, fakeFileDialog),
                     settings: null,
-                    standardsDialogService: fakeStandardsDialog);
+                    standardsDialogService: fakeStandardsDialog,
+                    executionSummaryDialogService: fakeExecutionSummaryDialog);
 
                 // Enqueue the primary material with the alias
                 var primaryModel = new MaterialModel
@@ -245,16 +260,21 @@ namespace SyntheticTests.Features.StandardsManagement
                 vm.RunQueueCommand.Execute(null);
 
                 // Assert
-                Assert.AreEqual(1, fakeStandardsDialog.ShownImportSummaries.Count, "Summary dialog should be displayed.");
-                var summaryVM = fakeStandardsDialog.ShownImportSummaries[0];
-                Assert.IsNotNull(summaryVM, "ViewModel should be ImportSummaryViewModel.");
+                Assert.AreEqual(1, fakeExecutionSummaryDialog.ShownDialogs.Count, "Execution summary dialog should be displayed.");
+                ExecutionSummaryViewModel summaryVM = fakeExecutionSummaryDialog.ShownDialogs[0];
+                Assert.IsNotNull(summaryVM, "ViewModel should be ExecutionSummaryViewModel.");
+                Assert.AreEqual(5, summaryVM.KpiCards.Count, "Standards execution summary must emit 5 KPI cards.");
+                Assert.IsTrue(summaryVM.HasPhaseMetrics, "Alias merge must populate 6-phase metrics.");
+                Assert.AreEqual(6, summaryVM.PhaseMetrics.Count, "Alias merge must emit all 6 ADR 0022 phase metrics.");
 
-                // Check that the log items contain both the creation and the alias merge
-                var logItems = summaryVM.LogItems.ToList();
-                Assert.IsTrue(logItems.Any(l => l.ElementName == "PrimaryMaterial_DashboardTest" && l.Action == "Created"), 
-                    "Should contain a log item for the primary element creation.");
-                Assert.IsTrue(logItems.Any(l => l.ElementName == "PrimaryMaterial_DashboardTest" && l.Action == "Merged Alias" && l.Message.Contains("AliasMaterial_DashboardTest")), 
-                    "Should contain a log item for the successful alias merge.");
+                // Check that the summary rows contain both the creation, the alias merge, and grouped redirection rows
+                var rows = summaryVM.Rows.ToList();
+                Assert.IsTrue(rows.Any(r => r.ItemName == "PrimaryMaterial_DashboardTest" && r.ActionOrStatus == "Created"),
+                    "Should contain a log row for the primary element creation.");
+                Assert.IsTrue(rows.Any(r => r.ItemName == "PrimaryMaterial_DashboardTest" && r.ActionOrStatus == "Merged Alias" && r.Details.Contains("AliasMaterial_DashboardTest")),
+                    "Should contain a log row for the successful alias merge.");
+                Assert.IsTrue(rows.Any(r => r.GroupKey.StartsWith("Alias Swapping", StringComparison.Ordinal)),
+                    "Should contain non-empty grouped Alias Swapping redirection rows.");
             });
         }
 
