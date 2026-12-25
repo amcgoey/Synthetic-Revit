@@ -75,10 +75,12 @@ namespace SyntheticTests.Platform.Host
             var dispatcher = new SyntheticTests.Fixtures.SynchronousRevitDispatcher<Synthetic.Features.StandardsManagement.Adapters.IStandardsManagementAdapter>(
                 new SyntheticTests.Fixtures.FakeStandardsManagementAdapter());
             var standardsDialogService = new SyntheticTests.Fixtures.FakeStandardsDialogService();
+            var executionSummaryDialogService = new SyntheticTests.Fixtures.FakeExecutionSummaryDialogService();
 
             var vm = Activator.CreateInstance(vmType!,
                 dispatcher,
                 standardsDialogService,
+                executionSummaryDialogService,
                 fakeDialog,
                 exportService,
                 userPromptService,

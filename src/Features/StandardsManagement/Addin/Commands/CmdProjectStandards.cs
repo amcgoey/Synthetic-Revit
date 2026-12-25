@@ -67,9 +67,30 @@ namespace Synthetic.Features.StandardsManagement.Commands
                     handlerName: "Synthetic Project Standards Dispatcher");
                 var standardsDialogService = new WindowsStandardsDialogService(uiapp.MainWindowHandle);
 
+                ProjectStandardsDashboardWindow? window = null;
+                Func<IntPtr> resolveOwnerHandle = () =>
+                {
+                    if (window != null && window.IsLoaded)
+                    {
+                        IntPtr handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                        if (handle != IntPtr.Zero)
+                        {
+                            return handle;
+                        }
+                    }
+
+                    return uiapp.MainWindowHandle != IntPtr.Zero
+                        ? uiapp.MainWindowHandle
+                        : RevitWindowHelper.MainWindowHandle;
+                };
+                IExecutionSummaryDialogService executionSummaryDialogService = new SuppressibleExecutionSummaryDialogService(
+                    () => ProgressCoordinator.SuppressUI,
+                    new WindowsExecutionSummaryDialogService(resolveOwnerHandle));
+
                 var vm = new ProjectStandardsDashboardViewModel(
                     standardsDispatcher,
                     standardsDialogService,
+                    executionSummaryDialogService,
                     fileDialog,
                     exportService,
                     userPromptService,
@@ -77,7 +98,7 @@ namespace Synthetic.Features.StandardsManagement.Commands
                     pocoIdentityService,
                     initialContext);
 
-                var window = new ProjectStandardsDashboardWindow(uiapp.MainWindowHandle) { DataContext = vm };
+                window = new ProjectStandardsDashboardWindow(uiapp.MainWindowHandle) { DataContext = vm };
                 _windowInstance = window;
 
                 // Clear instance reference and dispose resources on close to allow reopening later

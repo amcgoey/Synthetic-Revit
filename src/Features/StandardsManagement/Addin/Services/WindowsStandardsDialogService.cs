@@ -57,17 +57,6 @@ namespace Synthetic.Features.StandardsManagement.Services
             return window.ShowDialog();
         }
 
-        /// <inheritdoc />
-        public void ShowImportSummary(ImportSummaryViewModel viewModel)
-        {
-            if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
-
-            var window = new ImportSummaryWindow(_mainWindowHandle, viewModel);
-            TryAssignOwner(window, onlyWhenZeroHandle: true);
-
-            window.ShowDialog();
-        }
-
         private void TryAssignOwner(System.Windows.Window window, bool onlyWhenZeroHandle)
         {
             if (onlyWhenZeroHandle && _mainWindowHandle != IntPtr.Zero)

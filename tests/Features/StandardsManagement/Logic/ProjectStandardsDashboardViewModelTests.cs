@@ -25,6 +25,7 @@ namespace SyntheticTests.Features.StandardsManagement
         private FakeStandardsManagementAdapter _adapter = null!;
         private SynchronousRevitDispatcher<IStandardsManagementAdapter> _dispatcher = null!;
         private FakeStandardsDialogService _standardsDialogService = null!;
+        private FakeExecutionSummaryDialogService _executionSummaryDialogService = null!;
         private FakeFileDialogService _fileDialogService = null!;
         private FakeGuardrailPromptService _guardrailService = null!;
         private FakeUserPromptService _userPromptService = null!;
@@ -37,6 +38,7 @@ namespace SyntheticTests.Features.StandardsManagement
             _adapter = new FakeStandardsManagementAdapter();
             _dispatcher = new SynchronousRevitDispatcher<IStandardsManagementAdapter>(_adapter);
             _standardsDialogService = new FakeStandardsDialogService();
+            _executionSummaryDialogService = new FakeExecutionSummaryDialogService();
             _fileDialogService = new FakeFileDialogService();
             _guardrailService = new FakeGuardrailPromptService(GuardrailResult.Overwrite);
             _userPromptService = new FakeUserPromptService();
@@ -58,6 +60,7 @@ namespace SyntheticTests.Features.StandardsManagement
             return new ProjectStandardsDashboardViewModel(
                 _dispatcher,
                 _standardsDialogService,
+                _executionSummaryDialogService,
                 _fileDialogService,
                 _exportService,
                 _userPromptService,
@@ -128,6 +131,7 @@ namespace SyntheticTests.Features.StandardsManagement
             var vm = new ProjectStandardsDashboardViewModel(
                 trackingDispatcher,
                 _standardsDialogService,
+                _executionSummaryDialogService,
                 _fileDialogService,
                 _exportService,
                 _userPromptService,
