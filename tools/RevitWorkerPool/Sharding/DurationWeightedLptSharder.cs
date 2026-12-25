@@ -38,7 +38,8 @@ public sealed record ShardTimingPriors(
     IReadOnlyDictionary<string, double>? TargetFixtureDurationsMs = null,
     IReadOnlyDictionary<string, double>? TargetMethodDurationsMs = null,
     IReadOnlyDictionary<string, double>? CrossVersionMethodDurationsMs = null,
-    IReadOnlyDictionary<string, double>? TargetCategoryMediansMs = null)
+    IReadOnlyDictionary<string, double>? TargetCategoryMediansMs = null,
+    double? BootDurationMs = null)
 {
     public static readonly ShardTimingPriors Empty = new();
 }
@@ -61,7 +62,8 @@ public sealed record ShardPlanResult(
     IReadOnlyList<string> Warnings,
     int UnitCount,
     int FixtureCount,
-    ShardGranularity Granularity);
+    ShardGranularity Granularity,
+    string WaveMode = DurationWeightedLptSharder.StaticWaveMode);
 
 /// <summary>
 /// Partitions matched <see cref="DiscoveredFixtureTests"/> into balanced shards using
@@ -73,6 +75,10 @@ public static class DurationWeightedLptSharder
 {
     public const int DefaultAutoShardCap = SupervisorOptions.DefaultMaxActiveWorkers;
     public const int DefaultSplitThresholdSeconds = 30;
+    public const string StaticWaveMode = "static";
+    public const string HybridWaveMode = "hybrid";
+    public const string ExplicitWaveMode = "explicit";
+    public const double HybridBootCostMultiplier = 4.0;
 
     /// <summary>
     /// Resolves the highest-priority canonical category key for a test method or fixture
@@ -223,7 +229,9 @@ public static class DurationWeightedLptSharder
         int? requestedShards = null,
         int maxActiveCap = SupervisorOptions.DefaultMaxActiveWorkers,
         ShardGranularity granularity = ShardGranularity.IsolatedDocMethods,
-        int splitThresholdSeconds = DefaultSplitThresholdSeconds)
+        int splitThresholdSeconds = DefaultSplitThresholdSeconds,
+        bool shimEnabled = true,
+        ulong? initialAvailableBytes = null)
     {
         ArgumentNullException.ThrowIfNull(fixtures);
 
@@ -235,6 +243,7 @@ public static class DurationWeightedLptSharder
                 "Split threshold seconds must be >= 1.");
         }
 
+        string emptyWaveMode = requestedShards.HasValue ? ExplicitWaveMode : StaticWaveMode;
         if (fixtures.Count == 0)
         {
             return new ShardPlanResult(
@@ -242,7 +251,8 @@ public static class DurationWeightedLptSharder
                 Array.Empty<string>(),
                 UnitCount: 0,
                 FixtureCount: 0,
-                Granularity: granularity);
+                Granularity: granularity,
+                WaveMode: emptyWaveMode);
         }
 
         ShardTimingPriors effectivePriors = priors ?? ShardTimingPriors.Empty;
@@ -261,11 +271,25 @@ public static class DurationWeightedLptSharder
                 warnings,
                 UnitCount: 0,
                 FixtureCount: fixtures.Count,
-                Granularity: granularity);
+                Granularity: granularity,
+                WaveMode: emptyWaveMode);
         }
 
-        // Validate shard/cap parameters and scale up to min(units.Count, maxActiveCap).
-        int ceilingShardCount = ResolveShardCount(units.Count, requestedShards, maxActiveCap);
+        // Validate shard/cap parameters and determine pure offline wave mode.
+        int staticShardCount = ResolveShardCount(units.Count, requestedShards, maxActiveCap);
+        double totalEstimatedMs = 0.0;
+        foreach (SchedulableUnit unit in units)
+        {
+            totalEstimatedMs += unit.Weight;
+        }
+
+        string waveMode = ResolveWaveMode(
+            totalEstimatedMs,
+            maxActiveCap,
+            requestedShards,
+            shimEnabled,
+            initialAvailableBytes,
+            effectivePriors.BootDurationMs);
 
         bool allUnitsHavePositiveCachedTimings = units.All(u => u.HasPositiveTargetTiming);
 
@@ -286,16 +310,25 @@ public static class DurationWeightedLptSharder
             return StringComparer.Ordinal.Compare(a.SortKey, b.SortKey);
         });
 
-        ShardBucket[] selectedBuckets = !requestedShards.HasValue &&
-                                        allUnitsHavePositiveCachedTimings &&
-                                        ceilingShardCount > 1
-            ? SelectMakespanOptimalBuckets(units, ceilingShardCount)
-            : AssignLptBuckets(units, ceilingShardCount);
+        ShardBucket[] selectedBuckets;
+        if (string.Equals(waveMode, HybridWaveMode, StringComparison.Ordinal))
+        {
+            int hybridChunkCount = Math.Max(1, Math.Min(units.Count, 2 * maxActiveCap));
+            selectedBuckets = OrderBucketsHeaviestFirst(AssignLptBuckets(units, hybridChunkCount));
+        }
+        else
+        {
+            selectedBuckets = !requestedShards.HasValue &&
+                              allUnitsHavePositiveCachedTimings &&
+                              staticShardCount > 1
+                ? SelectMakespanOptimalBuckets(units, staticShardCount)
+                : AssignLptBuckets(units, staticShardCount);
+        }
 
         var result = new List<TestShardPlan>(selectedBuckets.Length);
-        foreach (ShardBucket bucket in selectedBuckets)
+        for (int i = 0; i < selectedBuckets.Length; i++)
         {
-            result.Add(bucket.ToPlan());
+            result.Add(selectedBuckets[i].ToPlan(i));
         }
 
         return new ShardPlanResult(
@@ -303,7 +336,67 @@ public static class DurationWeightedLptSharder
             warnings,
             UnitCount: units.Count,
             FixtureCount: fixtures.Count,
-            Granularity: granularity);
+            Granularity: granularity,
+            WaveMode: waveMode);
+    }
+
+    private static string ResolveWaveMode(
+        double totalEstimatedMs,
+        int maxActiveCap,
+        int? requestedShards,
+        bool shimEnabled,
+        ulong? initialAvailableBytes,
+        double? bootDurationMs)
+    {
+        if (requestedShards.HasValue)
+        {
+            return ExplicitWaveMode;
+        }
+
+        if (!shimEnabled)
+        {
+            return StaticWaveMode;
+        }
+
+        if (!initialAvailableBytes.HasValue ||
+            initialAvailableBytes.Value < SupervisorOptions.DefaultLookaheadMinAvailableMemoryBytes)
+        {
+            return StaticWaveMode;
+        }
+
+        double effectiveBootMs = bootDurationMs is double b && double.IsFinite(b) && b > 0.0
+            ? b
+            : FixtureTimingCache.DefaultBootDurationPriorMs;
+        double perWorkerWorkMs = totalEstimatedMs / Math.Max(1, maxActiveCap);
+        if (perWorkerWorkMs < HybridBootCostMultiplier * effectiveBootMs)
+        {
+            return StaticWaveMode;
+        }
+
+        return HybridWaveMode;
+    }
+
+    private static ShardBucket[] OrderBucketsHeaviestFirst(ShardBucket[] buckets)
+    {
+        Array.Sort(buckets, static (a, b) =>
+        {
+            int weightCmp = b.CumulativeWeight.CompareTo(a.CumulativeWeight);
+            if (weightCmp != 0)
+            {
+                return weightCmp;
+            }
+
+            int methodCmp = b.TotalMethodCount.CompareTo(a.TotalMethodCount);
+            if (methodCmp != 0)
+            {
+                return methodCmp;
+            }
+
+            string aKey = a.Units.Count > 0 ? a.Units[0].SortKey : string.Empty;
+            string bKey = b.Units.Count > 0 ? b.Units[0].SortKey : string.Empty;
+            return StringComparer.Ordinal.Compare(aKey, bKey);
+        });
+        return buckets;
     }
 
     private static List<SchedulableUnit> ExpandIntoUnits(
@@ -696,7 +789,7 @@ public static class DurationWeightedLptSharder
             TotalMethodCount += item.Methods.Count;
         }
 
-        public TestShardPlan ToPlan()
+        public TestShardPlan ToPlan(int? overrideShardIndex = null)
         {
             var filters = new List<string>();
             var seenFilters = new HashSet<string>(StringComparer.Ordinal);
@@ -730,7 +823,7 @@ public static class DurationWeightedLptSharder
             }
 
             return new TestShardPlan(
-                ShardIndex,
+                overrideShardIndex ?? ShardIndex,
                 fixtures,
                 filters,
                 CumulativeWeight,

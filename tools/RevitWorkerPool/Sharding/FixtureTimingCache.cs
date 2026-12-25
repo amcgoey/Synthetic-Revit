@@ -260,7 +260,8 @@ public sealed class FixtureTimingCache
             TargetFixtureDurationsMs: targetFixtures,
             TargetMethodDurationsMs: targetMethods,
             CrossVersionMethodDurationsMs: crossVersionMethods,
-            TargetCategoryMediansMs: targetDoc.CategoryMediansMs);
+            TargetCategoryMediansMs: targetDoc.CategoryMediansMs,
+            BootDurationMs: targetDoc.BootDurationEmaMs);
     }
 
     /// <summary>

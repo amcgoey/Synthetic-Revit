@@ -51,6 +51,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly List<ManagedWorker> _workers = new();
     private readonly FairRoundRobinScheduler<PendingWorkItem> _scheduler = new();
     private readonly Dictionary<int, int> _standbyTargets = new();
+    private readonly Dictionary<int, double> _cachedBootDurationMs = new();
     private readonly List<ActiveWarmRequest> _activeWarmRequests = new();
     private readonly ConcurrentDictionary<Task, byte> _backgroundTasks = new();
     private readonly ConcurrentDictionary<Guid, ActiveRunTracking> _activeRunTasks = new();
@@ -66,6 +67,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
     private IDisposable? _bundleLease;
     private ITimer? _idleTimer;
+    private ITimer? _lookaheadWakeTimer;
     private SupervisorIpcServer? _ipcServer;
     private DateTimeOffset _lastActivityUtc;
     private int _maxActiveWorkers;
@@ -592,11 +594,17 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 EffectiveShimEnabled,
                 _diagnosticLogger,
                 options.ShardGranularity,
-                options.SplitThresholdSeconds);
+                options.SplitThresholdSeconds,
+                initialAvailableBytes: _memoryProbe.GetAvailablePhysicalBytes());
 
             if (!runPlan.ShouldExecute)
             {
                 return runPlan.ImmediateResult!;
+            }
+
+            lock (_sync)
+            {
+                _cachedBootDurationMs[options.RevitVersion] = runPlan.BootDurationMs;
             }
 
             IReadOnlyList<TestShardPlan> shards = runPlan.Shards;
@@ -928,7 +936,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     }
                 }
 
-                TrimSurplusLookaheadWorkersLocked(allowSingleLookahead: true);
+                TrimSurplusLookaheadWorkersLocked(allowLookahead: true);
             }
 
             ScheduleLocked();
@@ -1390,6 +1398,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             _disposed = true;
             _idleTimer?.Dispose();
             _idleTimer = null;
+            _lookaheadWakeTimer?.Dispose();
+            _lookaheadWakeTimer = null;
             _bundleLease?.Dispose();
             _bundleLease = null;
         }
@@ -1413,7 +1423,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         string? preferredWorkerId,
         string projectRoot,
         TimeSpan bootTimeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double estimatedWeightMs = 0.0)
     {
         string resolvedProjectRoot = TestExecutionHelper.ResolveProjectRoot(projectRoot, assemblyPath: null);
         PendingWorkItem pending;
@@ -1437,14 +1448,14 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 ManagedWorker? readyWorker = FindHealthyStandbyLocked(version, resolvedProjectRoot);
                 if (readyWorker is not null)
                 {
-                    AssignWorkerToActiveLocked(readyWorker);
+                    AssignWorkerToActiveLocked(readyWorker, estimatedWeightMs);
                     _scheduler.RecordDispatch(runId);
                     ScheduleLocked(bootTimeout);
                     return new WorkerAssignment(readyWorker, readyWorker.Process!, readyWorker.PipeClient!);
                 }
             }
 
-            pending = new PendingWorkItem(runId, version, preferredWorkerId, resolvedProjectRoot, bootTimeout);
+            pending = new PendingWorkItem(runId, version, preferredWorkerId, resolvedProjectRoot, bootTimeout, estimatedWeightMs);
             _scheduler.Enqueue(runId, version, pending);
             ScheduleLocked(bootTimeout);
         }
@@ -1558,13 +1569,13 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 break;
             }
 
-            AssignWorkerToActiveLocked(ready);
+            AssignWorkerToActiveLocked(ready, pending.EstimatedWeightMs);
             pending.AssignmentTcs.TrySetResult(new WorkerAssignment(ready, ready.Process!, ready.PipeClient!));
         }
 
         if (_scheduler.PendingCount == 0)
         {
-            TrimSurplusLookaheadWorkersLocked(allowSingleLookahead: true);
+            TrimSurplusLookaheadWorkersLocked(allowLookahead: true);
         }
 
         // 2. Ensure queued items have booting workers within baseline cap MaxActiveWorkers
@@ -1637,26 +1648,58 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
         }
 
-        // 3. Strictly demand-gated, shimmed-only, RAM-guarded +1 lookahead standby slot.
-        //    Permitted only when all four guards hold simultaneously, TotalResident <= MaxActiveWorkers + 1,
-        //    and the global MaxConcurrentBoots throttle allows another boot.
+        // 3. Strictly demand-gated, shimmed-only, effective-RAM-guarded bounded multi-worker
+        //    lookahead (S2 B). Permits up to min(pendingShards, finishingSoonWorkers, MaxConcurrentBoots)
+        //    lookahead slots above ActiveCap with 1-for-1 slot reservation per finishing-soon worker
+        //    (remainingMs <= B_boot) so overrun shards never trigger repeated re-spawns.
         if (!_drainingWhenIdle &&
-            CountActiveLocked() == ActiveCap &&
-            CountTotalSlotsLocked() < ActiveCap + 1 &&
-            CountBootingLocked() < _maxConcurrentBoots &&
             _launcher.UsesCleanShim &&
-            _scheduler.TryPeekNextBootCandidate(out int lookaheadVersion, out PendingWorkItem? lookaheadItem) &&
-            lookaheadItem is not null &&
-            !lookaheadItem.Cancelled &&
-            _memoryProbe.GetAvailablePhysicalBytes() >= _options.LookaheadMinAvailableMemoryBytes)
+            CountActiveLocked() == ActiveCap &&
+            _scheduler.PendingCount > 0)
         {
-            LaunchWorkerLocked(
-                lookaheadVersion,
-                lookaheadItem.PreferredWorkerId,
-                lookaheadItem.ProjectRoot,
-                lookaheadItem.BootTimeout,
-                WorkerBootPurpose.Lookahead);
+            ReconcileLookaheadReservationsLocked();
+            int lookaheadCap = ComputeLookaheadCapLocked();
+            int reservedLookahead = CountLiveLookaheadWorkersLocked();
+
+            while (CountTotalSlotsLocked() < ActiveCap + lookaheadCap &&
+                   reservedLookahead < lookaheadCap &&
+                   CountBootingLocked() < _maxConcurrentBoots &&
+                   EvaluateRamAdmissionLocked().EffectiveAvailableBytes >= _options.LookaheadMinAvailableMemoryBytes)
+            {
+                ManagedWorker? targetActive = FindNextUnreservedFinishingSoonWorkerLocked();
+                if (targetActive is null)
+                {
+                    break;
+                }
+
+                if (!TryPeekNextUnreservedLookaheadCandidateLocked(
+                        reservedLookahead,
+                        out int lookaheadVersion,
+                        out PendingWorkItem? lookaheadItem) ||
+                    lookaheadItem is null ||
+                    lookaheadItem.Cancelled)
+                {
+                    break;
+                }
+
+                ManagedWorker? launched = LaunchWorkerLocked(
+                    lookaheadVersion,
+                    lookaheadItem.PreferredWorkerId,
+                    lookaheadItem.ProjectRoot,
+                    lookaheadItem.BootTimeout,
+                    WorkerBootPurpose.Lookahead,
+                    reservedForActiveSlotId: targetActive.SlotId);
+
+                if (launched is null)
+                {
+                    break;
+                }
+
+                reservedLookahead++;
+            }
         }
+
+        UpdateLookaheadWakeTimerLocked();
 
         // 4. Inside baseline cap MaxActiveWorkers: replenish background standby targets
         //    only when no pending item is starving for slots.
@@ -1697,15 +1740,12 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
     }
 
-    private void TrimSurplusLookaheadWorkersLocked(bool allowSingleLookahead)
+    private void TrimSurplusLookaheadWorkersLocked(bool allowLookahead)
     {
-        int maxAllowed = allowSingleLookahead &&
-                         !_drainingWhenIdle &&
-                         _launcher.UsesCleanShim &&
-                         CountActiveLocked() == ActiveCap &&
-                         _scheduler.PendingCount > 0
-            ? ActiveCap + 1
-            : ActiveCap;
+        int allowedLookahead = allowLookahead
+            ? ComputeLookaheadCapLocked()
+            : 0;
+        int maxAllowed = ActiveCap + allowedLookahead;
 
         while (CountNonTerminatingWorkersLocked() > maxAllowed)
         {
@@ -1807,18 +1847,22 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             w.PipeClient is { IsConnected: true });
     }
 
-    private void AssignWorkerToActiveLocked(ManagedWorker worker)
+    private void AssignWorkerToActiveLocked(ManagedWorker worker, double estimatedWeightMs = 0.0)
     {
         worker.State = WorkerState.Active;
+        worker.ActiveStartTimestamp = _timeProvider.GetTimestamp();
+        worker.EstimatedDurationMs = Math.Max(0.0, estimatedWeightMs);
+        worker.ReservedForActiveSlotId = null;
         DetachDisconnectHandlerLocked(worker);
     }
 
-    private void LaunchWorkerLocked(
+    private ManagedWorker? LaunchWorkerLocked(
         int version,
         string? preferredWorkerId,
         string? projectRootOverride,
         TimeSpan bootTimeout,
-        WorkerBootPurpose purpose)
+        WorkerBootPurpose purpose,
+        Guid? reservedForActiveSlotId = null)
     {
         RevitInstallation? installation = _discovery.TryFindInstallation(version);
         if (installation is null)
@@ -1827,7 +1871,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 $"Autodesk Revit {version} installation was not found.");
             FailOnePendingLocked(version, projectRootOverride, missingEx);
             _standbyTargets.Remove(version);
-            return;
+            return null;
         }
 
         string workerId = string.IsNullOrWhiteSpace(preferredWorkerId)
@@ -1846,12 +1890,286 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             projectRoot,
             bootTimeout,
             purpose,
-            linkedBootCts);
+            linkedBootCts)
+        {
+            ReservedForActiveSlotId = reservedForActiveSlotId
+        };
 
         _workers.Add(worker);
         Log($"[supervisor] Launching worker (Revit {version}, workerId={workerId}, purpose={purpose}, root='{projectRoot}').");
 
         TrackBackgroundTask(Task.Run(() => BootWorkerAsync(worker)));
+        return worker;
+    }
+
+    private double GetCachedBootDurationMsLocked(int version)
+    {
+        if (_cachedBootDurationMs.TryGetValue(version, out double cachedMs) &&
+            double.IsFinite(cachedMs) &&
+            cachedMs > 0.0)
+        {
+            return cachedMs;
+        }
+
+        return FixtureTimingCache.DefaultBootDurationPriorMs;
+    }
+
+    private double GetRemainingDurationMsLocked(ManagedWorker worker)
+    {
+        double elapsedMs = Math.Max(0.0, _timeProvider.GetElapsedTime(worker.ActiveStartTimestamp).TotalMilliseconds);
+        return Math.Max(0.0, worker.EstimatedDurationMs - elapsedMs);
+    }
+
+    private int CountFinishingSoonWorkersLocked()
+    {
+        int count = 0;
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.State == WorkerState.Active &&
+                GetRemainingDurationMsLocked(worker) <= GetCachedBootDurationMsLocked(worker.Version))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private int CountLiveLookaheadWorkersLocked()
+    {
+        int count = 0;
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.Purpose == WorkerBootPurpose.Lookahead &&
+                worker.State is WorkerState.Booting or WorkerState.ReadyStandby)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private int ComputeLookaheadCapLocked()
+    {
+        if (_drainingWhenIdle ||
+            !_launcher.UsesCleanShim ||
+            CountActiveLocked() < ActiveCap ||
+            _scheduler.PendingCount == 0)
+        {
+            return 0;
+        }
+
+        int finishingSoon = CountFinishingSoonWorkersLocked();
+        if (finishingSoon <= 0)
+        {
+            return 0;
+        }
+
+        return Math.Min(_scheduler.PendingCount, Math.Min(finishingSoon, _maxConcurrentBoots));
+    }
+
+    private void ReconcileLookaheadReservationsLocked()
+    {
+        var activeIds = new HashSet<Guid>();
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.State == WorkerState.Active)
+            {
+                activeIds.Add(worker.SlotId);
+            }
+        }
+
+        var reservedActiveIds = new HashSet<Guid>();
+        var staleLookaheads = new List<ManagedWorker>();
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.Purpose != WorkerBootPurpose.Lookahead ||
+                worker.State is not (WorkerState.Booting or WorkerState.ReadyStandby))
+            {
+                continue;
+            }
+
+            if (worker.ReservedForActiveSlotId is Guid targetId &&
+                activeIds.Contains(targetId) &&
+                reservedActiveIds.Add(targetId))
+            {
+                continue;
+            }
+
+            worker.ReservedForActiveSlotId = null;
+            staleLookaheads.Add(worker);
+        }
+
+        foreach (ManagedWorker stale in staleLookaheads)
+        {
+            ManagedWorker? replacement = FindNextUnreservedFinishingSoonWorkerLocked(reservedActiveIds);
+            if (replacement is null)
+            {
+                break;
+            }
+
+            stale.ReservedForActiveSlotId = replacement.SlotId;
+            reservedActiveIds.Add(replacement.SlotId);
+        }
+    }
+
+    private ManagedWorker? FindNextUnreservedFinishingSoonWorkerLocked(HashSet<Guid>? alreadyReservedOverride = null)
+    {
+        HashSet<Guid> reserved;
+        if (alreadyReservedOverride is not null)
+        {
+            reserved = alreadyReservedOverride;
+        }
+        else
+        {
+            reserved = new HashSet<Guid>();
+            foreach (ManagedWorker worker in _workers)
+            {
+                if (worker.Purpose == WorkerBootPurpose.Lookahead &&
+                    worker.State is WorkerState.Booting or WorkerState.ReadyStandby &&
+                    worker.ReservedForActiveSlotId is Guid targetId)
+                {
+                    reserved.Add(targetId);
+                }
+            }
+        }
+
+        ManagedWorker? best = null;
+        double bestRemainingMs = double.PositiveInfinity;
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.State != WorkerState.Active || reserved.Contains(worker.SlotId))
+            {
+                continue;
+            }
+
+            double remainingMs = GetRemainingDurationMsLocked(worker);
+            double bootMs = GetCachedBootDurationMsLocked(worker.Version);
+            if (remainingMs > bootMs)
+            {
+                continue;
+            }
+
+            if (best is null ||
+                remainingMs < bestRemainingMs ||
+                (Math.Abs(remainingMs - bestRemainingMs) <= 1e-9 && worker.SlotId.CompareTo(best.SlotId) < 0))
+            {
+                best = worker;
+                bestRemainingMs = remainingMs;
+            }
+        }
+
+        return best;
+    }
+
+    private bool TryPeekNextUnreservedLookaheadCandidateLocked(
+        int skipCount,
+        out int version,
+        out PendingWorkItem? item)
+    {
+        IReadOnlyList<(Guid RunId, int Version, PendingWorkItem Item)> orderedPending =
+            _scheduler.GetRoundRobinPlan();
+        int nonCancelledSeen = 0;
+        foreach ((Guid _, int candidateVersion, PendingWorkItem candidateItem) in orderedPending)
+        {
+            if (candidateItem.Cancelled)
+            {
+                continue;
+            }
+
+            if (nonCancelledSeen == skipCount)
+            {
+                version = candidateVersion;
+                item = candidateItem;
+                return true;
+            }
+
+            nonCancelledSeen++;
+        }
+
+        version = 0;
+        item = null;
+        return false;
+    }
+
+    private void UpdateLookaheadWakeTimerLocked()
+    {
+        if (_draining ||
+            _disposed ||
+            _drainingWhenIdle ||
+            !_launcher.UsesCleanShim ||
+            CountActiveLocked() < ActiveCap)
+        {
+            DisarmLookaheadWakeTimerLocked();
+            return;
+        }
+
+        int pendingShards = _scheduler.PendingCount;
+        int liveLookahead = CountLiveLookaheadWorkersLocked();
+        if (pendingShards <= liveLookahead || liveLookahead >= _maxConcurrentBoots)
+        {
+            DisarmLookaheadWakeTimerLocked();
+            return;
+        }
+
+        double? earliestDelayMs = null;
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.State != WorkerState.Active)
+            {
+                continue;
+            }
+
+            double remainingMs = GetRemainingDurationMsLocked(worker);
+            double bootMs = GetCachedBootDurationMsLocked(worker.Version);
+            double delayMs = remainingMs - bootMs;
+            if (delayMs > 0.0 && (!earliestDelayMs.HasValue || delayMs < earliestDelayMs.Value))
+            {
+                earliestDelayMs = delayMs;
+            }
+        }
+
+        if (!earliestDelayMs.HasValue)
+        {
+            DisarmLookaheadWakeTimerLocked();
+            return;
+        }
+
+        long dueTicks = Math.Max(1L, (long)Math.Ceiling(earliestDelayMs.Value * TimeSpan.TicksPerMillisecond));
+        long maxTicks = TimeSpan.FromDays(1).Ticks;
+        var dueTime = TimeSpan.FromTicks(Math.Min(dueTicks, maxTicks));
+
+        if (_lookaheadWakeTimer is null)
+        {
+            _lookaheadWakeTimer = _timeProvider.CreateTimer(
+                OnLookaheadWakeTimerElapsed,
+                state: null,
+                dueTime: dueTime,
+                period: Timeout.InfiniteTimeSpan);
+        }
+        else
+        {
+            _lookaheadWakeTimer.Change(dueTime, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void DisarmLookaheadWakeTimerLocked()
+    {
+        _lookaheadWakeTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    }
+
+    private void OnLookaheadWakeTimerElapsed(object? state)
+    {
+        lock (_sync)
+        {
+            if (_draining || _disposed || _drainingWhenIdle)
+            {
+                return;
+            }
+
+            ScheduleLocked();
+        }
     }
 
     private async Task BootWorkerAsync(ManagedWorker worker)
@@ -1888,7 +2206,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         PendingWorkItem? matched = DequeuePendingForWorkerLocked(worker.Version, worker.ProjectRoot);
                         if (matched is not null)
                         {
-                            worker.State = WorkerState.Active;
+                            AssignWorkerToActiveLocked(worker, matched.EstimatedWeightMs);
                             matched.AssignmentTcs.TrySetResult(new WorkerAssignment(worker, process, pipeClient));
                             worker.WarmWaitTcs.TrySetResult(true);
                             Log($"[supervisor] Worker PID={process.ProcessId} (Revit {worker.Version}) ready ({worker.State}).");
@@ -1911,15 +2229,20 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         existingReady < standbyTarget &&
                         CountNonTerminatingWorkersLocked() <= ActiveCap;
 
+                    int allowedLookaheadCap = _launcher.UsesCleanShim
+                        ? ComputeLookaheadCapLocked()
+                        : 0;
+
                     bool keepAsLookaheadStandby =
                         !_drainingWhenIdle &&
+                        _launcher.UsesCleanShim &&
+                        allowedLookaheadCap > 0 &&
                         _scheduler.HasPendingMatching((v, item) =>
                             !item.Cancelled &&
                             v == worker.Version &&
                             ProjectRootsEqual(item.ProjectRoot, worker.ProjectRoot)) &&
                         CountActiveLocked() == ActiveCap &&
-                        CountNonTerminatingWorkersLocked() <= ActiveCap + (_launcher.UsesCleanShim ? 1 : 0) &&
-                        _workers.Count(w => w != worker && w.State is WorkerState.Booting or WorkerState.ReadyStandby) == 0;
+                        CountNonTerminatingWorkersLocked() <= ActiveCap + allowedLookaheadCap;
 
                     if (keepAsStandbyTarget || keepAsLookaheadStandby)
                     {
@@ -2374,6 +2697,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             _idleTimer?.Dispose();
             _idleTimer = null;
+            _lookaheadWakeTimer?.Dispose();
+            _lookaheadWakeTimer = null;
         }
 
         ipcServer?.StopAcceptingNewConnections();
@@ -2871,7 +3196,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 preferredWorkerId,
                 runProjectRoot,
                 options.BootTimeout,
-                shardRunCts.Token).ConfigureAwait(false);
+                shardRunCts.Token,
+                estimatedWeightMs: state.Shard.EstimatedWeightMs).ConfigureAwait(false);
 
             state.WorkerId = assignment.Worker.WorkerId;
             state.BootDuration = assignment.Worker.BootDuration;
@@ -2945,6 +3271,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 });
 
             _timingCache.UpdateFromShardObservations(revitVersion, observations);
+            double refreshedBootMs = _timingCache.GetEffectiveBootDurationMs(revitVersion);
+            lock (_sync)
+            {
+                _cachedBootDurationMs[revitVersion] = refreshedBootMs;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
         {
@@ -3142,6 +3473,12 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         public WorkerState State { get; set; }
 
+        public long ActiveStartTimestamp { get; set; }
+
+        public double EstimatedDurationMs { get; set; }
+
+        public Guid? ReservedForActiveSlotId { get; set; }
+
         public TimeSpan? BootDuration { get; set; }
 
         public LaunchedWorkerProcess? Process { get; set; }
@@ -3160,13 +3497,15 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             int version,
             string? preferredWorkerId,
             string projectRoot,
-            TimeSpan bootTimeout)
+            TimeSpan bootTimeout,
+            double estimatedWeightMs = 0.0)
         {
             RunId = runId;
             Version = version;
             PreferredWorkerId = preferredWorkerId;
             ProjectRoot = projectRoot;
             BootTimeout = bootTimeout;
+            EstimatedWeightMs = Math.Max(0.0, estimatedWeightMs);
         }
 
         public Guid RunId { get; }
@@ -3178,6 +3517,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         public string ProjectRoot { get; }
 
         public TimeSpan BootTimeout { get; }
+
+        public double EstimatedWeightMs { get; }
 
         public bool Cancelled { get; set; }
 
