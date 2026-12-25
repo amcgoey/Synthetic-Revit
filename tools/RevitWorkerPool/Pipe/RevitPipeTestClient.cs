@@ -20,6 +20,7 @@ public sealed class RevitPipeTestClient : IPipeTestClient
     private readonly PipeProcessClient<TestResponse, TestRequest> _client;
     private readonly Action<string>? _diagnosticLogger;
     private readonly IDesktopLockProbe? _desktopLockProbe;
+    private readonly TimeProvider _timeProvider;
     private readonly object _sync = new();
 
     private bool _started;
@@ -30,7 +31,8 @@ public sealed class RevitPipeTestClient : IPipeTestClient
     public RevitPipeTestClient(
         string pipeName,
         Action<string>? diagnosticLogger = null,
-        IDesktopLockProbe? desktopLockProbe = null)
+        IDesktopLockProbe? desktopLockProbe = null,
+        TimeProvider? timeProvider = null)
     {
         if (string.IsNullOrWhiteSpace(pipeName))
         {
@@ -40,6 +42,7 @@ public sealed class RevitPipeTestClient : IPipeTestClient
         PipeName = pipeName;
         _diagnosticLogger = diagnosticLogger;
         _desktopLockProbe = desktopLockProbe;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _client = new PipeProcessClient<TestResponse, TestRequest>(pipeName)
         {
             AutoReconnect = false
@@ -204,13 +207,17 @@ public sealed class RevitPipeTestClient : IPipeTestClient
     public async Task<PipeTestExecutionResult> ExecuteTestsAsync(
         TestRequest request,
         LaunchedWorkerProcess worker,
-        TimeSpan executionTimeout,
+        TimeSpan inactivityTimeout,
+        TimeSpan hardTimeout,
         Action<TestModel>? onTestCompleted = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(worker);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(inactivityTimeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(hardTimeout, TimeSpan.Zero);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
 
         lock (_sync)
         {
@@ -225,6 +232,79 @@ public sealed class RevitPipeTestClient : IPipeTestClient
             TaskCreationOptions.RunContinuationsAsynchronously);
         var streamedTests = new List<TestModel>();
         string? lastInfo = null;
+
+        var timerSync = new object();
+        bool finished = false;
+        long runStartTimestamp = _timeProvider.GetTimestamp();
+        long lastActivityTimestamp = runStartTimestamp;
+        string? lastCompletedTest = null;
+        ITimer? inactivityTimer = null;
+        ITimer? hardTimer = null;
+        ITimer? workerExitTimer = null;
+
+        void TrySetTimeoutLocked(string kind, TimeSpan configuredTimeout, TimeSpan silentDuration)
+        {
+            finished = true;
+            executionTcs.TrySetException(new PipeExecutionTimeoutException(
+                kind,
+                lastCompletedTest,
+                silentDuration,
+                configuredTimeout,
+                worker.ProcessId));
+        }
+
+        void EvaluateTimers()
+        {
+            lock (timerSync)
+            {
+                if (finished || executionTcs.Task.IsCompleted)
+                {
+                    return;
+                }
+
+                long now = _timeProvider.GetTimestamp();
+                TimeSpan hardElapsed = _timeProvider.GetElapsedTime(runStartTimestamp, now);
+                TimeSpan silentDuration = _timeProvider.GetElapsedTime(lastActivityTimestamp, now);
+
+                TimeSpan hardRemaining = hardTimeout - hardElapsed;
+                TimeSpan inactivityRemaining = inactivityTimeout - silentDuration;
+
+                if (hardRemaining <= TimeSpan.Zero && hardRemaining <= inactivityRemaining)
+                {
+                    TrySetTimeoutLocked(PipeExecutionTimeoutException.HardKind, hardTimeout, silentDuration);
+                    return;
+                }
+
+                if (inactivityRemaining <= TimeSpan.Zero)
+                {
+                    TrySetTimeoutLocked(PipeExecutionTimeoutException.InactivityKind, inactivityTimeout, silentDuration);
+                    return;
+                }
+
+                try
+                {
+                    inactivityTimer?.Change(inactivityRemaining, Timeout.InfiniteTimeSpan);
+                    hardTimer?.Change(hardRemaining, Timeout.InfiniteTimeSpan);
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+
+        void CheckWorkerExit()
+        {
+            if (executionTcs.Task.IsCompleted)
+            {
+                return;
+            }
+
+            if (worker.HasExited)
+            {
+                executionTcs.TrySetException(new InvalidOperationException(
+                    $"Worker PID {worker.ProcessId} exited (code {worker.ExitCode?.ToString() ?? "unknown"}) while executing tests."));
+            }
+        }
 
         void OnServerMessage(NamedPipeConnection<TestResponse, TestRequest> _, TestResponse? response)
         {
@@ -241,6 +321,26 @@ public sealed class RevitPipeTestClient : IPipeTestClient
 
             if (response.Test is not null)
             {
+                string completedName = !string.IsNullOrWhiteSpace(response.Test.FullName)
+                    ? response.Test.FullName
+                    : response.Test.Name;
+
+                lock (timerSync)
+                {
+                    if (!finished)
+                    {
+                        lastCompletedTest = completedName;
+                        lastActivityTimestamp = _timeProvider.GetTimestamp();
+                        try
+                        {
+                            inactivityTimer?.Change(inactivityTimeout, Timeout.InfiniteTimeSpan);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                    }
+                }
+
                 lock (streamedTests)
                 {
                     streamedTests.Add(response.Test);
@@ -282,39 +382,55 @@ public sealed class RevitPipeTestClient : IPipeTestClient
         _client.Disconnected += OnDisconnected;
         _client.Error += OnError;
 
+        CancellationTokenRegistration cancellationRegistration = default;
+
         try
         {
-            _client.PushMessage(request);
+            cancellationRegistration = cancellationToken.Register(
+                static state =>
+                {
+                    var (tcs, ct) = ((TaskCompletionSource<PipeTestExecutionResult>, CancellationToken))state!;
+                    tcs.TrySetCanceled(ct);
+                },
+                (executionTcs, cancellationToken));
 
-            DateTime deadlineUtc = DateTime.UtcNow + executionTimeout;
-            while (!executionTcs.Task.IsCompleted)
+            lock (timerSync)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (worker.HasExited)
-                {
-                    throw new InvalidOperationException(
-                        $"Worker PID {worker.ProcessId} exited (code {worker.ExitCode?.ToString() ?? "unknown"}) while executing tests.");
-                }
-
-                TimeSpan remaining = deadlineUtc - DateTime.UtcNow;
-                if (remaining <= TimeSpan.Zero)
-                {
-                    throw new TimeoutException(
-                        $"Timed out after {executionTimeout.TotalSeconds:F1}s waiting for test results from worker PID {worker.ProcessId}.");
-                }
-
-                TimeSpan step = remaining < TimeSpan.FromMilliseconds(150)
-                    ? remaining
-                    : TimeSpan.FromMilliseconds(150);
-
-                await Task.WhenAny(executionTcs.Task, Task.Delay(step, cancellationToken)).ConfigureAwait(false);
+                inactivityTimer = _timeProvider.CreateTimer(
+                    static state => ((Action)state!)(),
+                    (Action)EvaluateTimers,
+                    inactivityTimeout,
+                    Timeout.InfiniteTimeSpan);
+                hardTimer = _timeProvider.CreateTimer(
+                    static state => ((Action)state!)(),
+                    (Action)EvaluateTimers,
+                    hardTimeout,
+                    Timeout.InfiniteTimeSpan);
             }
+
+            workerExitTimer = TimeProvider.System.CreateTimer(
+                static state => ((Action)state!)(),
+                (Action)CheckWorkerExit,
+                TimeSpan.FromMilliseconds(150),
+                TimeSpan.FromMilliseconds(150));
+
+            _client.PushMessage(request);
+            CheckWorkerExit();
 
             return await executionTcs.Task.ConfigureAwait(false);
         }
         finally
         {
+            lock (timerSync)
+            {
+                finished = true;
+            }
+
+            cancellationRegistration.Dispose();
+            inactivityTimer?.Dispose();
+            hardTimer?.Dispose();
+            workerExitTimer?.Dispose();
+
             _client.ServerMessage -= OnServerMessage;
             _client.Disconnected -= OnDisconnected;
             _client.Error -= OnError;

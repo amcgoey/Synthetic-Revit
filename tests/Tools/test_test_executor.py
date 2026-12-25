@@ -6356,5 +6356,127 @@ namespace SyntheticTests.Features.Sample
                 self.assertIn(expected_marker, out_buf.getvalue())
 
 
+class TestWatchdogAndColdCeilings(unittest.TestCase):
+    def test_directory_build_targets_raises_nunit_and_tasks_timeouts(self):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        targets_path = os.path.join(repo_root, "tests", "Directory.Build.targets")
+        with open(targets_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn('<AssemblyMetadata Include="NUnit.Timeout" Value="60" />', content)
+        self.assertIn(
+            '<AssemblyMetadata Include="ricaun.RevitTest.Application.Tasks.Timeout" Value="10" />',
+            content,
+        )
+
+    def test_build_worker_env_exports_nunit_timeout_derived_from_timeout_seconds(self):
+        default_env = te.build_worker_env(r"C:\repo", "run_1", base_env={"PATH": "X"})
+        self.assertEqual(default_env["RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT"], "60")
+
+        custom_env = te.build_worker_env(r"C:\repo", "run_2", base_env={"PATH": "X"}, timeout_seconds=1800)
+        self.assertEqual(custom_env["RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT"], "30")
+
+        fractional_env = te.build_worker_env(r"C:\repo", "run_3", base_env={"PATH": "X"}, timeout_seconds=90)
+        self.assertEqual(fractional_env["RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT"], "1.5")
+
+    def test_cold_runner_function_defaults_are_3600_seconds(self):
+        import inspect
+
+        self.assertEqual(te.DEFAULT_TEST_TIMEOUT_SECONDS, 3600)
+        self.assertEqual(te.DEFAULT_INACTIVITY_TIMEOUT_SECONDS, 600)
+        for fn in (
+            te._execute_revit_test_attempt,
+            te.execute_revit_test_with_startup_gate,
+            te.execute_revit_test_process,
+        ):
+            self.assertEqual(inspect.signature(fn).parameters["timeout"].default, 3600)
+
+    def test_execute_revit_target_cold_passes_3600_default_and_custom_timeout_plus_env(self):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csproj = os.path.join(tmp, "Synthetic.RevitTests.2026.csproj")
+            with open(csproj, "w", encoding="utf-8") as f:
+                f.write('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework></PropertyGroup></Project>')
+            results_dir = os.path.join(tmp, "results")
+            build_root = os.path.join(tmp, "builds")
+            os.makedirs(results_dir, exist_ok=True)
+            os.makedirs(build_root, exist_ok=True)
+
+            captured = []
+
+            def fake_exec(cmd, out_f, worker_env, **kwargs):
+                captured.append((kwargs.get("timeout"), worker_env.get("RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT")))
+                out_f.write("No test is available\n")
+                return 0, False, "run_x", False
+
+            with mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "check_legacy_programdata_manifest"), \
+                 mock.patch.object(te, "snapshot_known_journals"), \
+                 mock.patch.object(te, "has_new_journal_since_snapshot", return_value=False), \
+                 mock.patch.object(te, "RicaunBundleLease"), \
+                 mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_exec):
+                te._execute_revit_target_cold(
+                    ver="2026",
+                    csproj_list=[csproj],
+                    target_class="",
+                    category="",
+                    target_framework="",
+                    test_dir=tmp,
+                    workspace_path=tmp,
+                    run_build_root=build_root,
+                    run_results_dir=results_dir,
+                    run_id="run_default",
+                    dotnet_exe="dotnet",
+                    print_fn=lambda _: None,
+                    skip_build=True,
+                )
+                te._execute_revit_target_cold(
+                    ver="2026",
+                    csproj_list=[csproj],
+                    target_class="",
+                    category="",
+                    target_framework="",
+                    test_dir=tmp,
+                    workspace_path=tmp,
+                    run_build_root=build_root,
+                    run_results_dir=results_dir,
+                    run_id="run_custom",
+                    dotnet_exe="dotnet",
+                    print_fn=lambda _: None,
+                    skip_build=True,
+                    timeout_seconds=1200,
+                )
+
+            self.assertEqual(captured, [(3600, "60"), (1200, "20")])
+
+    def test_timeout_cli_validation_and_pool_forwarding(self):
+        self.assertIsNone(te.parse_cli_args([]).timeout_seconds)
+        self.assertIsNone(te.parse_cli_args([]).inactivity_timeout_seconds)
+        parsed = te.parse_cli_args(["--timeout-seconds", "1800", "--inactivity-timeout-seconds", "300"])
+        self.assertEqual(parsed.timeout_seconds, 1800)
+        self.assertEqual(parsed.inactivity_timeout_seconds, 300)
+
+        for flag in ("--timeout-seconds", "--inactivity-timeout-seconds"):
+            for bad in ("0", "-1"):
+                with self.assertRaises(SystemExit) as ctx:
+                    te.parse_cli_args([flag, bad])
+                self.assertEqual(ctx.exception.code, 2)
+
+        cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2026",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\a.trx",
+            project_root=r"C:\repo",
+            timeout_seconds=1800,
+            inactivity_timeout_seconds=300,
+        )
+        t_idx = cmd.index("--timeout-seconds")
+        i_idx = cmd.index("--inactivity-timeout-seconds")
+        self.assertEqual(cmd[t_idx : t_idx + 2], ["--timeout-seconds", "1800"])
+        self.assertEqual(cmd[i_idx : i_idx + 2], ["--inactivity-timeout-seconds", "300"])
+
+
 if __name__ == "__main__":
     unittest.main()

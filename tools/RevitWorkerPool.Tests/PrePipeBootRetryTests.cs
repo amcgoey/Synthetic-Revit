@@ -705,11 +705,12 @@ public class PrePipeBootRetryTests
         public Task<PipeTestExecutionResult> ExecuteTestsAsync(
             TestRequest request,
             LaunchedWorkerProcess worker,
-            TimeSpan executionTimeout,
+            TimeSpan inactivityTimeout,
+            TimeSpan hardTimeout,
             Action<TestModel>? onTestCompleted = null,
             CancellationToken cancellationToken = default)
         {
-            return _inner.ExecuteTestsAsync(request, worker, executionTimeout, onTestCompleted, cancellationToken);
+            return _inner.ExecuteTestsAsync(request, worker, inactivityTimeout, hardTimeout, onTestCompleted, cancellationToken);
         }
 
         public void Dispose()

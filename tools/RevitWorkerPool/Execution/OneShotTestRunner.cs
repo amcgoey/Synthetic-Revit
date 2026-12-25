@@ -161,6 +161,7 @@ public sealed class OneShotTestRunner
                 fullAssemblyPath,
                 fullTrxPath,
                 filterPrep.ResolvedTestFilters,
+                options.InactivityTimeout,
                 options.ExecutionTimeout,
                 _launcher.UsesCleanShim,
                 _diagnosticLogger,
