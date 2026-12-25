@@ -161,6 +161,109 @@ public sealed class FixtureTimingCache
     }
 
     /// <summary>
+    /// Loads same-test (per-method) positive EMAs from sibling Revit version caches, ordering
+    /// versions by proximity to <paramref name="targetRevitVersion"/> (ties prefer the newer version).
+    /// </summary>
+    public IReadOnlyDictionary<string, double> LoadCrossVersionMethodDurations(int targetRevitVersion)
+    {
+        var result = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (!Directory.Exists(CacheRootDirectory))
+        {
+            return result;
+        }
+
+        var siblingVersions = new List<int>();
+        foreach (string filePath in Directory.EnumerateFiles(CacheRootDirectory, "fixture_timings_*.json"))
+        {
+            string stem = Path.GetFileNameWithoutExtension(filePath);
+            const string prefix = "fixture_timings_";
+            if (!stem.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (int.TryParse(
+                    stem[prefix.Length..],
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out int version) &&
+                version != targetRevitVersion)
+            {
+                siblingVersions.Add(version);
+            }
+        }
+
+        siblingVersions.Sort((a, b) =>
+        {
+            int distCmp = Math.Abs(a - targetRevitVersion).CompareTo(Math.Abs(b - targetRevitVersion));
+            return distCmp != 0 ? distCmp : b.CompareTo(a);
+        });
+
+        foreach (int version in siblingVersions)
+        {
+            FixtureTimingCacheDocument doc = LoadDocument(version);
+            foreach ((string methodName, MethodTimingEntry? entry) in doc.Methods)
+            {
+                if (string.IsNullOrWhiteSpace(methodName) ||
+                    entry is null ||
+                    entry.SampleCount < 1 ||
+                    !double.IsFinite(entry.EmaMs) ||
+                    entry.EmaMs <= 0.0)
+                {
+                    continue;
+                }
+
+                result.TryAdd(methodName, entry.EmaMs);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Builds consolidated <see cref="ShardTimingPriors"/> for <paramref name="targetRevitVersion"/>,
+    /// including target fixtures, target methods, cross-version same-test EMAs, and category medians.
+    /// </summary>
+    public ShardTimingPriors BuildTimingPriors(int targetRevitVersion)
+    {
+        FixtureTimingCacheDocument targetDoc = LoadDocument(targetRevitVersion);
+
+        var targetFixtures = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach ((string fixtureName, FixtureTimingEntry? entry) in targetDoc.Fixtures)
+        {
+            if (!string.IsNullOrWhiteSpace(fixtureName) &&
+                entry is not null &&
+                double.IsFinite(entry.EmaMs) &&
+                entry.EmaMs >= 0.0)
+            {
+                targetFixtures[fixtureName] = entry.EmaMs;
+            }
+        }
+
+        var targetMethods = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach ((string methodName, MethodTimingEntry? entry) in targetDoc.Methods)
+        {
+            if (!string.IsNullOrWhiteSpace(methodName) &&
+                entry is not null &&
+                entry.SampleCount >= 1 &&
+                double.IsFinite(entry.EmaMs) &&
+                entry.EmaMs > 0.0)
+            {
+                targetMethods[methodName] = entry.EmaMs;
+            }
+        }
+
+        IReadOnlyDictionary<string, double> crossVersionMethods =
+            LoadCrossVersionMethodDurations(targetRevitVersion);
+
+        return new ShardTimingPriors(
+            TargetFixtureDurationsMs: targetFixtures,
+            TargetMethodDurationsMs: targetMethods,
+            CrossVersionMethodDurationsMs: crossVersionMethods,
+            TargetCategoryMediansMs: targetDoc.CategoryMediansMs);
+    }
+
+    /// <summary>
     /// Updates cached fixture durations using EMA (<c>alpha * observed + (1 - alpha) * previous</c>,
     /// or <c>observed</c> on first observation) and atomically persists the updated cache file.
     /// </summary>

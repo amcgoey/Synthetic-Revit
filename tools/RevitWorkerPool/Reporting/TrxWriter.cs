@@ -104,6 +104,8 @@ public static class TrxWriter
         var testDefinitionsElement = new XElement(TrxNamespace + "TestDefinitions");
         var testEntriesElement = new XElement(TrxNamespace + "TestEntries");
         var seenTestDefinitionIds = new HashSet<Guid>();
+        var seenResultIds = new HashSet<Guid>();
+        var seenResultNames = new HashSet<string>(StringComparer.Ordinal);
         var shardCursors = new Dictionary<int, DateTimeOffset>();
 
         string computerName = Environment.MachineName;
@@ -124,6 +126,11 @@ public static class TrxWriter
                 : ExtractClassName(fullName);
 
             Guid testId = CreateDeterministicGuid($"{normalizedAssemblyPath}::{fullName}");
+            if (!seenResultIds.Add(testId) || !seenResultNames.Add(fullName))
+            {
+                continue;
+            }
+
             Guid executionId = Guid.NewGuid();
 
             if (!shardCursors.TryGetValue(entry.ShardIndex, out DateTimeOffset cursor))

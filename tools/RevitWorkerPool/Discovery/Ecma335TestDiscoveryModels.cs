@@ -19,7 +19,9 @@ public sealed record DiscoveredTestMethod(
 public sealed record DiscoveredFixtureMetadata(
     string FixtureFullName,
     IReadOnlyCollection<string> Categories,
-    IReadOnlyList<DiscoveredTestMethod> Methods);
+    IReadOnlyList<DiscoveredTestMethod> Methods,
+    bool HasDoNotSplitFixture = false,
+    bool UsesTemplateCopyBaseline = false);
 
 /// <summary>
 /// Matched test methods grouped by concrete <c>[TestFixture]</c> class alongside
@@ -28,7 +30,11 @@ public sealed record DiscoveredFixtureMetadata(
 public sealed record DiscoveredFixtureTests(
     string FixtureFullName,
     IReadOnlyList<string> TestFullNames,
-    int TotalMethodsInFixture);
+    int TotalMethodsInFixture,
+    bool HasDoNotSplitFixture = false,
+    IReadOnlyDictionary<string, IReadOnlyCollection<string>>? MethodCategories = null,
+    IReadOnlyCollection<string>? FixtureCategories = null,
+    bool UsesTemplateCopyBaseline = false);
 
 /// <summary>
 /// Result of ECMA-335 metadata discovery and filter/category expansion against a compiled test assembly.

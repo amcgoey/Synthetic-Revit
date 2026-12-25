@@ -56,4 +56,14 @@ namespace SyntheticTests
     {
         public QuarantineTestAttribute() : base("Quarantine") { }
     }
+
+    /// <summary>
+    /// Marks a test fixture indivisible during automatic Worker Pool sharding, overriding method-level
+    /// splitting modes (<c>IsolatedDocMethods</c> and <c>ThresholdMethods</c>) without affecting
+    /// canonical typed <see cref="CategoryAttribute"/> fitness rules.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = true)]
+    public sealed class DoNotSplitFixtureAttribute : Attribute
+    {
+    }
 }

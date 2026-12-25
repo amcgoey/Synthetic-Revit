@@ -9,6 +9,7 @@ using RevitWorkerPool.Discovery;
 using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
+using RevitWorkerPool.Sharding;
 using RevitWorkerPool.Startup;
 using RevitWorkerPool.Supervisor;
 
@@ -2015,6 +2016,51 @@ public class ProgramTests
     [TestCase("--timeout-seconds", "-10")]
     [TestCase("--timeout-seconds", "xyz")]
     public async Task RunCliAsync_InvalidWatchdogTimeouts_ExitsWithCode2(string flag, string value)
+    {
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+
+        int exitCode = await Program.RunCliAsync(
+            new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", flag, value, "--json" },
+            stdout: outWriter,
+            stderr: errWriter);
+
+        Assert.That(exitCode, Is.EqualTo(2));
+        var payload = JObject.Parse(outWriter.ToString().Trim());
+        Assert.That(payload["exitCode"]!.Value<int>(), Is.EqualTo(2));
+        Assert.That(payload["error"]!.Value<string>(), Does.Contain(flag));
+    }
+
+    [TestCase("IsolatedDocMethods", ShardGranularity.IsolatedDocMethods)]
+    [TestCase("isolateddocmethods", ShardGranularity.IsolatedDocMethods)]
+    [TestCase("ThresholdMethods", ShardGranularity.ThresholdMethods)]
+    [TestCase("FixtureOnly", ShardGranularity.FixtureOnly)]
+    public void TryParseRunArguments_ParsesShardGranularityAndSplitThreshold(
+        string rawGranularity,
+        ShardGranularity expected)
+    {
+        bool ok = Program.TryParseRunArguments(
+            new[]
+            {
+                "--version", "2026",
+                "--assembly", "a.dll",
+                "--trx", "a.trx",
+                "--shard-granularity", rawGranularity,
+                "--split-threshold-seconds", "45"
+            },
+            out OneShotRunOptions? options,
+            out string? error);
+
+        Assert.That(ok, Is.True, error);
+        Assert.That(options!.ShardGranularity, Is.EqualTo(expected));
+        Assert.That(options.SplitThresholdSeconds, Is.EqualTo(45));
+    }
+
+    [TestCase("--shard-granularity", "BogusMode")]
+    [TestCase("--split-threshold-seconds", "0")]
+    [TestCase("--split-threshold-seconds", "-5")]
+    [TestCase("--split-threshold-seconds", "abc")]
+    public async Task RunCliAsync_InvalidShardGranularityOrThreshold_ExitsWithCode2(string flag, string value)
     {
         using var outWriter = new StringWriter();
         using var errWriter = new StringWriter();
