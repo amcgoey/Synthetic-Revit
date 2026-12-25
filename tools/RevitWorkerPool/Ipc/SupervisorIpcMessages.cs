@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
 using RevitWorkerPool.Execution;
+using RevitWorkerPool.Sharding;
 
 namespace RevitWorkerPool.Ipc;
 
@@ -94,6 +95,12 @@ public sealed class SupervisorRunPayload
 
     [JsonProperty("diagnostics")]
     public bool Diagnostics { get; init; }
+
+    [JsonProperty("shardGranularity")]
+    public string ShardGranularity { get; init; } = nameof(Sharding.ShardGranularity.IsolatedDocMethods);
+
+    [JsonProperty("splitThresholdSeconds")]
+    public int SplitThresholdSeconds { get; init; } = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
 }
 
 /// <summary>

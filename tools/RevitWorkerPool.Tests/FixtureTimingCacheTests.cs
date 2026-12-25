@@ -524,6 +524,167 @@ public class FixtureTimingCacheTests
         await supervisor.DrainAsync();
     }
 
+    [Test]
+    public void LoadCrossVersionMethodDurations_PrefersClosestSiblingVersionAndIgnoresTargetAndNonPositive()
+    {
+        string timingDir = Path.Combine(_tempDir, "CrossVerCache");
+        var cache = new FixtureTimingCache(timingDir);
+
+        cache.RecordObservedMethodDurations(2024, new Dictionary<string, ObservedMethodTiming>
+        {
+            ["Suite.Fix.Shared"] = new(4_000.0, FixtureTimingCache.IsolatedDocCategoryKey),
+            ["Suite.Fix.Only2024"] = new(7_500.0, FixtureTimingCache.AdapterCategoryKey),
+            ["Suite.Fix.Zero2024"] = new(0.0, FixtureTimingCache.SmokeCategoryKey)
+        });
+        cache.RecordObservedMethodDurations(2025, new Dictionary<string, ObservedMethodTiming>
+        {
+            ["Suite.Fix.Shared"] = new(5_500.0, FixtureTimingCache.IsolatedDocCategoryKey)
+        });
+        cache.RecordObservedMethodDurations(2027, new Dictionary<string, ObservedMethodTiming>
+        {
+            ["Suite.Fix.Shared"] = new(9_900.0, FixtureTimingCache.IsolatedDocCategoryKey),
+            ["Suite.Fix.TargetOnly"] = new(3_300.0, FixtureTimingCache.SmokeCategoryKey)
+        });
+
+        IReadOnlyDictionary<string, double> crossFor2026 = cache.LoadCrossVersionMethodDurations(2026);
+        Assert.That(crossFor2026["Suite.Fix.Shared"], Is.EqualTo(9_900.0).Within(0.001),
+            "Tie between 2025 (dist 1) and 2027 (dist 1) should deterministically prefer newer version 2027.");
+        Assert.That(crossFor2026["Suite.Fix.Only2024"], Is.EqualTo(7_500.0).Within(0.001));
+        Assert.That(crossFor2026.ContainsKey("Suite.Fix.Zero2024"), Is.False);
+        Assert.That(crossFor2026.ContainsKey("Suite.Fix.TargetOnly"), Is.True);
+
+        IReadOnlyDictionary<string, double> crossFor2027 = cache.LoadCrossVersionMethodDurations(2027);
+        Assert.That(crossFor2027.ContainsKey("Suite.Fix.TargetOnly"), Is.False,
+            "Target version must be excluded from cross-version lookup.");
+        Assert.That(crossFor2027["Suite.Fix.Shared"], Is.EqualTo(5_500.0).Within(0.001));
+
+        ShardTimingPriors priors = cache.BuildTimingPriors(2027);
+        Assert.That(priors.TargetMethodDurationsMs!["Suite.Fix.TargetOnly"], Is.EqualTo(3_300.0).Within(0.001));
+        Assert.That(priors.CrossVersionMethodDurationsMs!["Suite.Fix.Shared"], Is.EqualTo(5_500.0).Within(0.001));
+        Assert.That(priors.CrossVersionMethodDurationsMs["Suite.Fix.Only2024"], Is.EqualTo(7_500.0).Within(0.001));
+    }
+
+    [Test]
+    public async Task WorkerPoolSupervisor_WiresMethodCategoriesIntoFixtureTimingCache_AndUpdatesCategoryMedians()
+    {
+        string revit2026Dir = Path.Combine(_tempDir, "Autodesk2", "Revit 2026");
+        Directory.CreateDirectory(revit2026Dir);
+        File.WriteAllText(Path.Combine(revit2026Dir, "Revit.exe"), string.Empty);
+
+        var discovery = new RevitInstallationDiscovery(
+            () => new[] { Path.Combine(_tempDir, "Autodesk2") },
+            () => Array.Empty<UninstallRegistryEntry>());
+
+        string assemblyPath = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempDir, "CatWire", "Synthetic.RevitTests.2026.dll"),
+            "Synthetic.RevitTests.2026",
+            """
+            using System;
+            using NUnit.Framework;
+
+            namespace SyntheticTests
+            {
+                [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = false)]
+                public sealed class RevitIsolatedDocTestAttribute : CategoryAttribute
+                {
+                    public RevitIsolatedDocTestAttribute() : base("RevitIsolatedDoc") { }
+                }
+            }
+
+            namespace CatWireSuite
+            {
+                using SyntheticTests;
+
+                [TestFixture, RevitIsolatedDocTest]
+                public class IsoFix
+                {
+                    [Test] public void M1() { }
+                    [Test] public void M2() { }
+                    [Test] public void M3() { }
+                }
+            }
+            """);
+
+        string timingDir = Path.Combine(_tempDir, "CatWireCache");
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = (req, emitTest, _) =>
+            {
+                var tests = new List<TestModel>();
+                foreach (string filter in req.TestFilters ?? Array.Empty<string>())
+                {
+                    string method = filter.TrimEnd('*', '.').Split('.').Last();
+                    double ms = method switch
+                    {
+                        "M1" => 12_000.0,
+                        "M2" => 18_000.0,
+                        _ => 24_000.0
+                    };
+                    var t = new TestModel
+                    {
+                        Name = method,
+                        FullName = $"CatWireSuite.IsoFix.{method}.{method}",
+                        Success = true,
+                        Time = ms
+                    };
+                    emitTest(t);
+                    tests.Add(t);
+                }
+
+                return Task.FromResult(new TestAssemblyModel
+                {
+                    FileName = req.TestPathFile ?? string.Empty,
+                    Name = "Synthetic.RevitTests.2026",
+                    Success = true,
+                    Tests = new List<TestTypeModel>
+                    {
+                        new()
+                        {
+                            Name = "IsoFix",
+                            FullName = "CatWireSuite.IsoFix",
+                            Success = true,
+                            Tests = tests
+                        }
+                    }
+                });
+            };
+        });
+
+        await using var supervisor = new WorkerPoolSupervisor(
+            new SupervisorOptions
+            {
+                PipeName = $"Synthetic_CatWire_{Guid.NewGuid():N}",
+                CurrentLatestVersion = 2026,
+                IdleTimeout = TimeSpan.FromMinutes(25),
+                TimingCacheDirectory = timingDir
+            },
+            discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new NoOpDisposable());
+
+        OneShotRunResult result = await supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = assemblyPath,
+            TrxPath = Path.Combine(_tempDir, "out", "cat_wire.trx"),
+            BootTimeout = TimeSpan.FromSeconds(10),
+            ExecutionTimeout = TimeSpan.FromSeconds(10)
+        });
+
+        Assert.That(result.Success, Is.True);
+        Assert.That(result.ShardCount, Is.EqualTo(3), "IsolatedDocMethods should split 3 methods across 3 workers.");
+
+        FixtureTimingCacheDocument doc = new FixtureTimingCache(timingDir).LoadDocument(2026);
+        Assert.That(doc.Methods["CatWireSuite.IsoFix.M1"].Category, Is.EqualTo(FixtureTimingCache.IsolatedDocCategoryKey));
+        Assert.That(doc.Methods["CatWireSuite.IsoFix.M2"].Category, Is.EqualTo(FixtureTimingCache.IsolatedDocCategoryKey));
+        Assert.That(doc.Methods["CatWireSuite.IsoFix.M3"].Category, Is.EqualTo(FixtureTimingCache.IsolatedDocCategoryKey));
+        Assert.That(doc.CategoryMediansMs[FixtureTimingCache.IsolatedDocCategoryKey], Is.EqualTo(18_000.0).Within(0.001));
+
+        await supervisor.DrainAsync();
+    }
+
     private sealed class NoOpDisposable : IDisposable
     {
         public void Dispose()

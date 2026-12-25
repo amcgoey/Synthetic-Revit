@@ -31,7 +31,8 @@ internal readonly record struct FilterPreparationResult(
 internal readonly record struct RunPlanPreparationResult(
     bool ShouldExecute,
     IReadOnlyList<TestShardPlan> Shards,
-    OneShotRunResult? ImmediateResult);
+    OneShotRunResult? ImmediateResult,
+    IReadOnlyList<string>? Warnings = null);
 
 /// <summary>
 /// Completed pipe execution outcome and wall-clock timestamps for a single shard.
@@ -127,7 +128,9 @@ internal static class TestExecutionHelper
         int maxActiveWorkers,
         FixtureTimingCache timingCache,
         bool shimEnabled,
-        Action<string>? logger)
+        Action<string>? logger,
+        ShardGranularity shardGranularity = ShardGranularity.IsolatedDocMethods,
+        int splitThresholdSeconds = DurationWeightedLptSharder.DefaultSplitThresholdSeconds)
     {
         ArgumentNullException.ThrowIfNull(timingCache);
 
@@ -142,6 +145,20 @@ internal static class TestExecutionHelper
                     Array.Empty<string>(),
                     shimEnabled,
                     $"Shard count must be >= 1 (got {requestedShards.Value}).",
+                    shardCount: 0));
+        }
+
+        if (splitThresholdSeconds <= 0)
+        {
+            return new RunPlanPreparationResult(
+                ShouldExecute: false,
+                Shards: Array.Empty<TestShardPlan>(),
+                ImmediateResult: InfrastructureFailureResult(
+                    revitVersion,
+                    fullTrxPath,
+                    Array.Empty<string>(),
+                    shimEnabled,
+                    $"Split threshold seconds must be >= 1 (got {splitThresholdSeconds}).",
                     shardCount: 0));
         }
 
@@ -163,23 +180,31 @@ internal static class TestExecutionHelper
                 ImmediateResult: immediate);
         }
 
-        IReadOnlyDictionary<string, double> historicalDurations =
-            timingCache.LoadFixtureDurations(revitVersion);
+        ShardTimingPriors priors = timingCache.BuildTimingPriors(revitVersion);
 
-        IReadOnlyList<TestShardPlan> shards = DurationWeightedLptSharder.CreatePlan(
+        ShardPlanResult planResult = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
             discoveryResult.Fixtures,
-            historicalDurations,
+            priors,
             requestedShards,
-            maxActiveWorkers);
+            maxActiveWorkers,
+            shardGranularity,
+            splitThresholdSeconds);
+
+        foreach (string warning in planResult.Warnings)
+        {
+            logger?.Invoke($"[sharding] WARNING: {warning}");
+        }
 
         logger?.Invoke(
-            $"[runner] Planned {shards.Count} shard(s) across {discoveryResult.Fixtures.Count} fixture(s) " +
-            $"({discoveryResult.TestFullNames.Count} test method(s)).");
+            $"[runner] Planned {planResult.Shards.Count} shard(s) across {planResult.UnitCount} unit(s) " +
+            $"/ {planResult.FixtureCount} fixture(s) ({discoveryResult.TestFullNames.Count} test method(s), " +
+            $"granularity={planResult.Granularity}).");
 
         return new RunPlanPreparationResult(
             ShouldExecute: true,
-            Shards: shards,
-            ImmediateResult: null);
+            Shards: planResult.Shards,
+            ImmediateResult: null,
+            Warnings: planResult.Warnings);
     }
 
     public static async Task<OneShotRunResult> ExecuteOnReadyWorkerAsync(

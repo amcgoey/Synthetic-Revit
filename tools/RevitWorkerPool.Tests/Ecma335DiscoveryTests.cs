@@ -360,6 +360,146 @@ public class Ecma335DiscoveryTests
     }
 
     [Test]
+    public void DiscoverAndFilter_ExtractsDoNotSplitFixture_PerMethodCategories_TemplateCopyBaseline_AndCoLocatesOverloads()
+    {
+        string dllPath = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "DiscoveryMeta.dll"),
+            "DiscoveryMeta",
+            """
+            using System;
+            using NUnit.Framework;
+
+            namespace SyntheticTests
+            {
+                [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = true)]
+                public sealed class DoNotSplitFixtureAttribute : Attribute { }
+
+                [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = false)]
+                public sealed class RevitIsolatedDocTestAttribute : CategoryAttribute
+                {
+                    public RevitIsolatedDocTestAttribute() : base("RevitIsolatedDoc") { }
+                }
+
+                [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = false)]
+                public sealed class RevitAdapterTestAttribute : CategoryAttribute
+                {
+                    public RevitAdapterTestAttribute() : base("RevitAdapter") { }
+                }
+
+                [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = false)]
+                public sealed class RevitSmokeTestAttribute : CategoryAttribute
+                {
+                    public RevitSmokeTestAttribute() : base("RevitSmoke") { }
+                }
+            }
+
+            namespace SyntheticTests.Fixtures
+            {
+                public enum RevitBaselineDocumentKind
+                {
+                    MetricProject = 0,
+                    ImperialProject = 1,
+                    TestTemplateCopy = 2,
+                    None = 3
+                }
+
+                [SyntheticTests.RevitAdapterTest]
+                public abstract class RevitTemplateRollbackFixture
+                {
+                    protected virtual RevitBaselineDocumentKind BaselineKind => RevitBaselineDocumentKind.MetricProject;
+                }
+            }
+
+            namespace MetaSuite
+            {
+                using SyntheticTests;
+                using SyntheticTests.Fixtures;
+
+                [DoNotSplitFixture]
+                [RevitIsolatedDocTest]
+                public abstract class LockedBaseFixture
+                {
+                    [Test]
+                    public void BaseIsolated() { }
+                }
+
+                public class InheritedLockedFixture : LockedBaseFixture
+                {
+                    [Test]
+                    public void DerivedIsolated() { }
+                }
+
+                [TestFixture]
+                public class MixedAndOverloadedFixture
+                {
+                    [Test, RevitSmokeTest]
+                    public void SmokeA() { }
+
+                    [Test, RevitIsolatedDocTest]
+                    public void IsolatedB() { }
+
+                    [Test, RevitSmokeTest]
+                    public void Overloaded() { }
+
+                    [TestCase(42), RevitIsolatedDocTest]
+                    public void Overloaded(int value) { }
+                }
+
+                [TestFixture]
+                public class TemplateCopyAdapterFixture : RevitTemplateRollbackFixture
+                {
+                    protected override RevitBaselineDocumentKind BaselineKind => RevitBaselineDocumentKind.TestTemplateCopy;
+
+                    [Test]
+                    public void AdapterOp() { }
+                }
+
+                [TestFixture]
+                public class MetricAdapterFixture : RevitTemplateRollbackFixture
+                {
+                    protected override RevitBaselineDocumentKind BaselineKind => RevitBaselineDocumentKind.MetricProject;
+
+                    [Test]
+                    public void AdapterOp() { }
+                }
+            }
+            """);
+
+        TestDiscoveryResult result = Ecma335TestDiscovery.DiscoverAndFilter(dllPath);
+
+        DiscoveredFixtureTests locked = result.Fixtures.Single(f => f.FixtureFullName == "MetaSuite.InheritedLockedFixture");
+        Assert.That(locked.HasDoNotSplitFixture, Is.True, "[DoNotSplitFixture] must inherit from abstract base fixture.");
+        Assert.That(locked.FixtureCategories, Does.Contain("RevitIsolatedDoc"));
+
+        DiscoveredFixtureTests mixed = result.Fixtures.Single(f => f.FixtureFullName == "MetaSuite.MixedAndOverloadedFixture");
+        Assert.That(mixed.HasDoNotSplitFixture, Is.False);
+        Assert.That(mixed.MethodCategories, Is.Not.Null);
+        Assert.That(mixed.MethodCategories!["MetaSuite.MixedAndOverloadedFixture.SmokeA"], Does.Contain("RevitSmoke"));
+        Assert.That(mixed.MethodCategories["MetaSuite.MixedAndOverloadedFixture.IsolatedB"], Does.Contain("RevitIsolatedDoc"));
+
+        // Overloaded methods share a single RicaunTestFilter and must be co-located as one logical method entry with unioned categories.
+        Assert.That(
+            mixed.TestFullNames.Count(n => n == "MetaSuite.MixedAndOverloadedFixture.Overloaded"),
+            Is.EqualTo(1));
+        Assert.That(
+            result.TestFullNames.Count(n => n == "MetaSuite.MixedAndOverloadedFixture.Overloaded"),
+            Is.EqualTo(1));
+        Assert.That(
+            result.RicaunTestFilters.Count(f => f == "MetaSuite.MixedAndOverloadedFixture.Overloaded.*"),
+            Is.EqualTo(1));
+        Assert.That(
+            mixed.MethodCategories["MetaSuite.MixedAndOverloadedFixture.Overloaded"],
+            Is.EquivalentTo(new[] { "RevitIsolatedDoc", "RevitSmoke" }));
+
+        DiscoveredFixtureTests templateCopy = result.Fixtures.Single(f => f.FixtureFullName == "MetaSuite.TemplateCopyAdapterFixture");
+        Assert.That(templateCopy.UsesTemplateCopyBaseline, Is.True);
+        Assert.That(templateCopy.FixtureCategories, Does.Contain("RevitAdapter"));
+
+        DiscoveredFixtureTests metric = result.Fixtures.Single(f => f.FixtureFullName == "MetaSuite.MetricAdapterFixture");
+        Assert.That(metric.UsesTemplateCopyBaseline, Is.False);
+    }
+
+    [Test]
     public async Task OneShotTestRunner_CategoryAndZeroMatchShortCircuitEndToEnd()
     {
         string revit2026Dir = Path.Combine(_tempRoot, "Autodesk", "Revit 2026");

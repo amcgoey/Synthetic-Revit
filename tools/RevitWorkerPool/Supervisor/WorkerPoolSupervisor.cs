@@ -590,7 +590,9 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 ActiveCap,
                 _timingCache,
                 EffectiveShimEnabled,
-                _diagnosticLogger);
+                _diagnosticLogger,
+                options.ShardGranularity,
+                options.SplitThresholdSeconds);
 
             if (!runPlan.ShouldExecute)
             {
@@ -1244,6 +1246,28 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     };
                 }
 
+                if (!TryParseShardGranularity(request.Run.ShardGranularity, out ShardGranularity parsedGranularity, out string? granularityError))
+                {
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = granularityError
+                    };
+                }
+
+                if (request.Run.SplitThresholdSeconds <= 0)
+                {
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = $"--split-threshold-seconds must be >= 1 (got {request.Run.SplitThresholdSeconds})."
+                    };
+                }
+
                 var runOptions = new OneShotRunOptions
                 {
                     RevitVersion = request.Run.Version,
@@ -1260,7 +1284,9 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         ? request.Run.ProjectRoot
                         : _options.ProjectRoot,
                     Shards = request.Run.Shards,
-                    Diagnostics = request.Run.Diagnostics
+                    Diagnostics = request.Run.Diagnostics,
+                    ShardGranularity = parsedGranularity,
+                    SplitThresholdSeconds = request.Run.SplitThresholdSeconds
                 };
 
                 OneShotRunResult result = await RunAsync(runOptions, cancellationToken).ConfigureAwait(false);
@@ -2914,7 +2940,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         Succeeded: succeeded,
                         AssemblyModel: s.Outcome?.Execution.AssemblyResult,
                         StreamedTests: streamedTests,
-                        MethodCategories: null,
+                        MethodCategories: BuildMethodCategoriesMap(s.Shard.Fixtures),
                         BootDuration: s.BootDuration);
                 });
 
@@ -2924,6 +2950,66 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         {
             Log($"[sharding] Warning: failed to persist fixture timing cache for Revit {revitVersion}: {ex.Message}");
         }
+    }
+
+    private static IReadOnlyDictionary<string, string>? BuildMethodCategoriesMap(
+        IReadOnlyList<DiscoveredFixtureTests>? shardFixtures)
+    {
+        if (shardFixtures is null || shardFixtures.Count == 0)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (DiscoveredFixtureTests fixture in shardFixtures)
+        {
+            if (fixture.MethodCategories is not null)
+            {
+                foreach ((string methodFullName, IReadOnlyCollection<string> categories) in fixture.MethodCategories)
+                {
+                    string? canonical = DurationWeightedLptSharder.ResolveCanonicalCategory(categories);
+                    if (canonical is not null)
+                    {
+                        map[methodFullName] = canonical;
+                    }
+                }
+            }
+
+            string? fixtureCanonical = DurationWeightedLptSharder.ResolveCanonicalCategory(fixture.FixtureCategories);
+            if (fixtureCanonical is not null)
+            {
+                foreach (string methodFullName in fixture.TestFullNames)
+                {
+                    map.TryAdd(methodFullName, fixtureCanonical);
+                }
+            }
+        }
+
+        return map.Count > 0 ? map : null;
+    }
+
+    private static bool TryParseShardGranularity(
+        string? raw,
+        out ShardGranularity granularity,
+        out string? error)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            granularity = ShardGranularity.IsolatedDocMethods;
+            error = null;
+            return true;
+        }
+
+        if (Enum.TryParse(raw.Trim(), ignoreCase: true, out granularity) &&
+            Enum.IsDefined(typeof(ShardGranularity), granularity))
+        {
+            error = null;
+            return true;
+        }
+
+        granularity = ShardGranularity.IsolatedDocMethods;
+        error = $"Invalid shardGranularity '{raw}'. Expected IsolatedDocMethods, ThresholdMethods, or FixtureOnly.";
+        return false;
     }
 
     private static string? ResolveShardPreferredWorkerId(

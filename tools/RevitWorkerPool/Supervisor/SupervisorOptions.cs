@@ -1,5 +1,6 @@
 using System;
 using RevitWorkerPool.Ipc;
+using RevitWorkerPool.Sharding;
 
 namespace RevitWorkerPool.Supervisor;
 
@@ -68,4 +69,8 @@ public sealed class SupervisorOptions
     public int? CurrentLatestVersion { get; init; }
 
     public bool Diagnostics { get; init; }
+
+    public ShardGranularity ShardGranularity { get; init; } = ShardGranularity.IsolatedDocMethods;
+
+    public int SplitThresholdSeconds { get; init; } = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
 }

@@ -120,4 +120,91 @@ public class TrxWriterTests
         Assert.That(doc.Descendants(ns + "TestDefinitions").Descendants(ns + "UnitTest").Count(), Is.EqualTo(3));
         Assert.That(doc.Descendants(ns + "TestEntries").Descendants(ns + "TestEntry").Count(), Is.EqualTo(3));
     }
+
+    [Test]
+    public void WriteCollectedTests_DeduplicatesDuplicateTestIdAndTestName_WithoutDoubleCounting()
+    {
+        string trxPath = Path.Combine(_tempRoot, "dedup", "merged.trx");
+        string assemblyPath = Path.Combine(_tempRoot, "Synthetic.RevitTests.2026.dll");
+
+        var passOriginal = new TestModel
+        {
+            Name = "Overloaded",
+            FullName = "Suite.Fix.Overloaded.Overloaded",
+            Success = true,
+            Time = 120.0
+        };
+        var passDuplicate = new TestModel
+        {
+            Name = "Overloaded",
+            FullName = "Suite.Fix.Overloaded.Overloaded",
+            Success = false,
+            Time = 999.0,
+            Message = "Should be ignored as duplicate"
+        };
+        var failOriginal = new TestModel
+        {
+            Name = "Failing",
+            FullName = "Suite.Fix.Failing.Failing",
+            Success = false,
+            Time = 50.0,
+            Message = "Boom"
+        };
+        var failDuplicate = new TestModel
+        {
+            Name = "Failing",
+            FullName = "Suite.Fix.Failing.Failing",
+            Success = false,
+            Time = 50.0,
+            Message = "Boom again"
+        };
+        var skipOriginal = new TestModel
+        {
+            Name = "Skipped",
+            FullName = "Suite.Fix.Skipped.Skipped",
+            Skipped = true,
+            Time = 0.0
+        };
+        var skipDuplicate = new TestModel
+        {
+            Name = "Skipped",
+            FullName = "Suite.Fix.Skipped.Skipped",
+            Skipped = true,
+            Time = 0.0
+        };
+
+        TrxSummary summary = TrxMerger.WriteMergedTrx(
+            trxPath,
+            assemblyPath,
+            new[]
+            {
+                new TrxShardResult(
+                    null,
+                    StreamedTests: new[] { passOriginal, failOriginal, skipOriginal }),
+                new TrxShardResult(
+                    null,
+                    StreamedTests: new[] { passDuplicate, failDuplicate, skipDuplicate })
+            });
+
+        Assert.That(summary.TotalTests, Is.EqualTo(3));
+        Assert.That(summary.PassedTests, Is.EqualTo(1));
+        Assert.That(summary.FailedTests, Is.EqualTo(1));
+        Assert.That(summary.SkippedTests, Is.EqualTo(1));
+
+        XDocument doc = XDocument.Load(trxPath);
+        XNamespace ns = TrxWriter.TrxNamespace;
+        XElement counters = doc.Descendants(ns + "Counters").Single();
+        Assert.That((string?)counters.Attribute("total"), Is.EqualTo("3"));
+        Assert.That((string?)counters.Attribute("executed"), Is.EqualTo("2"));
+        Assert.That((string?)counters.Attribute("passed"), Is.EqualTo("1"));
+        Assert.That((string?)counters.Attribute("failed"), Is.EqualTo("1"));
+        Assert.That((string?)counters.Attribute("notExecuted"), Is.EqualTo("1"));
+        Assert.That(doc.Descendants(ns + "UnitTestResult").Count(), Is.EqualTo(3));
+        Assert.That(doc.Descendants(ns + "UnitTest").Count(), Is.EqualTo(3));
+        Assert.That(doc.Descendants(ns + "TestEntry").Count(), Is.EqualTo(3));
+
+        XElement keptOverloaded = doc.Descendants(ns + "UnitTestResult")
+            .Single(r => (string?)r.Attribute("testName") == "Suite.Fix.Overloaded.Overloaded");
+        Assert.That((string?)keptOverloaded.Attribute("outcome"), Is.EqualTo("Passed"));
+    }
 }

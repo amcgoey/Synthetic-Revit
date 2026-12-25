@@ -11,6 +11,7 @@ using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
 using RevitWorkerPool.Pipe;
+using RevitWorkerPool.Sharding;
 using RevitWorkerPool.Startup;
 using RevitWorkerPool.Supervisor;
 using RevitWorkerPool.Windowing;
@@ -504,7 +505,9 @@ public static class Program
                     WorkerId = options.WorkerId,
                     ProjectRoot = resolvedProjectRoot,
                     Shards = options.Shards,
-                    Diagnostics = options.Diagnostics
+                    Diagnostics = options.Diagnostics,
+                    ShardGranularity = options.ShardGranularity.ToString(),
+                    SplitThresholdSeconds = options.SplitThresholdSeconds
                 }
             };
 
@@ -975,6 +978,8 @@ public static class Program
         int? inactivityTimeoutSeconds = null;
         int? bootTimeoutSeconds = null;
         int? shards = null;
+        ShardGranularity shardGranularity = ShardGranularity.IsolatedDocMethods;
+        int splitThresholdSeconds = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
         string? workerId = null;
         string? projectRoot = null;
         string? cliPipeName = null;
@@ -1074,6 +1079,24 @@ public static class Program
                     shards = parsedShards;
                     break;
 
+                case "--shard-granularity":
+                    if (!TryConsumeValue(args, ref i, arg, out string? rawGranularity, out error))
+                        return false;
+                    if (!Enum.TryParse(rawGranularity?.Trim(), ignoreCase: true, out ShardGranularity parsedGranularity) ||
+                        !Enum.IsDefined(typeof(ShardGranularity), parsedGranularity))
+                    {
+                        error = $"Invalid --shard-granularity value '{rawGranularity}' (expected IsolatedDocMethods, ThresholdMethods, or FixtureOnly).";
+                        return false;
+                    }
+                    shardGranularity = parsedGranularity;
+                    break;
+
+                case "--split-threshold-seconds":
+                    if (!TryParsePositiveIntOption(args, ref i, arg, out int parsedThreshold, out error))
+                        return false;
+                    splitThresholdSeconds = parsedThreshold;
+                    break;
+
                 case "--worker-id":
                     if (!TryConsumeValue(args, ref i, arg, out workerId, out error))
                         return false;
@@ -1152,7 +1175,9 @@ public static class Program
             NoShim = noShim,
             JsonOutput = jsonOutput,
             OneShot = oneShot,
-            Diagnostics = diagnostics
+            Diagnostics = diagnostics,
+            ShardGranularity = shardGranularity,
+            SplitThresholdSeconds = splitThresholdSeconds
         };
 
         return true;
