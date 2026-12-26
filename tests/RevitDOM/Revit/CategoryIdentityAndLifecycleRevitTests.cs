@@ -36,7 +36,7 @@ namespace SyntheticTests.RevitDOM
                 Assert.DoesNotThrow(() => resolvedId = identity.ResolveElementId(model, doc));
 
                 Assert.IsNull(elem, "Category is not a Revit Element; ResolveElement must return null without calling OfClass(typeof(Category)).");
-                Assert.AreEqual(BuiltInIdHelper.ToElementId(BuiltInCategory.OST_Walls), resolvedId,
+                Assert.AreEqual(BuiltInCategory.OST_Walls.ToElementId(), resolvedId,
                     "ResolveElementId must route typeof(Category) to ResolveCategory.");
             });
         }
@@ -77,7 +77,7 @@ namespace SyntheticTests.RevitDOM
 
                 // Even with IsTemplate == false and a misleading positive Id from docB's Doors subcategory,
                 // CrossDocument mode MUST ignore positive Id and scope strictly to Walls.SubCategories.
-                extractedA.Id = BuiltInIdHelper.GetIdValue(docBDoorSub!.Id);
+                extractedA.Id = docBDoorSub!.Id.ToLong();
                 Category? resolvedInB = identity.ResolveCategory(extractedA, docB, IdentityMatchMode.CrossDocument);
                 Assert.IsNotNull(resolvedInB);
                 Assert.AreEqual(docBWallSub!.Id, resolvedInB!.Id,
@@ -157,7 +157,7 @@ namespace SyntheticTests.RevitDOM
                 ViewSchedule? doorSchedule = null;
                 doc.ExecuteTransaction("Create Door Schedule", FailurePipelines.ObserveOnly(), () =>
                 {
-                    doorSchedule = ViewSchedule.CreateSchedule(doc, BuiltInIdHelper.ToElementId(BuiltInCategory.OST_Doors));
+                    doorSchedule = ViewSchedule.CreateSchedule(doc, BuiltInCategory.OST_Doors.ToElementId());
                     doorSchedule.Name = "Synthetic_CatId_Door_Schedule";
                 });
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -23,12 +24,7 @@ namespace SyntheticTests.Modules.RevitDOM
         /// </summary>
         public void SetupMapping(ElementId id, ElementIdModel model)
         {
-            long idVal;
-#if REVIT2023
-            idVal = id.IntegerValue;
-#else
-            idVal = id.Value;
-#endif
+            long idVal = id.ToLong();
             _idToModel[idVal] = model;
             if (!string.IsNullOrEmpty(model.UniqueId))
             {
@@ -52,12 +48,7 @@ namespace SyntheticTests.Modules.RevitDOM
         {
             if (id == null) return null!;
 
-            long idVal;
-#if REVIT2023
-            idVal = id.IntegerValue;
-#else
-            idVal = id.Value;
-#endif
+            long idVal = id.ToLong();
 
             if (_idToModel.TryGetValue(idVal, out var model))
             {
@@ -71,7 +62,7 @@ namespace SyntheticTests.Modules.RevitDOM
         {
             if (paramId == null || paramId == ElementId.InvalidElementId) return null!;
 
-            long idVal = BuiltInIdHelper.GetIdValue(paramId);
+            long idVal = paramId.ToLong();
             if (idVal == -1) return null!;
 
             if (BuiltInIdHelper.TryGetBuiltInParameterName(idVal, out string? bipName))
@@ -103,7 +94,7 @@ namespace SyntheticTests.Modules.RevitDOM
         {
             if (category == null) return null!;
 
-            long idVal = BuiltInIdHelper.GetIdValue(category.Id);
+            long idVal = category.Id.ToLong();
             BuiltInIdHelper.TryGetBuiltInCategoryName(idVal, out string? bicName);
 
             var model = new CategoryIdModel
@@ -133,12 +124,12 @@ namespace SyntheticTests.Modules.RevitDOM
 
             if (model.Id < -1)
             {
-                return Category.GetCategory(doc, BuiltInIdHelper.CreateElementId(model.Id));
+                return Category.GetCategory(doc, model.Id.ToElementId());
             }
 
             if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
             {
-                return Category.GetCategory(doc, BuiltInIdHelper.CreateElementId(model.Id));
+                return Category.GetCategory(doc, model.Id.ToElementId());
             }
 
             return null;
@@ -150,12 +141,12 @@ namespace SyntheticTests.Modules.RevitDOM
 
             if (BuiltInIdHelper.TryParseBuiltInParameter(model.BuiltInParameterName, out BuiltInParameter bip))
             {
-                return BuiltInIdHelper.ToElementId(bip);
+                return bip.ToElementId();
             }
 
             if (model.Id < -1)
             {
-                return BuiltInIdHelper.CreateElementId(model.Id);
+                return model.Id.ToElementId();
             }
 
             return ElementId.InvalidElementId;
@@ -167,11 +158,7 @@ namespace SyntheticTests.Modules.RevitDOM
 
             if (!string.IsNullOrEmpty(model.UniqueId) && _uniqueIdToModel.TryGetValue(model.UniqueId, out var mappedModel))
             {
-#if REVIT2023
-                return new ElementId((int)mappedModel.Id);
-#else
-                return new ElementId(mappedModel.Id);
-#endif
+                return mappedModel.Id.ToElementId();
             }
 
             return ElementId.InvalidElementId;

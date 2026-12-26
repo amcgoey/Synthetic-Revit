@@ -236,8 +236,8 @@ namespace Synthetic.RevitDOM.Models
         /// <summary>
         /// Gets or sets the integer filter value.
         /// </summary>
-        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
-        public int? IntegerValue { get; set; }
+        [JsonProperty("IntegerValue", NullValueHandling = NullValueHandling.Ignore)]
+        public int? IntValue { get; set; }
 
         /// <summary>
         /// Gets or sets the ElementId filter value.

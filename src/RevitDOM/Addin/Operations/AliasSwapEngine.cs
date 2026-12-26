@@ -6,6 +6,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using RevitView = Autodesk.Revit.DB.View;
 
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 
@@ -394,8 +395,8 @@ namespace Synthetic.RevitDOM.Operations
                         try
                         {
                             ElementId catId = elemCategory.Id;
-                            if (catId == BuiltInIdHelper.ToElementId(BuiltInCategory.OST_IOSModelGroups) ||
-                                catId == BuiltInIdHelper.ToElementId(BuiltInCategory.OST_IOSDetailGroups))
+                            if (catId == BuiltInCategory.OST_IOSModelGroups.ToElementId() ||
+                                catId == BuiltInCategory.OST_IOSDetailGroups.ToElementId())
                             {
                                 continue;
                             }
@@ -1229,7 +1230,7 @@ namespace Synthetic.RevitDOM.Operations
                 return "-1";
             }
 
-            return BuiltInIdHelper.GetIdValue(id).ToString(CultureInfo.InvariantCulture);
+            return id.ToLong().ToString(CultureInfo.InvariantCulture);
         }
 
         private static string GetCategoryName(Element? element)

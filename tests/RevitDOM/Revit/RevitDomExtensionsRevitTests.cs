@@ -3,6 +3,7 @@ using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -107,7 +108,7 @@ namespace SyntheticTests.RevitDOM
                     t.Start();
                     var wallCat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Walls);
                     filterElem = ParameterFilterElement.Create(doc, "PropagateTemplate_Filter", new[] { wallCat.Id });
-                    ElementId commentsId = BuiltInIdHelper.ToElementId(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                    ElementId commentsId = BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS.ToElementId();
 #if REVIT2023
                     FilterRule rule = ParameterFilterRuleFactory.CreateContainsRule(commentsId, "test", true);
 #else

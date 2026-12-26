@@ -20,12 +20,7 @@ namespace Synthetic.RevitDOM.Translation
         {
             if (id == null) return null;
 
-            long idVal;
-#if REVIT2023
-            idVal = id.IntegerValue;
-#else
-            idVal = id.Value;
-#endif
+            long idVal = id.ToLong();
 
             if (id == LinePatternElement.GetSolidPatternId())
             {
@@ -80,7 +75,7 @@ namespace Synthetic.RevitDOM.Translation
                 return null!;
             }
 
-            long idVal = BuiltInIdHelper.GetIdValue(paramId);
+            long idVal = paramId.ToLong();
             if (idVal == -1)
             {
                 return null!;
@@ -190,7 +185,7 @@ namespace Synthetic.RevitDOM.Translation
                 return null!;
             }
 
-            long idVal = BuiltInIdHelper.GetIdValue(category.Id);
+            long idVal = category.Id.ToLong();
             BuiltInIdHelper.TryGetBuiltInCategoryName(idVal, out string? bicName);
 
             var model = new CategoryIdModel
@@ -229,7 +224,7 @@ namespace Synthetic.RevitDOM.Translation
             // Step 1b: Valid negative built-in category ID (< -1, never -1)
             if (model.Id < -1)
             {
-                Category? byNegId = Category.GetCategory(doc, BuiltInIdHelper.CreateElementId(model.Id));
+                Category? byNegId = Category.GetCategory(doc, model.Id.ToElementId());
                 if (byNegId != null)
                 {
                     return byNegId;
@@ -239,7 +234,7 @@ namespace Synthetic.RevitDOM.Translation
             // Step 2: Positive ID (opt-in SameDocument only, never when IsTemplate == true)
             if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
             {
-                Category? byPosId = Category.GetCategory(doc, BuiltInIdHelper.CreateElementId(model.Id));
+                Category? byPosId = Category.GetCategory(doc, model.Id.ToElementId());
                 if (byPosId != null)
                 {
                     return byPosId;
@@ -314,7 +309,7 @@ namespace Synthetic.RevitDOM.Translation
             // Step 1a: Validated BuiltInParameter enum name
             if (BuiltInIdHelper.TryParseBuiltInParameter(model.BuiltInParameterName, out BuiltInParameter bipFromName))
             {
-                return BuiltInIdHelper.ToElementId(bipFromName);
+                return bipFromName.ToElementId();
             }
 
             // Step 1b: SharedParameterElement portable GuidValue
@@ -342,13 +337,13 @@ namespace Synthetic.RevitDOM.Translation
             // Step 1c: Valid negative built-in ID (< -1, never -1)
             if (model.Id < -1)
             {
-                return BuiltInIdHelper.CreateElementId(model.Id);
+                return model.Id.ToElementId();
             }
 
             // Step 2/3: Positive ID (opt-in SameDocument only, never when IsTemplate == true)
             if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
             {
-                Element? byPosId = doc.GetElement(BuiltInIdHelper.CreateElementId(model.Id));
+                Element? byPosId = doc.GetElement(model.Id.ToElementId());
                 if (byPosId is ParameterElement)
                 {
                     return byPosId.Id;
@@ -437,7 +432,7 @@ namespace Synthetic.RevitDOM.Translation
 
             if (string.IsNullOrEmpty(model.Name) && model.Id < -1)
             {
-                return CreateElementId(model.Id);
+                return model.Id.ToElementId();
             }
 
             return ElementId.InvalidElementId;
@@ -494,7 +489,7 @@ namespace Synthetic.RevitDOM.Translation
 
             if (model.Id < -1 || (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0))
             {
-                Element byId = doc.GetElement(CreateElementId(model.Id));
+                Element byId = doc.GetElement(model.Id.ToElementId());
                 if (MatchesViewCriteria(byId))
                 {
                     return byId.Id;
@@ -562,7 +557,7 @@ namespace Synthetic.RevitDOM.Translation
 
             if (model.Id < -1)
             {
-                Element? byBuiltInId = doc.GetElement(CreateElementId(model.Id));
+                Element? byBuiltInId = doc.GetElement(model.Id.ToElementId());
                 if (byBuiltInId != null && MatchesElementGuards(byBuiltInId, model))
                 {
                     return byBuiltInId;
@@ -587,7 +582,7 @@ namespace Synthetic.RevitDOM.Translation
             // Step 3: Positive Id search (opt-in SameDocument only, never when IsTemplate == true)
             if (mode == IdentityMatchMode.SameDocument && !model.IsTemplate && model.Id > 0)
             {
-                Element? byPosId = doc.GetElement(CreateElementId(model.Id));
+                Element? byPosId = doc.GetElement(model.Id.ToElementId());
                 if (byPosId != null && MatchesElementGuards(byPosId, model))
                 {
                     return byPosId;
@@ -734,30 +729,25 @@ namespace Synthetic.RevitDOM.Translation
         {
             if (BuiltInIdHelper.TryParseBuiltInCategory(model.Name, out BuiltInCategory bicName))
             {
-                return BuiltInIdHelper.ToElementId(bicName);
+                return bicName.ToElementId();
             }
 
             if (BuiltInIdHelper.TryParseBuiltInParameter(model.Name, out BuiltInParameter bipName))
             {
-                return BuiltInIdHelper.ToElementId(bipName);
+                return bipName.ToElementId();
             }
 
             if (BuiltInIdHelper.TryParseBuiltInCategory(model.Class, out BuiltInCategory bicClass))
             {
-                return BuiltInIdHelper.ToElementId(bicClass);
+                return bicClass.ToElementId();
             }
 
             if (BuiltInIdHelper.TryParseBuiltInParameter(model.Class, out BuiltInParameter bipClass))
             {
-                return BuiltInIdHelper.ToElementId(bipClass);
+                return bipClass.ToElementId();
             }
 
             return null;
-        }
-
-        private ElementId CreateElementId(long value)
-        {
-            return BuiltInIdHelper.CreateElementId(value);
         }
 
         private bool VerifyType(Element elem, string className)
