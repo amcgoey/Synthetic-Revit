@@ -14,8 +14,8 @@ using SyntheticTests.Helpers;
 namespace SyntheticTests.Architecture
 {
     /// <summary>
-    /// Single-parse Roslyn + XML/JSON Architecture Fitness Tests enforcing all 13
-    /// <see cref="FitnessRule"/> gates (8 global 0%-allowlist rules and 5 bi-directionally
+    /// Single-parse Roslyn + XML/JSON Architecture Fitness Tests enforcing all 14
+    /// <see cref="FitnessRule"/> gates (9 global 0%-allowlist rules and 5 bi-directionally
     /// ratcheted type-level rules) across <c>src/</c> and <c>tests/</c>.
     /// </summary>
     [TestFixture]
@@ -37,10 +37,10 @@ namespace SyntheticTests.Architecture
         }
 
         [Test]
-        public void FitnessRuleEnum_DefinesAllThirteenStronglyTypedGates()
+        public void FitnessRuleEnum_DefinesAllFourteenStronglyTypedGates()
         {
             FitnessRule[] values = (FitnessRule[])Enum.GetValues(typeof(FitnessRule));
-            Assert.AreEqual(13, values.Length);
+            Assert.AreEqual(14, values.Length);
 
             var expectedNames = new[]
             {
@@ -56,7 +56,8 @@ namespace SyntheticTests.Architecture
                 nameof(FitnessRule.TransactionFailureGuard),
                 nameof(FitnessRule.ExternalEventAndDialogPurity),
                 nameof(FitnessRule.SingleSchemaExtensibleStorage),
-                nameof(FitnessRule.WorkstationSecretGovernance)
+                nameof(FitnessRule.WorkstationSecretGovernance),
+                nameof(FitnessRule.PlatformRevitHelperGuard)
             };
 
             CollectionAssert.AreEquivalent(expectedNames, values.Select(v => v.ToString()).ToList());
@@ -247,6 +248,132 @@ namespace Synthetic.Features.ShadowStudy.Settings
             Assert.IsTrue(badViolations.Any(v => v.Contains("Settings.ShadowStudy.ApiKey")), string.Join(Environment.NewLine, badViolations));
             Assert.IsTrue(badViolations.Any(v => v.Contains("Settings.ShadowStudy.Password")), string.Join(Environment.NewLine, badViolations));
             Assert.IsFalse(badViolations.Any(v => v.Contains("ModuleKey")), "ISettingModule.ModuleKey must be excluded.");
+        }
+
+        [Test]
+        public void Rule14_PlatformRevitHelperGuard_BansIntegerValueAndDirectElementIdCreationOutsideExclusions()
+        {
+            IReadOnlyList<string> failures = ArchitectureFitnessRules.EvaluatePlatformRevitHelperGuard(Snapshot);
+            Assert.IsEmpty(failures, string.Join(Environment.NewLine, failures));
+
+            WorkspaceSourceFile badSrc = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/ShadowStudy/Addin/BadHelperUsage.cs",
+                @"
+using Autodesk.Revit.DB;
+using RevitDB = Autodesk.Revit.DB;
+using RevitElemId = Autodesk.Revit.DB.ElementId;
+namespace Synthetic.Features.ShadowStudy
+{
+    public sealed class BadHelperUsage
+    {
+        public string ReadAndCreate(ElementId id, ElementId? maybeId)
+        {
+            int direct = id.IntegerValue;
+            string chained = id.IntegerValue.ToString();
+            int? nullConditional = maybeId?.IntegerValue;
+            ElementId created1 = new ElementId(1);
+            ElementId created2 = new Autodesk.Revit.DB.ElementId(2);
+            ElementId created3 = new RevitDB.ElementId(3);
+            ElementId created4 = new RevitElemId(4);
+#if REVIT2023
+            int branchVal = id.IntegerValue;
+            ElementId branchId = new ElementId(branchVal);
+#else
+            long branchVal = id.Value;
+#endif
+            return nameof(BadHelperUsage.IntegerValue) + direct + chained + nullConditional + created1 + created2 + created3 + created4 + branchVal;
+        }
+        public int IntegerValue => 0;
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile badTest = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Tests,
+                "Features/ShadowStudy/Revit/BadHelperRevitTests.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace SyntheticTests.Features.ShadowStudy
+{
+    public sealed class BadHelperRevitTests
+    {
+        public void Check(ElementId id)
+        {
+            int v = id.IntegerValue;
+            ElementId other = new ElementId(v);
+        }
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile allowedPlatform = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Platform/Revit/Addin/AllowedHelper.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace Synthetic.Platform.Revit
+{
+    public static class AllowedHelper
+    {
+        public static long ToLong(ElementId id) => id.IntegerValue;
+        public static ElementId FromInt(int value) => new ElementId(value);
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile allowedAutoTagger = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/AutoTagger/Addin/DormantHelper.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace Synthetic.Features.AutoTagger
+{
+    public static class DormantHelper
+    {
+        public static long Read(ElementId id) => id.IntegerValue;
+        public static ElementId Make(int value) => new ElementId(value);
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile allowedNameofOnly = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/SheetIndex/Core/NameofOnly.cs",
+                @"
+namespace Synthetic.Features.SheetIndex
+{
+    public sealed class NameofOnly
+    {
+        public int IntegerValue { get; set; }
+        public string PropName => nameof(NameofOnly.IntegerValue);
+    }
+}",
+                currentLatestVersion: 2027);
+
+            var syntheticSnapshot = ArchitectureWorkspaceSnapshot.CreateSyntheticForTest(
+                2027,
+                new[] { badSrc, badTest, allowedPlatform, allowedAutoTagger, allowedNameofOnly });
+
+            IReadOnlyList<string> badViolations = ArchitectureFitnessRules.EvaluatePlatformRevitHelperGuard(syntheticSnapshot);
+            string combined = string.Join(Environment.NewLine, badViolations);
+
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:11")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:12")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:13")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:14")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:15")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:16")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:17")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:19")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperUsage.cs:20")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperRevitTests.cs:9")), combined);
+            Assert.IsTrue(badViolations.Any(v => v.Contains("BadHelperRevitTests.cs:10")), combined);
+
+            Assert.IsFalse(badViolations.Any(v => v.Contains("BadHelperUsage.cs:24")), "nameof(...) must be excluded: " + combined);
+            Assert.IsFalse(badViolations.Any(v => v.Contains("NameofOnly.cs")), "nameof(...) must pass: " + combined);
+            Assert.IsFalse(badViolations.Any(v => v.Contains("AllowedHelper.cs")), "src/Platform/Revit/Addin/ must be excluded: " + combined);
+            Assert.IsFalse(badViolations.Any(v => v.Contains("DormantHelper.cs")), "src/Features/AutoTagger/ must be excluded: " + combined);
         }
 
         [Test]
