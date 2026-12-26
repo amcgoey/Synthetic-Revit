@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using NUnit.Framework;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
 using SyntheticTests.Fixtures;
@@ -13,15 +14,6 @@ namespace SyntheticTests.RevitDOM
     [RevitIsolatedDocTest]
     public class ViewTemplateFactoryRevitTests : RevitIsolatedDocumentFixture
     {
-        private static ElementId GetBuiltInCategoryId(BuiltInCategory bic)
-        {
-#if REVIT2023
-            return new ElementId((int)bic);
-#else
-            return new ElementId((long)bic);
-#endif
-        }
-
         private static ViewFamilyType GetRequiredViewFamilyType(Document doc, ViewFamily family)
         {
             ViewFamilyType? vft = new FilteredElementCollector(doc)
@@ -114,7 +106,7 @@ namespace SyntheticTests.RevitDOM
                 perspTpl.Name = $"{prefix}_ThreeD_Perspective";
                 created.Add(perspTpl);
 
-                ViewSchedule schedSrc = ViewSchedule.CreateSchedule(doc, GetBuiltInCategoryId(BuiltInCategory.OST_Walls));
+                ViewSchedule schedSrc = ViewSchedule.CreateSchedule(doc, BuiltInCategory.OST_Walls.ToElementId());
                 View schedTpl = schedSrc.CreateViewTemplate();
                 schedTpl.Name = $"{prefix}_Schedule";
                 created.Add(schedTpl);
@@ -287,26 +279,14 @@ namespace SyntheticTests.RevitDOM
             var liveModels = engine.ByRevit(new Element[] { liveIsoA, livePerspA }, docA, isTemplate: false).OfType<ViewModel>().ToList();
             Assert.AreEqual(2, liveModels.Count);
 
-            var liveIsoModel = liveModels.First(m => m.Id == (
-#if REVIT2023
-                (long)liveIsoA.Id.IntegerValue
-#else
-                liveIsoA.Id.Value
-#endif
-            ));
+            var liveIsoModel = liveModels.First(m => m.Id == liveIsoA.Id.ToLong());
             Assert.IsNotNull(liveIsoModel.ThreeDSettings);
             Assert.IsFalse(liveIsoModel.ThreeDSettings!.IsPerspective);
             Assert.IsTrue(liveIsoModel.ThreeDSettings.IsLocked);
             Assert.IsTrue(liveIsoModel.ThreeDSettings.IsSectionBoxActive);
             Assert.IsNotNull(liveIsoModel.ThreeDSettings.SectionBox);
 
-            var livePerspModel = liveModels.First(m => m.Id == (
-#if REVIT2023
-                (long)livePerspA.Id.IntegerValue
-#else
-                livePerspA.Id.Value
-#endif
-            ));
+            var livePerspModel = liveModels.First(m => m.Id == livePerspA.Id.ToLong());
             Assert.IsNotNull(livePerspModel.ThreeDSettings);
             Assert.IsTrue(livePerspModel.ThreeDSettings!.IsPerspective);
             Assert.IsFalse(livePerspModel.ThreeDSettings.IsLocked);

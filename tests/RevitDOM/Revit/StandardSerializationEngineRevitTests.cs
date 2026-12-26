@@ -315,11 +315,7 @@ namespace SyntheticTests.RevitDOM
                 Assert.Greater(modelA.Id, 0);
 
                 // Artificially match modelA.Id to matB.Id to simulate colliding sequential IDs across documents!
-#if REVIT2023
-                modelA.Id = matB.Id.IntegerValue;
-#else
-                modelA.Id = matB.Id.Value;
-#endif
+                modelA.Id = matB.Id.ToLong();
 
                 // Act: import modelA into docB
                 var results = engine.ToRevit(new[] { modelA }, docB).ToList();
@@ -725,7 +721,7 @@ namespace SyntheticTests.RevitDOM
                     // 4. ParameterFilterElement
                     Category wallsCategory = docA.Settings.Categories.get_Item(BuiltInCategory.OST_Walls);
                     filterA = ParameterFilterElement.Create(docA, filterName, new List<ElementId> { wallsCategory.Id });
-                    ElementId commentsParamId = new ElementId(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                    ElementId commentsParamId = BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS.ToElementId();
 #if REVIT2023
                     FilterRule rule = ParameterFilterRuleFactory.CreateContainsRule(commentsParamId, suffix, true);
                     filterA.SetElementFilter(new ElementParameterFilter(rule));
@@ -1068,11 +1064,7 @@ namespace SyntheticTests.RevitDOM
                     sheet.Name = "ADR0009_Portable_Sheet";
                     sheet.SheetNumber = "ADR-901";
 
-#if REVIT2023
-                    var roomCatId = new ElementId((int)BuiltInCategory.OST_Rooms);
-#else
-                    var roomCatId = new ElementId((long)BuiltInCategory.OST_Rooms);
-#endif
+                    var roomCatId = BuiltInCategory.OST_Rooms.ToElementId();
                     schedule = ViewSchedule.CreateSchedule(doc, roomCatId);
                     schedule.Name = "ADR0009_Portable_Schedule";
                     t.Commit();

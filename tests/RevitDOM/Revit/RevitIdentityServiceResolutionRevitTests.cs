@@ -211,7 +211,7 @@ namespace SyntheticTests.RevitDOM
                 // Assert
                 Assert.AreNotEqual(ElementId.InvalidElementId, resolvedId);
                 long expectedInt = (long)BuiltInCategory.OST_Walls;
-                long resolvedInt = GetElementIdValue(resolvedId);
+                long resolvedInt = resolvedId.ToLong();
                 Assert.AreEqual(expectedInt, resolvedInt);
             });
         }
@@ -234,7 +234,7 @@ namespace SyntheticTests.RevitDOM
                 // Assert
                 Assert.AreNotEqual(ElementId.InvalidElementId, resolvedId);
                 long expectedInt = (long)BuiltInParameter.ALL_MODEL_MARK;
-                long resolvedInt = GetElementIdValue(resolvedId);
+                long resolvedInt = resolvedId.ToLong();
                 Assert.AreEqual(expectedInt, resolvedInt);
             });
         }
@@ -284,7 +284,7 @@ namespace SyntheticTests.RevitDOM
                 // Assert
                 Assert.AreNotEqual(ElementId.InvalidElementId, resolvedId);
                 long expectedInt = (long)BuiltInCategory.OST_Walls;
-                long resolvedInt = GetElementIdValue(resolvedId);
+                long resolvedInt = resolvedId.ToLong();
                 Assert.AreEqual(expectedInt, resolvedInt);
             });
         }
@@ -392,7 +392,7 @@ namespace SyntheticTests.RevitDOM
                     ValueElemId = materialModel
                 };
                 Assert.AreEqual(
-                    GetElementIdValue(solidMatId).ToString(),
+                    solidMatId.ToLong().ToString(),
                     PocoToRevitDiffEngine.GetJsonParameterValue(doc, diffMaterialParam, service));
 
                 var linePatternModel = new ElementIdModel
@@ -428,7 +428,7 @@ namespace SyntheticTests.RevitDOM
                 };
 
                 ElementId resolvedId = service.ResolveElementId(sentinelModel, doc);
-                Assert.AreEqual(wallCatSentinel, GetElementIdValue(resolvedId));
+                Assert.AreEqual(wallCatSentinel, resolvedId.ToLong());
 
                 var diffParam = new ParameterModel
                 {
@@ -519,7 +519,7 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotNull(levelB);
 
                 var service = new RevitIdentityService();
-                long levelBId = GetElementIdValue(levelB!.Id);
+                long levelBId = levelB!.Id.ToLong();
 
                 // Reference carrying Doc B's positive ID but targeting a non-existent Level name
                 var collidingIdRef = new ElementIdModel
@@ -551,7 +551,7 @@ namespace SyntheticTests.RevitDOM
                     .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan);
                 if (viewB != null)
                 {
-                    long viewBId = GetElementIdValue(viewB.Id);
+                    long viewBId = viewB.Id.ToLong();
                     var viewRef = new ElementIdModel
                     {
                         Id = viewBId,
@@ -589,7 +589,7 @@ namespace SyntheticTests.RevitDOM
                 var mismatchStep1 = new ElementIdModel
                 {
                     UniqueId = level!.UniqueId,
-                    Id = GetElementIdValue(wallType!.Id),
+                    Id = wallType!.Id.ToLong(),
                     Class = typeof(WallType).FullName ?? "Autodesk.Revit.DB.WallType",
                     Name = wallType.Name,
                     IsTemplate = false
@@ -623,23 +623,6 @@ namespace SyntheticTests.RevitDOM
                     Assert.IsNull(service.ResolveElement(wrongFamilyRef, doc));
                 }
             });
-        }
-
-        private static long GetElementIdValue(ElementId id)
-        {
-            var valueProp = id.GetType().GetProperty("Value");
-            if (valueProp != null)
-            {
-                return (long)valueProp.GetValue(id)!;
-            }
-
-            var integerValueProp = id.GetType().GetProperty("IntegerValue");
-            if (integerValueProp != null)
-            {
-                return Convert.ToInt64(integerValueProp.GetValue(id));
-            }
-
-            return 0;
         }
     }
 }
