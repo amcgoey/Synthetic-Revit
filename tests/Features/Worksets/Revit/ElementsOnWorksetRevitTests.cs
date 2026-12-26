@@ -50,7 +50,7 @@ namespace SyntheticTests.Features.Worksets
                 Line line = Line.CreateBound(new XYZ(0, yOffset, 0), new XYZ(10, yOffset, 0));
                 wall = Wall.Create(doc, line, level.Id, false);
                 Parameter param = wall.get_Parameter(BuiltInParameter.ELEM_PARTITION_PARAM);
-                param.Set(workset.Id.IntegerValue);
+                param.Set(workset.Id.ToInt());
             });
             return wall!;
         }
@@ -167,7 +167,7 @@ namespace SyntheticTests.Features.Worksets
             Assert.IsFalse(outcome.CreatedWorkset);
             CollectionAssert.AreEqual(new[] { wallToMove.UniqueId }, outcome.MovedUniqueIds);
             CollectionAssert.AreEqual(new[] { wallAlreadyThere.UniqueId }, outcome.AlreadyOnWorksetUniqueIds);
-            Assert.AreEqual(targetWorkset.Id.IntegerValue, wallToMove.WorksetId.IntegerValue);
+            Assert.AreEqual(targetWorkset.Id.ToInt(), wallToMove.WorksetId.ToInt());
 
             Assert.IsNotNull(outcome.LogFilePath);
             Assert.IsTrue(File.Exists(outcome.LogFilePath!));
@@ -197,7 +197,7 @@ namespace SyntheticTests.Features.Worksets
 
             Workset? created = WorksetUtil.GetByName("NewlyCreated-WS", doc);
             Assert.IsNotNull(created);
-            Assert.AreEqual(created!.Id.IntegerValue, wall.WorksetId.IntegerValue);
+            Assert.AreEqual(created!.Id.ToInt(), wall.WorksetId.ToInt());
         }
 
         [Test]
@@ -230,7 +230,7 @@ namespace SyntheticTests.Features.Worksets
             CollectionAssert.AreEqual(new[] { "missing-uid-999" }, outcome.MissingUniqueIds);
             CollectionAssert.AreEqual(new[] { groupedWall.UniqueId }, outcome.UnmodifiableUniqueIds);
             Assert.AreEqual(2, outcome.Errors.Count);
-            Assert.AreEqual(targetWorkset.Id.IntegerValue, freeWall.WorksetId.IntegerValue);
+            Assert.AreEqual(targetWorkset.Id.ToInt(), freeWall.WorksetId.ToInt());
             Assert.IsNotNull(outcome.LogFilePath);
             Assert.IsTrue(File.Exists(outcome.LogFilePath!));
         }

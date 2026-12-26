@@ -95,13 +95,12 @@ namespace Synthetic.Features.SharedCoordinates.Adapters
         /// <inheritdoc />
         public IReadOnlyList<LevelItem> GetLinkedModelLevels(string linkedModelId)
         {
-#if REVIT2023
-            if (!int.TryParse(linkedModelId, out int idVal)) return new List<LevelItem>();
-            var linkInstance = _doc.GetElement(new ElementId(idVal)) as RevitLinkInstance;
-#else
-            if (!long.TryParse(linkedModelId, out long idVal)) return new List<LevelItem>();
-            var linkInstance = _doc.GetElement(new ElementId(idVal)) as RevitLinkInstance;
-#endif
+            if (!long.TryParse(linkedModelId, out long idVal) || !idVal.TryToElementId(out ElementId linkId))
+            {
+                return new List<LevelItem>();
+            }
+
+            var linkInstance = linkId.ToElementOrDefault<RevitLinkInstance>(_doc);
 
             if (linkInstance == null) return new List<LevelItem>();
 
