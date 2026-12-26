@@ -5,6 +5,8 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
 using NUnit.Framework;
 using Synthetic.Platform.Revit;
+using Synthetic.RevitDOM.Models;
+using Synthetic.RevitDOM.Translation;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.Platform.Revit
@@ -288,6 +290,95 @@ namespace SyntheticTests.Platform.Revit
                     new[] { wall1Id.ToLong(), wall2Id.ToLong() },
                     overlap!.FailingElementIds);
             });
+        }
+
+        [Test]
+        public void BuiltInIdHelper_TryGetNamesAndTryParse_EnforcesValidationRules()
+        {
+            // Reject null, InvalidElementId, and >= -1
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInParameterName(null, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInParameterName(ElementId.InvalidElementId, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInParameterName(-1L, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInParameterName(0L, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInParameterName(36L, out _));
+
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInCategoryName(null, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInCategoryName(ElementId.InvalidElementId, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInCategoryName(-1L, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInCategoryName(0L, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInCategoryName(12345L, out _));
+
+#if REVIT2023
+            long belowIntMin = (long)int.MinValue - 1L;
+            long aboveIntMax = (long)int.MaxValue + 1L;
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInParameterName(belowIntMin, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInParameterName(aboveIntMax, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInCategoryName(belowIntMin, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInCategoryName(aboveIntMax, out _));
+#endif
+
+            // Valid ElementId and long lookups
+            Assert.IsTrue(BuiltInIdHelper.TryGetBuiltInParameterName(BuiltInParameter.VIEW_SCALE.ToElementId(), out string? scaleName));
+            Assert.AreEqual("VIEW_SCALE", scaleName);
+            Assert.IsTrue(BuiltInIdHelper.TryGetBuiltInCategoryName(BuiltInCategory.OST_Doors.ToElementId(), out string? doorsName));
+            Assert.AreEqual("OST_Doors", doorsName);
+
+            // Reject blank, INVALID, prefix-only, numeric strings, and unknown tokens
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInParameter(null, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInParameter("   ", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInParameter("INVALID", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInParameter("BuiltInParameter.INVALID", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInParameter("BuiltInParameter.   ", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInParameter("36", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInParameter("-1", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInParameter(((long)BuiltInParameter.VIEW_SCALE).ToString(), out _));
+
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInCategory(null, out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInCategory("   ", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInCategory("INVALID", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInCategory("BuiltInCategory.INVALID", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInCategory("BuiltInCategory.   ", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInCategory("36", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInCategory("-1", out _));
+            Assert.IsFalse(BuiltInIdHelper.TryParseBuiltInCategory(((long)BuiltInCategory.OST_Doors).ToString(), out _));
+
+            // Accept trimmed, case-insensitive, bare and prefixed enum tokens
+            Assert.IsTrue(BuiltInIdHelper.TryParseBuiltInParameter("VIEW_SCALE", out BuiltInParameter parsedScale));
+            Assert.AreEqual(BuiltInParameter.VIEW_SCALE, parsedScale);
+            Assert.IsTrue(BuiltInIdHelper.TryParseBuiltInParameter("  BuiltInParameter. view_scale  ", out BuiltInParameter parsedScalePrefixed));
+            Assert.AreEqual(BuiltInParameter.VIEW_SCALE, parsedScalePrefixed);
+
+            Assert.IsTrue(BuiltInIdHelper.TryParseBuiltInCategory("OST_Doors", out BuiltInCategory parsedDoors));
+            Assert.AreEqual(BuiltInCategory.OST_Doors, parsedDoors);
+            Assert.IsTrue(BuiltInIdHelper.TryParseBuiltInCategory("  BuiltInCategory. ost_doors ", out BuiltInCategory parsedDoorsPrefixed));
+            Assert.AreEqual(BuiltInCategory.OST_Doors, parsedDoorsPrefixed);
+        }
+
+        [Test]
+        public void ElementIdModelExtensions_ToElementId_EnforcesNullAndOverflowContract()
+        {
+            ElementIdModel nullModel = null!;
+            Assert.Throws<ArgumentNullException>(() => nullModel.ToElementId());
+
+            var validModel = new ElementIdModel { Id = 42L };
+            Assert.AreEqual(42L, validModel.ToElementId().ToLong());
+
+            var invalidModel = new ElementIdModel { Id = -1L };
+            Assert.AreEqual(ElementId.InvalidElementId, invalidModel.ToElementId());
+
+            var belowIntMin = new ElementIdModel { Id = (long)int.MinValue - 1L };
+            var aboveIntMax = new ElementIdModel { Id = (long)int.MaxValue + 1L };
+            var large64Bit = new ElementIdModel { Id = 3_000_000_000L };
+
+#if REVIT2023
+            Assert.Throws<OverflowException>(() => belowIntMin.ToElementId());
+            Assert.Throws<OverflowException>(() => aboveIntMax.ToElementId());
+            Assert.Throws<OverflowException>(() => large64Bit.ToElementId());
+#else
+            Assert.AreEqual(belowIntMin.Id, belowIntMin.ToElementId().ToLong());
+            Assert.AreEqual(aboveIntMax.Id, aboveIntMax.ToElementId().ToLong());
+            Assert.AreEqual(large64Bit.Id, large64Bit.ToElementId().ToLong());
+#endif
         }
 
         private sealed class CapturingFailuresPreprocessor : IFailuresPreprocessor

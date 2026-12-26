@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 
 namespace Synthetic.RevitDOM.Translation
@@ -12,10 +13,6 @@ namespace Synthetic.RevitDOM.Translation
     /// </summary>
     internal static class ScheduleTranslationHelper
     {
-        internal static long GetIdValue(ElementId id) => BuiltInIdHelper.GetIdValue(id);
-
-        internal static ElementId CreateElementId(long value) => BuiltInIdHelper.CreateElementId(value);
-
         internal static ScheduleSettingsModel ExtractScheduleSettings(
             ViewSchedule viewSchedule,
             Document doc,
@@ -24,7 +21,7 @@ namespace Synthetic.RevitDOM.Translation
         {
             ScheduleDefinition def = viewSchedule.Definition;
             ElementId catId = def.CategoryId;
-            long catIdVal = GetIdValue(catId);
+            long catIdVal = catId.ToLong();
             bool isMaterialTakeoff = def.IsMaterialTakeoff;
             bool isKeySchedule = def.IsKeySchedule;
 
@@ -122,7 +119,7 @@ namespace Synthetic.RevitDOM.Translation
                 else if (filter.IsIntegerValue)
                 {
                     filterModel.ValueType = "Integer";
-                    filterModel.IntegerValue = filter.GetIntegerValue();
+                    filterModel.IntValue = filter.GetIntegerValue();
                 }
                 else if (filter.IsElementIdValue)
                 {
@@ -220,7 +217,7 @@ namespace Synthetic.RevitDOM.Translation
         {
             if (settings == null)
             {
-                return ViewSchedule.CreateSchedule(doc, CreateElementId((long)BuiltInCategory.OST_Rooms));
+                return ViewSchedule.CreateSchedule(doc, BuiltInCategory.OST_Rooms.ToElementId());
             }
 
             ElementId catId = ResolveScheduleCategoryId(settings, doc, identityService);
@@ -283,7 +280,7 @@ namespace Synthetic.RevitDOM.Translation
                 ScheduleDefinition targetDef = targetSchedule.Definition;
                 SerializationResultModel.LogWarning(
                     $"Schedule '{viewName}' has immutable kind/category mismatch " +
-                    $"(target CategoryId={GetIdValue(targetDef.CategoryId)}, IsMaterialTakeoff={targetDef.IsMaterialTakeoff}, IsKeySchedule={targetDef.IsKeySchedule}; " +
+                    $"(target CategoryId={targetDef.CategoryId.ToLong()}, IsMaterialTakeoff={targetDef.IsMaterialTakeoff}, IsKeySchedule={targetDef.IsKeySchedule}; " +
                     $"incoming Kind={settings.Kind}, CategoryId={settings.CategoryId?.Name ?? settings.CategoryId?.Id.ToString() ?? "None"}). " +
                     "Skipping ScheduleSettings update.");
                 return;
@@ -509,8 +506,8 @@ namespace Synthetic.RevitDOM.Translation
             IIdentityService identityService)
         {
             if (settings.Kind == ScheduleKind.MultiCategory) return ElementId.InvalidElementId;
-            if (settings.Kind == ScheduleKind.SheetList) return CreateElementId((long)BuiltInCategory.OST_Sheets);
-            if (settings.Kind == ScheduleKind.ViewList) return CreateElementId((long)BuiltInCategory.OST_Views);
+            if (settings.Kind == ScheduleKind.SheetList) return BuiltInCategory.OST_Sheets.ToElementId();
+            if (settings.Kind == ScheduleKind.ViewList) return BuiltInCategory.OST_Views.ToElementId();
             if (settings.CategoryId == null) return ElementId.InvalidElementId;
 
             Category? resolved = identityService.ResolveCategory(settings.CategoryId, doc);
@@ -658,9 +655,9 @@ namespace Synthetic.RevitDOM.Translation
             }
 
             if (string.Equals(fModel.ValueType, "Integer", StringComparison.OrdinalIgnoreCase) &&
-                fModel.IntegerValue.HasValue)
+                fModel.IntValue.HasValue)
             {
-                return new ScheduleFilter(fieldId, filterType, fModel.IntegerValue.Value);
+                return new ScheduleFilter(fieldId, filterType, fModel.IntValue.Value);
             }
 
             return new ScheduleFilter(fieldId, filterType, fModel.StringValue ?? string.Empty);

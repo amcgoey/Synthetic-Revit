@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 
 using Synthetic.RevitDOM.Models;
 
@@ -230,7 +231,7 @@ namespace Synthetic.RevitDOM.Translation
             }
             else if (rule is FilterElementIdRule idRule)
             {
-                long idVal = BuiltInIdHelper.GetIdValue(idRule.RuleValue);
+                long idVal = idRule.RuleValue.ToLong();
                 if (idVal == -1)
                 {
                     // Preserve intentional <None> target without creating a doc-local lookup dependency.
