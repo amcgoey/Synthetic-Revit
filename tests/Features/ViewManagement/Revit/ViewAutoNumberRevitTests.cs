@@ -594,7 +594,7 @@ namespace SyntheticTests.Features.ViewManagement
                     .FirstOrDefault(fs =>
                         fs.Category != null &&
                         fs.Category.CategoryType == CategoryType.Annotation &&
-                        !fs.Category.Id.Equals(new ElementId(BuiltInCategory.OST_GenericAnnotation)) &&
+                        !fs.Category.IsBuiltInCategory(BuiltInCategory.OST_GenericAnnotation) &&
                         fs.Family != null &&
                         !expectedGenericFamilies.Contains(fs.Family.Name, StringComparer.OrdinalIgnoreCase));
 
@@ -625,7 +625,7 @@ namespace SyntheticTests.Features.ViewManagement
                     .Cast<FamilySymbol>()
                     .FirstOrDefault(fs =>
                         fs.Category != null &&
-                        !fs.Category.Id.Equals(new ElementId(BuiltInCategory.OST_GenericAnnotation)) &&
+                        !fs.Category.IsBuiltInCategory(BuiltInCategory.OST_GenericAnnotation) &&
                         fs.Family != null &&
                         !string.IsNullOrWhiteSpace(fs.Family.Name) &&
                         !string.IsNullOrWhiteSpace(fs.Name));

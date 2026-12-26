@@ -99,11 +99,7 @@ namespace SyntheticTests.Features.StandardsManagement
                 .Count(name =>
                 {
                     Family fam = new FilteredElementCollector(projDoc).OfClass(typeof(Family)).Cast<Family>().First(f => f.Name == name);
-#if REVIT2023
-                    return fam.FamilyCategory.Id.IntegerValue == (int)BuiltInCategory.OST_TitleBlocks;
-#else
-                    return fam.FamilyCategory.Id.Value == (long)BuiltInCategory.OST_TitleBlocks;
-#endif
+                    return fam.FamilyCategory.IsBuiltInCategory(BuiltInCategory.OST_TitleBlocks);
                 });
 
             Assert.AreEqual(expectedTitleBlocks, processedDetails.Count, "Only Title Block families should be processed.");

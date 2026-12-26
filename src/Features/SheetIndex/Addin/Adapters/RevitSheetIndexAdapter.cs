@@ -5,6 +5,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using Synthetic.Features.SheetIndex.Models;
 using Synthetic.Features.SheetIndex.Services;
+using Synthetic.Platform.Revit;
 
 namespace Synthetic.Features.SheetIndex.Adapters
 {
@@ -134,7 +135,7 @@ namespace Synthetic.Features.SheetIndex.Adapters
 
         private List<SheetIndexScheduleModel> HarvestSchedules()
         {
-            ElementId sheetCategoryId = new ElementId(BuiltInCategory.OST_Sheets);
+            ElementId sheetCategoryId = BuiltInCategory.OST_Sheets.ToElementId();
             List<ViewSchedule> scheduleElements = new FilteredElementCollector(_doc)
                 .OfClass(typeof(ViewSchedule))
                 .WhereElementIsNotElementType()
@@ -252,11 +253,7 @@ namespace Synthetic.Features.SheetIndex.Adapters
             ElementId paramId = schedField.ParameterId;
             if (paramId != null && paramId != ElementId.InvalidElementId)
             {
-#if REVIT2023
-                long rawId = paramId.IntegerValue;
-#else
-                long rawId = paramId.Value;
-#endif
+                long rawId = paramId.ToLong();
                 if (rawId < 0)
                 {
                     BuiltInParameter bip = (BuiltInParameter)(int)rawId;
