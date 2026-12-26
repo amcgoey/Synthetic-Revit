@@ -10,6 +10,7 @@ using Synthetic.Features.ShadowStudy.Adapters;
 using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Services;
 using Synthetic.Features.ShadowStudy.ViewModels;
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
@@ -256,7 +257,7 @@ namespace SyntheticTests.Features.ShadowStudy
                 ViewSheet sheet = ViewSheet.Create(doc, titleBlockId ?? ElementId.InvalidElementId);
                 sheet.Name = "PrintSet Sheet";
 
-                ViewSchedule schedule = ViewSchedule.CreateSchedule(doc, new ElementId(BuiltInCategory.OST_Walls));
+                ViewSchedule schedule = ViewSchedule.CreateSchedule(doc, BuiltInCategory.OST_Walls.ToElementId());
                 schedule.Name = "PrintSet Schedule";
 
                 // Create mixed ViewSheetSet containing PlanA + Sheet + Schedule

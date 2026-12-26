@@ -332,7 +332,7 @@ namespace SyntheticTests.Features.ViewManagement
                     legend.Scale = 24;
 
                     // Clear any existing elements in duplicated legend
-                    ElementId legendComponentCatId = new ElementId(BuiltInCategory.OST_LegendComponents);
+                    ElementId legendComponentCatId = BuiltInCategory.OST_LegendComponents.ToElementId();
                     List<ElementId> existingIds = new FilteredElementCollector(doc, legend.Id)
                         .ToElements()
                         .Where(e => e != null && e.Category != null && e.Id != legend.Id && !(e is View) && !e.Category.Id.Equals(legendComponentCatId))

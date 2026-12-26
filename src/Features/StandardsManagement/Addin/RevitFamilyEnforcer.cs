@@ -50,11 +50,7 @@ namespace Synthetic.Features.StandardsManagement
                 {
                     if (options.CategoryFilter == "Annotations Only" && (family.FamilyCategory == null || family.FamilyCategory.CategoryType != CategoryType.Annotation))
                         continue;
-#if REVIT2023
-                    if (options.CategoryFilter == "Title Blocks Only" && (family.FamilyCategory == null || family.FamilyCategory.Id.IntegerValue != (int)BuiltInCategory.OST_TitleBlocks))
-#else
-                    if (options.CategoryFilter == "Title Blocks Only" && (family.FamilyCategory == null || family.FamilyCategory.Id.Value != (long)BuiltInCategory.OST_TitleBlocks))
-#endif
+                    if (options.CategoryFilter == "Title Blocks Only" && !family.FamilyCategory.IsBuiltInCategory(BuiltInCategory.OST_TitleBlocks))
                         continue;
 
                     familiesToProcess.Add(family);

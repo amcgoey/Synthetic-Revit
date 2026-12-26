@@ -269,13 +269,13 @@ namespace SyntheticTests.Features.MultiModelPdfExport
             doc.ExecuteTransaction("Seed Custom Naming PDF Setup", FailurePipelines.ObserveOnly(), () =>
             {
                 TableCellCombinedParameterData sheetNumEntry = TableCellCombinedParameterData.Create();
-                sheetNumEntry.ParamId = new ElementId(BuiltInParameter.SHEET_NUMBER);
-                sheetNumEntry.CategoryId = new ElementId(BuiltInCategory.OST_Sheets);
+                sheetNumEntry.ParamId = BuiltInParameter.SHEET_NUMBER.ToElementId();
+                sheetNumEntry.CategoryId = BuiltInCategory.OST_Sheets.ToElementId();
                 sheetNumEntry.Separator = "_";
 
                 TableCellCombinedParameterData customEntry = TableCellCombinedParameterData.Create();
                 customEntry.ParamId = customParamId;
-                customEntry.CategoryId = new ElementId(BuiltInCategory.OST_Sheets);
+                customEntry.CategoryId = BuiltInCategory.OST_Sheets.ToElementId();
                 customEntry.Separator = string.Empty;
 
                 var rule = new List<TableCellCombinedParameterData> { sheetNumEntry, customEntry };

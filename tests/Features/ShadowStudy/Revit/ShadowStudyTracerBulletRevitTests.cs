@@ -13,6 +13,7 @@ using View = Autodesk.Revit.DB.View;
 using Synthetic.Features.ShadowStudy.Adapters;
 using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Services;
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
 
@@ -231,7 +232,7 @@ namespace SyntheticTests.Features.ShadowStudy
                     .FirstElementId();
                 ViewSheet.Create(doc, titleBlock ?? ElementId.InvalidElementId);
 
-                ViewSchedule.CreateSchedule(doc, new ElementId(BuiltInCategory.OST_Walls));
+                ViewSchedule.CreateSchedule(doc, BuiltInCategory.OST_Walls.ToElementId());
 
                 var draftingType = new FilteredElementCollector(doc)
                     .OfClass(typeof(ViewFamilyType))

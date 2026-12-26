@@ -73,20 +73,12 @@ namespace Synthetic.Features.MergeDuplicates.Services
                             }
                             else
                             {
-#if REVIT2023
-                                valueString = elementId.IntegerValue.ToString();
-#else
-                                valueString = elementId.Value.ToString();
-#endif
+                                valueString = elementId.ToLong().ToString();
                             }
                         }
                         else
                         {
-#if REVIT2023
-                            valueString = elementId.IntegerValue.ToString();
-#else
-                            valueString = elementId.Value.ToString();
-#endif
+                            valueString = elementId.ToLong().ToString();
                         }
                     }
                     break;

@@ -12,6 +12,7 @@ using Synthetic.Features.ShadowStudy.Adapters;
 using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Services;
 using Synthetic.Features.ShadowStudy.ViewModels;
+using Synthetic.Platform.Revit;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.Features.ShadowStudy
@@ -316,7 +317,7 @@ namespace SyntheticTests.Features.ShadowStudy
                 ViewSheet sheet = ViewSheet.Create(doc, titleBlockId ?? ElementId.InvalidElementId);
                 sheet.Name = "Shadow Study Sheet";
 
-                ViewSchedule schedule = ViewSchedule.CreateSchedule(doc, new ElementId(BuiltInCategory.OST_Walls));
+                ViewSchedule schedule = ViewSchedule.CreateSchedule(doc, BuiltInCategory.OST_Walls.ToElementId());
                 schedule.Name = "Shadow Study Schedule";
 
                 ViewFamilyType? draftingType = viewFamilyTypes.FirstOrDefault(vft => vft.ViewFamily == ViewFamily.Drafting);
