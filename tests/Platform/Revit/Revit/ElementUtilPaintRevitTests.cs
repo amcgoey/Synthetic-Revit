@@ -193,7 +193,7 @@ namespace SyntheticTests.Platform.Revit
             Solid box1 = CreateExtrudedBox(0, 0, 5, 5, 4.0);
             Solid box2 = CreateExtrudedBox(20, 0, 25, 5, 4.0);
 
-            DirectShape ds = DirectShape.CreateElement(doc, new ElementId(BuiltInCategory.OST_GenericModel));
+            DirectShape ds = DirectShape.CreateElement(doc, BuiltInCategory.OST_GenericModel.ToElementId());
             ds.SetShape(new GeometryObject[] { box1, box2 });
             doc.Regenerate();
             return ds;
