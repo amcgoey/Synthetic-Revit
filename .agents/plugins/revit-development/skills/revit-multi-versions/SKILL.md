@@ -24,6 +24,8 @@ Quarantine legacy Revit API branches inside `#if` / `#elif` blocks and keep the 
 #endif
 ```
 
+For `ElementId`, `WorksetId`, and built-in enum conversions, call the shared helpers in [`ElementIdExtensions.cs`](../../../../../src/Platform/Revit/Addin/ElementIdExtensions.cs), [`WorksetIdExtensions.cs`](../../../../../src/Platform/Revit/Addin/WorksetIdExtensions.cs), and [`BuiltInIdHelper.cs`](../../../../../src/Platform/Revit/Addin/BuiltInIdHelper.cs) instead of writing `#if REVIT2023` `.IntegerValue` / `new ElementId(...)` branches (enforced by `FitnessRule.PlatformRevitHelperGuard`).
+
 ## 2. Framework Dividers by Assembly Partition
 
 Keep the newest `.NET` runtime (`net8.0+` / `net10.0+`) in the unconditioned `#else` baseline and select the preprocessor symbol by compilation boundary:

@@ -4,7 +4,7 @@ namespace SyntheticTests.Architecture
 {
     /// <summary>
     /// Strongly-typed architectural fitness gates enforced across the Synthetic codebase.
-    /// Rules 1-7 and 13 are global 0%-allowlist gates; Rules 8-12 are type-level bi-directionally ratcheted gates.
+    /// Rules 1-7, 13, and 14 are global 0%-allowlist gates; Rules 8-12 are type-level bi-directionally ratcheted gates.
     /// </summary>
     public enum FitnessRule
     {
@@ -80,7 +80,14 @@ namespace SyntheticTests.Architecture
         /// Enforces zero workstation secret/API-key properties on <c>ISettingModule</c> types (including nested POCOs)
         /// and default settings JSON files.
         /// </summary>
-        WorkstationSecretGovernance = 13
+        WorkstationSecretGovernance = 13,
+
+        /// <summary>
+        /// Enforces zero direct <c>.IntegerValue</c> accesses (regular, chained, and null-conditional; excluding <c>nameof(...)</c>)
+        /// and zero direct <c>new ElementId(...)</c> object creations across all <c>#if</c> syntax variants in <c>src/</c> and <c>tests/</c>
+        /// outside <c>src/Platform/Revit/Addin/</c> and dormant <c>src/Features/AutoTagger/</c>.
+        /// </summary>
+        PlatformRevitHelperGuard = 14
     }
 
     /// <summary>

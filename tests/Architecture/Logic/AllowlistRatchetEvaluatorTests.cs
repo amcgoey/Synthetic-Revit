@@ -176,6 +176,12 @@ namespace SyntheticTests.Architecture
                 "SomeSettings",
                 AllowlistRegistryKind.TransitionalSpecBacklog));
 
+            Assert.Throws<ArgumentException>(() => new AllowlistEntry(
+                "ShadowStudy",
+                FitnessRule.PlatformRevitHelperGuard,
+                "SomeAdapter",
+                AllowlistRegistryKind.TransitionalSpecBacklog));
+
             var observed = new[]
             {
                 new TypeLevelViolation(

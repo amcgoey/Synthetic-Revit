@@ -2979,5 +2979,93 @@ namespace SyntheticTests.Architecture
 
             return Path.GetFileName(fullPath);
         }
+
+        private static readonly HashSet<string> ElementIdTypeNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "ElementId",
+            "Autodesk.Revit.DB.ElementId"
+        };
+
+        /// <summary>
+        /// Enforces Rule #14 (<see cref="FitnessRule.PlatformRevitHelperGuard"/>):
+        /// prohibits regular, chained, and null-conditional <c>.IntegerValue</c> accesses (excluding <c>nameof(...)</c>)
+        /// and direct <c>new ElementId(...)</c> object creations across all <c>#if</c> syntax variants
+        /// in <c>src/</c> and <c>tests/</c> outside <c>src/Platform/Revit/Addin/</c> and dormant <c>src/Features/AutoTagger/</c>.
+        /// </summary>
+        public static IReadOnlyList<string> EvaluatePlatformRevitHelperGuard(ArchitectureWorkspaceSnapshot snapshot)
+        {
+            if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
+
+            var violations = new List<string>();
+
+            foreach (WorkspaceSourceFile file in snapshot.SourceFiles)
+            {
+                if (file.RelativeToRepoPath.StartsWith("src/Platform/Revit/Addin/", StringComparison.OrdinalIgnoreCase) ||
+                    file.RelativeToRepoPath.StartsWith("src/Features/AutoTagger/", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreach (ParsedSyntaxVariant variant in file.Variants)
+                {
+                    foreach (SyntaxNode node in variant.Root.DescendantNodes())
+                    {
+                        switch (node)
+                        {
+                            case MemberAccessExpressionSyntax memberAccess:
+                                if (string.Equals(memberAccess.Name.Identifier.ValueText, "IntegerValue", StringComparison.Ordinal) &&
+                                    !IsInsideNameofArgument(memberAccess))
+                                {
+                                    int line = memberAccess.Name.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                                    violations.Add(FitnessRule.PlatformRevitHelperGuard.FormatViolation(
+                                        $"{file.RelativeToRepoPath}:{line} accesses '.IntegerValue' directly; use ElementIdExtensions.ToLong() or WorksetIdExtensions.ToInt()."));
+                                }
+                                break;
+
+                            case MemberBindingExpressionSyntax memberBinding:
+                                if (string.Equals(memberBinding.Name.Identifier.ValueText, "IntegerValue", StringComparison.Ordinal) &&
+                                    !IsInsideNameofArgument(memberBinding))
+                                {
+                                    int line = memberBinding.Name.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                                    violations.Add(FitnessRule.PlatformRevitHelperGuard.FormatViolation(
+                                        $"{file.RelativeToRepoPath}:{line} accesses '?.IntegerValue' directly; use ElementIdExtensions.ToLong() or WorksetIdExtensions.ToInt()."));
+                                }
+                                break;
+
+                            case ObjectCreationExpressionSyntax objectCreation:
+                                string normalizedType = RoslynSyntaxNormalizer.NormalizeTypeSyntax(
+                                    objectCreation.Type,
+                                    variant.UsingAliases);
+                                if (ElementIdTypeNames.Contains(normalizedType))
+                                {
+                                    int line = objectCreation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                                    violations.Add(FitnessRule.PlatformRevitHelperGuard.FormatViolation(
+                                        $"{file.RelativeToRepoPath}:{line} constructs 'new {objectCreation.Type}(...)' directly; use ElementIdExtensions.ToElementId() or TryToElementId()."));
+                                }
+                                break;
+                        }
+                    }
+                }
+            }
+
+            return violations.Distinct(StringComparer.Ordinal).ToList();
+        }
+
+        private static bool IsInsideNameofArgument(SyntaxNode node)
+        {
+            for (SyntaxNode? current = node.Parent; current != null; current = current.Parent)
+            {
+                if (current is ArgumentSyntax arg &&
+                    arg.Parent is ArgumentListSyntax argList &&
+                    argList.Parent is InvocationExpressionSyntax invocation &&
+                    invocation.Expression is IdentifierNameSyntax id &&
+                    string.Equals(id.Identifier.ValueText, "nameof", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 }
