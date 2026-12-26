@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
 using Synthetic.Features.Worksets.Models;
+using Synthetic.Platform.Revit;
 
 namespace Synthetic.Features.Worksets.Utilities
 {
@@ -59,7 +60,7 @@ namespace Synthetic.Features.Worksets.Utilities
             }
 
             var result = new WorksetElementMoveResult();
-            int targetWorksetId = workset.Id.IntegerValue;
+            int targetWorksetId = workset.Id.ToInt();
 
             foreach (Element element in elements)
             {
