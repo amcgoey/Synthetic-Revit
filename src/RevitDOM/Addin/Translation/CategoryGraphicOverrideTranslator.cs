@@ -4,6 +4,7 @@ using System.Linq;
 using Newtonsoft.Json;
 using Autodesk.Revit.DB;
 using View = Autodesk.Revit.DB.View;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
 
@@ -103,50 +104,26 @@ namespace Synthetic.RevitDOM.Translation
             bool isMod = false;
             if (!ogs.IsSurfaceBackgroundPatternVisible) isMod = true;
             if (ogs.SurfaceBackgroundPatternColor.IsValid) isMod = true;
-#if REVIT2023
-            if (ogs.SurfaceBackgroundPatternId.IntegerValue != -1) isMod = true;
-#else
-            if (ogs.SurfaceBackgroundPatternId.Value != -1) isMod = true;
-#endif
+            if (ogs.SurfaceBackgroundPatternId.ToLong() != -1L) isMod = true;
 
             if (!ogs.IsSurfaceForegroundPatternVisible) isMod = true;
             if (ogs.SurfaceForegroundPatternColor.IsValid) isMod = true;
-#if REVIT2023
-            if (ogs.SurfaceForegroundPatternId.IntegerValue != -1) isMod = true;
-#else
-            if (ogs.SurfaceForegroundPatternId.Value != -1) isMod = true;
-#endif
+            if (ogs.SurfaceForegroundPatternId.ToLong() != -1L) isMod = true;
 
             if (ogs.ProjectionLineColor.IsValid) isMod = true;
-#if REVIT2023
-            if (ogs.ProjectionLinePatternId.IntegerValue != -1) isMod = true;
-#else
-            if (ogs.ProjectionLinePatternId.Value != -1) isMod = true;
-#endif
+            if (ogs.ProjectionLinePatternId.ToLong() != -1L) isMod = true;
             if (ogs.ProjectionLineWeight != -1) isMod = true;
 
             if (!ogs.IsCutBackgroundPatternVisible) isMod = true;
             if (ogs.CutBackgroundPatternColor.IsValid) isMod = true;
-#if REVIT2023
-            if (ogs.CutBackgroundPatternId.IntegerValue != -1) isMod = true;
-#else
-            if (ogs.CutBackgroundPatternId.Value != -1) isMod = true;
-#endif
+            if (ogs.CutBackgroundPatternId.ToLong() != -1L) isMod = true;
 
             if (!ogs.IsCutForegroundPatternVisible) isMod = true;
             if (ogs.CutForegroundPatternColor.IsValid) isMod = true;
-#if REVIT2023
-            if (ogs.CutForegroundPatternId.IntegerValue != -1) isMod = true;
-#else
-            if (ogs.CutForegroundPatternId.Value != -1) isMod = true;
-#endif
+            if (ogs.CutForegroundPatternId.ToLong() != -1L) isMod = true;
 
             if (ogs.CutLineColor.IsValid) isMod = true;
-#if REVIT2023
-            if (ogs.CutLinePatternId.IntegerValue != -1) isMod = true;
-#else
-            if (ogs.CutLinePatternId.Value != -1) isMod = true;
-#endif
+            if (ogs.CutLinePatternId.ToLong() != -1L) isMod = true;
             if (ogs.CutLineWeight != -1) isMod = true;
 
             if (ogs.Transparency != 0) isMod = true;

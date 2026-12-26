@@ -77,7 +77,7 @@ namespace SyntheticTests.Features.Worksets
             doc.ExecuteTransaction("Pre-assign Second Scope Box", FailurePipelines.ObserveOnly(), (Transaction _) =>
             {
                 Parameter param = scopeBoxes[1].get_Parameter(BuiltInParameter.ELEM_PARTITION_PARAM);
-                param.Set(targetWorkset.Id.IntegerValue);
+                param.Set(targetWorkset.Id.ToInt());
             });
 
             int baselineEligibleViews = ScopeBoxUtil.GetScopeBoxViews(doc)
@@ -105,7 +105,7 @@ namespace SyntheticTests.Features.Worksets
             foreach (Element scopeBox in scopeBoxes)
             {
                 Parameter param = scopeBox.get_Parameter(BuiltInParameter.ELEM_PARTITION_PARAM);
-                Assert.AreEqual(targetWorkset.Id.IntegerValue, param.AsInteger());
+                Assert.AreEqual(targetWorkset.Id.ToInt(), param.AsInteger());
             }
 
             Assert.AreEqual(WorksetVisibility.Visible, eligibleView.GetWorksetVisibility(targetWorkset.Id));
@@ -123,7 +123,7 @@ namespace SyntheticTests.Features.Worksets
 
             int originalWorksetId = scopeBoxes[0].get_Parameter(BuiltInParameter.ELEM_PARTITION_PARAM).AsInteger();
             WorksetVisibility originalVisibility = eligibleView.GetWorksetVisibility(targetWorkset.Id);
-            Assert.AreNotEqual(targetWorkset.Id.IntegerValue, originalWorksetId);
+            Assert.AreNotEqual(targetWorkset.Id.ToInt(), originalWorksetId);
 
             using (var outerGroup = new TransactionGroup(doc, "Outer Atomic Rollback Check"))
             {
@@ -219,7 +219,7 @@ namespace SyntheticTests.Features.Worksets
             ViewSchedule? schedule = null;
             doc.ExecuteTransaction($"Create Schedule {name}", FailurePipelines.ObserveOnly(), (Transaction _) =>
             {
-                schedule = ViewSchedule.CreateSchedule(doc, new ElementId(BuiltInCategory.OST_Walls));
+                schedule = ViewSchedule.CreateSchedule(doc, BuiltInCategory.OST_Walls.ToElementId());
                 schedule.Name = name;
             });
 

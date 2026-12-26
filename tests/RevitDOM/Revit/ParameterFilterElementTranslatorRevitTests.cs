@@ -36,7 +36,7 @@ namespace SyntheticTests.RevitDOM
                         filterElem = ParameterFilterElement.Create(doc, "Extraction Test Filter", categoryIds);
 
                         // Build native filter rule using preprocessor guards
-                        ElementId parameterId = new ElementId((int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                        ElementId parameterId = BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS.ToElementId();
 #if REVIT2023
                         FilterRule rule1 = ParameterFilterRuleFactory.CreateContainsRule(parameterId, "abc", true);
                         FilterRule rule2 = ParameterFilterRuleFactory.CreateContainsRule(parameterId, "def", true);

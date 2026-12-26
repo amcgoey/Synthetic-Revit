@@ -786,7 +786,7 @@ META	2	1
                 Assert.IsNotNull(speB);
 
                 View? sourceTemplate = null;
-                ElementId scaleParamId = new ElementId(BuiltInParameter.VIEW_SCALE);
+                ElementId scaleParamId = BuiltInParameter.VIEW_SCALE.ToElementId();
 
                 using (var t = new Transaction(docA, "Create Source View Template"))
                 {
@@ -924,11 +924,11 @@ META	2	1
                 ViewSchedule? sourceSchedule = null;
                 docA.ExecuteTransaction("Create Source Door Schedule", FailurePipelines.ObserveOnly(), () =>
                 {
-                    sourceSchedule = ViewSchedule.CreateSchedule(docA, new ElementId(BuiltInCategory.OST_Doors));
+                    sourceSchedule = ViewSchedule.CreateSchedule(docA, BuiltInCategory.OST_Doors.ToElementId());
                     sourceSchedule.Name = "Ticket414_Door_Schedule";
 
                     var schedulable = sourceSchedule.Definition.GetSchedulableFields();
-                    SchedulableField markField = schedulable.First(f => f.ParameterId == new ElementId(BuiltInParameter.ALL_MODEL_MARK));
+                    SchedulableField markField = schedulable.First(f => f.ParameterId == BuiltInParameter.ALL_MODEL_MARK.ToElementId());
                     SchedulableField sharedField = schedulable.First(f => f.ParameterId == speA!.Id);
 
                     sourceSchedule.Definition.AddField(markField);
@@ -973,7 +973,7 @@ META	2	1
                     .FirstOrDefault(s => !s.IsTemplate && s.Name == "Ticket414_Door_Schedule");
                 Assert.IsNotNull(targetSchedule);
                 Assert.AreEqual(2, targetSchedule!.Definition.GetFieldCount());
-                Assert.AreEqual(new ElementId(BuiltInParameter.ALL_MODEL_MARK), targetSchedule.Definition.GetField(0).ParameterId);
+                Assert.AreEqual(BuiltInParameter.ALL_MODEL_MARK.ToElementId(), targetSchedule.Definition.GetField(0).ParameterId);
                 Assert.AreEqual(speB!.Id, targetSchedule.Definition.GetField(1).ParameterId);
             }
             finally

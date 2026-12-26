@@ -4,6 +4,7 @@ using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -50,20 +51,7 @@ namespace SyntheticTests.RevitDOM
 
                 Assert.IsNotNull(defaultLevel, "A default Level element should exist.");
 
-                long idVal = 0;
-                var valueProp = defaultLevel!.Id.GetType().GetProperty("Value");
-                if (valueProp != null)
-                {
-                    idVal = (long)valueProp.GetValue(defaultLevel.Id)!;
-                }
-                else
-                {
-                    var integerValueProp = defaultLevel.Id.GetType().GetProperty("IntegerValue");
-                    if (integerValueProp != null)
-                    {
-                        idVal = Convert.ToInt64(integerValueProp.GetValue(defaultLevel.Id));
-                    }
-                }
+                long idVal = defaultLevel!.Id.ToLong();
 
                 var model = new ElementIdModel
                 {
@@ -100,11 +88,7 @@ namespace SyntheticTests.RevitDOM
             ElementId resolvedId = service.ResolveElementId(model, null!);
 
             // Assert
-#if REVIT2023
-            Assert.AreEqual((int)BuiltInParameter.WALL_USER_HEIGHT_PARAM, resolvedId.IntegerValue);
-#else
-            Assert.AreEqual((long)BuiltInParameter.WALL_USER_HEIGHT_PARAM, resolvedId.Value);
-#endif
+            Assert.AreEqual((long)BuiltInParameter.WALL_USER_HEIGHT_PARAM, resolvedId.ToLong());
         }
 
         [Test]
@@ -141,11 +125,7 @@ namespace SyntheticTests.RevitDOM
                     .FirstOrDefault();
                 Assert.IsNotNull(defaultLevel, "A default Level element should exist.");
 
-#if REVIT2023
-                long levelIdVal = defaultLevel!.Id.IntegerValue;
-#else
-                long levelIdVal = defaultLevel!.Id.Value;
-#endif
+                long levelIdVal = defaultLevel!.Id.ToLong();
                 Assert.Greater(levelIdVal, 0);
 
                 var service = new RevitIdentityService();
@@ -164,11 +144,7 @@ namespace SyntheticTests.RevitDOM
                 // Template with negative built-in ID: must resolve via ResolveElementId
                 var modelNegTemplate = new ElementIdModel { Id = (long)BuiltInCategory.OST_Walls, IsTemplate = true };
                 ElementId resolvedNegId = service.ResolveElementId(modelNegTemplate, doc);
-#if REVIT2023
-                Assert.AreEqual((int)BuiltInCategory.OST_Walls, resolvedNegId.IntegerValue, "Template negative built-in ID lookup must succeed.");
-#else
-                Assert.AreEqual((long)BuiltInCategory.OST_Walls, resolvedNegId.Value, "Template negative built-in ID lookup must succeed.");
-#endif
+                Assert.AreEqual((long)BuiltInCategory.OST_Walls, resolvedNegId.ToLong(), "Template negative built-in ID lookup must succeed.");
             });
         }
 

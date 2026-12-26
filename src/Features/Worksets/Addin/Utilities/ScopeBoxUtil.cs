@@ -49,7 +49,7 @@ namespace Synthetic.Features.Worksets.Utilities
             int movedCount = 0;
             int alreadyOnWorksetCount = 0;
             int skippedReadOnlyCount = 0;
-            int targetWorksetId = workset.Id.IntegerValue;
+            int targetWorksetId = workset.Id.ToInt();
 
             foreach (RevitElem elem in scopeBoxes)
             {

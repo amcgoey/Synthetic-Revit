@@ -3,24 +3,13 @@ using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
 using SyntheticTests.Fixtures;
 
 namespace SyntheticTests.RevitDOM
 {
-    internal static class ElementIdTestExtensions
-    {
-        public static long GetIdValue(this ElementId id)
-        {
-#if REVIT2023
-            return id.IntegerValue;
-#else
-            return id.Value;
-#endif
-        }
-    }
-
     [TestFixture]
     [RevitAdapterTest]
     public class ViewTranslatorRevitTests : RevitTemplateRollbackFixture
@@ -144,7 +133,7 @@ namespace SyntheticTests.RevitDOM
                 Assert.AreEqual("Initial_Test_DraftingView", model.Name);
                 Assert.IsNull(model.LevelId);
                 Assert.IsNotNull(model.ViewFamilyTypeId);
-                Assert.AreEqual(draftingType!.Id.GetIdValue(), model.ViewFamilyTypeId!.Id);
+                Assert.AreEqual(draftingType!.Id.ToLong(), model.ViewFamilyTypeId!.Id);
 
                 model.Name = "Duplicated_Test_DraftingView";
                 model.UniqueId = null;
@@ -161,7 +150,7 @@ namespace SyntheticTests.RevitDOM
 
                 Assert.IsNotNull(createdView,
                     $"Views in doc: {string.Join(", ", new FilteredElementCollector(doc).OfClass(typeof(ViewDrafting)).Cast<ViewDrafting>().Select(v => v.Name))} | Warnings: {string.Join("; ", results[0].Warnings)}");
-                Assert.AreEqual(draftingType.Id.GetIdValue(), createdView!.GetTypeId().GetIdValue());
+                Assert.AreEqual(draftingType.Id.ToLong(), createdView!.GetTypeId().ToLong());
             });
         }
 
@@ -297,7 +286,7 @@ namespace SyntheticTests.RevitDOM
                     sheet.Name = "Unified_Test_Sheet";
                     sheet.SheetNumber = "U-101";
 
-                    var roomCategoryId = new ElementId(BuiltInCategory.OST_Rooms);
+                    var roomCategoryId = BuiltInCategory.OST_Rooms.ToElementId();
                     schedule = ViewSchedule.CreateSchedule(doc, roomCategoryId);
                     schedule.Name = "Unified_Test_Schedule";
                     t.Commit();
@@ -357,18 +346,14 @@ namespace SyntheticTests.RevitDOM
                 using (var t = new Transaction(docA, "Create Door Schedule"))
                 {
                     t.Start();
-#if REVIT2023
-                    var doorCatId = new ElementId((int)BuiltInCategory.OST_Doors);
-#else
-                    var doorCatId = new ElementId((long)BuiltInCategory.OST_Doors);
-#endif
+                    var doorCatId = BuiltInCategory.OST_Doors.ToElementId();
                     sourceSchedule = ViewSchedule.CreateSchedule(docA, doorCatId);
                     sourceSchedule.Name = "Portable_Door_Schedule";
 
                     ScheduleDefinition def = sourceSchedule.Definition;
                     var schedulable = def.GetSchedulableFields();
-                    var markSf = schedulable.First(f => f.ParameterId.GetIdValue() == (long)BuiltInParameter.ALL_MODEL_MARK);
-                    var commentsSf = schedulable.First(f => f.ParameterId.GetIdValue() == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                    var markSf = schedulable.First(f => f.ParameterId.ToLong() == (long)BuiltInParameter.ALL_MODEL_MARK);
+                    var commentsSf = schedulable.First(f => f.ParameterId.ToLong() == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
 
                     ScheduleField markField = def.AddField(markSf);
                     markField.ColumnHeading = "Door Tag";
@@ -415,7 +400,7 @@ namespace SyntheticTests.RevitDOM
                         .Cast<ViewSchedule>()
                         .FirstOrDefault(s => !s.IsTemplate && s.Name == "Portable_Door_Schedule");
                     Assert.IsNotNull(targetSchedule);
-                    Assert.AreEqual((long)BuiltInCategory.OST_Doors, targetSchedule!.Definition.CategoryId.GetIdValue());
+                    Assert.AreEqual((long)BuiltInCategory.OST_Doors, targetSchedule!.Definition.CategoryId.ToLong());
                     Assert.AreEqual(2, targetSchedule.Definition.GetFieldCount());
                     Assert.AreEqual("Door Tag", targetSchedule.Definition.GetField(0).ColumnHeading);
                     Assert.IsTrue(targetSchedule.Definition.GetField(1).IsHidden);
@@ -441,13 +426,8 @@ namespace SyntheticTests.RevitDOM
         {
             WithRolledBackDocument(docA =>
             {
-#if REVIT2023
-                var wallCatId = new ElementId((int)BuiltInCategory.OST_Walls);
-                var roomCatId = new ElementId((int)BuiltInCategory.OST_Rooms);
-#else
-                var wallCatId = new ElementId((long)BuiltInCategory.OST_Walls);
-                var roomCatId = new ElementId((long)BuiltInCategory.OST_Rooms);
-#endif
+                var wallCatId = BuiltInCategory.OST_Walls.ToElementId();
+                var roomCatId = BuiltInCategory.OST_Rooms.ToElementId();
                 ViewSchedule multiCat;
                 ViewSchedule keySched;
                 ViewSchedule matTakeoff;
@@ -507,20 +487,20 @@ namespace SyntheticTests.RevitDOM
                     var bKey = schedulesB.FirstOrDefault(s => s.Name == "Portable_KeySched");
                     Assert.IsNotNull(bKey);
                     Assert.IsTrue(bKey!.Definition.IsKeySchedule);
-                    Assert.AreEqual((long)BuiltInCategory.OST_Rooms, bKey.Definition.CategoryId.GetIdValue());
+                    Assert.AreEqual((long)BuiltInCategory.OST_Rooms, bKey.Definition.CategoryId.ToLong());
 
                     var bMat = schedulesB.FirstOrDefault(s => s.Name == "Portable_MatTakeoff");
                     Assert.IsNotNull(bMat);
                     Assert.IsTrue(bMat!.Definition.IsMaterialTakeoff);
-                    Assert.AreEqual((long)BuiltInCategory.OST_Walls, bMat.Definition.CategoryId.GetIdValue());
+                    Assert.AreEqual((long)BuiltInCategory.OST_Walls, bMat.Definition.CategoryId.ToLong());
 
                     var bSheet = schedulesB.FirstOrDefault(s => s.Name == "Portable_SheetList");
                     Assert.IsNotNull(bSheet);
-                    Assert.AreEqual((long)BuiltInCategory.OST_Sheets, bSheet!.Definition.CategoryId.GetIdValue());
+                    Assert.AreEqual((long)BuiltInCategory.OST_Sheets, bSheet!.Definition.CategoryId.ToLong());
 
                     var bView = schedulesB.FirstOrDefault(s => s.Name == "Portable_ViewList");
                     Assert.IsNotNull(bView);
-                    Assert.AreEqual((long)BuiltInCategory.OST_Views, bView!.Definition.CategoryId.GetIdValue());
+                    Assert.AreEqual((long)BuiltInCategory.OST_Views, bView!.Definition.CategoryId.ToLong());
                 }
                 finally
                 {
@@ -534,20 +514,15 @@ namespace SyntheticTests.RevitDOM
         {
             WithRolledBackDocument(docA =>
             {
-#if REVIT2023
-                var doorCatId = new ElementId((int)BuiltInCategory.OST_Doors);
-                var wallCatId = new ElementId((int)BuiltInCategory.OST_Walls);
-#else
-                var doorCatId = new ElementId((long)BuiltInCategory.OST_Doors);
-                var wallCatId = new ElementId((long)BuiltInCategory.OST_Walls);
-#endif
+                var doorCatId = BuiltInCategory.OST_Doors.ToElementId();
+                var wallCatId = BuiltInCategory.OST_Walls.ToElementId();
                 ViewSchedule doorTemplate;
                 using (var t = new Transaction(docA, "Create Door Schedule Template"))
                 {
                     t.Start();
                     ViewSchedule temp = ViewSchedule.CreateSchedule(docA, doorCatId);
                     var markSf = temp.Definition.GetSchedulableFields()
-                        .First(f => f.ParameterId.GetIdValue() == (long)BuiltInParameter.ALL_MODEL_MARK);
+                        .First(f => f.ParameterId.ToLong() == (long)BuiltInParameter.ALL_MODEL_MARK);
                     temp.Definition.AddField(markSf);
                     doorTemplate = (ViewSchedule)temp.CreateViewTemplate();
                     doorTemplate.Name = "Portable_Door_Schedule_Template";
@@ -593,7 +568,7 @@ namespace SyntheticTests.RevitDOM
                     Assert.IsNotNull(targetTemplate);
                     Assert.IsTrue(targetTemplate!.IsTemplate, "Schedule Template must remain IsTemplate == true (not hijacked into live schedule).");
                     Assert.AreEqual(ViewType.Schedule, targetTemplate.ViewType);
-                    Assert.AreEqual((long)BuiltInCategory.OST_Doors, targetTemplate.Definition.CategoryId.GetIdValue());
+                    Assert.AreEqual((long)BuiltInCategory.OST_Doors, targetTemplate.Definition.CategoryId.ToLong());
                     Assert.AreEqual(1, targetTemplate.Definition.GetFieldCount());
                 }
                 finally
@@ -608,18 +583,14 @@ namespace SyntheticTests.RevitDOM
         {
             WithRolledBackDocument(doc =>
             {
-#if REVIT2023
-                var wallCatId = new ElementId((int)BuiltInCategory.OST_Walls);
-#else
-                var wallCatId = new ElementId((long)BuiltInCategory.OST_Walls);
-#endif
+                var wallCatId = BuiltInCategory.OST_Walls.ToElementId();
                 using (var t = new Transaction(doc, "Create Existing Wall Schedule"))
                 {
                     t.Start();
                     ViewSchedule existing = ViewSchedule.CreateSchedule(doc, wallCatId);
                     existing.Name = "Mismatch_Target_Schedule";
                     var commentsSf = existing.Definition.GetSchedulableFields()
-                        .First(f => f.ParameterId.GetIdValue() == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                        .First(f => f.ParameterId.ToLong() == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
                     existing.Definition.AddField(commentsSf);
                     t.Commit();
                 }
@@ -657,9 +628,9 @@ namespace SyntheticTests.RevitDOM
                     .Cast<ViewSchedule>()
                     .FirstOrDefault(s => !s.IsTemplate && s.Name == "Mismatch_Target_Schedule");
                 Assert.IsNotNull(target);
-                Assert.AreEqual((long)BuiltInCategory.OST_Walls, target!.Definition.CategoryId.GetIdValue());
+                Assert.AreEqual((long)BuiltInCategory.OST_Walls, target!.Definition.CategoryId.ToLong());
                 Assert.AreEqual(1, target.Definition.GetFieldCount());
-                Assert.AreEqual((long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS, target.Definition.GetField(0).ParameterId.GetIdValue());
+                Assert.AreEqual((long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS, target.Definition.GetField(0).ParameterId.ToLong());
             });
         }
 
@@ -846,7 +817,7 @@ namespace SyntheticTests.RevitDOM
                     .First();
 
                 Assert.IsNotNull(model.ViewTemplateId);
-                Assert.AreEqual(templateView.Id.GetIdValue(), model.ViewTemplateId!.Id);
+                Assert.AreEqual(templateView.Id.ToLong(), model.ViewTemplateId!.Id);
 
                 // Detach in incoming model? No, keep ViewTemplateId = templateView, but change a property
                 // that is controlled by the template (e.g., ViewName or DetailLevel, or verify template stays bound
@@ -856,7 +827,7 @@ namespace SyntheticTests.RevitDOM
                 var results = engine.ToRevit(new ObjectModel[] { model }, doc).ToList();
 
                 Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
-                Assert.AreEqual(templateView.Id.GetIdValue(), liveView.ViewTemplateId.GetIdValue(),
+                Assert.AreEqual(templateView.Id.ToLong(), liveView.ViewTemplateId.ToLong(),
                     "ViewTemplateId must be rebound after property/parameter injection.");
             });
         }
@@ -941,9 +912,9 @@ namespace SyntheticTests.RevitDOM
                     template.Name = "NonControlled_Sort_Template";
                     template.SetNonControlledTemplateParameterIds(new List<ElementId>
                     {
-                        new ElementId(BuiltInParameter.VIEW_SCALE),
-                        new ElementId(BuiltInParameter.VIEW_DETAIL_LEVEL),
-                        new ElementId(BuiltInParameter.VIEW_DISCIPLINE)
+                        BuiltInParameter.VIEW_SCALE.ToElementId(),
+                        BuiltInParameter.VIEW_DETAIL_LEVEL.ToElementId(),
+                        BuiltInParameter.VIEW_DISCIPLINE.ToElementId()
                     });
                     t.Commit();
                 }

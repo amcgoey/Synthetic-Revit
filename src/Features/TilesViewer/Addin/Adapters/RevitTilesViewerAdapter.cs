@@ -10,6 +10,7 @@ using Synthetic.Features.TilesViewer.Services;
 using Synthetic.Features.TilesViewer.ViewModels;
 using Synthetic.Platform.Camera;
 using Synthetic.Platform.Geolocation;
+using Synthetic.Platform.Revit;
 
 namespace Synthetic.Features.TilesViewer.Adapters
 {
@@ -341,7 +342,7 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     continue;
                 }
 
-                long numericId = GetElementIdValue(id);
+                long numericId = id.ToLong();
                 if (!seenIds.Add(numericId))
                 {
                     continue;
@@ -450,15 +451,6 @@ namespace Synthetic.Features.TilesViewer.Adapters
                     new GeoPoint3D(next.X, next.Y, next.Z)));
                 prev = next;
             }
-        }
-
-        private static long GetElementIdValue(ElementId id)
-        {
-#if REVIT2023
-            return id.IntegerValue;
-#else
-            return id.Value;
-#endif
         }
     }
 }
