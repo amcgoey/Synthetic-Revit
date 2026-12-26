@@ -61,14 +61,14 @@ namespace SyntheticTests.RevitDOM
                     if (instance == null)
                     {
                         Category? cat = symbol1.Category;
-                        if (cat != null && cat.Id == new ElementId(BuiltInCategory.OST_TitleBlocks))
+                        if (cat.IsBuiltInCategory(BuiltInCategory.OST_TitleBlocks))
                         {
                             ViewSheet sheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
                             instance = doc.Create.NewFamilyInstance(XYZ.Zero, symbol1, sheet);
                         }
                         else if (symbol1.Family != null && symbol1.Family.FamilyCategory != null &&
                             (symbol1.Family.FamilyCategory.CategoryType == CategoryType.Annotation ||
-                            symbol1.Family.FamilyCategory.Id == new ElementId(BuiltInCategory.OST_DetailComponents)))
+                            symbol1.Family.FamilyCategory.IsBuiltInCategory(BuiltInCategory.OST_DetailComponents)))
                         {
                             ViewDrafting draftingView = ViewDrafting.Create(doc, ElementId.InvalidElementId);
                             instance = doc.Create.NewFamilyInstance(XYZ.Zero, symbol1, draftingView);

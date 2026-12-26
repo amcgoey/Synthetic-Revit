@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using NUnit.Framework;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
 using Synthetic.RevitDOM.Translation;
@@ -52,12 +53,12 @@ namespace SyntheticTests.RevitDOM
                     Category = new CategoryIdModel
                     {
                         Name = "Synthetic_Colliding_Subcat",
-                        Id = doorSubcat!.Id.GetIdValue(),
+                        Id = doorSubcat!.Id.ToLong(),
                         IsTemplate = true,
                         ParentCategory = new CategoryIdModel
                         {
                             Name = wallsCat.Name,
-                            Id = wallsCat.Id.GetIdValue(),
+                            Id = wallsCat.Id.ToLong(),
                             IsTemplate = true
                         }
                     },
@@ -122,7 +123,7 @@ namespace SyntheticTests.RevitDOM
                     // Leave ProjectionLinePatternId unset (InvalidElementId)
                     ogs.SetCutLinePatternId(LinePatternElement.GetSolidPatternId());
                     ogs.SetSurfaceForegroundPatternId(customFill.Id);
-                    sourceTemplate.SetCategoryOverrides(new ElementId(BuiltInCategory.OST_Walls), ogs);
+                    sourceTemplate.SetCategoryOverrides(BuiltInCategory.OST_Walls.ToElementId(), ogs);
 
                     targetTemplate = seedPlan.CreateViewTemplate();
                     targetTemplate.Name = "Synthetic_Target_Pattern_Template";
@@ -159,7 +160,7 @@ namespace SyntheticTests.RevitDOM
                     t.Commit();
                 }
 
-                var appliedOgs = targetTemplate!.GetCategoryOverrides(new ElementId(BuiltInCategory.OST_Walls));
+                var appliedOgs = targetTemplate!.GetCategoryOverrides(BuiltInCategory.OST_Walls.ToElementId());
                 Assert.AreEqual(ElementId.InvalidElementId, appliedOgs.ProjectionLinePatternId,
                     "Unset line pattern must remain InvalidElementId after round-trip, not become Solid.");
                 Assert.AreEqual(LinePatternElement.GetSolidPatternId(), appliedOgs.CutLinePatternId,
@@ -229,13 +230,13 @@ namespace SyntheticTests.RevitDOM
 
                     var wallsOgs = new OverrideGraphicSettings();
                     wallsOgs.SetProjectionLineColor(new Color(10, 20, 30));
-                    templateView.SetCategoryOverrides(new ElementId(BuiltInCategory.OST_Walls), wallsOgs);
+                    templateView.SetCategoryOverrides(BuiltInCategory.OST_Walls.ToElementId(), wallsOgs);
 
                     var subOgs = new OverrideGraphicSettings();
                     subOgs.SetProjectionLineColor(new Color(40, 50, 60));
                     templateView.SetCategoryOverrides(wallSubcat.Id, subOgs);
 
-                    templateView.SetCategoryHidden(new ElementId(BuiltInCategory.OST_Doors), true);
+                    templateView.SetCategoryHidden(BuiltInCategory.OST_Doors.ToElementId(), true);
 
                     doc.Delete(seedPlan.Id);
                     t.Commit();
@@ -283,7 +284,7 @@ namespace SyntheticTests.RevitDOM
                 using (var t = new Transaction(doc, "Setup Filters, Dirty Seeds, and Source Template"))
                 {
                     t.Start();
-                    var wallCatIds = new List<ElementId> { new ElementId(BuiltInCategory.OST_Walls) };
+                    var wallCatIds = new List<ElementId> { BuiltInCategory.OST_Walls.ToElementId() };
                     activeFilter = ParameterFilterElement.Create(doc, "Synthetic_Active_Filter", wallCatIds);
                     seedOnlyFilter = ParameterFilterElement.Create(doc, "Synthetic_SeedOnly_Filter", wallCatIds);
 
@@ -299,8 +300,8 @@ namespace SyntheticTests.RevitDOM
                     sourceTemplate.Name = "Synthetic_Source_Clean_Template";
                     var wallOgs = new OverrideGraphicSettings();
                     wallOgs.SetProjectionLineColor(new Color(20, 40, 220));
-                    sourceTemplate.SetCategoryOverrides(new ElementId(BuiltInCategory.OST_Walls), wallOgs);
-                    sourceTemplate.SetCategoryHidden(new ElementId(BuiltInCategory.OST_Windows), false);
+                    sourceTemplate.SetCategoryOverrides(BuiltInCategory.OST_Walls.ToElementId(), wallOgs);
+                    sourceTemplate.SetCategoryHidden(BuiltInCategory.OST_Windows.ToElementId(), false);
                     sourceTemplate.AddFilter(activeFilter.Id);
                     sourceTemplate.SetFilterVisibility(activeFilter.Id, true);
                     sourceTemplate.SetIsFilterEnabled(activeFilter.Id, false);
@@ -321,10 +322,10 @@ namespace SyntheticTests.RevitDOM
                         }
                         var dirtyOgs = new OverrideGraphicSettings();
                         dirtyOgs.SetProjectionLineColor(new Color(10, 200, 10));
-                        seed.SetCategoryOverrides(new ElementId(BuiltInCategory.OST_Furniture), dirtyOgs);
-                        if (seed.CanCategoryBeHidden(new ElementId(BuiltInCategory.OST_Windows)))
+                        seed.SetCategoryOverrides(BuiltInCategory.OST_Furniture.ToElementId(), dirtyOgs);
+                        if (seed.CanCategoryBeHidden(BuiltInCategory.OST_Windows.ToElementId()))
                         {
-                            seed.SetCategoryHidden(new ElementId(BuiltInCategory.OST_Windows), true);
+                            seed.SetCategoryHidden(BuiltInCategory.OST_Windows.ToElementId(), true);
                         }
                         if (!seed.GetFilters().Contains(seedOnlyFilter.Id))
                         {
@@ -364,9 +365,9 @@ namespace SyntheticTests.RevitDOM
                     .FirstOrDefault(v => v.IsTemplate && v.Name == "Synthetic_Created_Clean_Template");
 
                 Assert.IsNotNull(createdTemplate);
-                Assert.IsFalse(createdTemplate!.GetCategoryOverrides(new ElementId(BuiltInCategory.OST_Furniture)).ProjectionLineColor.IsValid,
+                Assert.IsFalse(createdTemplate!.GetCategoryOverrides(BuiltInCategory.OST_Furniture.ToElementId()).ProjectionLineColor.IsValid,
                     "Inherited category override on Furniture from seed template must be reset on creation.");
-                Assert.IsFalse(createdTemplate.GetCategoryHidden(new ElementId(BuiltInCategory.OST_Windows)),
+                Assert.IsFalse(createdTemplate.GetCategoryHidden(BuiltInCategory.OST_Windows.ToElementId()),
                     "Inherited IsHidden on Windows from seed template must be reset on creation.");
                 Assert.IsFalse(createdTemplate.GetFilters().Contains(seedOnlyFilter!.Id),
                     "Inherited filter absent from incoming model must be removed on creation.");
@@ -389,7 +390,7 @@ namespace SyntheticTests.RevitDOM
                 using (var t = new Transaction(doc, "Setup Target Template With Stale Overrides and Filters"))
                 {
                     t.Start();
-                    var wallCatIds = new List<ElementId> { new ElementId(BuiltInCategory.OST_Walls) };
+                    var wallCatIds = new List<ElementId> { BuiltInCategory.OST_Walls.ToElementId() };
                     activeFilter = ParameterFilterElement.Create(doc, "Synthetic_Update_Active_Filter", wallCatIds);
                     staleFilter = ParameterFilterElement.Create(doc, "Synthetic_Update_Stale_Filter", wallCatIds);
 
@@ -405,8 +406,8 @@ namespace SyntheticTests.RevitDOM
 
                     var dirtyOgs = new OverrideGraphicSettings();
                     dirtyOgs.SetProjectionLineColor(new Color(10, 200, 10));
-                    targetTemplate.SetCategoryOverrides(new ElementId(BuiltInCategory.OST_Furniture), dirtyOgs);
-                    targetTemplate.SetCategoryHidden(new ElementId(BuiltInCategory.OST_Windows), true);
+                    targetTemplate.SetCategoryOverrides(BuiltInCategory.OST_Furniture.ToElementId(), dirtyOgs);
+                    targetTemplate.SetCategoryHidden(BuiltInCategory.OST_Windows.ToElementId(), true);
                     targetTemplate.AddFilter(staleFilter.Id);
                     targetTemplate.AddFilter(activeFilter.Id);
                     targetTemplate.SetIsFilterEnabled(activeFilter.Id, true);
@@ -431,9 +432,9 @@ namespace SyntheticTests.RevitDOM
                 var updateResults = engine.ToRevit(new ObjectModel[] { incomingModel }, doc).ToList();
                 Assert.IsTrue(updateResults.All(r => r.Success), string.Join("; ", updateResults.Select(r => r.Message)));
 
-                Assert.IsFalse(targetTemplate!.GetCategoryOverrides(new ElementId(BuiltInCategory.OST_Furniture)).ProjectionLineColor.IsValid,
+                Assert.IsFalse(targetTemplate!.GetCategoryOverrides(BuiltInCategory.OST_Furniture.ToElementId()).ProjectionLineColor.IsValid,
                     "Removed category override on Furniture must be reset on update.");
-                Assert.IsFalse(targetTemplate.GetCategoryHidden(new ElementId(BuiltInCategory.OST_Windows)),
+                Assert.IsFalse(targetTemplate.GetCategoryHidden(BuiltInCategory.OST_Windows.ToElementId()),
                     "Removed IsHidden on Windows must be reset on update.");
                 Assert.IsFalse(targetTemplate.GetFilters().Contains(staleFilter!.Id),
                     "Absent filter must be removed on update.");

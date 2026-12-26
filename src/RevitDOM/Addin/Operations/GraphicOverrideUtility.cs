@@ -2,6 +2,7 @@ using System;
 using Autodesk.Revit.DB;
 using RevitView = Autodesk.Revit.DB.View;
 
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM;
@@ -280,12 +281,7 @@ namespace Synthetic.RevitDOM.Operations
         public static ElementId ResolveLinePatternId(ElementIdModel? patternModel, Document? document, IIdentityService identityService)
         {
             if (IsUnsetPatternReference(patternModel)) return ElementId.InvalidElementId;
-            long solidIdVal;
-#if REVIT2023
-            solidIdVal = LinePatternElement.GetSolidPatternId().IntegerValue;
-#else
-            solidIdVal = LinePatternElement.GetSolidPatternId().Value;
-#endif
+            long solidIdVal = LinePatternElement.GetSolidPatternId().ToLong();
             if (patternModel!.Id == solidIdVal || string.Equals(patternModel.Name, "Solid", StringComparison.OrdinalIgnoreCase))
             {
                 return LinePatternElement.GetSolidPatternId();

@@ -480,12 +480,7 @@ namespace Synthetic.RevitDOM.Operations
                 var category = fs.Category ?? fs.Family?.FamilyCategory;
                 if (category == null) continue;
 
-                long catIdVal;
-#if REVIT2023
-                catIdVal = category.Id.IntegerValue;
-#else
-                catIdVal = category.Id.Value;
-#endif
+                long catIdVal = category.Id.ToLong();
 
                 string grouping;
                 if (catIdVal == (long)BuiltInCategory.OST_TitleBlocks)
