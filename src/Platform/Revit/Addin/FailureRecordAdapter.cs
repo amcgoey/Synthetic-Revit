@@ -64,14 +64,11 @@ namespace Synthetic.Platform.Revit
                 {
                     if (id == null)
                     {
-                        failingIds[index++] = -1;
+                        failingIds[index++] = -1L;
                         continue;
                     }
-#if REVIT2023
-                    failingIds[index++] = id.IntegerValue;
-#else
-                    failingIds[index++] = id.Value;
-#endif
+
+                    failingIds[index++] = id.ToLong();
                 }
             }
 
