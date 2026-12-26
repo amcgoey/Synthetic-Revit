@@ -413,6 +413,376 @@ public class OneShotTestRunnerTests
         Assert.That(result.ExitCode, Is.EqualTo(2));
         Assert.That(result.LockedDesktop, Is.False);
         Assert.That(probe.CallCount, Is.EqualTo(0));
+        Assert.That(result.Error, Does.Contain("hard"));
+        Assert.That(result.Error, Does.Contain("<none>"));
+    }
+
+    [Test]
+    public async Task RunAsync_OneShotInactivityTimeout_ReportsKindLastTestAndSilentDuration()
+    {
+        var clock = new WatchdogManualTimeProvider();
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (_, _, ct) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new TestAssemblyModel();
+            };
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(timeProvider: clock),
+            bundleLeaseFactory: _ => new NoOpDisposable());
+
+        Task<OneShotRunResult> runTask = runner.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = _fakeAssemblyPath,
+            TrxPath = Path.Combine(_tempRoot, "out", "oneshot_inactivity_timeout.trx"),
+            BootTimeout = TimeSpan.FromSeconds(120),
+            InactivityTimeout = TimeSpan.FromSeconds(600),
+            ExecutionTimeout = TimeSpan.FromSeconds(3600),
+            OneShot = true
+        });
+
+        await clock.WaitForActiveTimerCountAsync(2, TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(600));
+
+        OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        Assert.That(result.Error, Does.Contain("inactivity"));
+        Assert.That(result.Error, Does.Contain("<none>"));
+        Assert.That(result.Error, Does.Contain("600.0s"));
+    }
+
+    [Test]
+    public async Task RunAsync_WithProgressCallback_EmitsPlanShardStartedFailureAndShardCompletedOnTimeout()
+    {
+        string dllPath = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "OneShotProgressTimeout.dll"),
+            "OneShotProgressTimeout",
+            """
+            using NUnit.Framework;
+
+            namespace OneShotProgressSuite
+            {
+                [TestFixture]
+                public class SampleFixture
+                {
+                    [Test]
+                    public void DoneTest() { }
+
+                    [Test]
+                    public void HangingTest() { }
+                }
+            }
+            """);
+
+        var clock = new WatchdogManualTimeProvider();
+        var clientObservedDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                emitTest(new TestModel
+                {
+                    Name = "DoneTest",
+                    FullName = "OneShotProgressSuite.SampleFixture.DoneTest",
+                    Success = true,
+                    Time = 12.0
+                });
+                await System.Threading.Tasks.Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
+                return new TestAssemblyModel();
+            };
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new ObservingPipeClientFactory(clock, test =>
+            {
+                if (test.FullName == "OneShotProgressSuite.SampleFixture.DoneTest")
+                {
+                    clientObservedDone.TrySetResult(true);
+                }
+            }),
+            bundleLeaseFactory: _ => new NoOpDisposable(),
+            timeProvider: clock);
+
+        var events = new List<RevitWorkerPool.Ipc.ProgressEvent>();
+        Task<OneShotRunResult> runTask = runner.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = dllPath,
+                TrxPath = Path.Combine(_tempRoot, "out", "oneshot_progress.trx"),
+                BootTimeout = TimeSpan.FromSeconds(5),
+                InactivityTimeout = TimeSpan.FromSeconds(600),
+                ExecutionTimeout = TimeSpan.FromSeconds(3600),
+                OneShot = true,
+                StreamProgress = true
+            },
+            evt => events.Add(evt));
+
+        await clientObservedDone.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await clock.WaitForActiveTimerCountAsync(3, TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(600));
+
+        OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        Assert.That(events.Any(e => e.Kind == RevitWorkerPool.Ipc.ProgressEventKinds.Plan), Is.True);
+        Assert.That(events.Any(e => e.Kind == RevitWorkerPool.Ipc.ProgressEventKinds.ShardStarted), Is.True);
+        RevitWorkerPool.Ipc.ProgressEvent failure = events.Single(e => e.Kind == RevitWorkerPool.Ipc.ProgressEventKinds.Failure);
+        Assert.That(failure.TimeoutKind, Is.EqualTo(PipeExecutionTimeoutException.InactivityKind));
+        Assert.That(failure.LastCompletedTest, Is.EqualTo("OneShotProgressSuite.SampleFixture.DoneTest"));
+        Assert.That(failure.UnexecutedTests, Does.Contain("OneShotProgressSuite.SampleFixture.HangingTest"));
+        Assert.That(failure.UnexecutedTests, Does.Not.Contain("OneShotProgressSuite.SampleFixture.DoneTest"));
+        Assert.That(events.Single(e => e.Kind == RevitWorkerPool.Ipc.ProgressEventKinds.ShardCompleted).Status, Is.EqualTo("timeout"));
+    }
+
+    [Test]
+    public async Task PrepareExecutionFilters_ReturnsDiscoveryResult_AndOneShotReusesItWithoutSecondDiscovery()
+    {
+        string dllPath = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "OneShotReuseSuite.dll"),
+            "OneShotReuseSuite",
+            """
+            using NUnit.Framework;
+
+            namespace OneShotReuseSuite
+            {
+                [TestFixture]
+                [Category("ReuseCat")]
+                public class ReuseFixture
+                {
+                    [Test]
+                    public void DoneTest() { }
+
+                    [Test]
+                    public void HangingTest() { }
+                }
+
+                [TestFixture]
+                [Category("OtherCat")]
+                public class OtherFixture
+                {
+                    [Test]
+                    public void UnrelatedTest() { }
+                }
+            }
+            """);
+
+        FilterPreparationResult prep = TestExecutionHelper.PrepareExecutionFilters(
+            2026,
+            dllPath,
+            Path.Combine(_tempRoot, "out", "prep.trx"),
+            filters: new[] { "ReuseFixture" },
+            category: "ReuseCat",
+            categories: null,
+            shimEnabled: true,
+            logger: null);
+
+        Assert.That(prep.ShouldExecute, Is.True);
+        Assert.That(prep.DiscoveryResult, Is.Not.Null);
+        Assert.That(prep.DiscoveryResult!.TestFullNames, Is.EquivalentTo(new[]
+        {
+            "OneShotReuseSuite.ReuseFixture.DoneTest",
+            "OneShotReuseSuite.ReuseFixture.HangingTest"
+        }));
+
+        var clock = new WatchdogManualTimeProvider();
+        var clientObservedDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                emitTest(new TestModel
+                {
+                    Name = "DoneTest",
+                    FullName = "OneShotReuseSuite.ReuseFixture.DoneTest",
+                    Success = true,
+                    Time = 5.0
+                });
+                await System.Threading.Tasks.Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
+                return new TestAssemblyModel();
+            };
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new ObservingPipeClientFactory(clock, test =>
+            {
+                if (test.FullName == "OneShotReuseSuite.ReuseFixture.DoneTest")
+                {
+                    clientObservedDone.TrySetResult(true);
+                }
+            }),
+            bundleLeaseFactory: _ => new NoOpDisposable(),
+            timeProvider: clock);
+
+        var events = new List<RevitWorkerPool.Ipc.ProgressEvent>();
+        Task<OneShotRunResult> runTask = runner.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = dllPath,
+                TrxPath = Path.Combine(_tempRoot, "out", "oneshot_reuse.trx"),
+                Filters = new[] { "ReuseFixture" },
+                Category = "ReuseCat",
+                BootTimeout = TimeSpan.FromSeconds(5),
+                InactivityTimeout = TimeSpan.FromSeconds(600),
+                ExecutionTimeout = TimeSpan.FromSeconds(3600),
+                OneShot = true,
+                StreamProgress = true
+            },
+            evt => events.Add(evt));
+
+        await clientObservedDone.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await clock.WaitForActiveTimerCountAsync(3, TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(600));
+
+        OneShotRunResult result = await runTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.That(result.ExitCode, Is.EqualTo(2));
+        RevitWorkerPool.Ipc.ProgressEvent failure = events.Single(e => e.Kind == RevitWorkerPool.Ipc.ProgressEventKinds.Failure);
+        Assert.That(failure.UnexecutedTests, Is.EquivalentTo(new[] { "OneShotReuseSuite.ReuseFixture.HangingTest" }));
+    }
+
+    [Test]
+    public async Task RunAsync_WhenProgressCallbackThrowsStreamException_LogsDiagnosticAndContinues()
+    {
+        var logs = new List<string>();
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            server.InitialIsBusy = false;
+            server.ExecutionHandler = (req, emitTest, _) =>
+            {
+                var test = new TestModel
+                {
+                    Name = "SmokeTest",
+                    FullName = "SyntheticTests.Platform.Host.BootstrapWorkerIsolationRevitTests.SmokeTest",
+                    Success = true,
+                    Time = 1.0
+                };
+                emitTest(test);
+                return Task.FromResult(new TestAssemblyModel
+                {
+                    FileName = req.TestPathFile ?? string.Empty,
+                    Name = "Synthetic.RevitTests.2026",
+                    Success = true,
+                    Tests = new List<TestTypeModel>
+                    {
+                        new()
+                        {
+                            Name = "BootstrapWorkerIsolationRevitTests",
+                            FullName = "SyntheticTests.Platform.Host.BootstrapWorkerIsolationRevitTests",
+                            Success = true,
+                            Tests = new List<TestModel> { test }
+                        }
+                    }
+                });
+            };
+        });
+
+        var runner = new OneShotTestRunner(
+            _discovery,
+            launcher,
+            new RevitPipeTestClientFactory(),
+            bundleLeaseFactory: _ => new NoOpDisposable(),
+            diagnosticLogger: msg => logs.Add(msg));
+
+        OneShotRunResult result = await runner.RunAsync(
+            new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = _fakeAssemblyPath,
+                TrxPath = Path.Combine(_tempRoot, "out", "progress_err.trx"),
+                Filters = new[] { "SmokeTest" },
+                BootTimeout = TimeSpan.FromSeconds(5),
+                InactivityTimeout = TimeSpan.FromSeconds(30),
+                ExecutionTimeout = TimeSpan.FromSeconds(60),
+                OneShot = true,
+                StreamProgress = true
+            },
+            _ => throw new IOException("pipe broken"));
+
+        Assert.That(result.Success, Is.True);
+        Assert.That(
+            logs,
+            Has.Some.Contain("[runner] Progress emission failed (plan): IOException: pipe broken"));
+    }
+
+    private sealed class ObservingPipeClientFactory : IPipeTestClientFactory
+    {
+        private readonly RevitPipeTestClientFactory _inner;
+        private readonly Action<TestModel> _onTestCompleted;
+
+        public ObservingPipeClientFactory(TimeProvider timeProvider, Action<TestModel> onTestCompleted)
+        {
+            _inner = new RevitPipeTestClientFactory(timeProvider: timeProvider);
+            _onTestCompleted = onTestCompleted;
+        }
+
+        public IPipeTestClient CreateClient(LaunchedWorkerProcess worker) =>
+            new ObservingPipeClient(_inner.CreateClient(worker), _onTestCompleted);
+    }
+
+    private sealed class ObservingPipeClient : IPipeTestClient
+    {
+        private readonly IPipeTestClient _inner;
+        private readonly Action<TestModel> _onTestCompleted;
+
+        public ObservingPipeClient(IPipeTestClient inner, Action<TestModel> onTestCompleted)
+        {
+            _inner = inner;
+            _onTestCompleted = onTestCompleted;
+        }
+
+        public bool IsConnected => _inner.IsConnected;
+
+        public event Action? Disconnected
+        {
+            add => _inner.Disconnected += value;
+            remove => _inner.Disconnected -= value;
+        }
+
+        public Task ConnectAndWaitForReadyAsync(
+            LaunchedWorkerProcess worker,
+            TimeSpan bootTimeout,
+            System.Threading.CancellationToken cancellationToken = default) =>
+            _inner.ConnectAndWaitForReadyAsync(worker, bootTimeout, cancellationToken);
+
+        public Task<PipeTestExecutionResult> ExecuteTestsAsync(
+            TestRequest request,
+            LaunchedWorkerProcess worker,
+            TimeSpan inactivityTimeout,
+            TimeSpan hardTimeout,
+            Action<TestModel>? onTestCompleted = null,
+            System.Threading.CancellationToken cancellationToken = default) =>
+            _inner.ExecuteTestsAsync(
+                request,
+                worker,
+                inactivityTimeout,
+                hardTimeout,
+                test =>
+                {
+                    onTestCompleted?.Invoke(test);
+                    _onTestCompleted(test);
+                },
+                cancellationToken);
+
+        public void Dispose() => _inner.Dispose();
+
+        public ValueTask DisposeAsync() => _inner.DisposeAsync();
     }
 
     private sealed class CountingDesktopLockProbe : IDesktopLockProbe

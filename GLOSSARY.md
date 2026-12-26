@@ -60,7 +60,7 @@ A per-**Revit Version** synchronization lock that serializes concurrent Revit st
 _Avoid_: Boot sleep, launch stagger, global test lock
 
 **Test Shard**:
-A fixture-level subset of **Revit Tests** dispatched concurrently across multiple **Standby Workers** and merged into one unified run result.
+An isolation-aware subset of **Revit Tests** (method-level for isolated-document suites or fixture-level for shared-baseline suites) dispatched concurrently across **Standby Workers** and merged into one unified run result.
 _Avoid_: Test chunk, parallel split, worker batch
 
 **Firmwide Settings**:

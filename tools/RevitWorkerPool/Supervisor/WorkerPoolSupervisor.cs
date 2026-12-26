@@ -44,6 +44,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly Action<string>? _diagnosticLogger;
     private readonly StartupBootProtector? _startupProtector;
     private readonly FixtureTimingCache _timingCache;
+    private readonly RunTelemetryStore _telemetryStore;
     private readonly IMemoryProbe _memoryProbe;
     private readonly IDesktopLockProbe _desktopLockProbe;
 
@@ -51,9 +52,12 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     private readonly List<ManagedWorker> _workers = new();
     private readonly FairRoundRobinScheduler<PendingWorkItem> _scheduler = new();
     private readonly Dictionary<int, int> _standbyTargets = new();
+    private readonly Dictionary<int, double> _cachedBootDurationMs = new();
     private readonly List<ActiveWarmRequest> _activeWarmRequests = new();
     private readonly ConcurrentDictionary<Task, byte> _backgroundTasks = new();
     private readonly ConcurrentDictionary<Guid, ActiveRunTracking> _activeRunTasks = new();
+    private readonly ConcurrentDictionary<string, Func<ProgressEvent, Task>> _progressListeners = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RunHeartbeatState> _runHeartbeats = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _supervisorCts = new();
     private readonly TaskCompletionSource<bool> _shutdownTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -66,9 +70,13 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
     private IDisposable? _bundleLease;
     private ITimer? _idleTimer;
+    private ITimer? _lookaheadWakeTimer;
     private SupervisorIpcServer? _ipcServer;
     private DateTimeOffset _lastActivityUtc;
     private int _maxActiveWorkers;
+    private int _maxConcurrentBoots;
+    private bool _maxConcurrentBootsIsExplicit;
+    private int _defaultHeartbeatSeconds;
     private int _preparingRuns;
     private int _inFlightRuns;
     private int _activeWarmCalls;
@@ -105,6 +113,25 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         _maxActiveWorkers = _options.MaxActiveWorkers;
 
+        if (_options.MaxConcurrentBoots is int explicitMaxConcurrentBoots)
+        {
+            if (explicitMaxConcurrentBoots < SupervisorOptions.MinMaxConcurrentBoots ||
+                explicitMaxConcurrentBoots > SupervisorOptions.MaxMaxConcurrentBoots)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(options),
+                    $"MaxConcurrentBoots must be between {SupervisorOptions.MinMaxConcurrentBoots} and {SupervisorOptions.MaxMaxConcurrentBoots} (got {explicitMaxConcurrentBoots}).");
+            }
+
+            _maxConcurrentBoots = explicitMaxConcurrentBoots;
+            _maxConcurrentBootsIsExplicit = true;
+        }
+        else
+        {
+            _maxConcurrentBoots = SupervisorOptions.ComputeDefaultMaxConcurrentBoots(_maxActiveWorkers);
+            _maxConcurrentBootsIsExplicit = false;
+        }
+
         _discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
         _pipeClientFactory = pipeClientFactory ?? throw new ArgumentNullException(nameof(pipeClientFactory));
@@ -113,9 +140,28 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         _currentLatestVersionProvider = currentLatestVersionProvider ?? ResolveDefaultLatestVersion;
         _diagnosticLogger = diagnosticLogger;
         _startupProtector = startupProtector;
+        if (_options.TelemetryHistoryCap < SupervisorOptions.MinTelemetryHistoryCap)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"TelemetryHistoryCap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {_options.TelemetryHistoryCap}).");
+        }
+
+        if (_options.HeartbeatSeconds < SupervisorOptions.MinHeartbeatSeconds ||
+            _options.HeartbeatSeconds > SupervisorOptions.MaxHeartbeatSeconds)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"HeartbeatSeconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {_options.HeartbeatSeconds}).");
+        }
+
+        _defaultHeartbeatSeconds = _options.HeartbeatSeconds;
+
         _timingCache = timingCache ?? new FixtureTimingCache(
             _options.TimingCacheDirectory,
-            diagnosticLogger: diagnosticLogger);
+            diagnosticLogger: diagnosticLogger,
+            timeProvider: _timeProvider);
+        _telemetryStore = new RunTelemetryStore(_timingCache.CacheRootDirectory, _diagnosticLogger);
         _memoryProbe = memoryProbe ?? _options.MemoryProbe ?? new Win32MemoryProbe();
         _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
         _lastActivityUtc = _timeProvider.GetUtcNow();
@@ -128,6 +174,17 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             lock (_sync)
             {
                 return _maxActiveWorkers;
+            }
+        }
+    }
+
+    private int MaxConcurrentBoots
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _maxConcurrentBoots;
             }
         }
     }
@@ -456,96 +513,397 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     /// Dispatches a single test run to a ready Standby Worker (or waits for a booting worker / boots on demand),
     /// terminates the consumed worker PID tree immediately on completion, and triggers async replenishment.
     /// </summary>
-    public async Task<OneShotRunResult> RunAsync(
+    public Task<OneShotRunResult> RunAsync(
         OneShotRunOptions options,
         CancellationToken cancellationToken = default)
+    {
+        return RunAsync(options, onProgress: null, cancellationToken);
+    }
+
+    public Task<OneShotRunResult> RunAsync(
+        OneShotRunOptions options,
+        Func<ProgressEvent, Task>? onProgress,
+        CancellationToken cancellationToken = default)
+    {
+        return RunCoreAsync(options, explicitRunId: null, onProgress, cancellationToken);
+    }
+
+    private async Task<OneShotRunResult> RunCoreAsync(
+        OneShotRunOptions options,
+        string? explicitRunId,
+        Func<ProgressEvent, Task>? onProgress,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
 
         string fullTrxPath = Path.GetFullPath(options.TrxPath);
-        lock (_sync)
-        {
-            if (_disposed || _draining)
-            {
-                return TestExecutionHelper.InfrastructureFailureResult(
-                    options.RevitVersion,
-                    fullTrxPath,
-                    Array.Empty<string>(),
-                    EffectiveShimEnabled,
-                    "Worker pool supervisor is draining.");
-            }
-
-            if (_drainingWhenIdle)
-            {
-                return TestExecutionHelper.InfrastructureFailureResult(
-                    options.RevitVersion,
-                    fullTrxPath,
-                    Array.Empty<string>(),
-                    EffectiveShimEnabled,
-                    DrainingWhenIdleErrorMessage);
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(options.AssemblyPath) || !File.Exists(options.AssemblyPath))
-        {
-            return TestExecutionHelper.InfrastructureFailureResult(
-                options.RevitVersion,
-                fullTrxPath,
-                Array.Empty<string>(),
-                EffectiveShimEnabled,
-                $"Test assembly not found: '{options.AssemblyPath}'.");
-        }
-
-        string fullAssemblyPath = Path.GetFullPath(options.AssemblyPath);
-        RevitInstallation? installation = _discovery.TryFindInstallation(options.RevitVersion);
-        if (installation is null)
-        {
-            return TestExecutionHelper.InfrastructureFailureResult(
-                options.RevitVersion,
-                fullTrxPath,
-                Array.Empty<string>(),
-                EffectiveShimEnabled,
-                $"Autodesk Revit {options.RevitVersion} installation was not found.");
-        }
-
         bool countingAsPreparing = false;
         bool countingAsInFlight = false;
         Guid runId = Guid.NewGuid();
-        var stagingDirs = new List<string>();
+        string progressRunId = !string.IsNullOrWhiteSpace(explicitRunId)
+            ? explicitRunId.Trim()
+            : runId.ToString("N");
+        bool registeredProgressListener = false;
+        bool registeredHeartbeat = false;
+        RunHeartbeatState? heartbeatState = null;
+        long runStartTimestamp = _timeProvider.GetTimestamp();
+        DateTimeOffset runTimestampUtc = _timeProvider.GetUtcNow();
         ShardExecutionState[]? shardStates = null;
+        string waveMode = options.Shards.HasValue
+            ? DurationWeightedLptSharder.ExplicitWaveMode
+            : DurationWeightedLptSharder.StaticWaveMode;
+        int unitCount = 0;
+        var ramSamples = new List<ulong>();
+        var ramLock = new object();
+        int effectiveHistoryCap = options.TelemetryHistoryCap is int reqCap && reqCap >= SupervisorOptions.MinTelemetryHistoryCap
+            ? reqCap
+            : _options.TelemetryHistoryCap;
 
+        void SampleRam()
+        {
+            try
+            {
+                ulong bytes = _memoryProbe.GetAvailablePhysicalBytes();
+                lock (ramLock)
+                {
+                    ramSamples.Add(bytes);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"[telemetry] Warning: failed to sample available memory: {ex.Message}");
+            }
+        }
+
+        SampleRam();
+
+        OneShotRunResult? runResult = null;
         try
         {
-            lock (_sync)
+            bool duplicateRunId = false;
+            if (onProgress is not null)
             {
-                if (_disposed || _draining)
+                if (!_progressListeners.TryAdd(progressRunId, onProgress))
                 {
-                    return TestExecutionHelper.InfrastructureFailureResult(
-                        options.RevitVersion,
-                        fullTrxPath,
-                        Array.Empty<string>(),
-                        EffectiveShimEnabled,
-                        "Worker pool supervisor is draining.");
+                    duplicateRunId = true;
                 }
-
-                if (_drainingWhenIdle)
+                else
                 {
-                    return TestExecutionHelper.InfrastructureFailureResult(
-                        options.RevitVersion,
-                        fullTrxPath,
-                        Array.Empty<string>(),
-                        EffectiveShimEnabled,
-                        DrainingWhenIdleErrorMessage);
-                }
-
-                _preparingRuns++;
-                countingAsPreparing = true;
-                if (_started)
-                {
-                    TouchActivityLocked();
+                    registeredProgressListener = true;
                 }
             }
 
+            if (duplicateRunId)
+            {
+                runResult = TestExecutionHelper.InfrastructureFailureResult(
+                    options.RevitVersion,
+                    fullTrxPath,
+                    Array.Empty<string>(),
+                    EffectiveShimEnabled,
+                    $"A run with id '{progressRunId}' is already active.",
+                    shardCount: 0);
+            }
+            else if (options.TelemetryHistoryCap is int invalidCap && invalidCap < SupervisorOptions.MinTelemetryHistoryCap)
+            {
+                runResult = TestExecutionHelper.InfrastructureFailureResult(
+                    options.RevitVersion,
+                    fullTrxPath,
+                    Array.Empty<string>(),
+                    EffectiveShimEnabled,
+                    $"--telemetry-history-cap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {invalidCap}).",
+                    shardCount: 0);
+            }
+            else if (options.HeartbeatSeconds is int invalidHb &&
+                     (invalidHb < SupervisorOptions.MinHeartbeatSeconds || invalidHb > SupervisorOptions.MaxHeartbeatSeconds))
+            {
+                runResult = TestExecutionHelper.InfrastructureFailureResult(
+                    options.RevitVersion,
+                    fullTrxPath,
+                    Array.Empty<string>(),
+                    EffectiveShimEnabled,
+                    $"--heartbeat-seconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {invalidHb}).",
+                    shardCount: 0);
+            }
+            else
+            {
+                bool earlyRejected = false;
+                lock (_sync)
+                {
+                    if (_disposed || _draining)
+                    {
+                        runResult = TestExecutionHelper.InfrastructureFailureResult(
+                            options.RevitVersion,
+                            fullTrxPath,
+                            Array.Empty<string>(),
+                            EffectiveShimEnabled,
+                            "Worker pool supervisor is draining.",
+                            shardCount: 0);
+                        earlyRejected = true;
+                    }
+                    else if (_drainingWhenIdle)
+                    {
+                        runResult = TestExecutionHelper.InfrastructureFailureResult(
+                            options.RevitVersion,
+                            fullTrxPath,
+                            Array.Empty<string>(),
+                            EffectiveShimEnabled,
+                            DrainingWhenIdleErrorMessage,
+                            shardCount: 0);
+                        earlyRejected = true;
+                    }
+                }
+
+                if (!earlyRejected && (string.IsNullOrWhiteSpace(options.AssemblyPath) || !File.Exists(options.AssemblyPath)))
+                {
+                    runResult = TestExecutionHelper.InfrastructureFailureResult(
+                        options.RevitVersion,
+                        fullTrxPath,
+                        Array.Empty<string>(),
+                        EffectiveShimEnabled,
+                        $"Test assembly not found: '{options.AssemblyPath}'.",
+                        shardCount: 0);
+                    earlyRejected = true;
+                }
+
+                string? fullAssemblyPath = null;
+                if (!earlyRejected)
+                {
+                    fullAssemblyPath = Path.GetFullPath(options.AssemblyPath);
+                    RevitInstallation? installation = _discovery.TryFindInstallation(options.RevitVersion);
+                    if (installation is null)
+                    {
+                        runResult = TestExecutionHelper.InfrastructureFailureResult(
+                            options.RevitVersion,
+                            fullTrxPath,
+                            Array.Empty<string>(),
+                            EffectiveShimEnabled,
+                            $"Autodesk Revit {options.RevitVersion} installation was not found.",
+                            shardCount: 0);
+                        earlyRejected = true;
+                    }
+                }
+
+                if (!earlyRejected)
+                {
+                    lock (_sync)
+                    {
+                        if (_disposed || _draining)
+                        {
+                            runResult = TestExecutionHelper.InfrastructureFailureResult(
+                                options.RevitVersion,
+                                fullTrxPath,
+                                Array.Empty<string>(),
+                                EffectiveShimEnabled,
+                                "Worker pool supervisor is draining.",
+                                shardCount: 0);
+                            earlyRejected = true;
+                        }
+                        else if (_drainingWhenIdle)
+                        {
+                            runResult = TestExecutionHelper.InfrastructureFailureResult(
+                                options.RevitVersion,
+                                fullTrxPath,
+                                Array.Empty<string>(),
+                                EffectiveShimEnabled,
+                                DrainingWhenIdleErrorMessage,
+                                shardCount: 0);
+                            earlyRejected = true;
+                        }
+                        else
+                        {
+                            if (registeredProgressListener)
+                            {
+                                if (_runHeartbeats.ContainsKey(progressRunId))
+                                {
+                                    runResult = TestExecutionHelper.InfrastructureFailureResult(
+                                        options.RevitVersion,
+                                        fullTrxPath,
+                                        Array.Empty<string>(),
+                                        EffectiveShimEnabled,
+                                        $"A run with id '{progressRunId}' is already active.",
+                                        shardCount: 0);
+                                    earlyRejected = true;
+                                }
+                                else
+                                {
+                                    bool hasExplicitOverride = options.HeartbeatSeconds.HasValue;
+                                    int effectiveSeconds = options.HeartbeatSeconds ?? _defaultHeartbeatSeconds;
+                                    heartbeatState = new RunHeartbeatState(progressRunId, hasExplicitOverride, effectiveSeconds);
+                                    _runHeartbeats[progressRunId] = heartbeatState;
+                                    registeredHeartbeat = true;
+                                }
+                            }
+
+                            if (!earlyRejected)
+                            {
+                                _preparingRuns++;
+                                countingAsPreparing = true;
+                                if (_started)
+                                {
+                                    TouchActivityLocked();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!earlyRejected)
+                {
+                    runResult = await ExecutePreparedRunAsync(
+                        runId,
+                        progressRunId,
+                        registeredProgressListener,
+                        heartbeatState,
+                        options,
+                        fullAssemblyPath!,
+                        fullTrxPath,
+                        SampleRam,
+                        state =>
+                        {
+                            shardStates = state;
+                        },
+                        (wm, uc) =>
+                        {
+                            waveMode = wm;
+                            unitCount = uc;
+                        },
+                        () =>
+                        {
+                            countingAsPreparing = false;
+                            countingAsInFlight = true;
+                        },
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            string[] workerIds = shardStates is null
+                ? Array.Empty<string>()
+                : shardStates
+                    .Where(s => s is not null && !string.IsNullOrWhiteSpace(s.WorkerId))
+                    .Select(s => s.WorkerId!)
+                    .ToArray();
+            runResult = TestExecutionHelper.InfrastructureFailureResult(
+                options.RevitVersion,
+                fullTrxPath,
+                workerIds,
+                EffectiveShimEnabled,
+                ex.Message,
+                shardStates?.Length ?? 0,
+                lockedDesktop: BootTimeoutHelper.IsLockedDesktop(ex));
+        }
+        finally
+        {
+            if (registeredHeartbeat && heartbeatState is not null)
+            {
+                ITimer? timerToDispose;
+                lock (_sync)
+                {
+                    _runHeartbeats.Remove(progressRunId);
+                    timerToDispose = heartbeatState.DetachAndMarkDisposed();
+                }
+
+                timerToDispose?.Dispose();
+            }
+
+            if (registeredProgressListener)
+            {
+                _progressListeners.TryRemove(progressRunId, out _);
+            }
+
+            SampleRam();
+
+            ulong[] ramSnapshot;
+            lock (ramLock)
+            {
+                ramSnapshot = ramSamples.ToArray();
+            }
+
+            OneShotRunResult effectiveResult = runResult ?? TestExecutionHelper.InfrastructureFailureResult(
+                options.RevitVersion,
+                fullTrxPath,
+                Array.Empty<string>(),
+                EffectiveShimEnabled,
+                "Run exited unexpectedly without a result.",
+                shardStates?.Length ?? 0);
+
+            RunTelemetryRecord? emittedTelemetry = PersistRunTelemetry(
+                runId.ToString("N"),
+                runTimestampUtc,
+                options,
+                fullTrxPath,
+                effectiveResult,
+                shardStates,
+                waveMode,
+                unitCount,
+                Math.Max(0.0, _timeProvider.GetElapsedTime(runStartTimestamp).TotalMilliseconds),
+                ramSnapshot,
+                effectiveHistoryCap);
+
+            if (emittedTelemetry is not null)
+            {
+                runResult = WithTelemetrySummary(effectiveResult, emittedTelemetry);
+            }
+
+            bool anyDispatched = shardStates is not null && shardStates.Any(s => s is not null && s.Dispatched);
+            lock (_sync)
+            {
+                if (countingAsPreparing)
+                {
+                    _preparingRuns--;
+                }
+
+                if (countingAsInFlight)
+                {
+                    _activeRunTasks.TryRemove(runId, out _);
+                    _scheduler.UnregisterRun(runId);
+
+                    _inFlightRuns--;
+                }
+
+                if (countingAsInFlight || _started)
+                {
+                    TouchActivityLocked();
+                }
+
+                if (!_draining && !_disposed)
+                {
+                    if (_drainingWhenIdle)
+                    {
+                        MaybeTriggerDrainWhenIdleLocked();
+                    }
+
+                    if (!_draining && anyDispatched)
+                    {
+                        ScheduleLocked();
+                    }
+                }
+            }
+        }
+
+        return runResult!;
+    }
+
+    private async Task<OneShotRunResult> ExecutePreparedRunAsync(
+        Guid runId,
+        string progressRunId,
+        bool registeredProgressListener,
+        RunHeartbeatState? heartbeatState,
+        OneShotRunOptions options,
+        string fullAssemblyPath,
+        string fullTrxPath,
+        Action sampleRam,
+        Action<ShardExecutionState[]> onShardStatesCreated,
+        Action<string, int> onPlanPrepared,
+        Action onTransitionedToInFlight,
+        CancellationToken cancellationToken)
+    {
+        var stagingDirs = new List<string>();
+        ITimer? heartbeatTimer = null;
+        int heartbeatInFlight = 0;
+        try
+        {
             RunPlanPreparationResult runPlan = TestExecutionHelper.PrepareRunPlan(
                 options.RevitVersion,
                 fullAssemblyPath,
@@ -557,15 +915,26 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 ActiveCap,
                 _timingCache,
                 EffectiveShimEnabled,
-                _diagnosticLogger);
+                _diagnosticLogger,
+                options.ShardGranularity,
+                options.SplitThresholdSeconds,
+                initialAvailableBytes: _memoryProbe.GetAvailablePhysicalBytes());
+
+            onPlanPrepared(runPlan.WaveMode, runPlan.UnitCount);
 
             if (!runPlan.ShouldExecute)
             {
                 return runPlan.ImmediateResult!;
             }
 
+            lock (_sync)
+            {
+                _cachedBootDurationMs[options.RevitVersion] = runPlan.BootDurationMs;
+            }
+
             IReadOnlyList<TestShardPlan> shards = runPlan.Shards;
-            shardStates = new ShardExecutionState[shards.Count];
+            var shardStates = new ShardExecutionState[shards.Count];
+            onShardStatesCreated(shardStates);
 
             using var runExecutionCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
@@ -587,9 +956,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 EnsureStartedLocked(Path.GetDirectoryName(fullAssemblyPath));
 
                 _preparingRuns--;
-                countingAsPreparing = false;
                 _inFlightRuns++;
-                countingAsInFlight = true;
+                onTransitionedToInFlight();
                 TouchActivityLocked();
                 _scheduler.RegisterRun(runId);
                 _activeRunTasks[runId] = new ActiveRunTracking(runExecutionCts);
@@ -615,29 +983,161 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
 
             DateTimeOffset runStart = DateTimeOffset.UtcNow;
+            long runStartTimestamp = _timeProvider.GetTimestamp();
+            int totalPlannedTests = shards.Sum(s => s.TotalMethodCount);
             using var shardRunCts = CancellationTokenSource.CreateLinkedTokenSource(runExecutionCts.Token);
             string runProjectRoot = ResolveRunProjectRoot(options.ProjectRoot, fullAssemblyPath);
             var shardTasks = new Task[shards.Count];
 
             for (int i = 0; i < shards.Count; i++)
             {
-                TestShardPlan shard = shards[i];
+                shardStates[i] = new ShardExecutionState(i, shards[i]);
+            }
+
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Plan,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                UnitCount = runPlan.UnitCount,
+                FixtureCount = runPlan.FixtureCount,
+                ShardCount = shards.Count,
+                WaveMode = runPlan.WaveMode,
+                ActiveCap = ActiveCap,
+                MaxConcurrentBoots = MaxConcurrentBoots,
+                Granularity = runPlan.Granularity.ToString(),
+                Warnings = runPlan.Warnings ?? Array.Empty<string>()
+            }).ConfigureAwait(false);
+
+            if (registeredProgressListener && heartbeatState is not null)
+            {
+                int initialSeconds;
+                lock (_sync)
+                {
+                    initialSeconds = heartbeatState.EffectiveSeconds;
+                }
+
+                TimeSpan initialDueAndPeriod = initialSeconds > 0
+                    ? TimeSpan.FromSeconds(initialSeconds)
+                    : Timeout.InfiniteTimeSpan;
+
+                heartbeatTimer = _timeProvider.CreateTimer(
+                    _ =>
+                    {
+                        if (Interlocked.CompareExchange(ref heartbeatInFlight, 1, 0) != 0)
+                        {
+                            return;
+                        }
+
+                        TrackBackgroundTask(Task.Run(async () =>
+                        {
+                            try
+                            {
+                                int completed = 0;
+                                int queuedShards = 0;
+                                double remainingEstimatedMs = 0.0;
+                                foreach (ShardExecutionState st in shardStates)
+                                {
+                                    completed += st.CompletedStreamedTestCount;
+                                    if (!st.Dispatched && !st.Finished)
+                                    {
+                                        queuedShards++;
+                                        remainingEstimatedMs += st.Shard.EstimatedWeightMs;
+                                    }
+                                    else if (st.Dispatched && !st.Finished)
+                                    {
+                                        double elapsedShardMs = st.ExecutionStartTimestamp > 0
+                                            ? Math.Max(0.0, _timeProvider.GetElapsedTime(st.ExecutionStartTimestamp).TotalMilliseconds)
+                                            : 0.0;
+                                        remainingEstimatedMs += Math.Max(0.0, st.Shard.EstimatedWeightMs - elapsedShardMs);
+                                    }
+                                }
+
+                                int activeCount;
+                                int bootingCount;
+                                lock (_sync)
+                                {
+                                    activeCount = CountActiveLocked();
+                                    bootingCount = CountBootingLocked();
+                                }
+
+                                double elapsedSec = Math.Max(0.0, _timeProvider.GetElapsedTime(runStartTimestamp).TotalSeconds);
+                                double? etaSec = activeCount > 0 && remainingEstimatedMs > 0.0
+                                    ? (remainingEstimatedMs / Math.Max(1, activeCount)) / 1000.0
+                                    : null;
+
+                                await EmitProgressAsync(progressRunId, new ProgressEvent
+                                {
+                                    Kind = ProgressEventKinds.Heartbeat,
+                                    RunId = progressRunId,
+                                    Version = options.RevitVersion,
+                                    CompletedTests = completed,
+                                    TotalTests = totalPlannedTests,
+                                    ActiveWorkers = activeCount,
+                                    BootingWorkers = bootingCount,
+                                    QueuedShards = queuedShards,
+                                    ElapsedSec = elapsedSec,
+                                    EtaSec = etaSec
+                                }).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                Interlocked.Exchange(ref heartbeatInFlight, 0);
+                            }
+                        }));
+                    },
+                    state: null,
+                    dueTime: initialDueAndPeriod,
+                    period: initialDueAndPeriod);
+
+                bool disposeImmediately = false;
+                lock (_sync)
+                {
+                    if (heartbeatState.Disposed)
+                    {
+                        disposeImmediately = true;
+                    }
+                    else
+                    {
+                        heartbeatState.Timer = heartbeatTimer;
+                        if (heartbeatState.EffectiveSeconds != initialSeconds)
+                        {
+                            heartbeatState.ApplyInterval(heartbeatState.EffectiveSeconds);
+                        }
+                    }
+                }
+
+                if (disposeImmediately)
+                {
+                    heartbeatTimer.Dispose();
+                    heartbeatTimer = null;
+                }
+            }
+
+            for (int i = 0; i < shards.Count; i++)
+            {
+                ShardExecutionState state = shardStates[i];
                 string shardAssemblyPath = shardAssemblyPaths[i];
                 string? preferredWorkerId = ResolveShardPreferredWorkerId(options.WorkerId, i, shards.Count);
-                var state = new ShardExecutionState(i, shard);
-                shardStates[i] = state;
 
                 shardTasks[i] = ExecuteShardAsync(
                     runId,
+                    progressRunId,
                     options,
                     runProjectRoot,
                     state,
                     shardAssemblyPath,
                     preferredWorkerId,
-                    shardRunCts);
+                    shardRunCts,
+                    sampleRam);
             }
 
             await Task.WhenAll(shardTasks).ConfigureAwait(false);
+            ITimer? finishedTimer = heartbeatState is not null
+                ? DetachHeartbeatTimer(heartbeatState)
+                : heartbeatTimer;
+            finishedTimer?.Dispose();
+            heartbeatTimer = null;
             DateTimeOffset runFinish = DateTimeOffset.UtcNow;
 
             string[] workerIds = shardStates
@@ -655,6 +1155,58 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             if (primaryError is not null)
             {
+                bool hasTimeoutError = shardStates.Any(s => s.Error is PipeExecutionTimeoutException);
+                if (hasTimeoutError)
+                {
+                    TrxShardResult[] completedTrxInputs = shardStates
+                        .Where(s => s.Outcome.HasValue)
+                        .Select(s =>
+                        {
+                            ShardExecutionOutcome outcome = s.Outcome!.Value;
+                            return new TrxShardResult(
+                                outcome.Execution.AssemblyResult,
+                                outcome.Execution.StreamedTests,
+                                outcome.StartTime,
+                                outcome.FinishTime);
+                        })
+                        .ToArray();
+
+                    if (completedTrxInputs.Length > 0)
+                    {
+                        try
+                        {
+                            TrxSummary partialSummary = TrxMerger.WriteMergedTrx(
+                                fullTrxPath,
+                                fullAssemblyPath,
+                                completedTrxInputs,
+                                runStart,
+                                runFinish);
+
+                            return new OneShotRunResult
+                            {
+                                Success = false,
+                                ExitCode = 2,
+                                Version = options.RevitVersion,
+                                TrxPath = partialSummary.TrxPath,
+                                WorkerIds = workerIds,
+                                ShardCount = shards.Count,
+                                TotalTests = partialSummary.TotalTests,
+                                PassedTests = partialSummary.PassedTests,
+                                FailedTests = partialSummary.FailedTests,
+                                SkippedTests = partialSummary.SkippedTests,
+                                ZeroMatches = false,
+                                ShimEnabled = EffectiveShimEnabled,
+                                LockedDesktop = BootTimeoutHelper.IsLockedDesktop(primaryError),
+                                Error = primaryError.Message
+                            };
+                        }
+                        catch (Exception mergeEx)
+                        {
+                            Log($"[runner] Warning: failed to write partial merged TRX after shard timeout: {mergeEx.Message}");
+                        }
+                    }
+                }
+
                 return TestExecutionHelper.InfrastructureFailureResult(
                     options.RevitVersion,
                     fullTrxPath,
@@ -704,61 +1256,142 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 Error = null
             };
         }
-        catch (Exception ex)
-        {
-            string[] workerIds = shardStates is null
-                ? Array.Empty<string>()
-                : shardStates
-                    .Where(s => s is not null && !string.IsNullOrWhiteSpace(s.WorkerId))
-                    .Select(s => s.WorkerId!)
-                    .ToArray();
-            return TestExecutionHelper.InfrastructureFailureResult(
-                options.RevitVersion,
-                fullTrxPath,
-                workerIds,
-                EffectiveShimEnabled,
-                ex.Message,
-                shardStates?.Length ?? 0,
-                lockedDesktop: BootTimeoutHelper.IsLockedDesktop(ex));
-        }
         finally
         {
-            ShardStagingHelper.CleanupStagingDirectories(stagingDirs, _diagnosticLogger);
+            ITimer? timerToDispose = heartbeatState is not null
+                ? DetachHeartbeatTimer(heartbeatState)
+                : heartbeatTimer;
+            timerToDispose?.Dispose();
+            if (registeredProgressListener)
+            {
+                _progressListeners.TryRemove(progressRunId, out _);
+            }
 
-            bool anyDispatched = shardStates is not null && shardStates.Any(s => s is not null && s.Dispatched);
+            ShardStagingHelper.CleanupStagingDirectories(stagingDirs, _diagnosticLogger);
+        }
+    }
+
+    private ITimer? DetachHeartbeatTimer(RunHeartbeatState heartbeatState)
+    {
+        lock (_sync)
+        {
+            return heartbeatState.DetachAndMarkDisposed();
+        }
+    }
+
+    /// <summary>
+    /// Live-updates the progress heartbeat interval (<c>0..3600</c> seconds; <c>0</c> disables).
+    /// When <paramref name="runId"/> is omitted, updates the supervisor default and applies immediately
+    /// to active and queued runs without an explicit per-run override. When <paramref name="runId"/>
+    /// is specified, targets that run directly without changing the supervisor default.
+    /// </summary>
+    public HeartbeatResult SetHeartbeatSeconds(int heartbeatSeconds, string? runId = null)
+    {
+        if (heartbeatSeconds < SupervisorOptions.MinHeartbeatSeconds ||
+            heartbeatSeconds > SupervisorOptions.MaxHeartbeatSeconds)
+        {
             lock (_sync)
             {
-                if (countingAsPreparing)
+                return new HeartbeatResult
                 {
-                    _preparingRuns--;
-                }
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousHeartbeatSeconds = _defaultHeartbeatSeconds,
+                    HeartbeatSeconds = _defaultHeartbeatSeconds,
+                    RunId = string.IsNullOrWhiteSpace(runId) ? null : runId.Trim(),
+                    Error = $"heartbeatSeconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {heartbeatSeconds}).",
+                    Status = GetStatusLocked()
+                };
+            }
+        }
 
-                if (countingAsInFlight)
+        lock (_sync)
+        {
+            if (_disposed || _draining)
+            {
+                return new HeartbeatResult
                 {
-                    _activeRunTasks.TryRemove(runId, out _);
-                    _scheduler.UnregisterRun(runId);
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousHeartbeatSeconds = _defaultHeartbeatSeconds,
+                    HeartbeatSeconds = _defaultHeartbeatSeconds,
+                    RunId = string.IsNullOrWhiteSpace(runId) ? null : runId.Trim(),
+                    Error = "Worker pool supervisor is draining.",
+                    Status = GetStatusLocked()
+                };
+            }
 
-                    _inFlightRuns--;
-                }
-
-                if (countingAsInFlight || _started)
+            if (_drainingWhenIdle)
+            {
+                return new HeartbeatResult
                 {
-                    TouchActivityLocked();
-                }
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousHeartbeatSeconds = _defaultHeartbeatSeconds,
+                    HeartbeatSeconds = _defaultHeartbeatSeconds,
+                    RunId = string.IsNullOrWhiteSpace(runId) ? null : runId.Trim(),
+                    Error = DrainingWhenIdleErrorMessage,
+                    Status = GetStatusLocked()
+                };
+            }
 
-                if (!_draining && !_disposed)
+            if (!string.IsNullOrWhiteSpace(runId))
+            {
+                string trimmedRunId = runId.Trim();
+                if (!_runHeartbeats.TryGetValue(trimmedRunId, out RunHeartbeatState? targetState))
                 {
-                    if (_drainingWhenIdle)
+                    return new HeartbeatResult
                     {
-                        MaybeTriggerDrainWhenIdleLocked();
-                    }
+                        Success = false,
+                        ExitCode = 2,
+                        PreviousHeartbeatSeconds = _defaultHeartbeatSeconds,
+                        HeartbeatSeconds = _defaultHeartbeatSeconds,
+                        RunId = trimmedRunId,
+                        Error = $"Run '{trimmedRunId}' was not found or is no longer active.",
+                        Status = GetStatusLocked()
+                    };
+                }
 
-                    if (!_draining && anyDispatched)
-                    {
-                        ScheduleLocked();
-                    }
+                int previousRunSeconds = targetState.EffectiveSeconds;
+                targetState.HasExplicitOverride = true;
+                targetState.ApplyInterval(heartbeatSeconds);
+                TouchActivityLocked();
+
+                return new HeartbeatResult
+                {
+                    Success = true,
+                    ExitCode = 0,
+                    PreviousHeartbeatSeconds = previousRunSeconds,
+                    HeartbeatSeconds = heartbeatSeconds,
+                    RunId = trimmedRunId,
+                    UpdatedRuns = 1,
+                    Status = GetStatusLocked()
+                };
+            }
+
+            int previousDefault = _defaultHeartbeatSeconds;
+            _defaultHeartbeatSeconds = heartbeatSeconds;
+            int updatedRuns = 0;
+            foreach (RunHeartbeatState state in _runHeartbeats.Values)
+            {
+                if (!state.HasExplicitOverride)
+                {
+                    state.ApplyInterval(heartbeatSeconds);
+                    updatedRuns++;
                 }
             }
+
+            TouchActivityLocked();
+
+            return new HeartbeatResult
+            {
+                Success = true,
+                ExitCode = 0,
+                PreviousHeartbeatSeconds = previousDefault,
+                HeartbeatSeconds = heartbeatSeconds,
+                UpdatedRuns = updatedRuns,
+                Status = GetStatusLocked()
+            };
         }
     }
 
@@ -813,6 +1446,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             int previousCap = _maxActiveWorkers;
             _maxActiveWorkers = newMaxWorkers;
+            if (!_maxConcurrentBootsIsExplicit)
+            {
+                _maxConcurrentBoots = SupervisorOptions.ComputeDefaultMaxConcurrentBoots(newMaxWorkers);
+            }
+
             TouchActivityLocked();
 
             if (newMaxWorkers > previousCap)
@@ -836,7 +1474,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     }
                 }
 
-                TrimSurplusLookaheadWorkersLocked(allowSingleLookahead: true);
+                TrimSurplusLookaheadWorkersLocked(allowLookahead: true);
             }
 
             ScheduleLocked();
@@ -853,6 +1491,79 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 ExitCode = 0,
                 PreviousCap = previousCap,
                 ActiveCap = newMaxWorkers,
+                Status = status
+            };
+        }
+    }
+
+    /// <summary>
+    /// Live-updates the concurrent boot ceiling (<c>1..16</c>) and marks it explicit so subsequent
+    /// active-worker resizes preserve it. Rejected with exit code <c>2</c> while draining
+    /// or <c>DrainingWhenIdle</c>.
+    /// </summary>
+    public ScaleResult SetMaxConcurrentBoots(int newMaxConcurrentBoots)
+    {
+        if (newMaxConcurrentBoots < SupervisorOptions.MinMaxConcurrentBoots ||
+            newMaxConcurrentBoots > SupervisorOptions.MaxMaxConcurrentBoots)
+        {
+            return new ScaleResult
+            {
+                Success = false,
+                ExitCode = 2,
+                PreviousCap = MaxConcurrentBoots,
+                ActiveCap = MaxConcurrentBoots,
+                Error = $"maxConcurrentBoots must be between {SupervisorOptions.MinMaxConcurrentBoots} and {SupervisorOptions.MaxMaxConcurrentBoots} (got {newMaxConcurrentBoots}).",
+                Status = GetStatus()
+            };
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _draining)
+            {
+                return new ScaleResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousCap = _maxConcurrentBoots,
+                    ActiveCap = _maxConcurrentBoots,
+                    Error = "Worker pool supervisor is draining.",
+                    Status = GetStatusLocked()
+                };
+            }
+
+            if (_drainingWhenIdle)
+            {
+                return new ScaleResult
+                {
+                    Success = false,
+                    ExitCode = 2,
+                    PreviousCap = _maxConcurrentBoots,
+                    ActiveCap = _maxConcurrentBoots,
+                    Error = DrainingWhenIdleErrorMessage,
+                    Status = GetStatusLocked()
+                };
+            }
+
+            int previousBootCap = _maxConcurrentBoots;
+            _maxConcurrentBoots = newMaxConcurrentBoots;
+            _maxConcurrentBootsIsExplicit = true;
+            TouchActivityLocked();
+
+            ScheduleLocked();
+
+            PoolStatusSnapshot status = GetStatusLocked();
+            Log(
+                $"[supervisor] Scaled maxConcurrentBoots {previousBootCap} -> {newMaxConcurrentBoots} " +
+                $"(active={status.Active}, booting={status.Booting}, readyStandby={status.ReadyStandby}, " +
+                $"queued={status.QueuedRuns}, ramAdmissionAllowed={status.RamAdmissionAllowed}, bootThrottled={status.BootThrottled}).");
+
+            return new ScaleResult
+            {
+                Success = true,
+                ExitCode = 0,
+                PreviousCap = previousBootCap,
+                ActiveCap = newMaxConcurrentBoots,
                 Status = status
             };
         }
@@ -1037,11 +1748,20 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         return activeRuns > 0 || queuedRuns > 0 || activeWarmCalls > 0 || activeWorkers > 0;
     }
 
+    public Task<SupervisorIpcResponse> HandleIpcRequestAsync(
+        SupervisorIpcRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        return HandleIpcRequestAsync(request, onProgress: null, cancellationToken);
+    }
+
     /// <summary>
-    /// Routes a control IPC request (<c>ping</c>, <c>warm</c>, <c>run</c>, <c>status</c>, <c>drain</c>).
+    /// Routes a control IPC request (<c>ping</c>, <c>warm</c>, <c>run</c>, <c>status</c>, <c>drain</c>)
+    /// with optional per-run progress streaming callback.
     /// </summary>
     public async Task<SupervisorIpcResponse> HandleIpcRequestAsync(
         SupervisorIpcRequest request,
+        Func<ProgressEvent, Task>? onProgress,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -1117,6 +1837,95 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 };
             }
 
+            case var cmd when string.Equals(cmd, SupervisorIpcCommands.SetMaxConcurrentBoots, StringComparison.OrdinalIgnoreCase):
+            {
+                if (request.MaxConcurrentBoots is not int requestedMaxConcurrentBoots)
+                {
+                    PoolStatusSnapshot status = GetStatus();
+                    var missingErr = new ScaleResult
+                    {
+                        Success = false,
+                        ExitCode = 2,
+                        PreviousCap = status.MaxConcurrentBoots,
+                        ActiveCap = status.MaxConcurrentBoots,
+                        Error = $"maxConcurrentBoots ({SupervisorOptions.MinMaxConcurrentBoots}..{SupervisorOptions.MaxMaxConcurrentBoots}) is required.",
+                        Status = status
+                    };
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = missingErr.Error,
+                        IsDraining = status.Draining,
+                        IsDrainingWhenIdle = status.DrainingWhenIdle,
+                        Status = status,
+                        ScaleResult = missingErr
+                    };
+                }
+
+                ScaleResult scale = SetMaxConcurrentBoots(requestedMaxConcurrentBoots);
+                return new SupervisorIpcResponse
+                {
+                    RequestId = request.RequestId,
+                    Success = scale.Success,
+                    ExitCode = scale.ExitCode,
+                    Error = scale.Error,
+                    IsDraining = scale.Status?.Draining ?? IsDraining,
+                    IsDrainingWhenIdle = scale.Status?.DrainingWhenIdle ?? IsDrainingWhenIdle,
+                    Status = scale.Status,
+                    ScaleResult = scale
+                };
+            }
+
+            case var cmd when string.Equals(cmd, SupervisorIpcCommands.SetHeartbeatSeconds, StringComparison.OrdinalIgnoreCase):
+            {
+                if (request.HeartbeatSeconds is not int requestedHeartbeatSeconds)
+                {
+                    PoolStatusSnapshot status = GetStatus();
+                    int currentDefault;
+                    lock (_sync)
+                    {
+                        currentDefault = _defaultHeartbeatSeconds;
+                    }
+
+                    var missingErr = new HeartbeatResult
+                    {
+                        Success = false,
+                        ExitCode = 2,
+                        PreviousHeartbeatSeconds = currentDefault,
+                        HeartbeatSeconds = currentDefault,
+                        RunId = string.IsNullOrWhiteSpace(request.RunId) ? null : request.RunId.Trim(),
+                        Error = $"heartbeatSeconds ({SupervisorOptions.MinHeartbeatSeconds}..{SupervisorOptions.MaxHeartbeatSeconds}) is required.",
+                        Status = status
+                    };
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = missingErr.Error,
+                        IsDraining = status.Draining,
+                        IsDrainingWhenIdle = status.DrainingWhenIdle,
+                        Status = status,
+                        HeartbeatResult = missingErr
+                    };
+                }
+
+                HeartbeatResult hb = SetHeartbeatSeconds(requestedHeartbeatSeconds, request.RunId);
+                return new SupervisorIpcResponse
+                {
+                    RequestId = request.RequestId,
+                    Success = hb.Success,
+                    ExitCode = hb.ExitCode,
+                    Error = hb.Error,
+                    IsDraining = hb.Status?.Draining ?? IsDraining,
+                    IsDrainingWhenIdle = hb.Status?.DrainingWhenIdle ?? IsDrainingWhenIdle,
+                    Status = hb.Status,
+                    HeartbeatResult = hb
+                };
+            }
+
             case SupervisorIpcCommands.Warm:
             {
                 TimeSpan? bootTimeout = request.BootTimeoutSeconds is > 0
@@ -1154,6 +1963,53 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     };
                 }
 
+                if (!TryParseShardGranularity(request.Run.ShardGranularity, out ShardGranularity parsedGranularity, out string? granularityError))
+                {
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = granularityError
+                    };
+                }
+
+                if (request.Run.SplitThresholdSeconds <= 0)
+                {
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = $"--split-threshold-seconds must be >= 1 (got {request.Run.SplitThresholdSeconds})."
+                    };
+                }
+
+                if (request.Run.TelemetryHistoryCap is int requestedCap &&
+                    requestedCap < SupervisorOptions.MinTelemetryHistoryCap)
+                {
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = $"--telemetry-history-cap must be >= {SupervisorOptions.MinTelemetryHistoryCap} (got {requestedCap})."
+                    };
+                }
+
+                if (request.Run.HeartbeatSeconds is int requestedHeartbeat &&
+                    (requestedHeartbeat < SupervisorOptions.MinHeartbeatSeconds ||
+                     requestedHeartbeat > SupervisorOptions.MaxHeartbeatSeconds))
+                {
+                    return new SupervisorIpcResponse
+                    {
+                        RequestId = request.RequestId,
+                        Success = false,
+                        ExitCode = 2,
+                        Error = $"--heartbeat-seconds must be between {SupervisorOptions.MinHeartbeatSeconds} and {SupervisorOptions.MaxHeartbeatSeconds} (got {requestedHeartbeat})."
+                    };
+                }
+
                 var runOptions = new OneShotRunOptions
                 {
                     RevitVersion = request.Run.Version,
@@ -1163,16 +2019,30 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     Category = ResolvePayloadCategory(request.Run),
                     Categories = request.Run.Categories ?? Array.Empty<string>(),
                     BootTimeout = TimeSpan.FromSeconds(Math.Max(0.05, request.Run.BootTimeoutSeconds)),
+                    InactivityTimeout = TimeSpan.FromSeconds(Math.Max(0.05, request.Run.InactivityTimeoutSeconds)),
                     ExecutionTimeout = TimeSpan.FromSeconds(Math.Max(0.05, request.Run.ExecutionTimeoutSeconds)),
                     WorkerId = request.Run.WorkerId,
                     ProjectRoot = !string.IsNullOrWhiteSpace(request.Run.ProjectRoot)
                         ? request.Run.ProjectRoot
                         : _options.ProjectRoot,
                     Shards = request.Run.Shards,
-                    Diagnostics = request.Run.Diagnostics
+                    Diagnostics = request.Run.Diagnostics,
+                    ShardGranularity = parsedGranularity,
+                    SplitThresholdSeconds = request.Run.SplitThresholdSeconds,
+                    StreamProgress = request.StreamProgress,
+                    HeartbeatSeconds = request.Run.HeartbeatSeconds,
+                    TelemetryHistoryCap = request.Run.TelemetryHistoryCap
                 };
 
-                OneShotRunResult result = await RunAsync(runOptions, cancellationToken).ConfigureAwait(false);
+                string? explicitRunId = !string.IsNullOrWhiteSpace(request.Run.RunId)
+                    ? request.Run.RunId
+                    : request.RunId;
+
+                OneShotRunResult result = await RunCoreAsync(
+                    runOptions,
+                    explicitRunId,
+                    request.StreamProgress ? onProgress : null,
+                    cancellationToken).ConfigureAwait(false);
                 return new SupervisorIpcResponse
                 {
                     RequestId = request.RequestId,
@@ -1273,6 +2143,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             _disposed = true;
             _idleTimer?.Dispose();
             _idleTimer = null;
+            _lookaheadWakeTimer?.Dispose();
+            _lookaheadWakeTimer = null;
             _bundleLease?.Dispose();
             _bundleLease = null;
         }
@@ -1296,7 +2168,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         string? preferredWorkerId,
         string projectRoot,
         TimeSpan bootTimeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double estimatedWeightMs = 0.0)
     {
         string resolvedProjectRoot = TestExecutionHelper.ResolveProjectRoot(projectRoot, assemblyPath: null);
         PendingWorkItem pending;
@@ -1320,14 +2193,14 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 ManagedWorker? readyWorker = FindHealthyStandbyLocked(version, resolvedProjectRoot);
                 if (readyWorker is not null)
                 {
-                    AssignWorkerToActiveLocked(readyWorker);
+                    AssignWorkerToActiveLocked(readyWorker, estimatedWeightMs);
                     _scheduler.RecordDispatch(runId);
                     ScheduleLocked(bootTimeout);
                     return new WorkerAssignment(readyWorker, readyWorker.Process!, readyWorker.PipeClient!);
                 }
             }
 
-            pending = new PendingWorkItem(runId, version, preferredWorkerId, resolvedProjectRoot, bootTimeout);
+            pending = new PendingWorkItem(runId, version, preferredWorkerId, resolvedProjectRoot, bootTimeout, estimatedWeightMs);
             _scheduler.Enqueue(runId, version, pending);
             ScheduleLocked(bootTimeout);
         }
@@ -1441,13 +2314,13 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 break;
             }
 
-            AssignWorkerToActiveLocked(ready);
+            AssignWorkerToActiveLocked(ready, pending.EstimatedWeightMs);
             pending.AssignmentTcs.TrySetResult(new WorkerAssignment(ready, ready.Process!, ready.PipeClient!));
         }
 
         if (_scheduler.PendingCount == 0)
         {
-            TrimSurplusLookaheadWorkersLocked(allowSingleLookahead: true);
+            TrimSurplusLookaheadWorkersLocked(allowLookahead: true);
         }
 
         // 2. Ensure queued items have booting workers within baseline cap MaxActiveWorkers
@@ -1480,7 +2353,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 continue;
             }
 
-            if (CountBootingLocked() >= SupervisorOptions.MaxConcurrentBoots)
+            if (CountBootingLocked() >= _maxConcurrentBoots)
             {
                 break;
             }
@@ -1520,26 +2393,58 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
         }
 
-        // 3. Strictly demand-gated, shimmed-only, RAM-guarded +1 lookahead standby slot.
-        //    Permitted only when all four guards hold simultaneously, TotalResident <= MaxActiveWorkers + 1,
-        //    and the global MaxConcurrentBoots throttle allows another boot.
+        // 3. Strictly demand-gated, shimmed-only, effective-RAM-guarded bounded multi-worker
+        //    lookahead (S2 B). Permits up to min(pendingShards, finishingSoonWorkers, MaxConcurrentBoots)
+        //    lookahead slots above ActiveCap with 1-for-1 slot reservation per finishing-soon worker
+        //    (remainingMs <= B_boot) so overrun shards never trigger repeated re-spawns.
         if (!_drainingWhenIdle &&
-            CountActiveLocked() == ActiveCap &&
-            CountTotalSlotsLocked() < ActiveCap + 1 &&
-            CountBootingLocked() < SupervisorOptions.MaxConcurrentBoots &&
             _launcher.UsesCleanShim &&
-            _scheduler.TryPeekNextBootCandidate(out int lookaheadVersion, out PendingWorkItem? lookaheadItem) &&
-            lookaheadItem is not null &&
-            !lookaheadItem.Cancelled &&
-            _memoryProbe.GetAvailablePhysicalBytes() >= _options.LookaheadMinAvailableMemoryBytes)
+            CountActiveLocked() == ActiveCap &&
+            _scheduler.PendingCount > 0)
         {
-            LaunchWorkerLocked(
-                lookaheadVersion,
-                lookaheadItem.PreferredWorkerId,
-                lookaheadItem.ProjectRoot,
-                lookaheadItem.BootTimeout,
-                WorkerBootPurpose.Lookahead);
+            ReconcileLookaheadReservationsLocked();
+            int lookaheadCap = ComputeLookaheadCapLocked();
+            int reservedLookahead = CountLiveLookaheadWorkersLocked();
+
+            while (CountTotalSlotsLocked() < ActiveCap + lookaheadCap &&
+                   reservedLookahead < lookaheadCap &&
+                   CountBootingLocked() < _maxConcurrentBoots &&
+                   EvaluateRamAdmissionLocked().EffectiveAvailableBytes >= _options.LookaheadMinAvailableMemoryBytes)
+            {
+                ManagedWorker? targetActive = FindNextUnreservedFinishingSoonWorkerLocked();
+                if (targetActive is null)
+                {
+                    break;
+                }
+
+                if (!TryPeekNextUnreservedLookaheadCandidateLocked(
+                        reservedLookahead,
+                        out int lookaheadVersion,
+                        out PendingWorkItem? lookaheadItem) ||
+                    lookaheadItem is null ||
+                    lookaheadItem.Cancelled)
+                {
+                    break;
+                }
+
+                ManagedWorker? launched = LaunchWorkerLocked(
+                    lookaheadVersion,
+                    lookaheadItem.PreferredWorkerId,
+                    lookaheadItem.ProjectRoot,
+                    lookaheadItem.BootTimeout,
+                    WorkerBootPurpose.Lookahead,
+                    reservedForActiveSlotId: targetActive.SlotId);
+
+                if (launched is null)
+                {
+                    break;
+                }
+
+                reservedLookahead++;
+            }
         }
+
+        UpdateLookaheadWakeTimerLocked();
 
         // 4. Inside baseline cap MaxActiveWorkers: replenish background standby targets
         //    only when no pending item is starving for slots.
@@ -1552,7 +2457,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     continue;
                 }
 
-                if (CountBootingLocked() >= SupervisorOptions.MaxConcurrentBoots)
+                if (CountBootingLocked() >= _maxConcurrentBoots)
                 {
                     break;
                 }
@@ -1565,7 +2470,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
                 while (currentStandbyAndBooting < targetCount &&
                        CountTotalSlotsLocked() < ActiveCap &&
-                       CountBootingLocked() < SupervisorOptions.MaxConcurrentBoots &&
+                       CountBootingLocked() < _maxConcurrentBoots &&
                        IsRamAdmissionAllowedLocked())
                 {
                     LaunchWorkerLocked(
@@ -1580,15 +2485,12 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
     }
 
-    private void TrimSurplusLookaheadWorkersLocked(bool allowSingleLookahead)
+    private void TrimSurplusLookaheadWorkersLocked(bool allowLookahead)
     {
-        int maxAllowed = allowSingleLookahead &&
-                         !_drainingWhenIdle &&
-                         _launcher.UsesCleanShim &&
-                         CountActiveLocked() == ActiveCap &&
-                         _scheduler.PendingCount > 0
-            ? ActiveCap + 1
-            : ActiveCap;
+        int allowedLookahead = allowLookahead
+            ? ComputeLookaheadCapLocked()
+            : 0;
+        int maxAllowed = ActiveCap + allowedLookahead;
 
         while (CountNonTerminatingWorkersLocked() > maxAllowed)
         {
@@ -1690,18 +2592,22 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             w.PipeClient is { IsConnected: true });
     }
 
-    private void AssignWorkerToActiveLocked(ManagedWorker worker)
+    private void AssignWorkerToActiveLocked(ManagedWorker worker, double estimatedWeightMs = 0.0)
     {
         worker.State = WorkerState.Active;
+        worker.ActiveStartTimestamp = _timeProvider.GetTimestamp();
+        worker.EstimatedDurationMs = Math.Max(0.0, estimatedWeightMs);
+        worker.ReservedForActiveSlotId = null;
         DetachDisconnectHandlerLocked(worker);
     }
 
-    private void LaunchWorkerLocked(
+    private ManagedWorker? LaunchWorkerLocked(
         int version,
         string? preferredWorkerId,
         string? projectRootOverride,
         TimeSpan bootTimeout,
-        WorkerBootPurpose purpose)
+        WorkerBootPurpose purpose,
+        Guid? reservedForActiveSlotId = null)
     {
         RevitInstallation? installation = _discovery.TryFindInstallation(version);
         if (installation is null)
@@ -1710,7 +2616,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 $"Autodesk Revit {version} installation was not found.");
             FailOnePendingLocked(version, projectRootOverride, missingEx);
             _standbyTargets.Remove(version);
-            return;
+            return null;
         }
 
         string workerId = string.IsNullOrWhiteSpace(preferredWorkerId)
@@ -1729,12 +2635,286 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             projectRoot,
             bootTimeout,
             purpose,
-            linkedBootCts);
+            linkedBootCts)
+        {
+            ReservedForActiveSlotId = reservedForActiveSlotId
+        };
 
         _workers.Add(worker);
         Log($"[supervisor] Launching worker (Revit {version}, workerId={workerId}, purpose={purpose}, root='{projectRoot}').");
 
         TrackBackgroundTask(Task.Run(() => BootWorkerAsync(worker)));
+        return worker;
+    }
+
+    private double GetCachedBootDurationMsLocked(int version)
+    {
+        if (_cachedBootDurationMs.TryGetValue(version, out double cachedMs) &&
+            double.IsFinite(cachedMs) &&
+            cachedMs > 0.0)
+        {
+            return cachedMs;
+        }
+
+        return FixtureTimingCache.DefaultBootDurationPriorMs;
+    }
+
+    private double GetRemainingDurationMsLocked(ManagedWorker worker)
+    {
+        double elapsedMs = Math.Max(0.0, _timeProvider.GetElapsedTime(worker.ActiveStartTimestamp).TotalMilliseconds);
+        return Math.Max(0.0, worker.EstimatedDurationMs - elapsedMs);
+    }
+
+    private int CountFinishingSoonWorkersLocked()
+    {
+        int count = 0;
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.State == WorkerState.Active &&
+                GetRemainingDurationMsLocked(worker) <= GetCachedBootDurationMsLocked(worker.Version))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private int CountLiveLookaheadWorkersLocked()
+    {
+        int count = 0;
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.Purpose == WorkerBootPurpose.Lookahead &&
+                worker.State is WorkerState.Booting or WorkerState.ReadyStandby)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private int ComputeLookaheadCapLocked()
+    {
+        if (_drainingWhenIdle ||
+            !_launcher.UsesCleanShim ||
+            CountActiveLocked() < ActiveCap ||
+            _scheduler.PendingCount == 0)
+        {
+            return 0;
+        }
+
+        int finishingSoon = CountFinishingSoonWorkersLocked();
+        if (finishingSoon <= 0)
+        {
+            return 0;
+        }
+
+        return Math.Min(_scheduler.PendingCount, Math.Min(finishingSoon, _maxConcurrentBoots));
+    }
+
+    private void ReconcileLookaheadReservationsLocked()
+    {
+        var activeIds = new HashSet<Guid>();
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.State == WorkerState.Active)
+            {
+                activeIds.Add(worker.SlotId);
+            }
+        }
+
+        var reservedActiveIds = new HashSet<Guid>();
+        var staleLookaheads = new List<ManagedWorker>();
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.Purpose != WorkerBootPurpose.Lookahead ||
+                worker.State is not (WorkerState.Booting or WorkerState.ReadyStandby))
+            {
+                continue;
+            }
+
+            if (worker.ReservedForActiveSlotId is Guid targetId &&
+                activeIds.Contains(targetId) &&
+                reservedActiveIds.Add(targetId))
+            {
+                continue;
+            }
+
+            worker.ReservedForActiveSlotId = null;
+            staleLookaheads.Add(worker);
+        }
+
+        foreach (ManagedWorker stale in staleLookaheads)
+        {
+            ManagedWorker? replacement = FindNextUnreservedFinishingSoonWorkerLocked(reservedActiveIds);
+            if (replacement is null)
+            {
+                break;
+            }
+
+            stale.ReservedForActiveSlotId = replacement.SlotId;
+            reservedActiveIds.Add(replacement.SlotId);
+        }
+    }
+
+    private ManagedWorker? FindNextUnreservedFinishingSoonWorkerLocked(HashSet<Guid>? alreadyReservedOverride = null)
+    {
+        HashSet<Guid> reserved;
+        if (alreadyReservedOverride is not null)
+        {
+            reserved = alreadyReservedOverride;
+        }
+        else
+        {
+            reserved = new HashSet<Guid>();
+            foreach (ManagedWorker worker in _workers)
+            {
+                if (worker.Purpose == WorkerBootPurpose.Lookahead &&
+                    worker.State is WorkerState.Booting or WorkerState.ReadyStandby &&
+                    worker.ReservedForActiveSlotId is Guid targetId)
+                {
+                    reserved.Add(targetId);
+                }
+            }
+        }
+
+        ManagedWorker? best = null;
+        double bestRemainingMs = double.PositiveInfinity;
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.State != WorkerState.Active || reserved.Contains(worker.SlotId))
+            {
+                continue;
+            }
+
+            double remainingMs = GetRemainingDurationMsLocked(worker);
+            double bootMs = GetCachedBootDurationMsLocked(worker.Version);
+            if (remainingMs > bootMs)
+            {
+                continue;
+            }
+
+            if (best is null ||
+                remainingMs < bestRemainingMs ||
+                (Math.Abs(remainingMs - bestRemainingMs) <= 1e-9 && worker.SlotId.CompareTo(best.SlotId) < 0))
+            {
+                best = worker;
+                bestRemainingMs = remainingMs;
+            }
+        }
+
+        return best;
+    }
+
+    private bool TryPeekNextUnreservedLookaheadCandidateLocked(
+        int skipCount,
+        out int version,
+        out PendingWorkItem? item)
+    {
+        IReadOnlyList<(Guid RunId, int Version, PendingWorkItem Item)> orderedPending =
+            _scheduler.GetRoundRobinPlan();
+        int nonCancelledSeen = 0;
+        foreach ((Guid _, int candidateVersion, PendingWorkItem candidateItem) in orderedPending)
+        {
+            if (candidateItem.Cancelled)
+            {
+                continue;
+            }
+
+            if (nonCancelledSeen == skipCount)
+            {
+                version = candidateVersion;
+                item = candidateItem;
+                return true;
+            }
+
+            nonCancelledSeen++;
+        }
+
+        version = 0;
+        item = null;
+        return false;
+    }
+
+    private void UpdateLookaheadWakeTimerLocked()
+    {
+        if (_draining ||
+            _disposed ||
+            _drainingWhenIdle ||
+            !_launcher.UsesCleanShim ||
+            CountActiveLocked() < ActiveCap)
+        {
+            DisarmLookaheadWakeTimerLocked();
+            return;
+        }
+
+        int pendingShards = _scheduler.PendingCount;
+        int liveLookahead = CountLiveLookaheadWorkersLocked();
+        if (pendingShards <= liveLookahead || liveLookahead >= _maxConcurrentBoots)
+        {
+            DisarmLookaheadWakeTimerLocked();
+            return;
+        }
+
+        double? earliestDelayMs = null;
+        foreach (ManagedWorker worker in _workers)
+        {
+            if (worker.State != WorkerState.Active)
+            {
+                continue;
+            }
+
+            double remainingMs = GetRemainingDurationMsLocked(worker);
+            double bootMs = GetCachedBootDurationMsLocked(worker.Version);
+            double delayMs = remainingMs - bootMs;
+            if (delayMs > 0.0 && (!earliestDelayMs.HasValue || delayMs < earliestDelayMs.Value))
+            {
+                earliestDelayMs = delayMs;
+            }
+        }
+
+        if (!earliestDelayMs.HasValue)
+        {
+            DisarmLookaheadWakeTimerLocked();
+            return;
+        }
+
+        long dueTicks = Math.Max(1L, (long)Math.Ceiling(earliestDelayMs.Value * TimeSpan.TicksPerMillisecond));
+        long maxTicks = TimeSpan.FromDays(1).Ticks;
+        var dueTime = TimeSpan.FromTicks(Math.Min(dueTicks, maxTicks));
+
+        if (_lookaheadWakeTimer is null)
+        {
+            _lookaheadWakeTimer = _timeProvider.CreateTimer(
+                OnLookaheadWakeTimerElapsed,
+                state: null,
+                dueTime: dueTime,
+                period: Timeout.InfiniteTimeSpan);
+        }
+        else
+        {
+            _lookaheadWakeTimer.Change(dueTime, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void DisarmLookaheadWakeTimerLocked()
+    {
+        _lookaheadWakeTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    }
+
+    private void OnLookaheadWakeTimerElapsed(object? state)
+    {
+        lock (_sync)
+        {
+            if (_draining || _disposed || _drainingWhenIdle)
+            {
+                return;
+            }
+
+            ScheduleLocked();
+        }
     }
 
     private async Task BootWorkerAsync(ManagedWorker worker)
@@ -1771,7 +2951,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         PendingWorkItem? matched = DequeuePendingForWorkerLocked(worker.Version, worker.ProjectRoot);
                         if (matched is not null)
                         {
-                            worker.State = WorkerState.Active;
+                            AssignWorkerToActiveLocked(worker, matched.EstimatedWeightMs);
                             matched.AssignmentTcs.TrySetResult(new WorkerAssignment(worker, process, pipeClient));
                             worker.WarmWaitTcs.TrySetResult(true);
                             Log($"[supervisor] Worker PID={process.ProcessId} (Revit {worker.Version}) ready ({worker.State}).");
@@ -1794,15 +2974,20 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         existingReady < standbyTarget &&
                         CountNonTerminatingWorkersLocked() <= ActiveCap;
 
+                    int allowedLookaheadCap = _launcher.UsesCleanShim
+                        ? ComputeLookaheadCapLocked()
+                        : 0;
+
                     bool keepAsLookaheadStandby =
                         !_drainingWhenIdle &&
+                        _launcher.UsesCleanShim &&
+                        allowedLookaheadCap > 0 &&
                         _scheduler.HasPendingMatching((v, item) =>
                             !item.Cancelled &&
                             v == worker.Version &&
                             ProjectRootsEqual(item.ProjectRoot, worker.ProjectRoot)) &&
                         CountActiveLocked() == ActiveCap &&
-                        CountNonTerminatingWorkersLocked() <= ActiveCap + (_launcher.UsesCleanShim ? 1 : 0) &&
-                        _workers.Count(w => w != worker && w.State is WorkerState.Booting or WorkerState.ReadyStandby) == 0;
+                        CountNonTerminatingWorkersLocked() <= ActiveCap + allowedLookaheadCap;
 
                     if (keepAsStandbyTarget || keepAsLookaheadStandby)
                     {
@@ -1908,6 +3093,7 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                         worker.WorkerId = process.WorkerId;
                         worker.Process = process;
                         worker.PipeClient = pipeClient;
+                        worker.BootDuration = bootResult.BootDuration;
                         shouldAbortProtected = _draining || _disposed || worker.State == WorkerState.Terminating || IsBootCancellationRequestedSafe(worker);
                         if (shouldAbortProtected)
                         {
@@ -1924,12 +3110,15 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 }
                 else
                 {
+                    long? postGateLaunchTimestamp = null;
                     process = await TestExecutionHelper.LaunchWithJournalCreationGateAsync(
                         _launcher,
                         launchRequest,
                         worker.BootTimeout,
                         _diagnosticLogger,
-                        worker.BootCts.Token).ConfigureAwait(false);
+                        worker.BootCts.Token,
+                        maxConcurrentBoots: MaxConcurrentBoots,
+                        onBeforePostGateLaunch: () => postGateLaunchTimestamp = _timeProvider.GetTimestamp()).ConfigureAwait(false);
 
                     bool shouldAbort;
                     lock (_sync)
@@ -1975,6 +3164,14 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     {
                         await pipeClient.ConnectAndWaitForReadyAsync(process, worker.BootTimeout, timeoutCts.Token)
                             .ConfigureAwait(false);
+                        if (postGateLaunchTimestamp is long startTimestamp)
+                        {
+                            TimeSpan measuredBoot = _timeProvider.GetElapsedTime(startTimestamp);
+                            lock (_sync)
+                            {
+                                worker.BootDuration = measuredBoot;
+                            }
+                        }
                     }
                     catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !IsBootCancellationRequestedSafe(worker))
                     {
@@ -2050,6 +3247,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                     ? parsedRetry
                     : 0;
                 nextRetryIndex = Math.Max(nextRetryIndex, failedIndex) + 1;
+
+                lock (_sync)
+                {
+                    worker.PrePipeRetryCount++;
+                }
 
                 Log(
                     $"[supervisor] Worker PID={ex.ProcessId} (Revit {worker.Version}, workerId={abortedId}) exited " +
@@ -2177,6 +3379,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             }
             else if (bootFailureError is not null)
             {
+                if (worker.PrePipeRetryCount > 0 && !bootFailureError.Data.Contains("PrePipeRetryCount"))
+                {
+                    bootFailureError.Data["PrePipeRetryCount"] = worker.PrePipeRetryCount;
+                }
+
                 worker.WarmWaitTcs.TrySetException(bootFailureError);
                 FailOnePendingLocked(worker.Version, worker.ProjectRoot, bootFailureError);
                 if (_standbyTargets.Remove(worker.Version))
@@ -2245,6 +3452,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
             _idleTimer?.Dispose();
             _idleTimer = null;
+            _lookaheadWakeTimer?.Dispose();
+            _lookaheadWakeTimer = null;
         }
 
         ipcServer?.StopAcceptingNewConnections();
@@ -2628,11 +3837,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             TotalResident = booting + readyStandby + active,
             ActiveCap = ActiveCap,
             AdmissionFloor = admissionFloor,
-            MaxConcurrentBoots = SupervisorOptions.MaxConcurrentBoots,
+            MaxConcurrentBoots = _maxConcurrentBoots,
             AvailableMemoryBytes = availableBytes,
             EffectiveAvailableMemoryBytes = effectiveAvailableBytes,
             RamAdmissionAllowed = ramAdmissionAllowed,
-            BootThrottled = booting >= SupervisorOptions.MaxConcurrentBoots,
+            BootThrottled = booting >= _maxConcurrentBoots,
             QueuedRuns = _scheduler.PendingCount,
             ActiveRuns = _inFlightRuns + _preparingRuns,
             ActiveWarmCalls = _activeWarmCalls,
@@ -2719,19 +3928,69 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             StringComparison.OrdinalIgnoreCase);
     }
 
+    private async Task EmitProgressAsync(string progressRunId, ProgressEvent progressEvent)
+    {
+        if (!_progressListeners.TryGetValue(progressRunId, out Func<ProgressEvent, Task>? listener))
+        {
+            return;
+        }
+
+        try
+        {
+            await listener(progressEvent).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            _progressListeners.TryRemove(progressRunId, out _);
+        }
+        catch (ObjectDisposedException)
+        {
+            _progressListeners.TryRemove(progressRunId, out _);
+        }
+        catch (Exception ex)
+        {
+            Log($"[progress] Warning: progress listener error for run '{progressRunId}': {ex.Message}");
+        }
+    }
+
     private async Task ExecuteShardAsync(
         Guid runId,
+        string progressRunId,
         OneShotRunOptions options,
         string runProjectRoot,
         ShardExecutionState state,
         string shardAssemblyPath,
         string? preferredWorkerId,
-        CancellationTokenSource shardRunCts)
+        CancellationTokenSource shardRunCts,
+        Action? sampleRam = null)
     {
         WorkerAssignment? assignment = null;
+        long shardStartTimestamp = 0;
         if (!string.IsNullOrWhiteSpace(preferredWorkerId))
         {
             state.WorkerId = preferredWorkerId;
+        }
+
+        long queueStartTimestamp = _timeProvider.GetTimestamp();
+        long? execStartTimestamp = null;
+        var failureEmitTasksLock = new object();
+        var failureEmitTasks = new List<Task>();
+
+        async Task FlushFailureEmitTasksAsync()
+        {
+            Task[] pending;
+            lock (failureEmitTasksLock)
+            {
+                if (failureEmitTasks.Count == 0)
+                {
+                    return;
+                }
+
+                pending = failureEmitTasks.ToArray();
+                failureEmitTasks.Clear();
+            }
+
+            await Task.WhenAll(pending).ConfigureAwait(false);
         }
 
         try
@@ -2742,27 +4001,170 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
                 preferredWorkerId,
                 runProjectRoot,
                 options.BootTimeout,
-                shardRunCts.Token).ConfigureAwait(false);
+                shardRunCts.Token,
+                estimatedWeightMs: state.Shard.EstimatedWeightMs).ConfigureAwait(false);
 
+            state.QueueWaitDuration = _timeProvider.GetElapsedTime(queueStartTimestamp);
             state.WorkerId = assignment.Worker.WorkerId;
+            state.BootDuration = assignment.Worker.BootDuration;
+            shardStartTimestamp = _timeProvider.GetTimestamp();
+            execStartTimestamp = shardStartTimestamp;
+            state.ExecutionStartTimestamp = shardStartTimestamp;
+            state.PrePipeRetryCount = assignment.Worker.PrePipeRetryCount;
             state.Dispatched = true;
+            sampleRam?.Invoke();
 
             // Lazy auto-start policy: keep at least 1 standby worker only for CURRENT_LATEST_VERSION
             // unless already warmed higher (e.g., 2). Older versions keep target=0 unless explicitly warmed.
             ApplyLazyLatestPolicyOnDispatch(options.RevitVersion);
 
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardStarted,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                TestCount = state.Shard.TotalMethodCount,
+                EstimatedMs = state.Shard.EstimatedWeightMs
+            }).ConfigureAwait(false);
             state.Outcome = await TestExecutionHelper.ExecuteShardOnReadyWorkerAsync(
                 assignment.Process,
                 assignment.PipeClient,
                 shardAssemblyPath,
                 state.Shard.RicaunTestFilters,
+                options.InactivityTimeout,
                 options.ExecutionTimeout,
                 _diagnosticLogger,
-                shardRunCts.Token).ConfigureAwait(false);
+                shardRunCts.Token,
+                onTestCompleted: test =>
+                {
+                    state.RecordCompletedStreamedTest(test);
+                    if (test is not null && !test.Success && !test.Skipped && _progressListeners.ContainsKey(progressRunId))
+                    {
+                        Task emitTask = EmitProgressAsync(progressRunId, new ProgressEvent
+                        {
+                            Kind = ProgressEventKinds.Failure,
+                            RunId = progressRunId,
+                            Version = options.RevitVersion,
+                            ShardIndex = state.ShardIndex,
+                            WorkerId = state.WorkerId,
+                            TestName = test.FullName,
+                            Reason = test.Message ?? "Test failed."
+                        });
+                        lock (failureEmitTasksLock)
+                        {
+                            failureEmitTasks.Add(emitTask);
+                        }
+                    }
+                }).ConfigureAwait(false);
+
+            await FlushFailureEmitTasksAsync().ConfigureAwait(false);
+
+            (int passed, int failed, int skipped) = TestExecutionHelper.CountStreamedTestOutcomes(
+                state.Outcome.Value.Execution.StreamedTests);
+            double actualMs = Math.Max(0.0, (state.Outcome.Value.FinishTime - state.Outcome.Value.StartTime).TotalMilliseconds);
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardCompleted,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                ActualMs = actualMs,
+                Passed = passed,
+                Failed = failed,
+                Skipped = skipped,
+                Status = failed > 0 ? "failed" : "passed"
+            }).ConfigureAwait(false);
+        }
+        catch (PipeExecutionTimeoutException ex)
+        {
+            await FlushFailureEmitTasksAsync().ConfigureAwait(false);
+            state.Error = ex;
+            IReadOnlyList<ricaun.NUnit.Models.TestModel> completed = state.SnapshotCompletedStreamedTests();
+            IReadOnlyList<string> unexecuted = TestExecutionHelper.ComputeUnexecutedTests(
+                state.Shard.Fixtures,
+                completed);
+            (int passed, int failed, int skipped) = TestExecutionHelper.CountStreamedTestOutcomes(completed);
+
+            Log(
+                $"[watchdog] Shard {state.ShardIndex} ({state.WorkerId ?? "unknown"}) timed out " +
+                $"({ex.TimeoutKind}, lastCompleted='{ex.LastCompletedTest}', silent={ex.SilentDuration.TotalSeconds:F1}s); " +
+                "leaving healthy sibling shards running.");
+
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Failure,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                Reason = ex.Message,
+                TimeoutKind = ex.TimeoutKind,
+                LastCompletedTest = ex.LastCompletedTest,
+                SilentDurationMs = ex.SilentDuration.TotalMilliseconds,
+                UnexecutedTests = unexecuted
+            }).ConfigureAwait(false);
+
+            double actualMs = shardStartTimestamp > 0
+                ? Math.Max(0.0, _timeProvider.GetElapsedTime(shardStartTimestamp).TotalMilliseconds)
+                : 0.0;
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardCompleted,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                ActualMs = actualMs,
+                Passed = passed,
+                Failed = failed,
+                Skipped = skipped,
+                Status = "timeout"
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            await FlushFailureEmitTasksAsync().ConfigureAwait(false);
+            if (ex.Data.Contains("PrePipeRetryCount") &&
+                ex.Data["PrePipeRetryCount"] is int retries &&
+                retries > state.PrePipeRetryCount)
+            {
+                state.PrePipeRetryCount = retries;
+            }
+
             state.Error = ex;
+            IReadOnlyList<ricaun.NUnit.Models.TestModel> completed = state.SnapshotCompletedStreamedTests();
+            (int passed, int failed, int skipped) = TestExecutionHelper.CountStreamedTestOutcomes(completed);
+
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Failure,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                Reason = ex.Message
+            }).ConfigureAwait(false);
+
+            double actualMs = shardStartTimestamp > 0
+                ? Math.Max(0.0, _timeProvider.GetElapsedTime(shardStartTimestamp).TotalMilliseconds)
+                : 0.0;
+            await EmitProgressAsync(progressRunId, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardCompleted,
+                RunId = progressRunId,
+                Version = options.RevitVersion,
+                ShardIndex = state.ShardIndex,
+                WorkerId = state.WorkerId,
+                ActualMs = actualMs,
+                Passed = passed,
+                Failed = failed,
+                Skipped = skipped,
+                Status = "error"
+            }).ConfigureAwait(false);
+
             try
             {
                 shardRunCts.Cancel();
@@ -2773,11 +4175,357 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
         finally
         {
+            state.Finished = true;
+            if (execStartTimestamp is long startTs)
+            {
+                state.ActualDuration = _timeProvider.GetElapsedTime(startTs);
+            }
+            else if (!state.Dispatched && !state.QueueWaitDuration.HasValue)
+            {
+                state.QueueWaitDuration = _timeProvider.GetElapsedTime(queueStartTimestamp);
+            }
+
+            sampleRam?.Invoke();
             if (assignment is not null)
             {
                 await ReleaseAndTerminateConsumedWorkerAsync(assignment.Worker).ConfigureAwait(false);
             }
         }
+    }
+
+    private RunTelemetryRecord? PersistRunTelemetry(
+        string runId,
+        DateTimeOffset timestampUtc,
+        OneShotRunOptions options,
+        string fullTrxPath,
+        OneShotRunResult result,
+        ShardExecutionState[]? shardStates,
+        string waveMode,
+        int unitCount,
+        double makespanMs,
+        IReadOnlyList<ulong> ramSamples,
+        int historyCap)
+    {
+        try
+        {
+            (string snapshotPath, string? tfm) = RunTelemetryStore.ResolveSnapshotPath(options.RevitVersion, fullTrxPath);
+
+            var shardRecords = new List<ShardTelemetryRecord>();
+            var dispatchedDurationsMs = new List<double>();
+            var bootDurationsMs = new List<double>();
+            var queueWaitsMs = new List<double>();
+            double sumTestDurationMs = 0.0;
+            int prePipeRetryCount = 0;
+            int inactivityTimeoutCount = 0;
+            int hardTimeoutCount = 0;
+
+            if (shardStates is not null)
+            {
+                foreach (ShardExecutionState? state in shardStates)
+                {
+                    if (state is null)
+                    {
+                        continue;
+                    }
+
+                    prePipeRetryCount += state.PrePipeRetryCount;
+                    double actualMs = state.ActualDuration is TimeSpan actual && actual >= TimeSpan.Zero && double.IsFinite(actual.TotalMilliseconds)
+                        ? actual.TotalMilliseconds
+                        : 0.0;
+                    if (state.Dispatched)
+                    {
+                        dispatchedDurationsMs.Add(actualMs);
+                    }
+
+                    double? bootMs = null;
+                    if (state.BootDuration is TimeSpan boot && boot > TimeSpan.Zero && double.IsFinite(boot.TotalMilliseconds))
+                    {
+                        bootMs = boot.TotalMilliseconds;
+                        bootDurationsMs.Add(bootMs.Value);
+                    }
+
+                    double? queueWaitMs = null;
+                    if (state.QueueWaitDuration is TimeSpan q && q >= TimeSpan.Zero && double.IsFinite(q.TotalMilliseconds))
+                    {
+                        queueWaitMs = q.TotalMilliseconds;
+                        queueWaitsMs.Add(queueWaitMs.Value);
+                    }
+
+                    IReadOnlyList<ricaun.NUnit.Models.TestModel> executedTests = CollectExecutedTestModels(state);
+                    foreach (ricaun.NUnit.Models.TestModel test in executedTests)
+                    {
+                        if (double.IsFinite(test.Time) && test.Time > 0.0)
+                        {
+                            sumTestDurationMs += test.Time;
+                        }
+                    }
+
+                    string? timeoutKind = null;
+                    string? lastCompletedTest = state.LastCompletedTest;
+                    string status;
+                    if (state.Error is PipeExecutionTimeoutException pte)
+                    {
+                        status = "timeout";
+                        timeoutKind = pte.TimeoutKind;
+                        lastCompletedTest = pte.LastCompletedTest;
+                        if (string.Equals(pte.TimeoutKind, PipeExecutionTimeoutException.HardKind, StringComparison.OrdinalIgnoreCase))
+                        {
+                            hardTimeoutCount++;
+                        }
+                        else
+                        {
+                            inactivityTimeoutCount++;
+                        }
+                    }
+                    else if (state.Error is OperationCanceledException)
+                    {
+                        status = "cancelled";
+                    }
+                    else if (state.Error is not null)
+                    {
+                        status = "failed";
+                    }
+                    else if (state.Outcome.HasValue)
+                    {
+                        status = "completed";
+                    }
+                    else
+                    {
+                        status = "notDispatched";
+                    }
+
+                    IReadOnlyList<string> unexecutedTests = ComputeUnexecutedTests(state.Shard, executedTests);
+                    shardRecords.Add(new ShardTelemetryRecord
+                    {
+                        ShardIndex = state.ShardIndex,
+                        WorkerId = state.WorkerId,
+                        EstimatedMs = state.Shard.EstimatedWeightMs,
+                        ActualMs = Math.Round(actualMs, 2),
+                        TestCount = state.Shard.TotalMethodCount,
+                        BootMs = bootMs.HasValue ? Math.Round(bootMs.Value, 2) : null,
+                        QueueWaitMs = queueWaitMs.HasValue ? Math.Round(queueWaitMs.Value, 2) : null,
+                        Status = status,
+                        TimeoutKind = timeoutKind,
+                        LastCompletedTest = lastCompletedTest,
+                        UnexecutedTests = unexecutedTests
+                    });
+                }
+            }
+
+            double idleSkewPct = RunTelemetryStore.ComputeIdleSkewPct(dispatchedDurationsMs);
+            double? bootMinMs = bootDurationsMs.Count > 0 ? Math.Round(bootDurationsMs.Min(), 2) : null;
+            double? bootAvgMs = bootDurationsMs.Count > 0 ? Math.Round(bootDurationsMs.Average(), 2) : null;
+            double? bootMaxMs = bootDurationsMs.Count > 0 ? Math.Round(bootDurationsMs.Max(), 2) : null;
+            double? queueWaitAvgMs = queueWaitsMs.Count > 0 ? Math.Round(queueWaitsMs.Average(), 2) : null;
+
+            ulong? ramMinBytes = null;
+            ulong? ramAvgBytes = null;
+            if (ramSamples.Count > 0)
+            {
+                ulong min = ramSamples[0];
+                double sum = 0.0;
+                foreach (ulong sample in ramSamples)
+                {
+                    if (sample < min)
+                    {
+                        min = sample;
+                    }
+
+                    sum += sample;
+                }
+
+                ramMinBytes = min;
+                ramAvgBytes = (ulong)Math.Round(sum / ramSamples.Count);
+            }
+
+            var record = new RunTelemetryRecord
+            {
+                RunId = runId,
+                TimestampUtc = timestampUtc,
+                RevitVersion = options.RevitVersion,
+                Tfm = tfm,
+                ShardGranularity = options.ShardGranularity.ToString(),
+                SplitThresholdSeconds = options.SplitThresholdSeconds,
+                WaveMode = waveMode,
+                ActiveCap = ActiveCap,
+                MaxConcurrentBoots = MaxConcurrentBoots,
+                ShardCount = result.ShardCount,
+                UnitCount = unitCount,
+                TotalTests = result.TotalTests,
+                Passed = result.PassedTests,
+                Failed = result.FailedTests,
+                Skipped = result.SkippedTests,
+                ZeroMatches = result.ZeroMatches,
+                MakespanMs = Math.Round(Math.Max(0.0, makespanMs), 2),
+                SumTestDurationMs = Math.Round(sumTestDurationMs, 2),
+                IdleSkewPct = idleSkewPct,
+                BootMinMs = bootMinMs,
+                BootAvgMs = bootAvgMs,
+                BootMaxMs = bootMaxMs,
+                QueueWaitAvgMs = queueWaitAvgMs,
+                RamMinBytes = ramMinBytes,
+                RamAvgBytes = ramAvgBytes,
+                PrePipeRetryCount = prePipeRetryCount,
+                InactivityTimeoutCount = inactivityTimeoutCount,
+                HardTimeoutCount = hardTimeoutCount,
+                ExitCode = result.ExitCode,
+                Error = result.Error,
+                TelemetrySnapshotPath = snapshotPath,
+                Shards = shardRecords
+            };
+
+            try
+            {
+                record.TelemetrySnapshotPath = _telemetryStore.WriteSnapshot(record, fullTrxPath);
+            }
+            catch (Exception snapEx)
+            {
+                Log($"[telemetry] Warning: failed to write telemetry snapshot '{snapshotPath}': {snapEx.Message}");
+            }
+
+            try
+            {
+                _telemetryStore.AppendRunRecord(record, historyCap);
+            }
+            catch (Exception histEx)
+            {
+                Log($"[telemetry] Warning: failed to append telemetry history '{_telemetryStore.HistoryFilePath}': {histEx.Message}");
+            }
+
+            return record;
+        }
+        catch (Exception ex)
+        {
+            Log($"[telemetry] Warning: failed to build run telemetry: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static OneShotRunResult WithTelemetrySummary(OneShotRunResult result, RunTelemetryRecord telemetry)
+    {
+        return new OneShotRunResult
+        {
+            Success = result.Success,
+            ExitCode = result.ExitCode,
+            Version = result.Version,
+            TrxPath = result.TrxPath,
+            WorkerIds = result.WorkerIds,
+            ShardCount = result.ShardCount,
+            TotalTests = result.TotalTests,
+            PassedTests = result.PassedTests,
+            FailedTests = result.FailedTests,
+            SkippedTests = result.SkippedTests,
+            ZeroMatches = result.ZeroMatches,
+            ShimEnabled = result.ShimEnabled,
+            LockedDesktop = result.LockedDesktop,
+            Error = result.Error,
+            WaveMode = telemetry.WaveMode,
+            MakespanMs = telemetry.MakespanMs,
+            IdleSkewPct = telemetry.IdleSkewPct,
+            InactivityTimeoutCount = telemetry.InactivityTimeoutCount,
+            HardTimeoutCount = telemetry.HardTimeoutCount,
+            TelemetrySnapshotPath = telemetry.TelemetrySnapshotPath
+        };
+    }
+
+    private static IReadOnlyList<ricaun.NUnit.Models.TestModel> CollectExecutedTestModels(ShardExecutionState state)
+    {
+        if (state.Outcome.HasValue)
+        {
+            ricaun.NUnit.Models.TestAssemblyModel? assemblyModel = state.Outcome.Value.Execution.AssemblyResult;
+            if (assemblyModel?.Tests is { Count: > 0 })
+            {
+                var models = new List<ricaun.NUnit.Models.TestModel>();
+                foreach (ricaun.NUnit.Models.TestTypeModel typeModel in assemblyModel.Tests)
+                {
+                    if (typeModel?.Tests is null)
+                    {
+                        continue;
+                    }
+
+                    foreach (ricaun.NUnit.Models.TestModel test in typeModel.Tests)
+                    {
+                        if (test is not null)
+                        {
+                            models.Add(test);
+                        }
+                    }
+                }
+
+                if (models.Count > 0)
+                {
+                    return models;
+                }
+            }
+
+            if (state.Outcome.Value.Execution.StreamedTests is { Count: > 0 } streamed)
+            {
+                return streamed;
+            }
+        }
+
+        return state.SnapshotCompletedStreamedTests();
+    }
+
+    private static IReadOnlyList<string> ComputeUnexecutedTests(
+        TestShardPlan shard,
+        IReadOnlyList<ricaun.NUnit.Models.TestModel> executedTests)
+    {
+        if (shard.Fixtures is null || shard.Fixtures.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var planned = new List<string>();
+        var seenPlanned = new HashSet<string>(StringComparer.Ordinal);
+        foreach (DiscoveredFixtureTests fixture in shard.Fixtures)
+        {
+            foreach (string methodFullName in fixture.TestFullNames)
+            {
+                if (!string.IsNullOrWhiteSpace(methodFullName) && seenPlanned.Add(methodFullName))
+                {
+                    planned.Add(methodFullName);
+                }
+            }
+        }
+
+        if (planned.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var completedNames = new List<string>(executedTests.Count);
+        foreach (ricaun.NUnit.Models.TestModel test in executedTests)
+        {
+            if (!string.IsNullOrWhiteSpace(test?.FullName))
+            {
+                completedNames.Add(test.FullName);
+            }
+        }
+
+        var unexecuted = new List<string>();
+        foreach (string methodFullName in planned)
+        {
+            bool executed = false;
+            foreach (string completed in completedNames)
+            {
+                if (string.Equals(completed, methodFullName, StringComparison.Ordinal) ||
+                    (completed.StartsWith(methodFullName, StringComparison.Ordinal) &&
+                     completed.Length > methodFullName.Length &&
+                     completed[methodFullName.Length] is '.' or '('))
+                {
+                    executed = true;
+                    break;
+                }
+            }
+
+            if (!executed)
+            {
+                unexecuted.Add(methodFullName);
+            }
+        }
+
+        return unexecuted.Count == 0 ? Array.Empty<string>() : unexecuted;
     }
 
     private void UpdateTimingCacheFromCompletedShards(
@@ -2786,19 +4534,95 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
     {
         try
         {
-            var completedShards = shardStates
-                .Where(s => s is not null && s.Outcome.HasValue)
-                .Select(s => (
-                    s.Outcome!.Value.Execution.AssemblyResult,
-                    (IReadOnlyList<ricaun.NUnit.Models.TestModel>?)s.Outcome.Value.Execution.StreamedTests,
-                    (IReadOnlyList<DiscoveredFixtureTests>?)s.Shard.Fixtures));
+            var observations = shardStates
+                .Where(s => s is not null)
+                .Select(s =>
+                {
+                    bool succeeded = s.Error is null && s.Outcome.HasValue;
+                    IReadOnlyList<ricaun.NUnit.Models.TestModel>? streamedTests = s.Outcome.HasValue
+                        ? s.Outcome.Value.Execution.StreamedTests
+                        : s.SnapshotCompletedStreamedTests();
 
-            _timingCache.UpdateFromCompletedShards(revitVersion, completedShards);
+                    return new ShardTimingObservation(
+                        ShardFixtures: s.Shard.Fixtures,
+                        Succeeded: succeeded,
+                        AssemblyModel: s.Outcome?.Execution.AssemblyResult,
+                        StreamedTests: streamedTests,
+                        MethodCategories: BuildMethodCategoriesMap(s.Shard.Fixtures),
+                        BootDuration: s.BootDuration);
+                });
+
+            _timingCache.UpdateFromShardObservations(revitVersion, observations);
+            double refreshedBootMs = _timingCache.GetEffectiveBootDurationMs(revitVersion);
+            lock (_sync)
+            {
+                _cachedBootDurationMs[revitVersion] = refreshedBootMs;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
         {
             Log($"[sharding] Warning: failed to persist fixture timing cache for Revit {revitVersion}: {ex.Message}");
         }
+    }
+
+    private static IReadOnlyDictionary<string, string>? BuildMethodCategoriesMap(
+        IReadOnlyList<DiscoveredFixtureTests>? shardFixtures)
+    {
+        if (shardFixtures is null || shardFixtures.Count == 0)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (DiscoveredFixtureTests fixture in shardFixtures)
+        {
+            if (fixture.MethodCategories is not null)
+            {
+                foreach ((string methodFullName, IReadOnlyCollection<string> categories) in fixture.MethodCategories)
+                {
+                    string? canonical = DurationWeightedLptSharder.ResolveCanonicalCategory(categories);
+                    if (canonical is not null)
+                    {
+                        map[methodFullName] = canonical;
+                    }
+                }
+            }
+
+            string? fixtureCanonical = DurationWeightedLptSharder.ResolveCanonicalCategory(fixture.FixtureCategories);
+            if (fixtureCanonical is not null)
+            {
+                foreach (string methodFullName in fixture.TestFullNames)
+                {
+                    map.TryAdd(methodFullName, fixtureCanonical);
+                }
+            }
+        }
+
+        return map.Count > 0 ? map : null;
+    }
+
+    private static bool TryParseShardGranularity(
+        string? raw,
+        out ShardGranularity granularity,
+        out string? error)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            granularity = ShardGranularity.IsolatedDocMethods;
+            error = null;
+            return true;
+        }
+
+        if (Enum.TryParse(raw.Trim(), ignoreCase: true, out granularity) &&
+            Enum.IsDefined(typeof(ShardGranularity), granularity))
+        {
+            error = null;
+            return true;
+        }
+
+        granularity = ShardGranularity.IsolatedDocMethods;
+        error = $"Invalid shardGranularity '{raw}'. Expected IsolatedDocMethods, ThresholdMethods, or FixtureOnly.";
+        return false;
     }
 
     private static string? ResolveShardPreferredWorkerId(
@@ -2822,6 +4646,9 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
     private sealed class ShardExecutionState
     {
+        private readonly object _streamedLock = new();
+        private readonly List<ricaun.NUnit.Models.TestModel> _completedStreamedTests = new();
+
         public ShardExecutionState(int shardIndex, TestShardPlan shard)
         {
             ShardIndex = shardIndex;
@@ -2834,11 +4661,86 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         public string? WorkerId { get; set; }
 
-        public bool Dispatched { get; set; }
+        public TimeSpan? BootDuration { get; set; }
+
+        public TimeSpan? QueueWaitDuration { get; set; }
+
+        public TimeSpan? ActualDuration { get; set; }
+
+        public int PrePipeRetryCount { get; set; }
+
+        public string? LastCompletedTest
+        {
+            get
+            {
+                lock (_streamedLock)
+                {
+                    return _completedStreamedTests.Count == 0
+                        ? null
+                        : _completedStreamedTests[^1].FullName;
+                }
+            }
+        }
+
+        private bool _dispatched;
+        private bool _finished;
+        private long _executionStartTimestamp;
+
+        public bool Dispatched
+        {
+            get => Volatile.Read(ref _dispatched);
+            set => Volatile.Write(ref _dispatched, value);
+        }
+
+        public bool Finished
+        {
+            get => Volatile.Read(ref _finished);
+            set => Volatile.Write(ref _finished, value);
+        }
+
+        public long ExecutionStartTimestamp
+        {
+            get => Volatile.Read(ref _executionStartTimestamp);
+            set => Volatile.Write(ref _executionStartTimestamp, value);
+        }
+
+        public int CompletedStreamedTestCount
+        {
+            get
+            {
+                lock (_streamedLock)
+                {
+                    return _completedStreamedTests.Count;
+                }
+            }
+        }
 
         public ShardExecutionOutcome? Outcome { get; set; }
 
         public Exception? Error { get; set; }
+
+        public void RecordCompletedStreamedTest(ricaun.NUnit.Models.TestModel test)
+        {
+            if (test is null)
+            {
+                return;
+            }
+
+            lock (_streamedLock)
+            {
+                _completedStreamedTests.Add(test);
+            }
+        }
+
+        public IReadOnlyList<ricaun.NUnit.Models.TestModel> SnapshotCompletedStreamedTests()
+        {
+            lock (_streamedLock)
+            {
+                return _completedStreamedTests.Count == 0
+                    ? Array.Empty<ricaun.NUnit.Models.TestModel>()
+                    : _completedStreamedTests.ToArray();
+            }
+        }
     }
 
     internal sealed record WorkerAssignment(
@@ -2903,6 +4805,16 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
 
         public WorkerState State { get; set; }
 
+        public long ActiveStartTimestamp { get; set; }
+
+        public double EstimatedDurationMs { get; set; }
+
+        public Guid? ReservedForActiveSlotId { get; set; }
+
+        public TimeSpan? BootDuration { get; set; }
+
+        public int PrePipeRetryCount { get; set; }
+
         public LaunchedWorkerProcess? Process { get; set; }
 
         public IPipeTestClient? PipeClient { get; set; }
@@ -2919,13 +4831,15 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
             int version,
             string? preferredWorkerId,
             string projectRoot,
-            TimeSpan bootTimeout)
+            TimeSpan bootTimeout,
+            double estimatedWeightMs = 0.0)
         {
             RunId = runId;
             Version = version;
             PreferredWorkerId = preferredWorkerId;
             ProjectRoot = projectRoot;
             BootTimeout = bootTimeout;
+            EstimatedWeightMs = Math.Max(0.0, estimatedWeightMs);
         }
 
         public Guid RunId { get; }
@@ -2937,6 +4851,8 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         public string ProjectRoot { get; }
 
         public TimeSpan BootTimeout { get; }
+
+        public double EstimatedWeightMs { get; }
 
         public bool Cancelled { get; set; }
 
@@ -2983,5 +4899,52 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
 
         public CancellationTokenSource ExecutionCts { get; }
+    }
+
+    private sealed class RunHeartbeatState
+    {
+        public RunHeartbeatState(string runId, bool hasExplicitOverride, int effectiveSeconds)
+        {
+            RunId = runId;
+            HasExplicitOverride = hasExplicitOverride;
+            EffectiveSeconds = effectiveSeconds;
+        }
+
+        public string RunId { get; }
+
+        public bool HasExplicitOverride { get; set; }
+
+        public int EffectiveSeconds { get; set; }
+
+        public ITimer? Timer { get; set; }
+
+        public bool Disposed { get; set; }
+
+        public void ApplyInterval(int seconds)
+        {
+            EffectiveSeconds = seconds;
+            if (Timer is null || Disposed)
+            {
+                return;
+            }
+
+            if (seconds <= 0)
+            {
+                Timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            }
+            else
+            {
+                TimeSpan period = TimeSpan.FromSeconds(seconds);
+                Timer.Change(period, period);
+            }
+        }
+
+        public ITimer? DetachAndMarkDisposed()
+        {
+            Disposed = true;
+            ITimer? timer = Timer;
+            Timer = null;
+            return timer;
+        }
     }
 }

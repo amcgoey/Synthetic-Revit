@@ -103,6 +103,18 @@ internal static class SupervisorLaunchCommandLine
             args.Add(maxWorkers.ToString(CultureInfo.InvariantCulture));
         }
 
+        if (options.MaxConcurrentBoots is int maxConcurrentBoots)
+        {
+            args.Add("--max-concurrent-boots");
+            args.Add(maxConcurrentBoots.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (options.HeartbeatSeconds is int heartbeatSeconds)
+        {
+            args.Add("--heartbeat-seconds");
+            args.Add(heartbeatSeconds.ToString(CultureInfo.InvariantCulture));
+        }
+
         if (options.NoShim)
         {
             args.Add("--no-shim");

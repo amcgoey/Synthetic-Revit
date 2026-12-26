@@ -49,4 +49,22 @@ public sealed class OneShotRunResult
 
     [JsonProperty("error")]
     public string? Error { get; init; }
+
+    [JsonProperty("waveMode", NullValueHandling = NullValueHandling.Ignore)]
+    public string? WaveMode { get; init; }
+
+    [JsonProperty("makespanMs", NullValueHandling = NullValueHandling.Ignore)]
+    public double? MakespanMs { get; init; }
+
+    [JsonProperty("idleSkewPct", NullValueHandling = NullValueHandling.Ignore)]
+    public double? IdleSkewPct { get; init; }
+
+    [JsonProperty("inactivityTimeoutCount", NullValueHandling = NullValueHandling.Ignore)]
+    public int? InactivityTimeoutCount { get; init; }
+
+    [JsonProperty("hardTimeoutCount", NullValueHandling = NullValueHandling.Ignore)]
+    public int? HardTimeoutCount { get; init; }
+
+    [JsonProperty("telemetrySnapshotPath", NullValueHandling = NullValueHandling.Ignore)]
+    public string? TelemetrySnapshotPath { get; init; }
 }

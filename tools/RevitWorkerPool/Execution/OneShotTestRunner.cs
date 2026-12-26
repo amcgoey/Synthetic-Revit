@@ -5,9 +5,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using RevitWorkerPool.Containment;
 using RevitWorkerPool.Discovery;
+using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
 using RevitWorkerPool.Pipe;
+using RevitWorkerPool.Reporting;
+using RevitWorkerPool.Sharding;
 using RevitWorkerPool.Startup;
+using RevitWorkerPool.Supervisor;
 
 namespace RevitWorkerPool.Execution;
 
@@ -24,6 +28,7 @@ public sealed class OneShotTestRunner
     private readonly Action<string>? _diagnosticLogger;
     private readonly StartupBootProtector? _startupProtector;
     private readonly IDesktopLockProbe _desktopLockProbe;
+    private readonly TimeProvider _timeProvider;
 
     public OneShotTestRunner(
         RevitInstallationDiscovery discovery,
@@ -32,7 +37,8 @@ public sealed class OneShotTestRunner
         Func<string, IDisposable>? bundleLeaseFactory = null,
         Action<string>? diagnosticLogger = null,
         StartupBootProtector? startupProtector = null,
-        IDesktopLockProbe? desktopLockProbe = null)
+        IDesktopLockProbe? desktopLockProbe = null,
+        TimeProvider? timeProvider = null)
     {
         _discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
@@ -41,14 +47,24 @@ public sealed class OneShotTestRunner
         _diagnosticLogger = diagnosticLogger;
         _startupProtector = startupProtector;
         _desktopLockProbe = desktopLockProbe ?? Win32DesktopLockProbe.Instance;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    public Task<OneShotRunResult> RunAsync(
+        OneShotRunOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        return RunAsync(options, onProgress: null, cancellationToken);
     }
 
     public async Task<OneShotRunResult> RunAsync(
         OneShotRunOptions options,
+        Action<ProgressEvent>? onProgress,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        string runId = Guid.NewGuid().ToString("N");
         string fullTrxPath = Path.GetFullPath(options.TrxPath);
         if (string.IsNullOrWhiteSpace(options.AssemblyPath) || !File.Exists(options.AssemblyPath))
         {
@@ -86,19 +102,44 @@ public sealed class OneShotTestRunner
             options.Category,
             options.Categories,
             _launcher.UsesCleanShim,
-            _diagnosticLogger);
+            _diagnosticLogger,
+            discoverWhenUnfiltered: onProgress is not null);
 
         if (!filterPrep.ShouldExecute)
         {
             return filterPrep.ImmediateResult!;
         }
 
+        string[] resolvedTestFilters = filterPrep.ResolvedTestFilters;
+        TestDiscoveryResult? discovered = filterPrep.DiscoveryResult;
+
+        int plannedTestCount = discovered?.TestFullNames.Count ?? 0;
+        EmitProgressSafe(onProgress, new ProgressEvent
+        {
+            Kind = ProgressEventKinds.Plan,
+            RunId = runId,
+            Version = options.RevitVersion,
+            UnitCount = discovered?.Fixtures.Count ?? 1,
+            FixtureCount = discovered?.Fixtures.Count ?? 1,
+            ShardCount = 1,
+            WaveMode = DurationWeightedLptSharder.StaticWaveMode,
+            ActiveCap = 1,
+            MaxConcurrentBoots = 1,
+            Granularity = options.ShardGranularity.ToString(),
+            Warnings = Array.Empty<string>()
+        });
+
         Log($"[runner] Starting one-shot run: version={options.RevitVersion}, workerId={workerId}, exe='{installation.ExecutablePath}'");
 
         IDisposable? bundleLease = null;
         LaunchedWorkerProcess? worker = null;
         IPipeTestClient? pipeClient = null;
+        ITimer? heartbeatTimer = null;
         bool isBooting = true;
+        int completedCount = 0;
+        var completedStreamed = new List<ricaun.NUnit.Models.TestModel>();
+        object streamedLock = new();
+        long startTimestamp = _timeProvider.GetTimestamp();
 
         try
         {
@@ -154,20 +195,176 @@ public sealed class OneShotTestRunner
             }
 
             isBooting = false;
-            return await TestExecutionHelper.ExecuteOnReadyWorkerAsync(
-                options.RevitVersion,
+            EmitProgressSafe(onProgress, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardStarted,
+                RunId = runId,
+                Version = options.RevitVersion,
+                ShardIndex = 0,
+                WorkerId = worker.WorkerId,
+                TestCount = plannedTestCount
+            });
+
+            int heartbeatSeconds = options.HeartbeatSeconds ?? SupervisorOptions.DefaultHeartbeatSeconds;
+            if (onProgress is not null && heartbeatSeconds > 0)
+            {
+                TimeSpan period = TimeSpan.FromSeconds(heartbeatSeconds);
+                heartbeatTimer = _timeProvider.CreateTimer(
+                    _ => EmitProgressSafe(onProgress, new ProgressEvent
+                    {
+                        Kind = ProgressEventKinds.Heartbeat,
+                        RunId = runId,
+                        Version = options.RevitVersion,
+                        CompletedTests = Volatile.Read(ref completedCount),
+                        TotalTests = plannedTestCount,
+                        ActiveWorkers = 1,
+                        BootingWorkers = 0,
+                        QueuedShards = 0,
+                        ElapsedSec = _timeProvider.GetElapsedTime(startTimestamp).TotalSeconds
+                    }),
+                    state: null,
+                    dueTime: period,
+                    period: period);
+            }
+
+            ShardExecutionOutcome outcome = await TestExecutionHelper.ExecuteShardOnReadyWorkerAsync(
                 worker,
                 pipeClient,
                 fullAssemblyPath,
-                fullTrxPath,
-                filterPrep.ResolvedTestFilters,
+                resolvedTestFilters,
+                options.InactivityTimeout,
                 options.ExecutionTimeout,
-                _launcher.UsesCleanShim,
                 _diagnosticLogger,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                onTestCompleted: test =>
+                {
+                    if (test is null)
+                    {
+                        return;
+                    }
+
+                    lock (streamedLock)
+                    {
+                        completedStreamed.Add(test);
+                    }
+
+                    Interlocked.Increment(ref completedCount);
+                    if (!test.Success && !test.Skipped)
+                    {
+                        EmitProgressSafe(onProgress, new ProgressEvent
+                        {
+                            Kind = ProgressEventKinds.Failure,
+                            RunId = runId,
+                            Version = options.RevitVersion,
+                            ShardIndex = 0,
+                            WorkerId = worker.WorkerId,
+                            TestName = test.FullName,
+                            Reason = test.Message ?? "Test failed."
+                        });
+                    }
+                }).ConfigureAwait(false);
+
+            TrxSummary summary = TrxWriter.Write(
+                fullTrxPath,
+                fullAssemblyPath,
+                outcome.Execution.AssemblyResult,
+                outcome.Execution.StreamedTests,
+                outcome.StartTime,
+                outcome.FinishTime);
+
+            bool zeroMatches = summary.TotalTests == 0;
+            bool success = summary.FailedTests == 0;
+            int exitCode = success ? 0 : 1;
+
+            EmitProgressSafe(onProgress, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardCompleted,
+                RunId = runId,
+                Version = options.RevitVersion,
+                ShardIndex = 0,
+                WorkerId = worker.WorkerId,
+                ActualMs = Math.Max(0.0, (outcome.FinishTime - outcome.StartTime).TotalMilliseconds),
+                Passed = summary.PassedTests,
+                Failed = summary.FailedTests,
+                Skipped = summary.SkippedTests,
+                Status = success ? "passed" : "failed"
+            });
+
+            return new OneShotRunResult
+            {
+                Success = success,
+                ExitCode = exitCode,
+                Version = options.RevitVersion,
+                TrxPath = summary.TrxPath,
+                WorkerIds = new[] { worker.WorkerId },
+                ShardCount = 1,
+                TotalTests = summary.TotalTests,
+                PassedTests = summary.PassedTests,
+                FailedTests = summary.FailedTests,
+                SkippedTests = summary.SkippedTests,
+                ZeroMatches = zeroMatches,
+                ShimEnabled = _launcher.UsesCleanShim,
+                Error = null
+            };
+        }
+        catch (PipeExecutionTimeoutException ex)
+        {
+            ricaun.NUnit.Models.TestModel[] snapshot;
+            lock (streamedLock)
+            {
+                snapshot = completedStreamed.ToArray();
+            }
+
+            IReadOnlyList<string> unexecuted = TestExecutionHelper.ComputeUnexecutedTests(
+                discovered?.Fixtures,
+                snapshot);
+            (int passed, int failed, int skipped) = TestExecutionHelper.CountStreamedTestOutcomes(snapshot);
+
+            EmitProgressSafe(onProgress, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Failure,
+                RunId = runId,
+                Version = options.RevitVersion,
+                ShardIndex = 0,
+                WorkerId = worker?.WorkerId ?? workerId,
+                Reason = ex.Message,
+                TimeoutKind = ex.TimeoutKind,
+                LastCompletedTest = ex.LastCompletedTest,
+                SilentDurationMs = ex.SilentDuration.TotalMilliseconds,
+                UnexecutedTests = unexecuted
+            });
+            EmitProgressSafe(onProgress, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.ShardCompleted,
+                RunId = runId,
+                Version = options.RevitVersion,
+                ShardIndex = 0,
+                WorkerId = worker?.WorkerId ?? workerId,
+                ActualMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds,
+                Passed = passed,
+                Failed = failed,
+                Skipped = skipped,
+                Status = "timeout"
+            });
+
+            return FailureResult(
+                options.RevitVersion,
+                fullTrxPath,
+                worker is not null ? new[] { worker.WorkerId } : new[] { workerId },
+                ex.Message,
+                shimEnabled: _launcher.UsesCleanShim);
         }
         catch (CleanShimLaunchException ex)
         {
+            EmitProgressSafe(onProgress, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Failure,
+                RunId = runId,
+                Version = options.RevitVersion,
+                ShardIndex = 0,
+                WorkerId = worker?.WorkerId ?? workerId,
+                Reason = ex.Message
+            });
             return FailureResult(
                 options.RevitVersion,
                 fullTrxPath,
@@ -177,6 +374,15 @@ public sealed class OneShotTestRunner
         }
         catch (StartupModalDetectedException ex)
         {
+            EmitProgressSafe(onProgress, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Failure,
+                RunId = runId,
+                Version = options.RevitVersion,
+                ShardIndex = 0,
+                WorkerId = worker?.WorkerId ?? workerId,
+                Reason = ex.Message
+            });
             return FailureResult(
                 options.RevitVersion,
                 fullTrxPath,
@@ -189,6 +395,15 @@ public sealed class OneShotTestRunner
             Exception effective = isBooting
                 ? BootTimeoutHelper.AnnotateIfTimeout(ex, _desktopLockProbe, _diagnosticLogger)
                 : ex;
+            EmitProgressSafe(onProgress, new ProgressEvent
+            {
+                Kind = ProgressEventKinds.Failure,
+                RunId = runId,
+                Version = options.RevitVersion,
+                ShardIndex = 0,
+                WorkerId = worker?.WorkerId ?? workerId,
+                Reason = effective.Message
+            });
             return FailureResult(
                 options.RevitVersion,
                 fullTrxPath,
@@ -199,9 +414,27 @@ public sealed class OneShotTestRunner
         }
         finally
         {
+            heartbeatTimer?.Dispose();
             await TestExecutionHelper.TerminateAndDisposeWorkerAsync(worker, pipeClient, _diagnosticLogger)
                 .ConfigureAwait(false);
             bundleLease?.Dispose();
+        }
+    }
+
+    private void EmitProgressSafe(Action<ProgressEvent>? onProgress, ProgressEvent evt)
+    {
+        if (onProgress is null)
+        {
+            return;
+        }
+
+        try
+        {
+            onProgress(evt);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            Log($"[runner] Progress emission failed ({evt.Kind}): {ex.GetType().Name}: {ex.Message}");
         }
     }
 

@@ -2063,6 +2063,7 @@ namespace SyntheticTests.Platform.Host
                 "--project-root", r"C:\repo",
                 "--json",
                 "--diagnostics",
+                "--stream-progress",
                 "--filter", "SmokeRevitTests",
                 "--category", "RevitSmoke",
                 "--shards", "4",
@@ -2070,6 +2071,16 @@ namespace SyntheticTests.Platform.Host
             ],
         )
         self.assertNotIn("--next-version", exe_cmd)
+
+        no_stream_cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2024",
+            assembly_path=r"C:\tmp\Synthetic.RevitTests.2024.dll",
+            trx_path=r"C:\tmp\results_2024.trx",
+            project_root=r"C:\repo",
+            stream_progress=False,
+        )
+        self.assertNotIn("--stream-progress", no_stream_cmd)
 
         py_cmd = te.build_worker_pool_run_command(
             pool_cmd=r"C:\repo\tools\RevitWorkerPool.py",
@@ -2167,6 +2178,67 @@ namespace SyntheticTests.Platform.Host
         self.assertEqual(len(captured_cmds), 1)
         idx = captured_cmds[0].index("--max-workers")
         self.assertEqual(captured_cmds[0][idx : idx + 2], ["--max-workers", "12"])
+
+    def test_max_concurrent_boots_cli_validation_and_forwarding_excludes_ambient_env(self):
+        from unittest import mock
+
+        # 1. CLI accepts 1..16 and defaults to None.
+        self.assertIsNone(te.parse_cli_args([]).max_concurrent_boots)
+        self.assertEqual(te.parse_cli_args(["--max-concurrent-boots", "1"]).max_concurrent_boots, 1)
+        self.assertEqual(te.parse_cli_args(["--max-concurrent-boots", "16"]).max_concurrent_boots, 16)
+
+        for bad in ("0", "17", "-1"):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(["--max-concurrent-boots", bad])
+            self.assertEqual(ctx.exception.code, 2)
+
+        # 2. Explicit max_concurrent_boots forwards to RevitWorkerPool run; ambient env var does NOT.
+        with mock.patch.dict(os.environ, {"SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS": "10"}, clear=False):
+            env_only_cmd = te.build_worker_pool_run_command(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                assembly_path=r"C:\tmp\Synthetic.RevitTests.2026.dll",
+                trx_path=r"C:\tmp\results_2026.trx",
+                project_root=r"C:\repo",
+            )
+            self.assertNotIn("--max-concurrent-boots", env_only_cmd)
+
+            explicit_cmd = te.build_worker_pool_run_command(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                assembly_path=r"C:\tmp\Synthetic.RevitTests.2026.dll",
+                trx_path=r"C:\tmp\results_2026.trx",
+                project_root=r"C:\repo",
+                max_concurrent_boots=16,
+            )
+            idx = explicit_cmd.index("--max-concurrent-boots")
+            self.assertEqual(explicit_cmd[idx : idx + 2], ["--max-concurrent-boots", "16"])
+
+        # 3. execute_revit_tests_via_pool forwards max_concurrent_boots.
+        captured_cmds = []
+
+        def fake_runner(cmd, **kwargs):
+            captured_cmds.append(cmd)
+            payload = '{"success":true,"exitCode":0,"version":2026,"trxPath":"a.trx","workerIds":[],"shardCount":1,"totalTests":1,"passedTests":1,"failedTests":0,"skippedTests":0,"zeroMatches":false,"shimEnabled":true}'
+            return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            te.execute_revit_tests_via_pool(
+                pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+                version="2026",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "out.log"),
+                max_concurrent_boots=10,
+                runner=fake_runner,
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=lambda _: None,
+            )
+        self.assertEqual(len(captured_cmds), 1)
+        idx = captured_cmds[0].index("--max-concurrent-boots")
+        self.assertEqual(captured_cmds[0][idx : idx + 2], ["--max-concurrent-boots", "10"])
 
     def test_worker_journal_cleanliness_gate_invocation_and_real_worker_id_gating(self):
         captured_cmds = []
@@ -6354,6 +6426,583 @@ namespace SyntheticTests.Features.Sample
                 self.assertEqual(exit_ctx.exception.code, 1, msg=out_buf.getvalue())
                 self.assertEqual(cold_calls, [])
                 self.assertIn(expected_marker, out_buf.getvalue())
+
+
+class TestWatchdogAndColdCeilings(unittest.TestCase):
+    def test_directory_build_targets_raises_nunit_and_tasks_timeouts(self):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        targets_path = os.path.join(repo_root, "tests", "Directory.Build.targets")
+        with open(targets_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn('<AssemblyMetadata Include="NUnit.Timeout" Value="60" />', content)
+        self.assertIn(
+            '<AssemblyMetadata Include="ricaun.RevitTest.Application.Tasks.Timeout" Value="10" />',
+            content,
+        )
+
+    def test_build_worker_env_exports_nunit_timeout_derived_from_timeout_seconds(self):
+        default_env = te.build_worker_env(r"C:\repo", "run_1", base_env={"PATH": "X"})
+        self.assertEqual(default_env["RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT"], "60")
+
+        custom_env = te.build_worker_env(r"C:\repo", "run_2", base_env={"PATH": "X"}, timeout_seconds=1800)
+        self.assertEqual(custom_env["RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT"], "30")
+
+        fractional_env = te.build_worker_env(r"C:\repo", "run_3", base_env={"PATH": "X"}, timeout_seconds=90)
+        self.assertEqual(fractional_env["RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT"], "1.5")
+
+    def test_cold_runner_function_defaults_are_3600_seconds(self):
+        import inspect
+
+        self.assertEqual(te.DEFAULT_TEST_TIMEOUT_SECONDS, 3600)
+        self.assertEqual(te.DEFAULT_INACTIVITY_TIMEOUT_SECONDS, 600)
+        for fn in (
+            te._execute_revit_test_attempt,
+            te.execute_revit_test_with_startup_gate,
+            te.execute_revit_test_process,
+        ):
+            self.assertEqual(inspect.signature(fn).parameters["timeout"].default, 3600)
+
+    def test_execute_revit_target_cold_passes_3600_default_and_custom_timeout_plus_env(self):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csproj = os.path.join(tmp, "Synthetic.RevitTests.2026.csproj")
+            with open(csproj, "w", encoding="utf-8") as f:
+                f.write('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework></PropertyGroup></Project>')
+            results_dir = os.path.join(tmp, "results")
+            build_root = os.path.join(tmp, "builds")
+            os.makedirs(results_dir, exist_ok=True)
+            os.makedirs(build_root, exist_ok=True)
+
+            captured = []
+
+            def fake_exec(cmd, out_f, worker_env, **kwargs):
+                captured.append((kwargs.get("timeout"), worker_env.get("RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT")))
+                out_f.write("No test is available\n")
+                return 0, False, "run_x", False
+
+            with mock.patch.object(te.guid_whitelister, "whitelist_existing_addins"), \
+                 mock.patch.object(te, "check_legacy_programdata_manifest"), \
+                 mock.patch.object(te, "snapshot_known_journals"), \
+                 mock.patch.object(te, "has_new_journal_since_snapshot", return_value=False), \
+                 mock.patch.object(te, "RicaunBundleLease"), \
+                 mock.patch.object(te, "execute_revit_test_with_startup_gate", side_effect=fake_exec):
+                te._execute_revit_target_cold(
+                    ver="2026",
+                    csproj_list=[csproj],
+                    target_class="",
+                    category="",
+                    target_framework="",
+                    test_dir=tmp,
+                    workspace_path=tmp,
+                    run_build_root=build_root,
+                    run_results_dir=results_dir,
+                    run_id="run_default",
+                    dotnet_exe="dotnet",
+                    print_fn=lambda _: None,
+                    skip_build=True,
+                )
+                te._execute_revit_target_cold(
+                    ver="2026",
+                    csproj_list=[csproj],
+                    target_class="",
+                    category="",
+                    target_framework="",
+                    test_dir=tmp,
+                    workspace_path=tmp,
+                    run_build_root=build_root,
+                    run_results_dir=results_dir,
+                    run_id="run_custom",
+                    dotnet_exe="dotnet",
+                    print_fn=lambda _: None,
+                    skip_build=True,
+                    timeout_seconds=1200,
+                )
+
+            self.assertEqual(captured, [(3600, "60"), (1200, "20")])
+
+    def test_timeout_cli_validation_and_pool_forwarding(self):
+        self.assertIsNone(te.parse_cli_args([]).timeout_seconds)
+        self.assertIsNone(te.parse_cli_args([]).inactivity_timeout_seconds)
+        parsed = te.parse_cli_args(["--timeout-seconds", "1800", "--inactivity-timeout-seconds", "300"])
+        self.assertEqual(parsed.timeout_seconds, 1800)
+        self.assertEqual(parsed.inactivity_timeout_seconds, 300)
+
+        for flag in ("--timeout-seconds", "--inactivity-timeout-seconds"):
+            for bad in ("0", "-1"):
+                with self.assertRaises(SystemExit) as ctx:
+                    te.parse_cli_args([flag, bad])
+                self.assertEqual(ctx.exception.code, 2)
+
+        cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2026",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\a.trx",
+            project_root=r"C:\repo",
+            timeout_seconds=1800,
+            inactivity_timeout_seconds=300,
+        )
+        t_idx = cmd.index("--timeout-seconds")
+        i_idx = cmd.index("--inactivity-timeout-seconds")
+        self.assertEqual(cmd[t_idx : t_idx + 2], ["--timeout-seconds", "1800"])
+        self.assertEqual(cmd[i_idx : i_idx + 2], ["--inactivity-timeout-seconds", "300"])
+
+    def test_stream_progress_skew_check_preserves_flat_one_shot_and_wrapped_result(self):
+        flat = {
+            "success": True,
+            "exitCode": 0,
+            "version": 2027,
+            "workerIds": ["w1"],
+            "totalTests": 3,
+            "zeroMatches": False,
+            "shimEnabled": True,
+        }
+        self.assertEqual(te.detect_worker_pool_skew(parsed_json=flat), [])
+
+        kind, payload = te.parse_worker_pool_stream_line(json.dumps({"type": "result", "runResult": flat}))
+        self.assertEqual(kind, "result")
+        self.assertEqual(te.detect_worker_pool_skew(parsed_json=payload), [])
+
+        legacy_kind, legacy_payload = te.parse_worker_pool_stream_line(json.dumps(flat))
+        self.assertEqual(legacy_kind, "legacy_result")
+        self.assertEqual(te.detect_worker_pool_skew(parsed_json=legacy_payload), [])
+
+        bad_kind, bad_payload = te.parse_worker_pool_stream_line("{not valid json")
+        self.assertEqual(bad_kind, "malformed")
+        self.assertIsNone(bad_payload)
+
+    def test_execute_revit_tests_via_pool_popen_streams_progress_and_drains_large_stderr_without_deadlock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_pool_py = os.path.join(tmp, "fake_pool.py")
+            with open(fake_pool_py, "w", encoding="utf-8") as f:
+                f.write(
+                    "\n".join(
+                        [
+                            "import json, sys",
+                            "# Write >256 KB to stderr to trigger Windows pipe deadlock if not drained concurrently",
+                            "for i in range(4000):",
+                            "    sys.stderr.write(f'[diag] filler line {i:04d} ' + 'x' * 60 + '\\n')",
+                            "sys.stderr.write('[test] PASS: Suite.Fixture.PassingTest (12.3ms)\\n')",
+                            "sys.stderr.flush()",
+                            "print(json.dumps({'type':'progress','event':{'kind':'plan','unitCount':2,'fixtureCount':2,'shardCount':2,'waveMode':'hybrid','activeCap':8,'maxConcurrentBoots':8,'granularity':'IsolatedDocMethods','warnings':['sample plan warning']}}), flush=True)",
+                            "print('{MALFORMED JSON LINE', flush=True)",
+                            "print(json.dumps({'type':'progress','event':{'kind':'shardStarted','shardIndex':0,'workerId':'w0','testCount':2,'estimatedMs':15000}}), flush=True)",
+                            "print(json.dumps({'type':'progress','event':{'kind':'failure','shardIndex':0,'workerId':'w0','reason':'Timed out','timeoutKind':'inactivity','lastCompletedTest':'Suite.Done','silentDurationMs':600000,'unexecutedTests':['Suite.Hung']}}), flush=True)",
+                            "print(json.dumps({'type':'progress','event':{'kind':'heartbeat','completedTests':1,'totalTests':2,'activeWorkers':1,'bootingWorkers':0,'queuedShards':0,'elapsedSec':60.0,'etaSec':30.0}}), flush=True)",
+                            "print(json.dumps({'type':'progress','event':{'kind':'shardCompleted','shardIndex':0,'workerId':'w0','actualMs':605000,'passed':1,'failed':0,'skipped':0,'status':'timeout'}}), flush=True)",
+                            "print(json.dumps({'type':'result','runResult':{'success':False,'exitCode':2,'version':2027,'trxPath':'r.trx','workerIds':['w0'],'shardCount':2,'totalTests':1,'passedTests':1,'failedTests':0,'skippedTests':0,'zeroMatches':False,'shimEnabled':True,'error':'inactivity timeout'}}), flush=True)",
+                        ]
+                    )
+                )
+
+            log_path = os.path.join(tmp, "output_2027_net10.0-windows8.0.log")
+            emitted = []
+            details = {}
+            ran_pool, had_err, rc = te.execute_revit_tests_via_pool(
+                pool_cmd=fake_pool_py,
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "r.trx"),
+                workspace_path=tmp,
+                out_file_path=log_path,
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                details_out=details,
+                print_fn=emitted.append,
+                verbose=False,
+            )
+
+            self.assertFalse(ran_pool)
+            self.assertTrue(had_err)
+            self.assertEqual(rc, 2)
+            self.assertEqual(details["worker_ids"], ["w0"])
+            self.assertFalse(details["skew_detected"])
+
+            joined_stdout = "\n".join(emitted)
+            self.assertIn("plan:", joined_stdout)
+            self.assertIn("sample plan warning", joined_stdout)
+            self.assertIn("shard 0 started", joined_stdout)
+            self.assertIn("TIMEOUT shard 0", joined_stdout)
+            self.assertIn("Suite.Done", joined_stdout)
+            self.assertIn("Suite.Hung", joined_stdout)
+            self.assertIn("heartbeat:", joined_stdout)
+            self.assertIn("shard 0 timeout", joined_stdout)
+            # Without --verbose, per-test PASS lines stay out of stdout and in the log file.
+            self.assertNotIn("[test] PASS: Suite.Fixture.PassingTest", joined_stdout)
+
+            with open(log_path, "r", encoding="utf-8") as log_f:
+                log_text = log_f.read()
+            self.assertIn("filler line 3999", log_text)
+            self.assertIn("[test] PASS: Suite.Fixture.PassingTest (12.3ms)", log_text)
+
+    def test_execute_revit_tests_via_pool_verbose_mirrors_per_test_lines_and_runner_double_compatibility(self):
+        self.assertFalse(te.parse_cli_args([]).verbose)
+        self.assertTrue(te.parse_cli_args(["--verbose"]).verbose)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Real Popen with --verbose mirrors [test] PASS line to stdout.
+            fake_pool_py = os.path.join(tmp, "fake_verbose.py")
+            with open(fake_pool_py, "w", encoding="utf-8") as f:
+                f.write(
+                    "\n".join(
+                        [
+                            "import json, sys",
+                            "sys.stderr.write('[test] PASS: Suite.Fixture.FastTest (4.2ms)\\n')",
+                            "sys.stderr.write('[diag] internal noise\\n')",
+                            "sys.stderr.flush()",
+                            "print(json.dumps({'type':'result','runResult':{'success':True,'exitCode':0,'version':2027,'trxPath':'a.trx','workerIds':['w1'],'shardCount':1,'totalTests':1,'passedTests':1,'failedTests':0,'skippedTests':0,'zeroMatches':False,'shimEnabled':True}}), flush=True)",
+                        ]
+                    )
+                )
+
+            emitted_verbose = []
+            te.execute_revit_tests_via_pool(
+                pool_cmd=fake_pool_py,
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "verbose.log"),
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=emitted_verbose.append,
+                verbose=True,
+            )
+            joined_verbose = "\n".join(emitted_verbose)
+            self.assertIn("[test] PASS: Suite.Fixture.FastTest (4.2ms)", joined_verbose)
+            self.assertNotIn("[diag] internal noise", joined_verbose)
+
+            # 2. runner= test-double compatibility with NDJSON streaming AND verbatim lockedDesktop banner.
+            stream_stdout = "\n".join(
+                [
+                    json.dumps({"type": "progress", "event": {"kind": "plan", "unitCount": 1, "fixtureCount": 1, "shardCount": 1, "waveMode": "static", "activeCap": 8, "maxConcurrentBoots": 8, "granularity": "IsolatedDocMethods"}}),
+                    "not-json-at-all",
+                    json.dumps({"type": "result", "runResult": {"success": False, "exitCode": 2, "version": 2027, "trxPath": "a.trx", "workerIds": [], "shardCount": 1, "totalTests": 0, "passedTests": 0, "failedTests": 0, "skippedTests": 0, "zeroMatches": False, "shimEnabled": True, "lockedDesktop": True, "error": "Desktop locked"}}),
+                ]
+            )
+            emitted_double = []
+            te.execute_revit_tests_via_pool(
+                pool_cmd=r"C:\repo\RevitWorkerPool.exe",
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "double.log"),
+                runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=stream_stdout, stderr="[test] FAIL: Suite.Bad (1.0ms)\n"),
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=emitted_double.append,
+                verbose=True,
+            )
+            joined_double = "\n".join(emitted_double)
+            self.assertIn("plan:", joined_double)
+            self.assertIn("[test] FAIL: Suite.Bad (1.0ms)", joined_double)
+            self.assertIn("LOCKED DESKTOP DETECTED — REVIT 2027 BOOT STALLED", joined_double)
+            self.assertIn("🚨 WARNING:", joined_double)
+
+    def test_telemetry_filename_isolation_and_history_cap_forwarding(self):
+        self.assertEqual(te.build_telemetry_filename("2027"), "telemetry_2027.json")
+        self.assertEqual(
+            te.build_telemetry_filename("2027", tfm="net10.0-windows8.0", is_multi_tfm=True),
+            "telemetry_2027_net10.0-windows8.0.json",
+        )
+        self.assertEqual(
+            te.build_telemetry_filename("2027", tfm="net8.0-windows8.0", is_multi_tfm=True),
+            "telemetry_2027_net8.0-windows8.0.json",
+        )
+        self.assertEqual(
+            te.build_telemetry_filename("2027", tfm="net10.0-windows8.0", is_multi_tfm=False),
+            "telemetry_2027.json",
+        )
+
+        self.assertIsNone(te.parse_cli_args([]).telemetry_history_cap)
+        self.assertEqual(te.parse_cli_args(["--telemetry-history-cap", "25"]).telemetry_history_cap, 25)
+        for bad in ("0", "-3"):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(["--telemetry-history-cap", bad])
+            self.assertEqual(ctx.exception.code, 2)
+
+        cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2027",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\results_2027_net10.0-windows8.0.trx",
+            project_root=r"C:\repo",
+            telemetry_history_cap=25,
+        )
+        idx = cmd.index("--telemetry-history-cap")
+        self.assertEqual(cmd[idx : idx + 2], ["--telemetry-history-cap", "25"])
+
+    def test_heartbeat_seconds_validation_and_pool_forwarding(self):
+        self.assertIsNone(te.parse_cli_args([]).heartbeat_seconds)
+        self.assertEqual(te.parse_cli_args(["--heartbeat-seconds", "0"]).heartbeat_seconds, 0)
+        self.assertEqual(te.parse_cli_args(["--heartbeat-seconds", "60"]).heartbeat_seconds, 60)
+        self.assertEqual(te.parse_cli_args(["--heartbeat-seconds", "3600"]).heartbeat_seconds, 3600)
+
+        for bad in ("-1", "3601"):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(["--heartbeat-seconds", bad])
+            self.assertEqual(ctx.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as ctx:
+            te.run_test_suite(target_version="Logic", heartbeat_seconds=3601)
+        self.assertEqual(ctx.exception.code, 2)
+
+        default_cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2027",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\a.trx",
+            project_root=r"C:\repo",
+        )
+        self.assertNotIn("--heartbeat-seconds", default_cmd)
+
+        override_cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2027",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\a.trx",
+            project_root=r"C:\repo",
+            heartbeat_seconds=15,
+        )
+        idx = override_cmd.index("--heartbeat-seconds")
+        self.assertEqual(override_cmd[idx : idx + 2], ["--heartbeat-seconds", "15"])
+
+        zero_cmd = te.build_worker_pool_run_command(
+            pool_cmd=r"C:\repo\tools\bin\RevitWorkerPool\RevitWorkerPool.exe",
+            version="2027",
+            assembly_path=r"C:\tmp\a.dll",
+            trx_path=r"C:\tmp\a.trx",
+            project_root=r"C:\repo",
+            heartbeat_seconds=0,
+        )
+        z_idx = zero_cmd.index("--heartbeat-seconds")
+        self.assertEqual(zero_cmd[z_idx : z_idx + 2], ["--heartbeat-seconds", "0"])
+
+        captured_cmds = []
+        with tempfile.TemporaryDirectory() as tmp:
+            te.execute_revit_tests_via_pool(
+                pool_cmd=r"C:\repo\RevitWorkerPool.exe",
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "hb.log"),
+                heartbeat_seconds=12,
+                runner=lambda cmd, **kw: (
+                    captured_cmds.append(cmd)
+                    or subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps(
+                            {
+                                "type": "result",
+                                "runResult": {
+                                    "success": True,
+                                    "exitCode": 0,
+                                    "version": 2027,
+                                    "workerIds": ["w1"],
+                                    "totalTests": 1,
+                                    "passedTests": 1,
+                                    "failedTests": 0,
+                                    "skippedTests": 0,
+                                    "zeroMatches": False,
+                                    "shimEnabled": True,
+                                },
+                            }
+                        ),
+                        stderr="",
+                    )
+                ),
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=lambda *_: None,
+            )
+        hb_idx = captured_cmds[0].index("--heartbeat-seconds")
+        self.assertEqual(captured_cmds[0][hb_idx : hb_idx + 2], ["--heartbeat-seconds", "12"])
+
+    def test_shard_granularity_and_split_threshold_validation_and_forwarding(self):
+        parsed_default = te.parse_cli_args([])
+        self.assertIsNone(parsed_default.shard_granularity)
+        self.assertIsNone(parsed_default.split_threshold_seconds)
+
+        for granularity in ("IsolatedDocMethods", "ThresholdMethods", "FixtureOnly"):
+            parsed = te.parse_cli_args(["--shard-granularity", granularity, "--split-threshold-seconds", "45"])
+            self.assertEqual(parsed.shard_granularity, granularity)
+            self.assertEqual(parsed.split_threshold_seconds, 45)
+
+        for bad_args in (
+            ["--shard-granularity", "InvalidMode"],
+            ["--split-threshold-seconds", "0"],
+            ["--split-threshold-seconds", "-5"],
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                te.parse_cli_args(bad_args)
+            self.assertEqual(ctx.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as ctx_gran:
+            te.run_test_suite(target_version="Logic", shard_granularity="Bogus")
+        self.assertEqual(ctx_gran.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as ctx_thresh:
+            te.run_test_suite(target_version="Logic", split_threshold_seconds=0)
+        self.assertEqual(ctx_thresh.exception.code, 2)
+
+        default_cmd = te.build_worker_pool_run_command(
+            pool_cmd="RevitWorkerPool.exe",
+            version="2027",
+            assembly_path="a.dll",
+            trx_path="a.trx",
+            project_root=".",
+        )
+        self.assertNotIn("--shard-granularity", default_cmd)
+        self.assertNotIn("--split-threshold-seconds", default_cmd)
+
+        captured_cmds = []
+        with tempfile.TemporaryDirectory() as tmp:
+            te.execute_revit_tests_via_pool(
+                pool_cmd="RevitWorkerPool.exe",
+                version="2027",
+                dll_path=os.path.join(tmp, "a.dll"),
+                trx_path=os.path.join(tmp, "a.trx"),
+                workspace_path=tmp,
+                out_file_path=os.path.join(tmp, "sg.log"),
+                shard_granularity="ThresholdMethods",
+                split_threshold_seconds=15,
+                runner=lambda cmd, **kw: (
+                    captured_cmds.append(cmd)
+                    or subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps(
+                            {
+                                "type": "result",
+                                "runResult": {
+                                    "success": True,
+                                    "exitCode": 0,
+                                    "version": 2027,
+                                    "workerIds": ["w1"],
+                                    "totalTests": 1,
+                                    "passedTests": 1,
+                                    "failedTests": 0,
+                                    "skippedTests": 0,
+                                    "zeroMatches": False,
+                                    "shimEnabled": True,
+                                },
+                            }
+                        ),
+                        stderr="",
+                    )
+                ),
+                journal_gate_fn=lambda *a, **kw: (True, ""),
+                expect_shim=True,
+                print_fn=lambda *_: None,
+            )
+        sg_idx = captured_cmds[0].index("--shard-granularity")
+        self.assertEqual(captured_cmds[0][sg_idx : sg_idx + 2], ["--shard-granularity", "ThresholdMethods"])
+        st_idx = captured_cmds[0].index("--split-threshold-seconds")
+        self.assertEqual(captured_cmds[0][st_idx : st_idx + 2], ["--split-threshold-seconds", "15"])
+
+    def test_drain_stderr_exception_is_logged_and_emitted(self):
+        from unittest import mock
+
+        class _BrokenStderr:
+            def __iter__(self):
+                raise RuntimeError("boom-stderr-failure")
+
+            def close(self):
+                pass
+
+        class _FakeProc:
+            def __init__(self, payload_line):
+                self.stdout = io.StringIO(payload_line + "\n")
+                self.stderr = _BrokenStderr()
+
+            def wait(self):
+                return 0
+
+        payload = json.dumps(
+            {
+                "type": "result",
+                "runResult": {
+                    "success": True,
+                    "exitCode": 0,
+                    "version": 2027,
+                    "workerIds": ["w1"],
+                    "totalTests": 1,
+                    "passedTests": 1,
+                    "failedTests": 0,
+                    "skippedTests": 0,
+                    "zeroMatches": False,
+                    "shimEnabled": True,
+                },
+            }
+        )
+        emitted = []
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "drain_err.log")
+            with mock.patch.object(te.subprocess, "Popen", return_value=_FakeProc(payload)):
+                ran, had_err, rc = te.execute_revit_tests_via_pool(
+                    pool_cmd="RevitWorkerPool.exe",
+                    version="2027",
+                    dll_path=os.path.join(tmp, "a.dll"),
+                    trx_path=os.path.join(tmp, "a.trx"),
+                    workspace_path=tmp,
+                    out_file_path=log_path,
+                    journal_gate_fn=lambda *a, **kw: (True, ""),
+                    expect_shim=True,
+                    print_fn=emitted.append,
+                )
+            log_text = open(log_path, encoding="utf-8").read()
+        self.assertTrue(ran)
+        self.assertFalse(had_err)
+        self.assertEqual(rc, 0)
+        self.assertIn("boom-stderr-failure", log_text)
+        self.assertTrue(any("boom-stderr-failure" in line for line in emitted))
+
+    def test_locked_desktop_warning_banner_routes_through_atomic_emit(self):
+        from unittest import mock
+
+        payload = json.dumps(
+            {
+                "type": "result",
+                "runResult": {
+                    "success": False,
+                    "exitCode": 2,
+                    "version": 2027,
+                    "workerIds": [],
+                    "totalTests": 0,
+                    "passedTests": 0,
+                    "failedTests": 0,
+                    "skippedTests": 0,
+                    "zeroMatches": False,
+                    "shimEnabled": True,
+                    "lockedDesktop": True,
+                    "error": "Desktop locked",
+                },
+            }
+        )
+        emitted = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(te, "_atomic_emit", side_effect=lambda msg, print_fn=None: emitted.append(msg)):
+                ran, had_err, rc = te.execute_revit_tests_via_pool(
+                    pool_cmd="RevitWorkerPool.exe",
+                    version="2027",
+                    dll_path=os.path.join(tmp, "a.dll"),
+                    trx_path=os.path.join(tmp, "a.trx"),
+                    workspace_path=tmp,
+                    out_file_path=os.path.join(tmp, "locked.log"),
+                    runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, stdout=payload, stderr=""),
+                    journal_gate_fn=lambda *a, **kw: (True, ""),
+                    expect_shim=True,
+                    print_fn=None,
+                )
+        self.assertFalse(ran)
+        self.assertTrue(had_err)
+        self.assertEqual(rc, 2)
+        self.assertTrue(any("LOCKED DESKTOP DETECTED" in line for line in emitted))
 
 
 if __name__ == "__main__":

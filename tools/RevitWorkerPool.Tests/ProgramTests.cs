@@ -9,6 +9,7 @@ using RevitWorkerPool.Discovery;
 using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
+using RevitWorkerPool.Sharding;
 using RevitWorkerPool.Startup;
 using RevitWorkerPool.Supervisor;
 
@@ -1781,6 +1782,734 @@ public class ProgramTests
         }
     }
 
+    [Test]
+    public void MaxConcurrentBoots_ParsingAndEnvFallback_WorksAcrossRunWarmAndSupervisor()
+    {
+        // CLI explicit wins over env var.
+        bool runOk = Program.TryParseRunArguments(
+            new[]
+            {
+                "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx",
+                "--max-concurrent-boots", "12"
+            },
+            out OneShotRunOptions? runOpts,
+            out string? runErr,
+            key => key == "SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS" ? "3" : null);
+        Assert.That(runOk, Is.True, runErr);
+        Assert.That(runOpts!.MaxConcurrentBoots, Is.EqualTo(12));
+        Assert.That(runOpts.ExplicitMaxConcurrentBoots, Is.EqualTo(12));
+
+        // Env fallback populates MaxConcurrentBoots while leaving ExplicitMaxConcurrentBoots null.
+        bool envRunOk = Program.TryParseRunArguments(
+            new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx" },
+            out OneShotRunOptions? envRunOpts,
+            out string? envRunErr,
+            key => key == "SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS" ? "6" : null);
+        Assert.That(envRunOk, Is.True, envRunErr);
+        Assert.That(envRunOpts!.MaxConcurrentBoots, Is.EqualTo(6));
+        Assert.That(envRunOpts.ExplicitMaxConcurrentBoots, Is.Null);
+
+        // Default when neither CLI nor env is set is null (delegated to SupervisorOptions min(ActiveCap, 8)).
+        bool defaultRunOk = Program.TryParseRunArguments(
+            new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx" },
+            out OneShotRunOptions? defaultRunOpts,
+            out string? defaultRunErr,
+            _ => null);
+        Assert.That(defaultRunOk, Is.True, defaultRunErr);
+        Assert.That(defaultRunOpts!.MaxConcurrentBoots, Is.Null);
+        Assert.That(defaultRunOpts.ExplicitMaxConcurrentBoots, Is.Null);
+
+        // Warm parsing.
+        bool warmOk = Program.TryParseWarmArguments(
+            new[] { "--version", "2026", "--max-concurrent-boots", "16" },
+            out Program.WarmCliOptions? warmOpts,
+            out string? warmErr,
+            _ => null);
+        Assert.That(warmOk, Is.True, warmErr);
+        Assert.That(warmOpts!.MaxConcurrentBoots, Is.EqualTo(16));
+        Assert.That(warmOpts.ExplicitMaxConcurrentBoots, Is.EqualTo(16));
+
+        // Supervisor parsing.
+        bool supOk = Program.TryParseSupervisorArguments(
+            new[] { "--max-concurrent-boots", "5" },
+            out Program.SupervisorCliOptions? supOpts,
+            out string? supErr,
+            _ => null);
+        Assert.That(supOk, Is.True, supErr);
+        Assert.That(supOpts!.MaxConcurrentBoots, Is.EqualTo(5));
+
+        // Out-of-range CLI and env values fail parsing.
+        foreach (string bad in new[] { "0", "-1", "17", "abc" })
+        {
+            Assert.That(
+                Program.TryParseRunArguments(
+                    new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", "--max-concurrent-boots", bad },
+                    out _,
+                    out string? badCliErr,
+                    _ => null),
+                Is.False);
+            Assert.That(badCliErr, Does.Contain("max-concurrent-boots").Or.Contain("integer"));
+
+            Assert.That(
+                Program.TryParseRunArguments(
+                    new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx" },
+                    out _,
+                    out string? badEnvErr,
+                    key => key == "SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS" ? bad : null),
+                Is.False);
+            Assert.That(badEnvErr, Does.Contain("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS"));
+        }
+    }
+
+    [TestCase("0")]
+    [TestCase("17")]
+    public async Task RunCliAsync_MaxConcurrentBootsOutOfRange_ExitsCode2(string badValue)
+    {
+        using var runOut = new StringWriter();
+        using var runErr = new StringWriter();
+        int runExit = await Program.RunCliAsync(
+            new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", "--max-concurrent-boots", badValue, "--json" },
+            stdout: runOut,
+            stderr: runErr);
+        Assert.That(runExit, Is.EqualTo(2));
+
+        using var warmOut = new StringWriter();
+        using var warmErr = new StringWriter();
+        int warmExit = await Program.RunCliAsync(
+            new[] { "warm", "--version", "2026", "--max-concurrent-boots", badValue, "--json" },
+            stdout: warmOut,
+            stderr: warmErr);
+        Assert.That(warmExit, Is.EqualTo(2));
+
+        using var supOut = new StringWriter();
+        using var supErr = new StringWriter();
+        int supExit = await Program.RunCliAsync(
+            new[] { "--supervisor", "--max-concurrent-boots", badValue },
+            stdout: supOut,
+            stderr: supErr);
+        Assert.That(supExit, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void SupervisorLaunchCommandLine_ForwardsMaxConcurrentBootsWhenSpecified()
+    {
+        SupervisorLaunchCommand withBoots = SupervisorLaunchCommandLine.Resolve(
+            new SupervisorClientLaunchOptions
+            {
+                PipeName = "TestPipe",
+                MaxWorkers = 12,
+                MaxConcurrentBoots = 6
+            },
+            processPathOverride: @"C:\tools\RevitWorkerPool.exe");
+        Assert.That(withBoots.Arguments, Does.Contain("--max-concurrent-boots 6"));
+        Assert.That(withBoots.Arguments, Does.Contain("--max-workers 12"));
+
+        SupervisorLaunchCommand withoutBoots = SupervisorLaunchCommandLine.Resolve(
+            new SupervisorClientLaunchOptions
+            {
+                PipeName = "TestPipe",
+                MaxWorkers = 12
+            },
+            processPathOverride: @"C:\tools\RevitWorkerPool.exe");
+        Assert.That(withoutBoots.Arguments, Does.Not.Contain("--max-concurrent-boots"));
+    }
+
+    [Test]
+    public void SupervisorLaunchCommandLine_ForwardsHeartbeatSecondsWhenSpecified()
+    {
+        SupervisorLaunchCommand withHeartbeat = SupervisorLaunchCommandLine.Resolve(
+            new SupervisorClientLaunchOptions
+            {
+                PipeName = "TestPipe",
+                HeartbeatSeconds = 0
+            },
+            processPathOverride: @"C:\tools\RevitWorkerPool.exe");
+        Assert.That(withHeartbeat.Arguments, Does.Contain("--heartbeat-seconds 0"));
+
+        SupervisorLaunchCommand withoutHeartbeat = SupervisorLaunchCommandLine.Resolve(
+            new SupervisorClientLaunchOptions
+            {
+                PipeName = "TestPipe"
+            },
+            processPathOverride: @"C:\tools\RevitWorkerPool.exe");
+        Assert.That(withoutHeartbeat.Arguments, Does.Not.Contain("--heartbeat-seconds"));
+    }
+
+    [Test]
+    public async Task WarmCommand_AmbientMaxConcurrentBootsMismatch_WarnsAndProceeds()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"SyntheticBootWarn_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        string? prevEnv = Environment.GetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS");
+        string pipeName = $"Synthetic_BootWarn_{Guid.NewGuid():N}";
+
+        try
+        {
+            string revitDir = Path.Combine(tempRoot, "Autodesk", "Revit 2026");
+            Directory.CreateDirectory(revitDir);
+            File.WriteAllText(Path.Combine(revitDir, "Revit.exe"), string.Empty);
+            var discovery = new RevitInstallationDiscovery(
+                () => new[] { Path.Combine(tempRoot, "Autodesk") },
+                () => Array.Empty<UninstallRegistryEntry>());
+            using var launcher = new StubWorkerProcessLauncher();
+
+            await using var supervisor = new WorkerPoolSupervisor(
+                new SupervisorOptions
+                {
+                    PipeName = pipeName,
+                    MaxActiveWorkers = 8,
+                    MaxConcurrentBoots = 4,
+                    CurrentLatestVersion = 2026,
+                    IdleTimeout = TimeSpan.FromMinutes(25),
+                    TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                },
+                discovery,
+                launcher,
+                new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                bundleLeaseFactory: _ => new NoOpDisposable());
+            await using var ipcServer = new SupervisorIpcServer(
+                pipeName,
+                (req, ct) => supervisor.HandleIpcRequestAsync(req, ct));
+            supervisor.AttachIpcServer(ipcServer);
+            supervisor.Start();
+            ipcServer.Start();
+
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", "10");
+            using var warmOut = new StringWriter();
+            using var warmErr = new StringWriter();
+            int exitCode = await Program.RunCliAsync(
+                new[] { "warm", "--version", "2026", "--count", "1", "--pipe-name", pipeName, "--no-shim", "--json" },
+                stdout: warmOut,
+                stderr: warmErr);
+            Assert.That(exitCode, Is.EqualTo(0), warmErr.ToString());
+            Assert.That(warmErr.ToString(), Does.Contain("maxConcurrentBoots=4"));
+            Assert.That(warmErr.ToString(), Does.Contain("10"));
+            WarmResult? res = JsonConvert.DeserializeObject<WarmResult>(warmOut.ToString().Trim());
+            Assert.That(res!.Status!.MaxConcurrentBoots, Is.EqualTo(4));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", prevEnv);
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Test]
+    public void TryParseRunArguments_UsesWatchdogDefaults_AndDecouplesBootTimeoutFromTimeoutSeconds()
+    {
+        Assert.That(
+            Program.TryParseRunArguments(
+                new[] { "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx" },
+                out OneShotRunOptions? defaults,
+                out string? defaultErr),
+            Is.True,
+            defaultErr);
+
+        Assert.That(defaults!.BootTimeout, Is.EqualTo(TimeSpan.FromSeconds(120)));
+        Assert.That(defaults.InactivityTimeout, Is.EqualTo(TimeSpan.FromSeconds(600)));
+        Assert.That(defaults.ExecutionTimeout, Is.EqualTo(TimeSpan.FromSeconds(3600)));
+
+        Assert.That(
+            Program.TryParseRunArguments(
+                new[]
+                {
+                    "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx",
+                    "--timeout-seconds", "30",
+                    "--inactivity-timeout-seconds", "90"
+                },
+                out OneShotRunOptions? shortHard,
+                out string? shortErr),
+            Is.True,
+            shortErr);
+
+        Assert.That(shortHard!.BootTimeout, Is.EqualTo(TimeSpan.FromSeconds(120)));
+        Assert.That(shortHard.InactivityTimeout, Is.EqualTo(TimeSpan.FromSeconds(90)));
+        Assert.That(shortHard.ExecutionTimeout, Is.EqualTo(TimeSpan.FromSeconds(30)));
+    }
+
+    [TestCase("--inactivity-timeout-seconds", "0")]
+    [TestCase("--inactivity-timeout-seconds", "-5")]
+    [TestCase("--inactivity-timeout-seconds", "abc")]
+    [TestCase("--timeout-seconds", "0")]
+    [TestCase("--timeout-seconds", "-10")]
+    [TestCase("--timeout-seconds", "xyz")]
+    public async Task RunCliAsync_InvalidWatchdogTimeouts_ExitsWithCode2(string flag, string value)
+    {
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+
+        int exitCode = await Program.RunCliAsync(
+            new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", flag, value, "--json" },
+            stdout: outWriter,
+            stderr: errWriter);
+
+        Assert.That(exitCode, Is.EqualTo(2));
+        var payload = JObject.Parse(outWriter.ToString().Trim());
+        Assert.That(payload["exitCode"]!.Value<int>(), Is.EqualTo(2));
+        Assert.That(payload["error"]!.Value<string>(), Does.Contain(flag));
+    }
+
+    [TestCase("IsolatedDocMethods", ShardGranularity.IsolatedDocMethods)]
+    [TestCase("isolateddocmethods", ShardGranularity.IsolatedDocMethods)]
+    [TestCase("ThresholdMethods", ShardGranularity.ThresholdMethods)]
+    [TestCase("FixtureOnly", ShardGranularity.FixtureOnly)]
+    public void TryParseRunArguments_ParsesShardGranularityAndSplitThreshold(
+        string rawGranularity,
+        ShardGranularity expected)
+    {
+        bool ok = Program.TryParseRunArguments(
+            new[]
+            {
+                "--version", "2026",
+                "--assembly", "a.dll",
+                "--trx", "a.trx",
+                "--shard-granularity", rawGranularity,
+                "--split-threshold-seconds", "45"
+            },
+            out OneShotRunOptions? options,
+            out string? error);
+
+        Assert.That(ok, Is.True, error);
+        Assert.That(options!.ShardGranularity, Is.EqualTo(expected));
+        Assert.That(options.SplitThresholdSeconds, Is.EqualTo(45));
+    }
+
+    [TestCase("--shard-granularity", "BogusMode")]
+    [TestCase("--split-threshold-seconds", "0")]
+    [TestCase("--split-threshold-seconds", "-5")]
+    [TestCase("--split-threshold-seconds", "abc")]
+    public async Task RunCliAsync_InvalidShardGranularityOrThreshold_ExitsWithCode2(string flag, string value)
+    {
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+
+        int exitCode = await Program.RunCliAsync(
+            new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "a.trx", flag, value, "--json" },
+            stdout: outWriter,
+            stderr: errWriter);
+
+        Assert.That(exitCode, Is.EqualTo(2));
+        var payload = JObject.Parse(outWriter.ToString().Trim());
+        Assert.That(payload["exitCode"]!.Value<int>(), Is.EqualTo(2));
+        Assert.That(payload["error"]!.Value<string>(), Does.Contain(flag));
+    }
+
+    [Test]
+    public async Task RunCliAsync_DefaultJsonRemainsSingleFlatLine_WithAllExpectedFields()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "RevitWorkerPool_DefaultJson_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string revitDir = Path.Combine(tempRoot, "Autodesk", "Revit 2026");
+            Directory.CreateDirectory(revitDir);
+            File.WriteAllText(Path.Combine(revitDir, "Revit.exe"), string.Empty);
+
+            string assemblyPath = TestAssemblyCompiler.CompileToFile(
+                Path.Combine(tempRoot, "DefaultJsonSuite.dll"),
+                "DefaultJsonSuite",
+                """
+                using NUnit.Framework;
+                namespace DefaultJsonSuite
+                {
+                    [TestFixture]
+                    public class SampleFixture
+                    {
+                        [Test]
+                        public void Pass() { }
+                    }
+                }
+                """);
+
+            var discovery = new RevitInstallationDiscovery(
+                () => new[] { Path.Combine(tempRoot, "Autodesk") },
+                () => Array.Empty<UninstallRegistryEntry>());
+
+            using var launcher = new StubWorkerProcessLauncher((server, _) =>
+            {
+                server.InitialIsBusy = false;
+                server.ExecutionHandler = (req, emitTest, _) =>
+                {
+                    var t = new ricaun.NUnit.Models.TestModel
+                    {
+                        Name = "Pass",
+                        FullName = "DefaultJsonSuite.SampleFixture.Pass",
+                        Success = true,
+                        Time = 5.0
+                    };
+                    emitTest(t);
+                    return Task.FromResult(new ricaun.NUnit.Models.TestAssemblyModel
+                    {
+                        FileName = req.TestPathFile ?? string.Empty,
+                        Name = "DefaultJsonSuite",
+                        Success = true,
+                        Tests = new()
+                        {
+                            new()
+                            {
+                                Name = "SampleFixture",
+                                FullName = "DefaultJsonSuite.SampleFixture",
+                                Success = true,
+                                Tests = new() { t }
+                            }
+                        }
+                    });
+                };
+            });
+
+            using var outWriter = new StringWriter();
+            using var errWriter = new StringWriter();
+            int exitCode = await Program.RunCliAsync(
+                new[]
+                {
+                    "run", "--version", "2026", "--assembly", assemblyPath,
+                    "--trx", Path.Combine(tempRoot, "out.trx"),
+                    "--one-shot", "--no-shim", "--json"
+                },
+                launcherFactory: _ => launcher,
+                discoveryOverride: discovery,
+                stdout: outWriter,
+                stderr: errWriter);
+
+            Assert.That(exitCode, Is.EqualTo(0), errWriter.ToString());
+            string[] lines = outWriter.ToString()
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(lines.Length, Is.EqualTo(1), "Default run --json must emit exactly one flat JSON line.");
+
+            var obj = JObject.Parse(lines[0]);
+            Assert.That(obj.ContainsKey("type"), Is.False, "Default run --json must not wrap in a streaming envelope.");
+            foreach (string requiredField in new[] { "success", "exitCode", "version", "workerIds", "totalTests", "zeroMatches", "shimEnabled" })
+            {
+                Assert.That(obj.ContainsKey(requiredField), Is.True, $"Missing required field '{requiredField}'.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RunCliAsync_StreamProgress_EmitsNdjsonProgressEnvelopesFollowedByResultEnvelope(bool oneShot)
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "RevitWorkerPool_StreamCli_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string revitDir = Path.Combine(tempRoot, "Autodesk", "Revit 2026");
+            Directory.CreateDirectory(revitDir);
+            File.WriteAllText(Path.Combine(revitDir, "Revit.exe"), string.Empty);
+
+            string assemblyPath = TestAssemblyCompiler.CompileToFile(
+                Path.Combine(tempRoot, "StreamCliSuite.dll"),
+                "StreamCliSuite",
+                """
+                using NUnit.Framework;
+                namespace StreamCliSuite
+                {
+                    [TestFixture]
+                    public class SampleFixture
+                    {
+                        [Test]
+                        public void Pass() { }
+                    }
+                }
+                """);
+
+            var discovery = new RevitInstallationDiscovery(
+                () => new[] { Path.Combine(tempRoot, "Autodesk") },
+                () => Array.Empty<UninstallRegistryEntry>());
+
+            using var launcher = new StubWorkerProcessLauncher((server, _) =>
+            {
+                server.InitialIsBusy = false;
+                server.ExecutionHandler = (req, emitTest, _) =>
+                {
+                    var t = new ricaun.NUnit.Models.TestModel
+                    {
+                        Name = "Pass",
+                        FullName = "StreamCliSuite.SampleFixture.Pass",
+                        Success = true,
+                        Time = 5.0
+                    };
+                    emitTest(t);
+                    return Task.FromResult(new ricaun.NUnit.Models.TestAssemblyModel
+                    {
+                        FileName = req.TestPathFile ?? string.Empty,
+                        Name = "StreamCliSuite",
+                        Success = true,
+                        Tests = new()
+                        {
+                            new()
+                            {
+                                Name = "SampleFixture",
+                                FullName = "StreamCliSuite.SampleFixture",
+                                Success = true,
+                                Tests = new() { t }
+                            }
+                        }
+                    });
+                };
+            });
+
+            using var outWriter = new StringWriter();
+            using var errWriter = new StringWriter();
+            int exitCode;
+
+            if (oneShot)
+            {
+                exitCode = await Program.RunCliAsync(
+                    new[]
+                    {
+                        "run", "--version", "2026", "--assembly", assemblyPath,
+                        "--trx", Path.Combine(tempRoot, "out_oneshot.trx"),
+                        "--one-shot", "--no-shim", "--json", "--stream-progress"
+                    },
+                    launcherFactory: _ => launcher,
+                    discoveryOverride: discovery,
+                    stdout: outWriter,
+                    stderr: errWriter);
+            }
+            else
+            {
+                string pipeName = $"Synthetic_StreamCli_{Guid.NewGuid():N}";
+                await using var supervisor = new WorkerPoolSupervisor(
+                    new SupervisorOptions
+                    {
+                        PipeName = pipeName,
+                        MaxActiveWorkers = 2,
+                        CurrentLatestVersion = 2026,
+                        IdleTimeout = TimeSpan.FromMinutes(25),
+                        TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                    },
+                    discovery,
+                    launcher,
+                    new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                    bundleLeaseFactory: _ => new NoOpDisposable());
+                await using var ipcServer = new SupervisorIpcServer(
+                    pipeName,
+                    (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
+                supervisor.AttachIpcServer(ipcServer);
+                supervisor.Start();
+                ipcServer.Start();
+
+                exitCode = await Program.RunCliAsync(
+                    new[]
+                    {
+                        "run", "--version", "2026", "--assembly", assemblyPath,
+                        "--trx", Path.Combine(tempRoot, "out_sup.trx"),
+                        "--pipe-name", pipeName, "--no-shim", "--json", "--stream-progress"
+                    },
+                    stdout: outWriter,
+                    stderr: errWriter);
+            }
+
+            Assert.That(exitCode, Is.EqualTo(0), errWriter.ToString());
+            string[] lines = outWriter.ToString()
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(lines.Length, Is.GreaterThanOrEqualTo(4), outWriter.ToString());
+
+            var envelopes = new System.Collections.Generic.List<JObject>();
+            foreach (string line in lines)
+            {
+                envelopes.Add(JObject.Parse(line));
+            }
+
+            // All lines except the last must be type=="progress"
+            for (int i = 0; i < envelopes.Count - 1; i++)
+            {
+                Assert.That(envelopes[i]["type"]!.Value<string>(), Is.EqualTo("progress"));
+                Assert.That(envelopes[i]["event"]?["kind"]?.Value<string>(), Is.Not.Null.And.Not.Empty);
+            }
+
+            var kinds = new System.Collections.Generic.HashSet<string>(
+                envelopes.Take(envelopes.Count - 1).Select(e => e["event"]!["kind"]!.Value<string>()!));
+            Assert.That(kinds, Does.Contain("plan"));
+            Assert.That(kinds, Does.Contain("shardStarted"));
+            Assert.That(kinds, Does.Contain("shardCompleted"));
+
+            JObject finalEnv = envelopes[^1];
+            Assert.That(finalEnv["type"]!.Value<string>(), Is.EqualTo("result"));
+            JObject runResult = (JObject)finalEnv["runResult"]!;
+            Assert.That(runResult["success"]!.Value<bool>(), Is.True);
+            Assert.That(runResult["totalTests"]!.Value<int>(), Is.EqualTo(1));
+            foreach (string requiredField in new[] { "success", "exitCode", "version", "workerIds", "totalTests", "zeroMatches", "shimEnabled" })
+            {
+                Assert.That(runResult.ContainsKey(requiredField), Is.True, $"Missing required field '{requiredField}' inside runResult.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Test]
+    public void TryParseHeartbeatArguments_ValidatesRangeAndOptionalRunId()
+    {
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "0" }, out Program.HeartbeatCliOptions? zero, out string? err), Is.True, err);
+        Assert.That(zero!.Seconds, Is.EqualTo(0));
+        Assert.That(zero.RunId, Is.Null);
+
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "3600", "--run-id", "run-123", "--json" }, out Program.HeartbeatCliOptions? full, out err), Is.True, err);
+        Assert.That(full!.Seconds, Is.EqualTo(3600));
+        Assert.That(full.RunId, Is.EqualTo("run-123"));
+        Assert.That(full.JsonOutput, Is.True);
+
+        Assert.That(Program.TryParseHeartbeatArguments(Array.Empty<string>(), out _, out _), Is.False);
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "-1" }, out _, out _), Is.False);
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "3601" }, out _, out _), Is.False);
+        Assert.That(Program.TryParseHeartbeatArguments(new[] { "--seconds", "10", "--run-id", "   " }, out _, out _), Is.False);
+    }
+
+    [Test]
+    public void TryParseHeartbeatSeconds_AcrossRunWarmAndSupervisor_DefaultsNullAndRejectsOutOfRange()
+    {
+        string[] baseRunArgs = { "--version", "2026", "--assembly", "a.dll", "--trx", "t.trx" };
+
+        Assert.That(Program.TryParseRunArguments(baseRunArgs, out OneShotRunOptions? defaultRun, out string? err), Is.True, err);
+        Assert.That(defaultRun!.HeartbeatSeconds, Is.Null);
+
+        string[] overrideRunArgs = baseRunArgs.Concat(new[] { "--heartbeat-seconds", "15" }).ToArray();
+        Assert.That(Program.TryParseRunArguments(overrideRunArgs, out OneShotRunOptions? overrideRun, out err), Is.True, err);
+        Assert.That(overrideRun!.HeartbeatSeconds, Is.EqualTo(15));
+
+        string[] zeroRunArgs = baseRunArgs.Concat(new[] { "--heartbeat-seconds", "0" }).ToArray();
+        Assert.That(Program.TryParseRunArguments(zeroRunArgs, out OneShotRunOptions? zeroRun, out err), Is.True, err);
+        Assert.That(zeroRun!.HeartbeatSeconds, Is.EqualTo(0));
+
+        Assert.That(Program.TryParseRunArguments(baseRunArgs.Concat(new[] { "--heartbeat-seconds", "-1" }).ToArray(), out _, out _), Is.False);
+        Assert.That(Program.TryParseRunArguments(baseRunArgs.Concat(new[] { "--heartbeat-seconds", "3601" }).ToArray(), out _, out _), Is.False);
+
+        Assert.That(Program.TryParseWarmArguments(new[] { "--heartbeat-seconds", "20" }, out Program.WarmCliOptions? warm, out err), Is.True, err);
+        Assert.That(warm!.HeartbeatSeconds, Is.EqualTo(20));
+        Assert.That(Program.TryParseWarmArguments(new[] { "--heartbeat-seconds", "3601" }, out _, out _), Is.False);
+
+        Assert.That(Program.TryParseSupervisorArguments(new[] { "--heartbeat-seconds", "0" }, out Program.SupervisorCliOptions? sup, out err), Is.True, err);
+        Assert.That(sup!.HeartbeatSeconds, Is.EqualTo(0));
+        Assert.That(Program.TryParseSupervisorArguments(new[] { "--heartbeat-seconds", "-5" }, out _, out _), Is.False);
+    }
+
+    [Test]
+    public async Task RunCliAsync_Heartbeat_ValidatesStoppedOutOfRangeDraining_AndUpdatesLiveSupervisor()
+    {
+        string pipeName = $"Synthetic_HbCli_{Guid.NewGuid():N}";
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"SyntheticHbCli_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // Out of range -> exit 2
+            var badOut = new StringWriter();
+            var badErr = new StringWriter();
+            int badExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "4000", "--pipe-name", pipeName, "--json" },
+                stdout: badOut,
+                stderr: badErr);
+            Assert.That(badExit, Is.EqualTo(2));
+            Assert.That(JObject.Parse(badOut.ToString())["exitCode"]!.Value<int>(), Is.EqualTo(2));
+
+            // Supervisor not running -> exit 2
+            var stoppedOut = new StringWriter();
+            var stoppedErr = new StringWriter();
+            int stoppedExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "10", "--pipe-name", pipeName, "--json" },
+                stdout: stoppedOut,
+                stderr: stoppedErr);
+            Assert.That(stoppedExit, Is.EqualTo(2));
+            Assert.That(JObject.Parse(stoppedOut.ToString())["success"]!.Value<bool>(), Is.False);
+
+            // Invalid --heartbeat-seconds on run -> exit 2
+            var badRunOut = new StringWriter();
+            var badRunErr = new StringWriter();
+            int badRunExit = await Program.RunCliAsync(
+                new[] { "run", "--version", "2026", "--assembly", "a.dll", "--trx", "t.trx", "--heartbeat-seconds", "9999", "--json" },
+                stdout: badRunOut,
+                stderr: badRunErr);
+            Assert.That(badRunExit, Is.EqualTo(2));
+
+            // Start live supervisor
+            var discovery = new RevitInstallationDiscovery();
+            using var launcher = new StubWorkerProcessLauncher();
+            await using var supervisor = new WorkerPoolSupervisor(
+                new SupervisorOptions
+                {
+                    PipeName = pipeName,
+                    MaxActiveWorkers = 2,
+                    CurrentLatestVersion = 2026,
+                    IdleTimeout = TimeSpan.FromMinutes(25),
+                    TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                },
+                discovery,
+                launcher,
+                new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                bundleLeaseFactory: _ => new NoOpDisposable());
+            await using var ipcServer = new SupervisorIpcServer(
+                pipeName,
+                (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
+            supervisor.AttachIpcServer(ipcServer);
+            supervisor.Start();
+            ipcServer.Start();
+
+            // Wait for AcceptLoopAsync to create the named pipe before running CLI
+            DateTime readyDeadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < readyDeadline &&
+                   await SupervisorIpcClient.TryPingAsync(pipeName, TimeSpan.FromMilliseconds(200)) is null)
+            {
+                await Task.Delay(10);
+            }
+
+            // Valid default update -> exit 0
+            var okOut = new StringWriter();
+            var okErr = new StringWriter();
+            int okExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "12", "--pipe-name", pipeName, "--json" },
+                stdout: okOut,
+                stderr: okErr);
+            Assert.That(okExit, Is.EqualTo(0), $"stdout={okOut} stderr={okErr}");
+            JObject okJson = JObject.Parse(okOut.ToString());
+            Assert.That(okJson["success"]!.Value<bool>(), Is.True);
+            Assert.That(okJson["previousHeartbeatSeconds"]!.Value<int>(), Is.EqualTo(60));
+            Assert.That(okJson["heartbeatSeconds"]!.Value<int>(), Is.EqualTo(12));
+
+            // Text output mode -> exit 0
+            var textOut = new StringWriter();
+            var textErr = new StringWriter();
+            int textExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "0", "--pipe-name", pipeName },
+                stdout: textOut,
+                stderr: textErr);
+            Assert.That(textExit, Is.EqualTo(0), textErr.ToString());
+            Assert.That(textOut.ToString(), Does.Contain("12s -> 0s"));
+
+            // Drain supervisor -> heartbeat rejects with exit 2
+            await supervisor.DrainAsync(DrainMode.Force, CancellationToken.None);
+            var drainedOut = new StringWriter();
+            var drainedErr = new StringWriter();
+            int drainedExit = await Program.RunCliAsync(
+                new[] { "heartbeat", "--seconds", "10", "--pipe-name", pipeName, "--json" },
+                stdout: drainedOut,
+                stderr: drainedErr);
+            Assert.That(drainedExit, Is.EqualTo(2));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private sealed class FakeDesktopLockProbe : IDesktopLockProbe
     {
         private readonly DesktopLockProbeResult _result;
@@ -1791,6 +2520,81 @@ public class ProgramTests
         }
 
         public DesktopLockProbeResult Probe() => _result;
+    }
+
+    [Test]
+    public async Task RunCliAsync_MaxConcurrentBoots_ExplicitSetsLiveCap_AmbientEnvWarnsOnly()
+    {
+        string pipeName = $"Synthetic_BootCapCli_{Guid.NewGuid():N}";
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"SyntheticBootCapCli_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        string? prevEnv = Environment.GetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS");
+        try
+        {
+            var discovery = new RevitInstallationDiscovery();
+            using var launcher = new StubWorkerProcessLauncher();
+            await using var supervisor = new WorkerPoolSupervisor(
+                new SupervisorOptions
+                {
+                    PipeName = pipeName,
+                    MaxActiveWorkers = 8,
+                    MaxConcurrentBoots = 4,
+                    ShimEnabled = true,
+                    CurrentLatestVersion = 2026,
+                    IdleTimeout = TimeSpan.FromMinutes(25),
+                    TimingCacheDirectory = Path.Combine(tempRoot, "timing_cache")
+                },
+                discovery,
+                launcher,
+                new RevitWorkerPool.Pipe.RevitPipeTestClientFactory(),
+                bundleLeaseFactory: _ => new NoOpDisposable());
+            await using var ipcServer = new SupervisorIpcServer(
+                pipeName,
+                (req, onProgress, ct) => supervisor.HandleIpcRequestAsync(req, onProgress, ct));
+            supervisor.AttachIpcServer(ipcServer);
+            supervisor.Start();
+            ipcServer.Start();
+
+            // Wait for AcceptLoopAsync to create the named pipe before running CLI
+            DateTime readyDeadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < readyDeadline &&
+                   !ricaun.NamedPipeWrapper.NamedPipeUtils.PipeFileExists(pipeName))
+            {
+                await Task.Delay(25);
+            }
+
+            // 1. Ambient env mismatch warns without updating running supervisor boot cap.
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", "6");
+            using var warnOut = new StringWriter();
+            using var warnErr = new StringWriter();
+            int warnExit = await Program.RunCliAsync(
+                new[] { "warm", "--version", "2026", "--count", "1", "--pipe-name", pipeName, "--json" },
+                stdout: warnOut,
+                stderr: warnErr);
+            Assert.That(warnExit, Is.EqualTo(2).Or.EqualTo(0));
+            Assert.That(warnErr.ToString(), Does.Contain("maxConcurrentBoots=4"));
+            Assert.That(warnErr.ToString(), Does.Contain("requested maxConcurrentBoots=6"));
+            Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(4));
+
+            // 2. Explicit CLI --max-concurrent-boots updates running supervisor boot cap without warning.
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", null);
+            using var setOut = new StringWriter();
+            using var setErr = new StringWriter();
+            _ = await Program.RunCliAsync(
+                new[] { "warm", "--version", "2026", "--count", "1", "--max-concurrent-boots", "7", "--pipe-name", pipeName, "--json" },
+                stdout: setOut,
+                stderr: setErr);
+            Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(7));
+            Assert.That(setErr.ToString(), Does.Not.Contain("proceeding with active supervisor boot cap"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS", prevEnv);
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
     }
 
     private sealed class DelegateSupervisorLauncher : ISupervisorLauncher

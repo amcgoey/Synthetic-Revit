@@ -5,6 +5,7 @@ using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using RevitWorkerPool.Launching;
 using ricaun.NamedPipeWrapper;
 
@@ -22,6 +23,12 @@ public sealed class SupervisorClientLaunchOptions
     public int? MaxWorkers { get; init; }
 
     public int? ExplicitMaxWorkers { get; init; }
+
+    public int? MaxConcurrentBoots { get; init; }
+
+    public int? ExplicitMaxConcurrentBoots { get; init; }
+
+    public int? HeartbeatSeconds { get; init; }
 
     public bool NoShim { get; init; }
 
@@ -83,11 +90,144 @@ public static class SupervisorIpcClient
             cancellationToken);
     }
 
+    public static Task<SupervisorIpcResponse> SetMaxConcurrentBootsAsync(
+        string pipeName,
+        int maxConcurrentBoots,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken = default)
+    {
+        return SendAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.SetMaxConcurrentBoots,
+                MaxConcurrentBoots = maxConcurrentBoots
+            },
+            connectTimeout,
+            cancellationToken);
+    }
+
+    public static Task<SupervisorIpcResponse> SetHeartbeatSecondsAsync(
+        string pipeName,
+        int heartbeatSeconds,
+        string? runId,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken = default)
+    {
+        return SendAsync(
+            pipeName,
+            new SupervisorIpcRequest
+            {
+                Command = SupervisorIpcCommands.SetHeartbeatSeconds,
+                HeartbeatSeconds = heartbeatSeconds,
+                RunId = string.IsNullOrWhiteSpace(runId) ? null : runId.Trim()
+            },
+            connectTimeout,
+            cancellationToken);
+    }
+
     public static async Task<SupervisorIpcResponse> SendAsync(
         string pipeName,
         SupervisorIpcRequest request,
         TimeSpan connectTimeout,
         CancellationToken cancellationToken = default)
+    {
+        NamedPipeClientStream client = await ConnectAndSendRequestAsync(
+            pipeName,
+            request,
+            connectTimeout,
+            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            string? responseLine = await IpcFraming.ReadUtf8LineAsync(
+                client,
+                IpcFraming.DefaultMaxLineBytes,
+                cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(responseLine))
+            {
+                throw new IOException($"Supervisor pipe '{pipeName}' closed before returning a response.");
+            }
+
+            return JsonConvert.DeserializeObject<SupervisorIpcResponse>(responseLine)
+                ?? throw new IOException($"Supervisor pipe '{pipeName}' returned null JSON response.");
+        }
+        finally
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<SupervisorIpcResponse> SendStreamingAsync(
+        string pipeName,
+        SupervisorIpcRequest request,
+        TimeSpan connectTimeout,
+        Func<ProgressEvent, Task>? onProgress,
+        CancellationToken cancellationToken = default,
+        Action<string>? diagnosticLogger = null)
+    {
+        NamedPipeClientStream client = await ConnectAndSendRequestAsync(
+            pipeName,
+            request,
+            connectTimeout,
+            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            while (true)
+            {
+                string? line = await IpcFraming.ReadUtf8LineAsync(
+                    client,
+                    IpcFraming.DefaultMaxLineBytes,
+                    cancellationToken).ConfigureAwait(false);
+                if (line is null)
+                {
+                    throw new IOException($"Supervisor pipe '{pipeName}' closed before returning a final response.");
+                }
+
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                JObject obj;
+                try
+                {
+                    obj = JObject.Parse(line);
+                }
+                catch (JsonException ex)
+                {
+                    string snippet = line.Length > 200 ? string.Concat(line.AsSpan(0, 200), "...") : line;
+                    diagnosticLogger?.Invoke(
+                        $"[ipc] Ignoring malformed NDJSON line on '{pipeName}': {ex.Message} (snippet='{snippet}')");
+                    continue;
+                }
+
+                string? envelopeType = obj["type"]?.Value<string>();
+                if (string.Equals(envelopeType, SupervisorIpcStreamTypes.Progress, StringComparison.Ordinal))
+                {
+                    ProgressEvent? progressEvent = obj["event"]?.ToObject<ProgressEvent>();
+                    if (progressEvent is not null && onProgress is not null)
+                    {
+                        await onProgress(progressEvent).ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
+                return obj.ToObject<SupervisorIpcResponse>()
+                    ?? throw new IOException($"Supervisor pipe '{pipeName}' returned null JSON response.");
+            }
+        }
+        finally
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<NamedPipeClientStream> ConnectAndSendRequestAsync(
+        string pipeName,
+        SupervisorIpcRequest request,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(pipeName))
         {
@@ -139,25 +279,16 @@ public static class SupervisorIpcClient
 
             string requestJson = JsonConvert.SerializeObject(request, Formatting.None);
             await IpcFraming.WriteUtf8LineAsync(client, requestJson, cancellationToken).ConfigureAwait(false);
-
-            string? responseLine = await IpcFraming.ReadUtf8LineAsync(
-                client,
-                IpcFraming.DefaultMaxLineBytes,
-                cancellationToken).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(responseLine))
-            {
-                throw new IOException($"Supervisor pipe '{pipeName}' closed before returning a response.");
-            }
-
-            return JsonConvert.DeserializeObject<SupervisorIpcResponse>(responseLine)
-                ?? throw new IOException($"Supervisor pipe '{pipeName}' returned null JSON response.");
+            return client;
         }
-        finally
+        catch
         {
             if (client is not null)
             {
                 await client.DisposeAsync().ConfigureAwait(false);
             }
+
+            throw;
         }
     }
 

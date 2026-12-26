@@ -127,6 +127,8 @@ public static class Ecma335TestDiscovery
         foreach (DiscoveredFixtureMetadata fixture in allFixtures)
         {
             var matchedMethodNames = new List<string>();
+            var matchedMethodByFilter = new Dictionary<string, string>(StringComparer.Ordinal);
+            var matchedMethodCategories = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
             foreach (DiscoveredTestMethod method in fixture.Methods)
             {
@@ -141,10 +143,19 @@ public static class Ecma335TestDiscovery
                     continue;
                 }
 
-                matchedMethodNames.Add(method.FullName);
-                flattenedTestFullNames.Add(method.FullName);
-
                 string ricaunPattern = FormatRicaunMethodFilter(method.FullName);
+                if (!matchedMethodByFilter.TryGetValue(ricaunPattern, out string? canonicalMethodFullName))
+                {
+                    canonicalMethodFullName = method.FullName;
+                    matchedMethodByFilter[ricaunPattern] = canonicalMethodFullName;
+                    matchedMethodCategories[canonicalMethodFullName] =
+                        new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    matchedMethodNames.Add(canonicalMethodFullName);
+                    flattenedTestFullNames.Add(canonicalMethodFullName);
+                }
+
+                matchedMethodCategories[canonicalMethodFullName].UnionWith(method.Categories);
+
                 if (seenRicaunFilters.Add(ricaunPattern))
                 {
                     ricaunFilters.Add(ricaunPattern);
@@ -153,10 +164,27 @@ public static class Ecma335TestDiscovery
 
             if (matchedMethodNames.Count > 0)
             {
+                var methodCategoriesReadOnly =
+                    new Dictionary<string, IReadOnlyCollection<string>>(matchedMethodCategories.Count, StringComparer.Ordinal);
+                foreach ((string methodFullName, HashSet<string> cats) in matchedMethodCategories)
+                {
+                    methodCategoriesReadOnly[methodFullName] =
+                        cats.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToArray();
+                }
+
+                int logicalTotalMethods = fixture.Methods
+                    .Select(m => FormatRicaunMethodFilter(m.FullName))
+                    .Distinct(StringComparer.Ordinal)
+                    .Count();
+
                 matchedFixtures.Add(new DiscoveredFixtureTests(
                     fixture.FixtureFullName,
                     matchedMethodNames,
-                    fixture.Methods.Count));
+                    logicalTotalMethods,
+                    fixture.HasDoNotSplitFixture,
+                    methodCategoriesReadOnly,
+                    fixture.Categories,
+                    fixture.UsesTemplateCopyBaseline));
             }
         }
 
@@ -229,7 +257,7 @@ public static class Ecma335TestDiscovery
         var decoder = new MetadataCustomAttributeDecoder(reader);
         string? targetFramework = ReadTargetFramework(reader, decoder);
 
-        Dictionary<TypeDefinitionHandle, RawTypeMetadata> typesByHandle = ReadAllTypes(reader, decoder);
+        Dictionary<TypeDefinitionHandle, RawTypeMetadata> typesByHandle = ReadAllTypes(peReader, reader, decoder);
         Dictionary<string, TypeDefinitionHandle> handlesByFullName = BuildFullNameIndex(typesByHandle);
 
         var fixtures = new List<DiscoveredFixtureMetadata>();
@@ -281,6 +309,7 @@ public static class Ecma335TestDiscovery
     }
 
     private static Dictionary<TypeDefinitionHandle, RawTypeMetadata> ReadAllTypes(
+        PEReader peReader,
         MetadataReader reader,
         MetadataCustomAttributeDecoder decoder)
     {
@@ -299,6 +328,7 @@ public static class Ecma335TestDiscovery
             bool isCompilerGenerated = shortName.StartsWith("<", StringComparison.Ordinal);
 
             bool hasTestFixture = false;
+            bool hasDoNotSplitFixture = false;
             var ownCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (CustomAttributeHandle attrHandle in td.GetCustomAttributes())
@@ -319,6 +349,14 @@ public static class Ecma335TestDiscovery
                     continue;
                 }
 
+                string shortAttrName = ExtractShortTypeName(attrTypeName);
+                if (string.Equals(shortAttrName, "DoNotSplitFixture", StringComparison.Ordinal) ||
+                    string.Equals(shortAttrName, "DoNotSplitFixtureAttribute", StringComparison.Ordinal))
+                {
+                    hasDoNotSplitFixture = true;
+                    continue;
+                }
+
                 if (NUnitTestFixtureAttributeNames.Contains(attrTypeName))
                 {
                     hasTestFixture = true;
@@ -334,6 +372,10 @@ public static class Ecma335TestDiscovery
             bool isAbstract = (td.Attributes & TypeAttributes.Abstract) != 0;
             bool hasGenericParams = td.GetGenericParameters().Count > 0;
 
+            bool? returnsTemplateCopyBaseline = isClass && !isCompilerGenerated
+                ? TryReadBaselineKindIsTemplateCopy(peReader, reader, td)
+                : null;
+
             List<RawMethodMetadata> methods = isClass && !isCompilerGenerated
                 ? ReadPublicMethods(reader, td, decoder)
                 : new List<RawMethodMetadata>();
@@ -346,6 +388,8 @@ public static class Ecma335TestDiscovery
                 hasGenericParams,
                 isCompilerGenerated,
                 hasTestFixture,
+                hasDoNotSplitFixture,
+                returnsTemplateCopyBaseline,
                 baseTypeFullName,
                 baseDefHandle,
                 ownCategories,
@@ -353,6 +397,120 @@ public static class Ecma335TestDiscovery
         }
 
         return result;
+    }
+
+    private const int TestTemplateCopyBaselineEnumValue = 2;
+
+    private static bool? TryReadBaselineKindIsTemplateCopy(
+        PEReader peReader,
+        MetadataReader reader,
+        TypeDefinition td)
+    {
+        foreach (MethodDefinitionHandle methodHandle in td.GetMethods())
+        {
+            MethodDefinition md = reader.GetMethodDefinition(methodHandle);
+            if ((md.Attributes & MethodAttributes.SpecialName) == 0 ||
+                (md.Attributes & MethodAttributes.Abstract) != 0 ||
+                md.RelativeVirtualAddress == 0)
+            {
+                continue;
+            }
+
+            if (!string.Equals(reader.GetString(md.Name), "get_BaselineKind", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (ReadParameterCount(reader, md) != 0)
+            {
+                continue;
+            }
+
+            int? constant = TryReadReturnedInt32Constant(peReader, md.RelativeVirtualAddress);
+            if (constant.HasValue)
+            {
+                return constant.Value == TestTemplateCopyBaselineEnumValue;
+            }
+        }
+
+        return null;
+    }
+
+    private static int? TryReadReturnedInt32Constant(PEReader peReader, int rva)
+    {
+        try
+        {
+            MethodBodyBlock body = peReader.GetMethodBody(rva);
+            byte[]? il = body.GetILBytes();
+            if (il is null || il.Length == 0)
+            {
+                return null;
+            }
+
+            // Skip leading nop instructions (Debug builds).
+            int pos = 0;
+            while (pos < il.Length && il[pos] == 0x00)
+            {
+                pos++;
+            }
+
+            if (pos >= il.Length)
+            {
+                return null;
+            }
+
+            int value;
+            byte op = il[pos++];
+            if (op is >= 0x16 and <= 0x1E)
+            {
+                // ldc.i4.0 (0x16) .. ldc.i4.8 (0x1E)
+                value = op - 0x16;
+            }
+            else if (op == 0x15)
+            {
+                // ldc.i4.m1
+                value = -1;
+            }
+            else if (op == 0x1F && pos < il.Length)
+            {
+                // ldc.i4.s <int8>
+                value = (sbyte)il[pos++];
+            }
+            else if (op == 0x20 && pos + 3 < il.Length)
+            {
+                // ldc.i4 <int32>
+                value = BitConverter.ToInt32(il, pos);
+                pos += 4;
+            }
+            else
+            {
+                return null;
+            }
+
+            // Release pattern: ldc.i4.*; ret
+            if (pos < il.Length && il[pos] == 0x2A)
+            {
+                return value;
+            }
+
+            // Debug pattern: ldc.i4.*; stloc.0; br.s +0; ldloc.0; ret
+            if (pos + 3 < il.Length &&
+                il[pos] == 0x0A &&
+                il[pos + 1] == 0x2B &&
+                il[pos + 2] == 0x00 &&
+                il[pos + 3] == 0x06 &&
+                pos + 4 < il.Length &&
+                il[pos + 4] == 0x2A)
+            {
+                return value;
+            }
+
+            return null;
+        }
+        catch (BadImageFormatException)
+        {
+            return null;
+        }
     }
 
     private static List<RawMethodMetadata> ReadPublicMethods(
@@ -572,6 +730,9 @@ public static class Ecma335TestDiscovery
 
         var effectiveFixtureCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool anyTestFixtureAttr = false;
+        bool anyDoNotSplitFixture = false;
+        bool inheritsRollbackFixture = false;
+        bool usesTemplateCopyBaseline = false;
         var activeMethods = new List<EffectiveMethodState>();
 
         foreach (RawTypeMetadata level in hierarchyRootToLeaf)
@@ -580,6 +741,23 @@ public static class Ecma335TestDiscovery
             if (level.HasTestFixtureAttribute)
             {
                 anyTestFixtureAttr = true;
+            }
+
+            if (level.HasDoNotSplitFixture)
+            {
+                anyDoNotSplitFixture = true;
+            }
+
+            if (string.Equals(ExtractShortTypeName(level.FullName), "RevitTemplateRollbackFixture", StringComparison.Ordinal) ||
+                (!string.IsNullOrEmpty(level.BaseTypeFullName) &&
+                 string.Equals(ExtractShortTypeName(StripGenericArgs(level.BaseTypeFullName)), "RevitTemplateRollbackFixture", StringComparison.Ordinal)))
+            {
+                inheritsRollbackFixture = true;
+            }
+
+            if (level.ReturnsTemplateCopyBaseline.HasValue)
+            {
+                usesTemplateCopyBaseline = level.ReturnsTemplateCopyBaseline.Value;
             }
 
             foreach (RawMethodMetadata method in level.DeclaredPublicMethods)
@@ -639,7 +817,9 @@ public static class Ecma335TestDiscovery
         return new DiscoveredFixtureMetadata(
             concreteType.FullName,
             effectiveFixtureCategories.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToArray(),
-            testMethods);
+            testMethods,
+            anyDoNotSplitFixture,
+            inheritsRollbackFixture && usesTemplateCopyBaseline);
     }
 
     private static List<RawTypeMetadata> CollectHierarchyRootToLeaf(
@@ -721,6 +901,8 @@ public static class Ecma335TestDiscovery
         bool HasGenericParameters,
         bool IsCompilerGenerated,
         bool HasTestFixtureAttribute,
+        bool HasDoNotSplitFixture,
+        bool? ReturnsTemplateCopyBaseline,
         string? BaseTypeFullName,
         TypeDefinitionHandle? BaseTypeDefHandle,
         HashSet<string> OwnCategories,

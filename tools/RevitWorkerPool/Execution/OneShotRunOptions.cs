@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using RevitWorkerPool.Ipc;
+using RevitWorkerPool.Sharding;
 
 namespace RevitWorkerPool.Execution;
 
@@ -21,9 +22,15 @@ public sealed class OneShotRunOptions
 
     public IReadOnlyList<string> Categories { get; init; } = Array.Empty<string>();
 
-    public TimeSpan BootTimeout { get; init; } = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan DefaultBootTimeout = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan DefaultInactivityTimeout = TimeSpan.FromSeconds(600);
+    public static readonly TimeSpan DefaultExecutionTimeout = TimeSpan.FromSeconds(3600);
 
-    public TimeSpan ExecutionTimeout { get; init; } = TimeSpan.FromSeconds(600);
+    public TimeSpan BootTimeout { get; init; } = DefaultBootTimeout;
+
+    public TimeSpan InactivityTimeout { get; init; } = DefaultInactivityTimeout;
+
+    public TimeSpan ExecutionTimeout { get; init; } = DefaultExecutionTimeout;
 
     public string? WorkerId { get; init; }
 
@@ -39,11 +46,25 @@ public sealed class OneShotRunOptions
 
     public int? ExplicitMaxWorkers { get; init; }
 
+    public int? MaxConcurrentBoots { get; init; }
+
+    public int? ExplicitMaxConcurrentBoots { get; init; }
+
     public bool NoShim { get; init; }
 
     public bool Diagnostics { get; init; }
 
     public bool JsonOutput { get; init; }
 
+    public bool StreamProgress { get; init; }
+
+    public int? HeartbeatSeconds { get; init; }
+
     public bool OneShot { get; init; }
+
+    public ShardGranularity ShardGranularity { get; init; } = ShardGranularity.IsolatedDocMethods;
+
+    public int SplitThresholdSeconds { get; init; } = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
+
+    public int? TelemetryHistoryCap { get; init; }
 }

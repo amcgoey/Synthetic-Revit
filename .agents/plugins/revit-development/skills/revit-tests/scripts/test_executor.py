@@ -47,6 +47,10 @@ DEFAULT_TEMPLATE_UPGRADE_LOCK_TIMEOUT_MS = 1800000
 WORKER_POOL_BUILD_MUTEX_NAME = r"Local\Synthetic_WorkerPoolBuild"
 DEFAULT_WORKER_POOL_BUILD_LOCK_TIMEOUT_MS = 600000
 DEFAULT_WORKER_POOL_BUILD_TIMEOUT_SECONDS = 600.0
+DEFAULT_TEST_TIMEOUT_SECONDS = 3600
+DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 600
+DEFAULT_HEARTBEAT_SECONDS = 60
+VALID_SHARD_GRANULARITIES = ("IsolatedDocMethods", "ThresholdMethods", "FixtureOnly")
 TEST_TEMPLATE_FILE_RE = re.compile(r"^TestTemplate(20\d{2})?\.rvt$", re.IGNORECASE)
 TRAILING_YEAR_RE = re.compile(r"(20\d{2})$")
 BASIC_FILE_INFO_FORMAT_MARKER = "Format:".encode("utf-16-le")
@@ -54,6 +58,7 @@ BASIC_FILE_INFO_FORMAT_RE = re.compile(r"Format:\s*(20\d{2})")
 WARNING_BANNER_MARKER = "\U0001f6a8"
 WARNING_BANNER_WIDTH = 72
 _PRINT_LOCK = threading.Lock()
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
 
 def format_warning_banner(title, reason, action, width=WARNING_BANNER_WIDTH):
@@ -1657,13 +1662,15 @@ def build_executor_env(base_env=None):
     return env
 
 
-def build_worker_env(workspace_path, run_id, base_env=None):
+def build_worker_env(workspace_path, run_id, base_env=None, timeout_seconds=DEFAULT_TEST_TIMEOUT_SECONDS):
     """Build isolated child environment variables for Revit test worker processes."""
     env = build_executor_env(base_env=base_env)
     env["SYNTHETIC_PROJECT_ROOT"] = workspace_path
     env["SYNTHETIC_TEST_WORKER"] = "1"
     env["SYNTHETIC_TEST_RUN_ID"] = str(run_id)
     env["RICAUN_REVITTEST_CONSOLE_PROCESS_ARGUMENTS"] = "/nosplash"
+    effective_timeout = DEFAULT_TEST_TIMEOUT_SECONDS if timeout_seconds is None else int(timeout_seconds)
+    env["RICAUN_REVITTEST_TESTADAPTER_NUNIT_TIMEOUT"] = f"{effective_timeout / 60.0:g}"
     return env
 
 
@@ -2496,7 +2503,7 @@ def _execute_revit_test_attempt(
     run_id=None,
     journals_dir=None,
     known_journals=None,
-    timeout=660,
+    timeout=DEFAULT_TEST_TIMEOUT_SECONDS,
     startup_hold_cap=DEFAULT_STARTUP_GATE_HOLD_SECONDS,
     poll_interval=DEFAULT_STARTUP_POLL_INTERVAL_SECONDS,
     acquire_timeout_ms=DEFAULT_STARTUP_GATE_ACQUIRE_TIMEOUT_MS,
@@ -2650,7 +2657,7 @@ def execute_revit_test_with_startup_gate(
     journals_dir=None,
     known_journals=None,
     snapshot_path=None,
-    timeout=660,
+    timeout=DEFAULT_TEST_TIMEOUT_SECONDS,
     startup_hold_cap=DEFAULT_STARTUP_GATE_HOLD_SECONDS,
     poll_interval=DEFAULT_STARTUP_POLL_INTERVAL_SECONDS,
     acquire_timeout_ms=DEFAULT_STARTUP_GATE_ACQUIRE_TIMEOUT_MS,
@@ -2744,7 +2751,7 @@ def execute_revit_test_process(
     cmd,
     out_f,
     worker_env,
-    timeout=660,
+    timeout=DEFAULT_TEST_TIMEOUT_SECONDS,
     popen_fn=subprocess.Popen,
     tree_killer=kill_process_tree,
     version=None,
@@ -2795,6 +2802,12 @@ def build_log_filename(version_key, tfm="", is_multi_tfm=False):
     return f"output_{version_key}.log"
 
 
+def build_telemetry_filename(version_key, tfm="", is_multi_tfm=False):
+    if is_multi_tfm and tfm:
+        return f"telemetry_{version_key}_{tfm}.json"
+    return f"telemetry_{version_key}.json"
+
+
 def resolve_isolated_test_assembly_path(run_build_root, proj_name, run_id, tfm="", is_multi_tfm=False):
     """Resolve the compiled test DLL inside the isolated per-run MSBuild output root."""
     out_dir = os.path.join(run_build_root, "bin", f"{proj_name}_{run_id}")
@@ -2820,6 +2833,14 @@ def build_worker_pool_run_command(
     no_shim=False,
     pipe_name=None,
     max_workers=None,
+    max_concurrent_boots=None,
+    timeout_seconds=None,
+    inactivity_timeout_seconds=None,
+    stream_progress=True,
+    telemetry_history_cap=None,
+    heartbeat_seconds=None,
+    shard_granularity=None,
+    split_threshold_seconds=None,
     python_exe=sys.executable,
 ):
     """Build the RevitWorkerPool run CLI command passing raw filter/category for ECMA-335 discovery."""
@@ -2844,6 +2865,9 @@ def build_worker_pool_run_command(
         ]
     )
 
+    if stream_progress:
+        cmd.append("--stream-progress")
+
     clean_filter = (target_class or "").strip()
     if clean_filter:
         cmd.extend(["--filter", clean_filter])
@@ -2857,6 +2881,27 @@ def build_worker_pool_run_command(
 
     if max_workers is not None:
         cmd.extend(["--max-workers", str(max_workers)])
+
+    if max_concurrent_boots is not None:
+        cmd.extend(["--max-concurrent-boots", str(max_concurrent_boots)])
+
+    if timeout_seconds is not None:
+        cmd.extend(["--timeout-seconds", str(timeout_seconds)])
+
+    if inactivity_timeout_seconds is not None:
+        cmd.extend(["--inactivity-timeout-seconds", str(inactivity_timeout_seconds)])
+
+    if telemetry_history_cap is not None:
+        cmd.extend(["--telemetry-history-cap", str(telemetry_history_cap)])
+
+    if heartbeat_seconds is not None:
+        cmd.extend(["--heartbeat-seconds", str(heartbeat_seconds)])
+
+    if shard_granularity is not None:
+        cmd.extend(["--shard-granularity", str(shard_granularity)])
+
+    if split_threshold_seconds is not None:
+        cmd.extend(["--split-threshold-seconds", str(split_threshold_seconds)])
 
     if no_shim:
         cmd.append("--no-shim")
@@ -2873,19 +2918,153 @@ def build_worker_pool_run_command(
     return cmd
 
 
+def _atomic_emit(message, print_fn=None):
+    """Emit a line atomically using _PRINT_LOCK when no custom print_fn is provided."""
+    if print_fn is not None:
+        print_fn(message)
+    else:
+        with _PRINT_LOCK:
+            print(message, flush=True)
+
+
+def parse_worker_pool_stream_line(raw_line):
+    """
+    Parse one line from RevitWorkerPool stdout.
+
+    Returns (kind, payload) where kind is one of:
+      - "progress": payload is the inner event dict
+      - "result": payload is the inner flat OneShotRunResult dict
+      - "legacy_result": payload is a flat OneShotRunResult dict lacking a "type" envelope
+      - "empty": blank line
+      - "malformed": non-JSON or unexpected payload (never raises)
+    """
+    if raw_line is None:
+        return "empty", None
+    line = raw_line.strip()
+    if not line:
+        return "empty", None
+    if not line.startswith("{"):
+        return "malformed", None
+    try:
+        parsed = json.loads(line)
+    except ValueError:
+        return "malformed", None
+    if not isinstance(parsed, dict):
+        return "malformed", None
+
+    envelope_type = parsed.get("type")
+    if envelope_type == "progress":
+        event = parsed.get("event")
+        if isinstance(event, dict):
+            return "progress", event
+        return "malformed", None
+    if envelope_type == "result":
+        run_result = parsed.get("runResult")
+        if isinstance(run_result, dict):
+            return "result", run_result
+        return "malformed", None
+    if envelope_type is None:
+        return "legacy_result", parsed
+    return "malformed", None
+
+
+def format_progress_event_lines(version, event):
+    """Format a structured progress event dict into concise human/agent-readable line(s)."""
+    if not isinstance(event, dict):
+        return []
+    kind = event.get("kind") or ""
+    if kind == "plan":
+        shards = event.get("shardCount", 0)
+        units = event.get("unitCount", 0)
+        fixtures = event.get("fixtureCount", 0)
+        wave_mode = event.get("waveMode", "static")
+        active_cap = event.get("activeCap", "?")
+        max_boots = event.get("maxConcurrentBoots", "?")
+        granularity = event.get("granularity", "?")
+        lines = [
+            f"[POOL] Revit {version} plan: {shards} shard(s), {units} unit(s) / {fixtures} fixture(s), "
+            f"waveMode={wave_mode}, activeCap={active_cap}, maxConcurrentBoots={max_boots}, "
+            f"granularity={granularity}"
+        ]
+        for warning in event.get("warnings") or []:
+            if warning:
+                lines.append(f"[POOL] Revit {version} plan warning: {warning}")
+        return lines
+
+    if kind == "shardStarted":
+        shard_idx = event.get("shardIndex", "?")
+        worker_id = event.get("workerId") or "unknown"
+        test_count = event.get("testCount", 0)
+        est_ms = event.get("estimatedMs")
+        est_suffix = f", est={est_ms / 1000.0:.1f}s" if isinstance(est_ms, (int, float)) else ""
+        return [
+            f"[POOL] Revit {version} shard {shard_idx} started (worker={worker_id}, tests={test_count}{est_suffix})"
+        ]
+
+    if kind == "shardCompleted":
+        shard_idx = event.get("shardIndex", "?")
+        worker_id = event.get("workerId") or "unknown"
+        status = event.get("status") or "completed"
+        actual_ms = event.get("actualMs")
+        actual_str = f"{actual_ms / 1000.0:.1f}s" if isinstance(actual_ms, (int, float)) else "?"
+        passed = event.get("passed", 0)
+        failed = event.get("failed", 0)
+        skipped = event.get("skipped", 0)
+        return [
+            f"[POOL] Revit {version} shard {shard_idx} {status} "
+            f"(worker={worker_id}, {actual_str}, passed={passed}, failed={failed}, skipped={skipped})"
+        ]
+
+    if kind == "failure":
+        shard_idx = event.get("shardIndex", "?")
+        worker_id = event.get("workerId") or "unknown"
+        reason = (event.get("reason") or "failure").strip()
+        timeout_kind = event.get("timeoutKind")
+        if timeout_kind:
+            last_completed = event.get("lastCompletedTest") or "<none>"
+            silent_ms = event.get("silentDurationMs")
+            silent_str = f"{silent_ms / 1000.0:.1f}s" if isinstance(silent_ms, (int, float)) else "?"
+            unexecuted = event.get("unexecutedTests") or []
+            lines = [
+                f"[POOL] Revit {version} TIMEOUT shard {shard_idx} "
+                f"(worker={worker_id}, kind={timeout_kind}, lastCompleted={last_completed}, "
+                f"silent={silent_str}, unexecuted={len(unexecuted)}): {reason}"
+            ]
+            if unexecuted:
+                preview = ", ".join(str(t) for t in unexecuted[:10])
+                extra = f" (+{len(unexecuted) - 10} more)" if len(unexecuted) > 10 else ""
+                lines.append(f"[POOL] Revit {version} unexecuted tests (shard {shard_idx}): {preview}{extra}")
+            return lines
+
+        test_name = event.get("testName") or "<shard>"
+        return [f"[POOL] Revit {version} FAIL shard {shard_idx} ({test_name}): {reason}"]
+
+    if kind == "heartbeat":
+        completed = event.get("completedTests", 0)
+        total = event.get("totalTests", 0)
+        active = event.get("activeWorkers", 0)
+        booting = event.get("bootingWorkers", 0)
+        queued = event.get("queuedShards", 0)
+        elapsed = event.get("elapsedSec")
+        elapsed_str = f"{elapsed:.0f}s" if isinstance(elapsed, (int, float)) else "?"
+        eta = event.get("etaSec")
+        eta_suffix = f", eta={eta:.0f}s" if isinstance(eta, (int, float)) else ""
+        return [
+            f"[POOL] Revit {version} heartbeat: {completed}/{total} tests, "
+            f"active={active}, booting={booting}, queued={queued}, elapsed={elapsed_str}{eta_suffix}"
+        ]
+
+    return []
+
+
 def parse_worker_pool_json_output(stdout_text):
-    """Extract and parse the last non-empty JSON object line from RevitWorkerPool stdout."""
+    """Extract and parse the last non-empty JSON result object from RevitWorkerPool stdout."""
     if not stdout_text:
         return None
-    lines = [ln.strip() for ln in stdout_text.splitlines() if ln.strip()]
-    for line in reversed(lines):
-        if line.startswith("{"):
-            try:
-                parsed = json.loads(line)
-                if isinstance(parsed, dict):
-                    return parsed
-            except ValueError:
-                continue
+    for line in reversed(stdout_text.splitlines()):
+        kind, payload = parse_worker_pool_stream_line(line)
+        if kind in ("result", "legacy_result") and isinstance(payload, dict):
+            return payload
     return None
 
 
@@ -3035,20 +3214,31 @@ def execute_revit_tests_via_pool(
     shards=None,
     no_shim=False,
     max_workers=None,
+    max_concurrent_boots=None,
+    timeout_seconds=None,
+    inactivity_timeout_seconds=None,
+    telemetry_history_cap=None,
+    heartbeat_seconds=None,
+    shard_granularity=None,
+    split_threshold_seconds=None,
     runner=None,
     journal_gate_fn=None,
     expect_shim=None,
     details_out=None,
     print_fn=None,
+    stream_progress=True,
+    verbose=False,
 ):
     """
     Execute a Revit test target via RevitWorkerPool run, enforcing fail-closed shim
     semantics and per-shard --worker-id --assert-clean journal cleanliness gating.
     Returns (executed_target, had_error, pool_returncode).
     """
-    run_fn = subprocess.run if runner is None else runner
+    run_fn = runner
+    if run_fn is None and subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+        run_fn = subprocess.run
     gate_fn = run_worker_journal_cleanliness_gate if journal_gate_fn is None else journal_gate_fn
-    emit = print if print_fn is None else print_fn
+    emit = lambda msg: _atomic_emit(msg, print_fn=print_fn)
     details = details_out if isinstance(details_out, dict) else {}
     details.setdefault("pool_error", "")
     details.setdefault("journal_clean", True)
@@ -3074,22 +3264,133 @@ def execute_revit_tests_via_pool(
         shards=shards,
         no_shim=no_shim,
         max_workers=max_workers,
+        max_concurrent_boots=max_concurrent_boots,
+        timeout_seconds=timeout_seconds,
+        inactivity_timeout_seconds=inactivity_timeout_seconds,
+        stream_progress=stream_progress,
+        telemetry_history_cap=telemetry_history_cap,
+        heartbeat_seconds=heartbeat_seconds,
+        shard_granularity=shard_granularity,
+        split_threshold_seconds=split_threshold_seconds,
     )
 
-    try:
-        res = run_fn(pool_args, capture_output=True, text=True, encoding="utf-8", errors="replace", env=build_executor_env())
-    except OSError as exc:
-        _write_pool_log(out_file_path, pool_args, str(exc), "", None)
-        msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
-        emit(msg)
-        details["pool_error"] = msg
-        return False, True, 2
+    if run_fn is not None:
+        try:
+            res = run_fn(pool_args, capture_output=True, text=True, encoding="utf-8", errors="replace", env=build_executor_env())
+        except OSError as exc:
+            _write_pool_log(out_file_path, pool_args, str(exc), "", None)
+            msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
+            emit(msg)
+            details["pool_error"] = msg
+            return False, True, 2
 
-    pool_returncode = res.returncode
-    stderr_text = res.stderr or ""
-    stdout_text = res.stdout or ""
-    parsed_json = parse_worker_pool_json_output(stdout_text)
-    _write_pool_log(out_file_path, pool_args, stderr_text, stdout_text, parsed_json)
+        pool_returncode = res.returncode
+        stderr_text = res.stderr or ""
+        stdout_text = res.stdout or ""
+        parsed_json = None
+        for raw_line in stdout_text.splitlines():
+            kind, payload = parse_worker_pool_stream_line(raw_line)
+            if kind == "progress":
+                for line in format_progress_event_lines(version, payload):
+                    emit(line)
+            elif kind in ("result", "legacy_result"):
+                parsed_json = payload
+        if verbose and stderr_text:
+            for err_line in stderr_text.splitlines():
+                if err_line.strip().startswith("[test]"):
+                    emit(f"[Revit {version}] {err_line}")
+        _write_pool_log(out_file_path, pool_args, stderr_text, stdout_text, parsed_json)
+    else:
+        stdout_lines = []
+        stderr_lines = []
+        parsed_json = None
+        log_lock = threading.Lock()
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(out_file_path)), exist_ok=True)
+            log_file = open(out_file_path, "w", encoding="utf-8")
+        except OSError as exc:
+            msg = f"[ERROR] Failed to open pool log '{out_file_path}' for Revit {version}: {exc}"
+            emit(msg)
+            details["pool_error"] = msg
+            return False, True, 2
+
+        with log_file:
+            log_file.write(f"[POOL] Command: {' '.join(pool_args)}\n")
+            log_file.write("\n=== Worker Pool Diagnostics (stderr) ===\n")
+            log_file.flush()
+
+            try:
+                proc = subprocess.Popen(
+                    pool_args,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    env=build_executor_env(),
+                )
+            except OSError as exc:
+                log_file.write(str(exc) + "\n")
+                msg = f"[ERROR] Failed to invoke RevitWorkerPool for Revit {version}: {exc}"
+                emit(msg)
+                details["pool_error"] = msg
+                return False, True, 2
+
+            def _drain_stderr():
+                try:
+                    if proc.stderr is None:
+                        return
+                    for raw_err in proc.stderr:
+                        stderr_lines.append(raw_err)
+                        with log_lock:
+                            log_file.write(raw_err)
+                            log_file.flush()
+                        if verbose and raw_err.strip().startswith("[test]"):
+                            emit(f"[Revit {version}] {raw_err.rstrip()}")
+                except Exception as exc:
+                    drain_err = f"[WARN] stderr drain error for Revit {version}: {exc}\n"
+                    stderr_lines.append(drain_err)
+                    try:
+                        with log_lock:
+                            log_file.write(drain_err)
+                            log_file.flush()
+                    except Exception as log_exc:
+                        emit(f"[WARN] Failed to record stderr drain error for Revit {version}: {log_exc}")
+                    emit(drain_err.rstrip())
+
+            stderr_thread = threading.Thread(target=_drain_stderr, name=f"pool-stderr-{version}", daemon=True)
+            stderr_thread.start()
+
+            try:
+                if proc.stdout is not None:
+                    for raw_out in proc.stdout:
+                        stdout_lines.append(raw_out)
+                        kind, payload = parse_worker_pool_stream_line(raw_out)
+                        if kind == "progress":
+                            for line in format_progress_event_lines(version, payload):
+                                emit(line)
+                        elif kind in ("result", "legacy_result"):
+                            parsed_json = payload
+            finally:
+                pool_returncode = proc.wait()
+                stderr_thread.join(timeout=10.0)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
+
+            stdout_text = "".join(stdout_lines)
+            stderr_text = "".join(stderr_lines)
+            with log_lock:
+                log_file.write("\n=== Worker Pool Result Summary ===\n")
+                if parsed_json is not None:
+                    log_file.write(json.dumps(parsed_json, indent=2) + "\n")
+                elif stdout_text:
+                    log_file.write(stdout_text)
+                    if not stdout_text.endswith("\n"):
+                        log_file.write("\n")
+                log_file.flush()
 
     skew_reasons = detect_worker_pool_skew(
         stderr_text=stderr_text,
@@ -3614,6 +3915,14 @@ def _execute_revit_target_pool(
     max_workers=None,
     tests_dir="",
     defer_fallback=False,
+    max_concurrent_boots=None,
+    timeout_seconds=None,
+    inactivity_timeout_seconds=None,
+    verbose=False,
+    telemetry_history_cap=None,
+    heartbeat_seconds=None,
+    shard_granularity=None,
+    split_threshold_seconds=None,
 ):
     """Build one Revit target under build_semaphore and immediately dispatch to RevitWorkerPool."""
     start = time.monotonic()
@@ -3704,9 +4013,17 @@ def _execute_revit_target_pool(
                 shards=shards,
                 no_shim=no_shim,
                 max_workers=max_workers,
+                max_concurrent_boots=max_concurrent_boots,
+                timeout_seconds=timeout_seconds,
+                inactivity_timeout_seconds=inactivity_timeout_seconds,
+                telemetry_history_cap=telemetry_history_cap,
+                heartbeat_seconds=heartbeat_seconds,
+                shard_granularity=shard_granularity,
+                split_threshold_seconds=split_threshold_seconds,
                 expect_shim=not is_unshimmed,
                 details_out=pool_details,
                 print_fn=print_fn,
+                verbose=verbose,
             )
 
             if not pool_details.get("journal_clean", True):
@@ -3801,6 +4118,7 @@ def _execute_revit_target_pool(
             only_items=result.fallback_items,
             existing_result=result,
             artifact_suffix="_cold_fallback",
+            timeout_seconds=timeout_seconds,
         )
 
     _collect_target_trx_results(result)
@@ -3862,6 +4180,7 @@ def _execute_revit_target_cold(
     only_items=None,
     existing_result=None,
     artifact_suffix="",
+    timeout_seconds=None,
 ):
     """Build and execute one Revit target sequentially using an isolated cold dotnet test worker."""
     start = time.monotonic()
@@ -3974,9 +4293,14 @@ def _execute_revit_target_cold(
             snapshot_name = _with_filename_suffix(f"known_journals_{ver}.json", artifact_suffix)
             snapshot_path = os.path.join(run_results_dir, snapshot_name)
             snapshot_known_journals(ver, snapshot_path)
-            worker_env = build_worker_env(workspace_path, run_id)
+            effective_timeout = (
+                DEFAULT_TEST_TIMEOUT_SECONDS
+                if timeout_seconds is None
+                else int(timeout_seconds)
+            )
+            worker_env = build_worker_env(workspace_path, run_id, timeout_seconds=effective_timeout)
             isolated_test_outdir = os.path.join(target_build_root, "bin", f"{proj_name}_{run_id}")
-            timeout = 660  # 11 min: matches 10m NUnit.Timeout + 60s Revit boot buffer
+            timeout = effective_timeout
 
             with open(out_file_path, "w", encoding="utf-8") as out_f:
                 with RicaunBundleLease(testadapter_search_dirs=[isolated_test_outdir]):
@@ -4206,6 +4530,14 @@ def run_test_suite(
     max_workers=None,
     allow_empty=False,
     allow_visible_revit=False,
+    max_concurrent_boots=None,
+    timeout_seconds=None,
+    inactivity_timeout_seconds=None,
+    verbose=False,
+    telemetry_history_cap=None,
+    heartbeat_seconds=None,
+    shard_granularity=None,
+    split_threshold_seconds=None,
 ):
     configure_utf8_streams()
     if shards is not None and shards < 1:
@@ -4213,6 +4545,27 @@ def run_test_suite(
         sys.exit(2)
     if max_workers is not None and not (1 <= max_workers <= 16):
         print(f"[ERROR] --max-workers must be between 1 and 16 (got {max_workers}).")
+        sys.exit(2)
+    if max_concurrent_boots is not None and not (1 <= max_concurrent_boots <= 16):
+        print(f"[ERROR] --max-concurrent-boots must be between 1 and 16 (got {max_concurrent_boots}).")
+        sys.exit(2)
+    if timeout_seconds is not None and timeout_seconds < 1:
+        print(f"[ERROR] --timeout-seconds must be >= 1 (got {timeout_seconds}).")
+        sys.exit(2)
+    if inactivity_timeout_seconds is not None and inactivity_timeout_seconds < 1:
+        print(f"[ERROR] --inactivity-timeout-seconds must be >= 1 (got {inactivity_timeout_seconds}).")
+        sys.exit(2)
+    if telemetry_history_cap is not None and telemetry_history_cap < 1:
+        print(f"[ERROR] --telemetry-history-cap must be >= 1 (got {telemetry_history_cap}).")
+        sys.exit(2)
+    if heartbeat_seconds is not None and not (0 <= heartbeat_seconds <= 3600):
+        print(f"[ERROR] --heartbeat-seconds must be between 0 and 3600 (got {heartbeat_seconds}).")
+        sys.exit(2)
+    if shard_granularity is not None and shard_granularity not in VALID_SHARD_GRANULARITIES:
+        print(f"[ERROR] --shard-granularity must be one of {', '.join(VALID_SHARD_GRANULARITIES)} (got {shard_granularity}).")
+        sys.exit(2)
+    if split_threshold_seconds is not None and split_threshold_seconds < 1:
+        print(f"[ERROR] --split-threshold-seconds must be >= 1 (got {split_threshold_seconds}).")
         sys.exit(2)
 
     workspace_path = os.getcwd()
@@ -4284,6 +4637,16 @@ def run_test_suite(
             _safe_print("[TESTS] Note: --shards is only used in RevitWorkerPool mode; running single cold worker.")
         if worker_mode == "cold" and max_workers is not None:
             _safe_print("[TESTS] Note: --max-workers is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and max_concurrent_boots is not None:
+            _safe_print("[TESTS] Note: --max-concurrent-boots is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and inactivity_timeout_seconds is not None:
+            _safe_print("[TESTS] Note: --inactivity-timeout-seconds is only used in RevitWorkerPool mode; cold runs use --timeout-seconds.")
+        if worker_mode == "cold" and heartbeat_seconds is not None:
+            _safe_print("[TESTS] Note: --heartbeat-seconds is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and shard_granularity is not None:
+            _safe_print("[TESTS] Note: --shard-granularity is only used in RevitWorkerPool mode; running single cold worker.")
+        if worker_mode == "cold" and split_threshold_seconds is not None:
+            _safe_print("[TESTS] Note: --split-threshold-seconds is only used in RevitWorkerPool mode; running single cold worker.")
 
     all_results = []
 
@@ -4420,6 +4783,14 @@ def run_test_suite(
                         max_workers,
                         test_dir,
                         True,
+                        max_concurrent_boots,
+                        timeout_seconds,
+                        inactivity_timeout_seconds,
+                        verbose,
+                        telemetry_history_cap,
+                        heartbeat_seconds,
+                        shard_granularity,
+                        split_threshold_seconds,
                     ): ver
                     for ver, csproj_list in eligible_revit_targets
                 }
@@ -4467,6 +4838,7 @@ def run_test_suite(
                             only_items=res.fallback_items,
                             existing_result=res,
                             artifact_suffix="_cold_fallback",
+                            timeout_seconds=timeout_seconds,
                         )
                         if fail_fast and not res.succeeded:
                             fail_fast_event.set()
@@ -4486,6 +4858,7 @@ def run_test_suite(
                     run_id=run_id,
                     dotnet_exe=dotnet_exe,
                     print_fn=_safe_print,
+                    timeout_seconds=timeout_seconds,
                 )
                 all_results.append(res)
                 if fail_fast and not res.succeeded:
@@ -4567,6 +4940,55 @@ def parse_cli_args(argv=None):
         help="Override Worker Pool max active workers (1-16); triggers live resize on a running supervisor",
     )
     parser.add_argument(
+        "--max-concurrent-boots",
+        dest="max_concurrent_boots",
+        type=int,
+        default=None,
+        help="Override Worker Pool max concurrent booting workers (1-16); defaults to min(ActiveCap, 8)",
+    )
+    parser.add_argument(
+        "--inactivity-timeout-seconds",
+        dest="inactivity_timeout_seconds",
+        type=int,
+        default=None,
+        help="Per-test inactivity watchdog timeout in seconds for RevitWorkerPool (>= 1, default 600)",
+    )
+    parser.add_argument(
+        "--timeout-seconds",
+        dest="timeout_seconds",
+        type=int,
+        default=None,
+        help="Hard outer wall-clock timeout in seconds for RevitWorkerPool shards and cold runs (>= 1, default 3600)",
+    )
+    parser.add_argument(
+        "--telemetry-history-cap",
+        dest="telemetry_history_cap",
+        type=int,
+        default=None,
+        help="Max retained run records in telemetry_runs.jsonl (>= 1, default 50)",
+    )
+    parser.add_argument(
+        "--heartbeat-seconds",
+        dest="heartbeat_seconds",
+        type=int,
+        default=None,
+        help="Live progress heartbeat interval in seconds for RevitWorkerPool (0-3600, 0 disables, default 60)",
+    )
+    parser.add_argument(
+        "--shard-granularity",
+        dest="shard_granularity",
+        choices=VALID_SHARD_GRANULARITIES,
+        default=None,
+        help="Fixture partitioning granularity for RevitWorkerPool (IsolatedDocMethods, ThresholdMethods, or FixtureOnly)",
+    )
+    parser.add_argument(
+        "--split-threshold-seconds",
+        dest="split_threshold_seconds",
+        type=int,
+        default=None,
+        help="Duration threshold in seconds for ThresholdMethods sharding in RevitWorkerPool (>= 1)",
+    )
+    parser.add_argument(
         "--no-auto-upgrade",
         dest="no_auto_upgrade",
         action="store_true",
@@ -4587,6 +5009,13 @@ def parse_cli_args(argv=None):
         default=False,
         help="Exit 0 with a warning instead of failing when a target executes 0 matching tests",
     )
+    parser.add_argument(
+        "--verbose",
+        dest="verbose",
+        action="store_true",
+        default=False,
+        help="Mirror per-test [test] PASS/FAIL/SKIP lines from Worker Pool diagnostics to stdout",
+    )
     # Legacy positional support: test_executor.py [class] [version]
     parser.add_argument("pos_class", nargs="?", default="")
     parser.add_argument("pos_version", nargs="?", default="")
@@ -4601,6 +5030,18 @@ def parse_cli_args(argv=None):
         parser.error("--shards must be >= 1.")
     if args.max_workers is not None and not (1 <= args.max_workers <= 16):
         parser.error("--max-workers must be between 1 and 16.")
+    if args.max_concurrent_boots is not None and not (1 <= args.max_concurrent_boots <= 16):
+        parser.error("--max-concurrent-boots must be between 1 and 16.")
+    if args.timeout_seconds is not None and args.timeout_seconds < 1:
+        parser.error("--timeout-seconds must be >= 1.")
+    if args.inactivity_timeout_seconds is not None and args.inactivity_timeout_seconds < 1:
+        parser.error("--inactivity-timeout-seconds must be >= 1.")
+    if args.telemetry_history_cap is not None and args.telemetry_history_cap < 1:
+        parser.error("--telemetry-history-cap must be >= 1.")
+    if args.heartbeat_seconds is not None and not (0 <= args.heartbeat_seconds <= 3600):
+        parser.error("--heartbeat-seconds must be between 0 and 3600.")
+    if args.split_threshold_seconds is not None and args.split_threshold_seconds < 1:
+        parser.error("--split-threshold-seconds must be >= 1.")
 
     if args.target_version is not None:
         raw_ver = args.target_version
@@ -4634,5 +5075,13 @@ if __name__ == "__main__":
         max_workers=_args.max_workers,
         allow_empty=_args.allow_empty,
         allow_visible_revit=_args.allow_visible_revit,
+        max_concurrent_boots=_args.max_concurrent_boots,
+        timeout_seconds=_args.timeout_seconds,
+        inactivity_timeout_seconds=_args.inactivity_timeout_seconds,
+        verbose=_args.verbose,
+        telemetry_history_cap=_args.telemetry_history_cap,
+        heartbeat_seconds=_args.heartbeat_seconds,
+        shard_granularity=_args.shard_granularity,
+        split_threshold_seconds=_args.split_threshold_seconds,
     )
 

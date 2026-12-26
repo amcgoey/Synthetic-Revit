@@ -12,6 +12,7 @@ using RevitWorkerPool.Execution;
 using RevitWorkerPool.Ipc;
 using RevitWorkerPool.Launching;
 using RevitWorkerPool.Pipe;
+using RevitWorkerPool.Sharding;
 using RevitWorkerPool.Supervisor;
 using ricaun.NUnit.Models;
 
@@ -373,6 +374,8 @@ public class SchedulerLookaheadPipelineTests
     [Test]
     public async Task Lookahead_AllFourGuardsHold_CapsTotalResidentAtFive_ActiveAtFour_AndConsumesLookaheadSeamlessly()
     {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var memoryProbe = new MutableMemoryProbe(TwelveGiB);
         int activeNow = 0;
         int peakActive = 0;
         int peakResident = 0;
@@ -390,10 +393,21 @@ public class SchedulerLookaheadPipelineTests
             if (idx == 5)
             {
                 Volatile.Write(ref lookaheadWorkerId, req.WorkerId);
-                // Lookahead worker boots slightly asynchronously so we observe Booting -> ReadyStandby
-                // while Active stays strictly capped at 4.
+                // Lookahead worker boots asynchronously while Active stays strictly capped at 4.
+                // Under S2 B, simulate real RAM consumption (12 GiB -> 10 GiB) before marking ready
+                // so the 2nd queued run does not trigger a second lookahead on a constant stub probe.
                 server.InitialIsBusy = true;
-                server.AutoReadyDelay = TimeSpan.FromMilliseconds(15);
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(15).ConfigureAwait(false);
+                    while (!server.ClientEverConnected)
+                    {
+                        await Task.Delay(5).ConfigureAwait(false);
+                    }
+
+                    memoryProbe.SetAvailableBytes(10UL * GiB);
+                    server.PushStatus(isBusy: false);
+                });
             }
             else
             {
@@ -427,7 +441,7 @@ public class SchedulerLookaheadPipelineTests
         }, usesCleanShim: true);
 
         using (launcher)
-        await using (var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(TwelveGiB), maxActiveWorkers: 4))
+        await using (var supervisor = CreateSupervisor(launcher, memoryProbe, maxActiveWorkers: 4))
         {
             Task<OneShotRunResult>[] runs = Enumerable.Range(1, 6)
                 .Select(i => supervisor.RunAsync(new OneShotRunOptions
@@ -847,7 +861,7 @@ public class SchedulerLookaheadPipelineTests
             });
         }, usesCleanShim: true);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 10);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 10, maxConcurrentBoots: 4);
 
         // Start warm --count 8 with PendingCount == 0: Wave 1 must cap at MaxConcurrentBoots = 4.
         Task<WarmResult> warm8Task = supervisor.WarmAsync(2026, count: 8, bootTimeout: TimeSpan.FromSeconds(10));
@@ -940,7 +954,7 @@ public class SchedulerLookaheadPipelineTests
             };
         }, usesCleanShim: false);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 8);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 4);
 
         // Submit 8 demand runs across 2024 and 2026 concurrently: Wave 1 caps at 4 booting globally.
         Task<OneShotRunResult>[] runs = Enumerable.Range(1, 8)
@@ -978,7 +992,7 @@ public class SchedulerLookaheadPipelineTests
     public async Task Lookahead_AtDefaultCapEight_AllowsNinthResidentStandbyAtTwelveGiB_AndBlocksBelowTwelveGiB()
     {
         const ulong GiB = 1024UL * 1024 * 1024;
-        var memoryProbe = new MutableMemoryProbe(24UL * GiB);
+        var memoryProbe = new MutableMemoryProbe(12UL * GiB);
         int activeNow = 0;
         int peakActive = 0;
         int peakResident = 0;
@@ -997,7 +1011,19 @@ public class SchedulerLookaheadPipelineTests
             {
                 Volatile.Write(ref lookaheadWorkerId, req.WorkerId);
                 server.InitialIsBusy = true;
-                server.AutoReadyDelay = TimeSpan.FromMilliseconds(15);
+                // Under S2 B, simulate real RAM drop to 11 GiB (< 12 GiB) before signaling ready
+                // so the 10th queued run does not spawn a second lookahead standby.
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(15).ConfigureAwait(false);
+                    while (!server.ClientEverConnected)
+                    {
+                        await Task.Delay(5).ConfigureAwait(false);
+                    }
+
+                    memoryProbe.SetAvailableBytes(11UL * GiB);
+                    server.PushStatus(isBusy: false);
+                });
             }
             else
             {
@@ -1159,7 +1185,7 @@ public class SchedulerLookaheadPipelineTests
             .ToArray();
 
         await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 8, QueuedRuns: 4 });
-        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(SupervisorOptions.MaxConcurrentBoots));
+        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(8));
 
         // Live-raise 8 -> 16: the 4 queued runs must wake and dispatch immediately without releasing the first 8.
         ScaleResult raised = supervisor.SetMaxWorkers(16);
@@ -1167,8 +1193,8 @@ public class SchedulerLookaheadPipelineTests
         Assert.That(raised.PreviousCap, Is.EqualTo(8));
         Assert.That(raised.ActiveCap, Is.EqualTo(16));
 
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 12, QueuedRuns: 0 });
-        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(SupervisorOptions.MaxConcurrentBoots));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 12, QueuedRuns: 0 } && Volatile.Read(ref peakActive) == 12);
+        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(8));
         Assert.That(Volatile.Read(ref peakActive), Is.EqualTo(12));
 
         releaseAllRuns.TrySetResult(true);
@@ -1209,7 +1235,7 @@ public class SchedulerLookaheadPipelineTests
             });
         }, usesCleanShim: true);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 4);
 
         // Start warm count=10 while cap=8 -> initially capped to 8.
         Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 10, bootTimeout: TimeSpan.FromSeconds(10));
@@ -1307,27 +1333,642 @@ public class SchedulerLookaheadPipelineTests
         Assert.That(supervisor.GetStatus().Versions[2024].ReadyStandby, Is.EqualTo(2));
     }
 
+    [TestCase(1, 1)]
+    [TestCase(4, 4)]
+    [TestCase(6, 6)]
+    [TestCase(8, 8)]
+    [TestCase(12, 8)]
+    [TestCase(16, 8)]
+    public async Task MaxConcurrentBoots_DefaultsToMinOfActiveCapAndEight(int activeCap, int expectedDefault)
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        using var launcher = new StubWorkerProcessLauncher();
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: activeCap);
+
+        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(expectedDefault));
+    }
+
+    [TestCase(0)]
+    [TestCase(-1)]
+    [TestCase(17)]
+    public void MaxConcurrentBoots_OutOfRange_ThrowsArgumentOutOfRangeException(int invalidBootCap)
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        using var launcher = new StubWorkerProcessLauncher();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: invalidBootCap));
+    }
+
+    [Test]
+    public async Task SetMaxWorkers_RecalculatesDefaultMaxConcurrentBoots_AndLetsInFlightBootsFinish()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var releaseBoots = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int launchedCount = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            Interlocked.Increment(ref launchedCount);
+            server.InitialIsBusy = true;
+            _ = Task.Run(async () =>
+            {
+                await releaseBoots.Task.ConfigureAwait(false);
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                server.PushStatus(isBusy: false);
+            });
+        }, usesCleanShim: true);
+
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 4);
+        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(4));
+
+        // Raising 4 -> 8 recalculates default MaxConcurrentBoots to 8.
+        ScaleResult upTo8 = supervisor.SetMaxWorkers(8);
+        Assert.That(upTo8.Success, Is.True);
+        Assert.That(upTo8.Status!.MaxConcurrentBoots, Is.EqualTo(8));
+
+        // Raising 8 -> 16 caps default MaxConcurrentBoots at 8.
+        ScaleResult upTo16 = supervisor.SetMaxWorkers(16);
+        Assert.That(upTo16.Success, Is.True);
+        Assert.That(upTo16.Status!.MaxConcurrentBoots, Is.EqualTo(8));
+
+        // Start warming 5 workers (all boot concurrently under MaxConcurrentBoots=8).
+        Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 5, bootTimeout: TimeSpan.FromSeconds(10));
+        await WaitForConditionAsync(() => supervisor.GetStatus().Booting == 5);
+
+        // Lowering activeCap to 5 recalculates default MaxConcurrentBoots to 5 while letting all 5 in-flight boots finish!
+        ScaleResult downTo5 = supervisor.SetMaxWorkers(5);
+        Assert.That(downTo5.Success, Is.True);
+        Assert.That(downTo5.Status!.MaxConcurrentBoots, Is.EqualTo(5));
+        Assert.That(supervisor.GetStatus().Booting, Is.EqualTo(5), "In-flight boots must be allowed to finish.");
+
+        releaseBoots.TrySetResult(true);
+        WarmResult warm = await warmTask.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.That(warm.Success, Is.True, warm.Error);
+        Assert.That(warm.ReadyCount, Is.EqualTo(5));
+    }
+
+    [Test]
+    public async Task SetMaxWorkers_PreservesExplicitMaxConcurrentBootsOverride()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        using var launcher = new StubWorkerProcessLauncher();
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 3);
+
+        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(3));
+
+        ScaleResult up = supervisor.SetMaxWorkers(16);
+        Assert.That(up.Success, Is.True);
+        Assert.That(up.Status!.MaxConcurrentBoots, Is.EqualTo(3));
+
+        ScaleResult down = supervisor.SetMaxWorkers(2);
+        Assert.That(down.Success, Is.True);
+        Assert.That(down.Status!.MaxConcurrentBoots, Is.EqualTo(3));
+    }
+
+    [Test]
+    public async Task MaxConcurrentBoots_Eight_StillEnforcesRamAdmissionReservationAboveFloor()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var releaseBoots = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRuns = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fourActive = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int activeNow = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
+        {
+            server.InitialIsBusy = true;
+            _ = Task.Run(async () =>
+            {
+                await releaseBoots.Task.ConfigureAwait(false);
+                while (!server.ClientEverConnected)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+
+                server.PushStatus(isBusy: false);
+            });
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                if (Interlocked.Increment(ref activeNow) == 4)
+                {
+                    fourActive.TrySetResult(true);
+                }
+
+                try
+                {
+                    await releaseRuns.Task.WaitAsync(ct).ConfigureAwait(false);
+                    return BuildSuccessResult(req, emitTest);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref activeNow);
+                }
+            };
+        }, usesCleanShim: true);
+
+        // 13 GiB available: allows 4 floor + 2 booting (13 - 2*2 = 9 < 10 blocks 3rd above-floor boot), even with MaxConcurrentBoots=8!
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(13UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 8);
+
+        Task<OneShotRunResult>[] floorRuns = Enumerable.Range(1, 4)
+            .Select(i => supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = _singleFixtureDll,
+                TrxPath = Path.Combine(_tempRoot, "out", $"mcb8_floor_{i}.trx"),
+                Shards = 1
+            }))
+            .ToArray();
+
+        await WaitForConditionAsync(() => supervisor.GetStatus().Booting == 4);
+        releaseBoots.TrySetResult(true);
+        await fourActive.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Reset gate so above-floor boots stay in Booting state for inspection.
+        var holdWave2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        releaseBoots = holdWave2;
+
+        Task<OneShotRunResult>[] aboveFloorRuns = Enumerable.Range(5, 4)
+            .Select(i => supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = _singleFixtureDll,
+                TrxPath = Path.Combine(_tempRoot, "out", $"mcb8_above_{i}.trx"),
+                Shards = 1
+            }))
+            .ToArray();
+
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 4, Booting: 2, QueuedRuns: 4 });
+        await Task.Delay(50);
+
+        PoolStatusSnapshot mid = supervisor.GetStatus();
+        Assert.That(mid.MaxConcurrentBoots, Is.EqualTo(8));
+        Assert.That(mid.Booting, Is.EqualTo(2), "2 GiB reservation per booting worker must cap wave 2 at 2 under 13 GiB available.");
+        Assert.That(mid.RamAdmissionAllowed, Is.False);
+
+        holdWave2.TrySetResult(true);
+        releaseRuns.TrySetResult(true);
+        OneShotRunResult[] all = await Task.WhenAll(floorRuns.Concat(aboveFloorRuns)).WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.That(all.All(r => r.Success), Is.True);
+    }
+
+    [Test]
+    public async Task Lookahead_WakeTimer_TriggersAtExactBootDurationThreshold_AndNotBefore()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var timeProvider = new WatchdogManualTimeProvider();
+        string timingDir = Path.Combine(_tempRoot, "timing_wake");
+        var cache = new FixtureTimingCache(timingDir, timeProvider: timeProvider);
+        cache.RecordObservedBootDuration(2026, 15_000.0);
+        cache.RecordObservedDurations(2026, new Dictionary<string, double>
+        {
+            ["QuickSuite.QuickFix"] = 45_000.0
+        });
+
+        string fix2Dll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "wake_f2", "WakeF2.dll"),
+            "WakeF2",
+            """
+            using NUnit.Framework;
+            namespace WakeSuite { [TestFixture, Category("RevitSmoke")] public class Fix2 { [Test] public void Run() { } } }
+            """);
+        string fix3Dll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "wake_f3", "WakeF3.dll"),
+            "WakeF3",
+            """
+            using NUnit.Framework;
+            namespace WakeSuite { [TestFixture, Category("RevitSmoke")] public class Fix3 { [Test] public void Run() { } } }
+            """);
+        cache.RecordObservedDurations(2026, new Dictionary<string, double>
+        {
+            ["WakeSuite.Fix2"] = 60_000.0,
+            ["WakeSuite.Fix3"] = 30_000.0
+        });
+
+        int launched = 0;
+        var twoActive = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int activeNow = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            int idx = Interlocked.Increment(ref launched);
+            server.InitialIsBusy = idx >= 3;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                if (Interlocked.Increment(ref activeNow) == 2)
+                {
+                    twoActive.TrySetResult(true);
+                }
+
+                await releaseAll.Task.WaitAsync(ct).ConfigureAwait(false);
+                return BuildSuccessResult(req, emitTest);
+            };
+        }, usesCleanShim: true);
+
+        await using var supervisor = CreateSupervisor(
+            launcher,
+            new StubMemoryProbe(24UL * GiB),
+            maxActiveWorkers: 2,
+            timeProvider: timeProvider,
+            timingCacheDirectory: timingDir);
+
+        Task<OneShotRunResult> r1 = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = _singleFixtureDll,
+            TrxPath = Path.Combine(_tempRoot, "out", "wake1.trx"),
+            Shards = 1
+        });
+        Task<OneShotRunResult> r2 = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = fix2Dll,
+            TrxPath = Path.Combine(_tempRoot, "out", "wake2.trx"),
+            Shards = 1
+        });
+
+        await twoActive.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 2, Booting: 0, ReadyStandby: 0 });
+
+        // Queue 3rd run (Fix3): at t = 0, Fix1 has 45s remaining (> 15s B_boot) and Fix2 has 60s remaining.
+        // Wake timer must NOT launch lookahead until t = 30s (Fix1 remaining == 15s == B_boot).
+        Task<OneShotRunResult> r3 = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = fix3Dll,
+            TrxPath = Path.Combine(_tempRoot, "out", "wake3.trx"),
+            Shards = 1
+        });
+
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 2, QueuedRuns: 1 });
+        await Task.Delay(40);
+        Assert.That(supervisor.GetStatus().Booting, Is.EqualTo(0));
+        Assert.That(launcher.Workers.Count, Is.EqualTo(2));
+
+        // 1ms before crossing threshold: still zero lookahead.
+        timeProvider.Advance(TimeSpan.FromMilliseconds(29_999));
+        await Task.Delay(40);
+        Assert.That(supervisor.GetStatus().Booting, Is.EqualTo(0));
+        Assert.That(launcher.Workers.Count, Is.EqualTo(2));
+
+        // Exact crossing moment (t = 30,000 ms): wake timer fires and spawns lookahead worker #3!
+        timeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 2, Booting: 1, TotalResident: 3 });
+        Assert.That(launcher.Workers.Count, Is.EqualTo(3));
+
+        releaseAll.TrySetResult(true);
+        await supervisor.DrainAsync(DrainMode.Force);
+        await Task.WhenAll(r1, r2, r3);
+    }
+
+    [Test]
+    public async Task Lookahead_BoundedMultiWorker_CapsAtMinPendingFinishingSoonAndMaxConcurrentBoots()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var timeProvider = new WatchdogManualTimeProvider();
+        string timingDir = Path.Combine(_tempRoot, "timing_multi_la");
+        var cache = new FixtureTimingCache(timingDir, timeProvider: timeProvider);
+        cache.RecordObservedBootDuration(2026, 15_000.0);
+
+        string[] shortDlls = Enumerable.Range(1, 3)
+            .Select(i => TestAssemblyCompiler.CompileToFile(
+                Path.Combine(_tempRoot, $"mla_s{i}", $"MlaS{i}.dll"),
+                $"MlaS{i}",
+                $$"""
+                using NUnit.Framework;
+                namespace MlaSuite { [TestFixture, Category("RevitSmoke")] public class S{{i}} { [Test] public void Run() { } } }
+                """))
+            .ToArray();
+        string longDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "mla_l4", "MlaL4.dll"),
+            "MlaL4",
+            """
+            using NUnit.Framework;
+            namespace MlaSuite { [TestFixture, Category("RevitSmoke")] public class L4 { [Test] public void Run() { } } }
+            """);
+
+        cache.RecordObservedDurations(2026, new Dictionary<string, double>
+        {
+            ["MlaSuite.S1"] = 20_000.0,
+            ["MlaSuite.S2"] = 20_000.0,
+            ["MlaSuite.S3"] = 20_000.0,
+            ["MlaSuite.L4"] = 60_000.0
+        });
+
+        int activeNow = 0;
+        var fourActive = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int launched = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            int idx = Interlocked.Increment(ref launched);
+            server.InitialIsBusy = idx > 4;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                if (Interlocked.Increment(ref activeNow) == 4)
+                {
+                    fourActive.TrySetResult(true);
+                }
+
+                await releaseAll.Task.WaitAsync(ct).ConfigureAwait(false);
+                return BuildSuccessResult(req, emitTest);
+            };
+        }, usesCleanShim: true);
+
+        // ActiveCap = 4, MaxConcurrentBoots = 2: even when 3 active workers finish soon and 3 shards are queued,
+        // bounded multi-worker lookahead allows min(pending=3, finishingSoon=3, maxConcurrentBoots=2) = 2 (> 1!).
+        await using var supervisor = CreateSupervisor(
+            launcher,
+            new StubMemoryProbe(32UL * GiB),
+            maxActiveWorkers: 4,
+            maxConcurrentBoots: 2,
+            timeProvider: timeProvider,
+            timingCacheDirectory: timingDir);
+
+        var runs = new List<Task<OneShotRunResult>>();
+        for (int i = 0; i < 3; i++)
+        {
+            runs.Add(supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = shortDlls[i],
+                TrxPath = Path.Combine(_tempRoot, "out", $"mla_s_{i}.trx"),
+                Shards = 1
+            }));
+        }
+
+        runs.Add(supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = longDll,
+            TrxPath = Path.Combine(_tempRoot, "out", "mla_l4.trx"),
+            Shards = 1
+        }));
+
+        await fourActive.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        for (int i = 0; i < 3; i++)
+        {
+            runs.Add(supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = shortDlls[i],
+                TrxPath = Path.Combine(_tempRoot, "out", $"mla_q_{i}.trx"),
+                Shards = 1
+            }));
+        }
+
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 4, QueuedRuns: 3, Booting: 0 });
+
+        // At t = 5s, S1/S2/S3 cross remainingMs == 15s simultaneously -> 2 lookahead workers spawn (capped by MaxConcurrentBoots = 2).
+        timeProvider.Advance(TimeSpan.FromMilliseconds(5_000));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 4, Booting: 2, TotalResident: 6 });
+        await Task.Delay(50);
+
+        PoolStatusSnapshot mid = supervisor.GetStatus();
+        Assert.That(mid.Active, Is.EqualTo(4));
+        Assert.That(mid.Booting, Is.EqualTo(2));
+        Assert.That(mid.TotalResident, Is.EqualTo(6));
+        Assert.That(launcher.Workers.Count, Is.EqualTo(6));
+
+        releaseAll.TrySetResult(true);
+        await supervisor.DrainAsync(DrainMode.Force);
+        await Task.WhenAll(runs);
+    }
+
+    [Test]
+    public async Task Lookahead_OverrunOneForOneReservation_NeverReSpawnsWhileFinishingSoonWorkerOverruns()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var timeProvider = new WatchdogManualTimeProvider();
+        string timingDir = Path.Combine(_tempRoot, "timing_overrun");
+        var cache = new FixtureTimingCache(timingDir, timeProvider: timeProvider);
+        cache.RecordObservedBootDuration(2026, 15_000.0);
+
+        string shortDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "ovr_short", "OvrShort.dll"),
+            "OvrShort",
+            """
+            using NUnit.Framework;
+            namespace OvrSuite { [TestFixture, Category("RevitSmoke")] public class ShortFix { [Test] public void Run() { } } }
+            """);
+        string longDll = TestAssemblyCompiler.CompileToFile(
+            Path.Combine(_tempRoot, "ovr_long", "OvrLong.dll"),
+            "OvrLong",
+            """
+            using NUnit.Framework;
+            namespace OvrSuite { [TestFixture, Category("RevitSmoke")] public class LongFix { [Test] public void Run() { } } }
+            """);
+
+        cache.RecordObservedDurations(2026, new Dictionary<string, double>
+        {
+            ["OvrSuite.ShortFix"] = 20_000.0,
+            ["OvrSuite.LongFix"] = 180_000.0
+        });
+
+        int activeNow = 0;
+        var twoActive = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int launched = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            int idx = Interlocked.Increment(ref launched);
+            if (idx >= 3)
+            {
+                server.InitialIsBusy = true;
+                server.AutoReadyDelay = TimeSpan.FromMilliseconds(15);
+            }
+            else
+            {
+                server.InitialIsBusy = false;
+            }
+
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                if (Interlocked.Increment(ref activeNow) == 2)
+                {
+                    twoActive.TrySetResult(true);
+                }
+
+                await releaseAll.Task.WaitAsync(ct).ConfigureAwait(false);
+                return BuildSuccessResult(req, emitTest);
+            };
+        }, usesCleanShim: true);
+
+        await using var supervisor = CreateSupervisor(
+            launcher,
+            new StubMemoryProbe(32UL * GiB),
+            maxActiveWorkers: 2,
+            maxConcurrentBoots: 4,
+            timeProvider: timeProvider,
+            timingCacheDirectory: timingDir);
+
+        Task<OneShotRunResult> r1 = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = shortDll,
+            TrxPath = Path.Combine(_tempRoot, "out", "ovr1.trx"),
+            Shards = 1
+        });
+        Task<OneShotRunResult> r2 = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = longDll,
+            TrxPath = Path.Combine(_tempRoot, "out", "ovr2.trx"),
+            Shards = 1
+        });
+        await twoActive.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Task<OneShotRunResult> q1 = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = shortDll,
+            TrxPath = Path.Combine(_tempRoot, "out", "ovr_q1.trx"),
+            Shards = 1
+        });
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 2, QueuedRuns: 1 });
+
+        // At t = 5s, ShortFix crosses B_boot -> exactly 1 lookahead spawns and reaches ReadyStandby.
+        timeProvider.Advance(TimeSpan.FromMilliseconds(5_000));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 2, ReadyStandby: 1, Booting: 0, TotalResident: 3 });
+
+        // Advance well past ShortFix's estimate (overrun!) and queue another run to re-trigger ScheduleLocked.
+        timeProvider.Advance(TimeSpan.FromMilliseconds(60_000));
+        Task<OneShotRunResult> q2 = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = shortDll,
+            TrxPath = Path.Combine(_tempRoot, "out", "ovr_q2.trx"),
+            Shards = 1
+        });
+        await WaitForConditionAsync(() => supervisor.GetStatus().QueuedRuns == 2);
+        await Task.Delay(50);
+
+        // Overrunning ShortFix already owns its 1-for-1 lookahead slot: ZERO extra lookahead spawns!
+        PoolStatusSnapshot afterOverrun = supervisor.GetStatus();
+        Assert.That(afterOverrun.Active, Is.EqualTo(2));
+        Assert.That(afterOverrun.ReadyStandby, Is.EqualTo(1));
+        Assert.That(afterOverrun.Booting, Is.EqualTo(0));
+        Assert.That(afterOverrun.TotalResident, Is.EqualTo(3));
+        Assert.That(launcher.Workers.Count, Is.EqualTo(3));
+
+        // Now advance past LongFix's threshold (180s - 15s = 165s; currently at 65s -> +100s):
+        // LongFix earns its own 1-for-1 lookahead slot -> TotalResident rises to 4 (still 2 active + 2 lookahead).
+        timeProvider.Advance(TimeSpan.FromMilliseconds(100_000));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 2, ReadyStandby: 2, Booting: 0, TotalResident: 4 });
+        Assert.That(launcher.Workers.Count, Is.EqualTo(4));
+
+        // Further overrun past LongFix's estimate must NOT spawn a 3rd lookahead even with a 3rd queued shard.
+        timeProvider.Advance(TimeSpan.FromMilliseconds(60_000));
+        Task<OneShotRunResult> q3 = supervisor.RunAsync(new OneShotRunOptions
+        {
+            RevitVersion = 2026,
+            AssemblyPath = shortDll,
+            TrxPath = Path.Combine(_tempRoot, "out", "ovr_q3.trx"),
+            Shards = 1
+        });
+        await WaitForConditionAsync(() => supervisor.GetStatus().QueuedRuns == 3);
+        await Task.Delay(50);
+        Assert.That(supervisor.GetStatus().TotalResident, Is.EqualTo(4));
+        Assert.That(launcher.Workers.Count, Is.EqualTo(4));
+
+        releaseAll.TrySetResult(true);
+        await supervisor.DrainAsync(DrainMode.Force);
+        await Task.WhenAll(r1, r2, q1, q2, q3);
+    }
+
+    [Test]
+    public async Task Lookahead_EffectiveRamGate_ReservesTwoGiBPerBootingWorkerAboveFloor()
+    {
+        const ulong GiB = 1024UL * 1024 * 1024;
+        var memoryProbe = new MutableMemoryProbe(14UL * GiB);
+        int activeNow = 0;
+        var fourActive = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int launched = 0;
+
+        using var launcher = new StubWorkerProcessLauncher((server, _) =>
+        {
+            int idx = Interlocked.Increment(ref launched);
+            // Keep lookahead workers (5+) in Booting state so 2 GiB/booting reservation is observable.
+            server.InitialIsBusy = idx > 4;
+            server.ExecutionHandler = async (req, emitTest, ct) =>
+            {
+                if (Interlocked.Increment(ref activeNow) == 4)
+                {
+                    fourActive.TrySetResult(true);
+                }
+
+                await releaseAll.Task.WaitAsync(ct).ConfigureAwait(false);
+                return BuildSuccessResult(req, emitTest);
+            };
+        }, usesCleanShim: true);
+
+        // 14 GiB free with 4 active:
+        // - Lookahead #1: 14 - 0 = 14 GiB >= 12 GiB -> ADMITTED
+        // - Lookahead #2: 14 - 2 = 12 GiB >= 12 GiB -> ADMITTED
+        // - Lookahead #3: 14 - 4 = 10 GiB < 12 GiB  -> DENIED!
+        await using var supervisor = CreateSupervisor(launcher, memoryProbe, maxActiveWorkers: 4, maxConcurrentBoots: 4);
+
+        Task<OneShotRunResult>[] runs = Enumerable.Range(1, 7)
+            .Select(i => supervisor.RunAsync(new OneShotRunOptions
+            {
+                RevitVersion = 2026,
+                AssemblyPath = _singleFixtureDll,
+                TrxPath = Path.Combine(_tempRoot, "out", $"eram_{i}.trx"),
+                Shards = 1
+            }))
+            .ToArray();
+
+        await fourActive.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 4, Booting: 2, TotalResident: 6, QueuedRuns: 3 });
+        await Task.Delay(50);
+
+        PoolStatusSnapshot mid = supervisor.GetStatus();
+        Assert.That(mid.Active, Is.EqualTo(4));
+        Assert.That(mid.Booting, Is.EqualTo(2));
+        Assert.That(mid.TotalResident, Is.EqualTo(6));
+        Assert.That(mid.EffectiveAvailableMemoryBytes, Is.EqualTo(10UL * GiB));
+        Assert.That(launcher.Workers.Count, Is.EqualTo(6));
+
+        releaseAll.TrySetResult(true);
+        await supervisor.DrainAsync(DrainMode.Force);
+        await Task.WhenAll(runs);
+    }
+
     private WorkerPoolSupervisor CreateSupervisor(
         IWorkerProcessLauncher launcher,
         IMemoryProbe memoryProbe,
         TimeSpan? drainGraceTimeout = null,
         string? pipeName = null,
-        int maxActiveWorkers = SupervisorOptions.DefaultMaxActiveWorkers)
+        int maxActiveWorkers = SupervisorOptions.DefaultMaxActiveWorkers,
+        int? maxConcurrentBoots = null,
+        TimeProvider? timeProvider = null,
+        string? timingCacheDirectory = null)
     {
         return new WorkerPoolSupervisor(
             new SupervisorOptions
             {
                 PipeName = pipeName ?? $"Synthetic_SchedTest_{Guid.NewGuid():N}",
                 MaxActiveWorkers = maxActiveWorkers,
+                MaxConcurrentBoots = maxConcurrentBoots,
                 CurrentLatestVersion = 2026,
                 IdleTimeout = TimeSpan.FromMinutes(25),
                 DrainGraceTimeout = drainGraceTimeout ?? TimeSpan.FromSeconds(5),
-                TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache")
+                TimingCacheDirectory = timingCacheDirectory ?? Path.Combine(_tempRoot, "timing_cache")
             },
             _discovery,
             launcher,
             new RevitPipeTestClientFactory(),
             bundleLeaseFactory: _ => new NoOpDisposable(),
+            timeProvider: timeProvider,
             memoryProbe: memoryProbe);
     }
 

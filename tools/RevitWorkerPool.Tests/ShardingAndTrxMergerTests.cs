@@ -104,39 +104,248 @@ public class ShardingAndTrxMergerTests
     }
 
     [Test]
-    public void CreatePlan_DecouplesAutoShardCapFourFromHostCap_AndScalesExplicitShardsToHostCap()
+    public void CreatePlan_ScalesAutoShardingToActiveCap_AndHandlesZeroOneAndExceedingUnits()
     {
         var sixFixtures = Enumerable.Range(1, 6)
             .Select(i => new DiscoveredFixtureTests($"Suite.Fix{i}", new[] { $"Suite.Fix{i}.Run" }, 1))
             .ToArray();
-        var tenFixtures = Enumerable.Range(1, 10)
+        var twentyFixtures = Enumerable.Range(1, 20)
             .Select(i => new DiscoveredFixtureTests($"Suite.Fix{i}", new[] { $"Suite.Fix{i}.Run" }, 1))
             .ToArray();
 
-        // Auto-sharding caps at 4 independent of host-wide MaxActiveWorkers (4, 8, 10).
+        // Auto-sharding now scales up to ActiveCap (8, 16) rather than stopping at 4.
         Assert.That(DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: null, maxActiveCap: 4).Count, Is.EqualTo(4));
-        Assert.That(DurationWeightedLptSharder.CreatePlan(tenFixtures, null, requestedShards: null, maxActiveCap: 8).Count, Is.EqualTo(4));
-        Assert.That(DurationWeightedLptSharder.CreatePlan(tenFixtures, null, requestedShards: null, maxActiveCap: 10).Count, Is.EqualTo(4));
+        Assert.That(DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: null, maxActiveCap: 8).Count, Is.EqualTo(6));
+        Assert.That(DurationWeightedLptSharder.CreatePlan(twentyFixtures, null, requestedShards: null, maxActiveCap: 8).Count, Is.EqualTo(8));
+        Assert.That(DurationWeightedLptSharder.CreatePlan(twentyFixtures, null, requestedShards: null, maxActiveCap: 16).Count, Is.EqualTo(16));
         Assert.That(DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: null, maxActiveCap: 2).Count, Is.EqualTo(2));
 
-        // Explicit --shards scales up to min(fixtureCount, hostMaxActiveWorkers).
+        // Explicit --shards scales up to min(unitCount, maxActiveCap).
         Assert.That(DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: 8, maxActiveCap: 4).Count, Is.EqualTo(4));
         Assert.That(DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: 8, maxActiveCap: 8).Count, Is.EqualTo(6));
-        Assert.That(DurationWeightedLptSharder.CreatePlan(tenFixtures, null, requestedShards: 8, maxActiveCap: 8).Count, Is.EqualTo(8));
-        Assert.That(DurationWeightedLptSharder.CreatePlan(tenFixtures, null, requestedShards: 10, maxActiveCap: 10).Count, Is.EqualTo(10));
-        Assert.That(DurationWeightedLptSharder.CreatePlan(tenFixtures, null, requestedShards: 12, maxActiveCap: 10).Count, Is.EqualTo(10));
+        Assert.That(DurationWeightedLptSharder.CreatePlan(twentyFixtures, null, requestedShards: 12, maxActiveCap: 16).Count, Is.EqualTo(12));
+        Assert.That(DurationWeightedLptSharder.CreatePlan(twentyFixtures, null, requestedShards: 25, maxActiveCap: 16).Count, Is.EqualTo(16));
         Assert.That(DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: 3, maxActiveCap: 8).Count, Is.EqualTo(3));
         Assert.That(DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: 1, maxActiveCap: 8).Count, Is.EqualTo(1));
-        Assert.That(DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: 4, maxActiveCap: 2).Count, Is.EqualTo(2));
 
+        // Edge cases: 0 match, 1 test, explicit shards > units.
+        Assert.That(DurationWeightedLptSharder.CreatePlan(Array.Empty<DiscoveredFixtureTests>(), null, requestedShards: 8, maxActiveCap: 16), Is.Empty);
         Assert.That(DurationWeightedLptSharder.ResolveShardCount(0, requestedShards: 4, maxActiveCap: 8), Is.EqualTo(0));
         Assert.That(DurationWeightedLptSharder.ResolveShardCount(1, requestedShards: 8, maxActiveCap: 8), Is.EqualTo(1));
-        Assert.That(DurationWeightedLptSharder.ResolveShardCount(10, requestedShards: null, maxActiveCap: 10), Is.EqualTo(4));
-        Assert.That(DurationWeightedLptSharder.ResolveShardCount(10, requestedShards: 9, maxActiveCap: 10), Is.EqualTo(9));
+        Assert.That(DurationWeightedLptSharder.ResolveShardCount(20, requestedShards: null, maxActiveCap: 8), Is.EqualTo(8));
+        Assert.That(DurationWeightedLptSharder.ResolveShardCount(20, requestedShards: null, maxActiveCap: 16), Is.EqualTo(16));
+        Assert.That(DurationWeightedLptSharder.ResolveShardCount(3, requestedShards: 10, maxActiveCap: 16), Is.EqualTo(3));
 
         IReadOnlyList<TestShardPlan> forcedOne = DurationWeightedLptSharder.CreatePlan(sixFixtures, null, requestedShards: 1, maxActiveCap: 8);
         Assert.That(forcedOne[0].Fixtures.Count, Is.EqualTo(6));
         Assert.That(forcedOne[0].RicaunTestFilters.Count, Is.EqualTo(6));
+    }
+
+    [Test]
+    public void CreatePlanWithDiagnostics_GranularityModes_MixedFixture_DoNotSplit_AndTemplateCopyWarning()
+    {
+        var singleIsolatedFixture = new DiscoveredFixtureTests(
+            "Suite.BigIsolated",
+            Enumerable.Range(1, 5).Select(i => $"Suite.BigIsolated.M{i}").ToArray(),
+            TotalMethodsInFixture: 5,
+            HasDoNotSplitFixture: false,
+            MethodCategories: Enumerable.Range(1, 5).ToDictionary(
+                i => $"Suite.BigIsolated.M{i}",
+                _ => (IReadOnlyCollection<string>)new[] { "RevitIsolatedDoc" }),
+            FixtureCategories: new[] { "RevitIsolatedDoc" });
+
+        // IsolatedDocMethods (default): single [RevitIsolatedDocTest] fixture splits across ActiveCap (keyed off units.Count).
+        ShardPlanResult isoPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            new[] { singleIsolatedFixture },
+            priors: null,
+            requestedShards: null,
+            maxActiveCap: 8,
+            granularity: ShardGranularity.IsolatedDocMethods);
+        Assert.That(isoPlan.UnitCount, Is.EqualTo(5));
+        Assert.That(isoPlan.Shards.Count, Is.EqualTo(5));
+        Assert.That(isoPlan.Warnings, Is.Empty);
+
+        // [DoNotSplitFixture] overrides IsolatedDocMethods.
+        var lockedIsolated = singleIsolatedFixture with { HasDoNotSplitFixture = true };
+        ShardPlanResult lockedPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            new[] { lockedIsolated },
+            priors: null,
+            requestedShards: null,
+            maxActiveCap: 8,
+            granularity: ShardGranularity.IsolatedDocMethods);
+        Assert.That(lockedPlan.UnitCount, Is.EqualTo(1));
+        Assert.That(lockedPlan.Shards.Count, Is.EqualTo(1));
+
+        // Mixed-category fixture: [RevitIsolatedDocTest] methods split out; [RevitSmokeTest] methods stay grouped together.
+        var mixedFixture = new DiscoveredFixtureTests(
+            "Suite.BootstrapMixed",
+            new[]
+            {
+                "Suite.BootstrapMixed.SmokeA",
+                "Suite.BootstrapMixed.SmokeB",
+                "Suite.BootstrapMixed.IsoA",
+                "Suite.BootstrapMixed.IsoB"
+            },
+            TotalMethodsInFixture: 4,
+            HasDoNotSplitFixture: false,
+            MethodCategories: new Dictionary<string, IReadOnlyCollection<string>>
+            {
+                ["Suite.BootstrapMixed.SmokeA"] = new[] { "RevitSmoke" },
+                ["Suite.BootstrapMixed.SmokeB"] = new[] { "RevitSmoke" },
+                ["Suite.BootstrapMixed.IsoA"] = new[] { "RevitIsolatedDoc" },
+                ["Suite.BootstrapMixed.IsoB"] = new[] { "RevitIsolatedDoc" }
+            });
+
+        ShardPlanResult mixedPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            new[] { mixedFixture },
+            priors: null,
+            requestedShards: null,
+            maxActiveCap: 8,
+            granularity: ShardGranularity.IsolatedDocMethods);
+        Assert.That(mixedPlan.UnitCount, Is.EqualTo(3));
+        Assert.That(mixedPlan.Shards.Count, Is.EqualTo(3));
+        TestShardPlan smokeOwner = mixedPlan.Shards.Single(s => s.RicaunTestFilters.Contains("Suite.BootstrapMixed.SmokeA.*"));
+        Assert.That(smokeOwner.RicaunTestFilters, Does.Contain("Suite.BootstrapMixed.SmokeB.*"),
+            "Non-isolated smoke methods inside a mixed fixture must stay intact.");
+        Assert.That(smokeOwner.RicaunTestFilters.Count, Is.EqualTo(2));
+
+        // RevitAdapterTest fixture stays intact under IsolatedDocMethods, splits under ThresholdMethods when > threshold,
+        // and emits warning when UsesTemplateCopyBaseline is true.
+        var slowTemplateAdapter = new DiscoveredFixtureTests(
+            "Suite.SlowTemplateAdapter",
+            new[] { "Suite.SlowTemplateAdapter.A1", "Suite.SlowTemplateAdapter.A2", "Suite.SlowTemplateAdapter.A3" },
+            TotalMethodsInFixture: 3,
+            HasDoNotSplitFixture: false,
+            MethodCategories: new Dictionary<string, IReadOnlyCollection<string>>
+            {
+                ["Suite.SlowTemplateAdapter.A1"] = new[] { "RevitAdapter" },
+                ["Suite.SlowTemplateAdapter.A2"] = new[] { "RevitAdapter" },
+                ["Suite.SlowTemplateAdapter.A3"] = new[] { "RevitAdapter" }
+            },
+            FixtureCategories: new[] { "RevitAdapter" },
+            UsesTemplateCopyBaseline: true);
+
+        var fastAdapter = new DiscoveredFixtureTests(
+            "Suite.FastAdapter",
+            new[] { "Suite.FastAdapter.F1", "Suite.FastAdapter.F2" },
+            TotalMethodsInFixture: 2,
+            FixtureCategories: new[] { "RevitAdapter" });
+
+        var thresholdPriors = new ShardTimingPriors(
+            TargetFixtureDurationsMs: new Dictionary<string, double>
+            {
+                ["Suite.SlowTemplateAdapter"] = 45_000.0,
+                ["Suite.FastAdapter"] = 10_000.0
+            });
+
+        ShardPlanResult isoAdapterPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            new[] { slowTemplateAdapter, fastAdapter },
+            thresholdPriors,
+            requestedShards: null,
+            maxActiveCap: 8,
+            granularity: ShardGranularity.IsolatedDocMethods);
+        Assert.That(isoAdapterPlan.UnitCount, Is.EqualTo(2));
+        Assert.That(isoAdapterPlan.Shards.Count, Is.EqualTo(2));
+
+        ShardPlanResult thresholdPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            new[] { slowTemplateAdapter, fastAdapter },
+            thresholdPriors,
+            requestedShards: null,
+            maxActiveCap: 8,
+            granularity: ShardGranularity.ThresholdMethods,
+            splitThresholdSeconds: 30);
+        Assert.That(thresholdPlan.UnitCount, Is.EqualTo(4), "Slow (45s > 30s) splits into 3 units; fast (10s <= 30s) stays 1 unit.");
+        Assert.That(thresholdPlan.Shards.Count, Is.EqualTo(4));
+        Assert.That(thresholdPlan.Warnings.Count, Is.EqualTo(1));
+        Assert.That(thresholdPlan.Warnings[0], Does.Contain("TestTemplateCopy"));
+        Assert.That(thresholdPlan.Warnings[0], Does.Contain("Suite.SlowTemplateAdapter"));
+
+        // [DoNotSplitFixture] suppresses ThresholdMethods splitting and warning.
+        ShardPlanResult lockedThresholdPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            new[] { slowTemplateAdapter with { HasDoNotSplitFixture = true } },
+            thresholdPriors,
+            requestedShards: null,
+            maxActiveCap: 8,
+            granularity: ShardGranularity.ThresholdMethods,
+            splitThresholdSeconds: 30);
+        Assert.That(lockedThresholdPlan.UnitCount, Is.EqualTo(1));
+        Assert.That(lockedThresholdPlan.Warnings, Is.Empty);
+
+        // FixtureOnly keeps everything intact even for isolated-doc fixtures.
+        ShardPlanResult fixtureOnlyPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            new[] { singleIsolatedFixture, mixedFixture },
+            priors: null,
+            requestedShards: null,
+            maxActiveCap: 8,
+            granularity: ShardGranularity.FixtureOnly);
+        Assert.That(fixtureOnlyPlan.UnitCount, Is.EqualTo(2));
+        Assert.That(fixtureOnlyPlan.Shards.Count, Is.EqualTo(2));
+        Assert.That(fixtureOnlyPlan.Warnings, Is.Empty);
+    }
+
+    [Test]
+    public void EstimateMethodDurationMs_FollowsUnseenHierarchy_AndCoLocatesDuplicateOverloadFilters()
+    {
+        var priors = new ShardTimingPriors(
+            TargetMethodDurationsMs: new Dictionary<string, double>
+            {
+                ["Suite.F.TargetHit"] = 2_500.0
+            },
+            CrossVersionMethodDurationsMs: new Dictionary<string, double>
+            {
+                ["Suite.F.TargetHit"] = 9_999.0,
+                ["Suite.F.CrossHit"] = 7_200.0
+            },
+            TargetCategoryMediansMs: new Dictionary<string, double>
+            {
+                [FixtureTimingCache.IsolatedDocCategoryKey] = 22_000.0,
+                [FixtureTimingCache.AdapterCategoryKey] = 3_100.0
+            });
+
+        Assert.That(
+            DurationWeightedLptSharder.EstimateMethodDurationMs("Suite.F.TargetHit", "RevitIsolatedDocTest", priors),
+            Is.EqualTo(2_500.0));
+        Assert.That(
+            DurationWeightedLptSharder.EstimateMethodDurationMs("Suite.F.CrossHit", "RevitIsolatedDocTest", priors),
+            Is.EqualTo(7_200.0));
+        Assert.That(
+            DurationWeightedLptSharder.EstimateMethodDurationMs("Suite.F.MedianHit", "RevitIsolatedDocTest", priors),
+            Is.EqualTo(22_000.0));
+        Assert.That(
+            DurationWeightedLptSharder.EstimateMethodDurationMs("Suite.F.MedianHitAdapter", "RevitAdapterTest", priors),
+            Is.EqualTo(3_100.0));
+        // No median provided for smoke -> conservative fallback 1,000 ms; empty priors isolated -> 10,000 ms.
+        Assert.That(
+            DurationWeightedLptSharder.EstimateMethodDurationMs("Suite.F.FallbackSmoke", "RevitSmokeTest", priors),
+            Is.EqualTo(1_000.0));
+        Assert.That(
+            DurationWeightedLptSharder.EstimateMethodDurationMs("Suite.F.FallbackIso", "RevitIsolatedDocTest", ShardTimingPriors.Empty),
+            Is.EqualTo(10_000.0));
+        Assert.That(
+            DurationWeightedLptSharder.EstimateMethodDurationMs("Suite.F.FallbackAdapter", "RevitAdapterTest", ShardTimingPriors.Empty),
+            Is.EqualTo(1_000.0));
+
+        // Duplicate overloaded method names passed manually must still co-locate into one unit/filter.
+        var dupFixture = new DiscoveredFixtureTests(
+            "Suite.Dup",
+            new[] { "Suite.Dup.Overload", "Suite.Dup.Overload", "Suite.Dup.Other" },
+            TotalMethodsInFixture: 3,
+            MethodCategories: new Dictionary<string, IReadOnlyCollection<string>>
+            {
+                ["Suite.Dup.Overload"] = new[] { "RevitIsolatedDoc" },
+                ["Suite.Dup.Other"] = new[] { "RevitIsolatedDoc" }
+            });
+        ShardPlanResult dupPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            new[] { dupFixture },
+            priors: null,
+            requestedShards: null,
+            maxActiveCap: 8,
+            granularity: ShardGranularity.IsolatedDocMethods);
+        Assert.That(dupPlan.UnitCount, Is.EqualTo(2));
+        Assert.That(dupPlan.Shards.Count, Is.EqualTo(2));
+        Assert.That(
+            dupPlan.Shards.SelectMany(s => s.RicaunTestFilters).Count(f => f == "Suite.Dup.Overload.*"),
+            Is.EqualTo(1));
     }
 
     [Test]
@@ -323,12 +532,12 @@ public class ShardingAndTrxMergerTests
             new DiscoveredFixtureTests("Suite.FastD", new[] { "Suite.FastD.Run" }, 1)
         };
 
-        // Cold cache (empty) falls back to min(N, 4) = 4.
+        // Cold cache (empty) falls back to min(N, ActiveCap) = 5.
         Assert.That(
             DurationWeightedLptSharder.CreatePlan(fixtures, new Dictionary<string, double>(), requestedShards: null, maxActiveCap: 8).Count,
-            Is.EqualTo(4));
+            Is.EqualTo(5));
 
-        // Partial cache (1 matched fixture unseen) falls back to min(N, 4) = 4 even with dominant straggler.
+        // Partial cache (1 matched fixture unseen) falls back to min(N, ActiveCap) = 5 even with dominant straggler.
         var partialTimings = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["Suite.Slow"] = 300_000.0,
@@ -338,16 +547,16 @@ public class ShardingAndTrxMergerTests
         };
         Assert.That(
             DurationWeightedLptSharder.CreatePlan(fixtures, partialTimings, requestedShards: null, maxActiveCap: 8).Count,
-            Is.EqualTo(4));
+            Is.EqualTo(5));
 
-        // Zero cached duration on any matched fixture falls back to min(N, 4) = 4.
+        // Zero cached duration on any matched fixture falls back to min(N, ActiveCap) = 5.
         var zeroDurationTimings = new Dictionary<string, double>(partialTimings, StringComparer.Ordinal)
         {
             ["Suite.FastD"] = 0.0
         };
         Assert.That(
             DurationWeightedLptSharder.CreatePlan(fixtures, zeroDurationTimings, requestedShards: null, maxActiveCap: 8).Count,
-            Is.EqualTo(4));
+            Is.EqualTo(5));
 
         // Negative / non-finite cached duration also fails the positive-timing guard.
         var negativeDurationTimings = new Dictionary<string, double>(partialTimings, StringComparer.Ordinal)
@@ -356,7 +565,7 @@ public class ShardingAndTrxMergerTests
         };
         Assert.That(
             DurationWeightedLptSharder.CreatePlan(fixtures, negativeDurationTimings, requestedShards: null, maxActiveCap: 8).Count,
-            Is.EqualTo(4));
+            Is.EqualTo(5));
 
         // Unrelated zero entry in cache does not block makespan reduction when 100% of matched fixtures are positive.
         var allMatchedPositiveWithUnrelatedZero = new Dictionary<string, double>(partialTimings, StringComparer.Ordinal)
@@ -405,7 +614,7 @@ public class ShardingAndTrxMergerTests
         string trxPath = Path.Combine(_tempRoot, "out", "plan_prep.trx");
         var timingCache = new FixtureTimingCache(_timingDir);
 
-        // Cold cache: auto-sharding caps at 4 even when host MaxActiveWorkers is 8.
+        // Cold cache: auto-sharding scales up to ActiveCap (6 fixtures <= ActiveCap 8 -> 6 shards).
         RunPlanPreparationResult coldAutoPlan = TestExecutionHelper.PrepareRunPlan(
             2026,
             assemblyPath,
@@ -419,7 +628,7 @@ public class ShardingAndTrxMergerTests
             shimEnabled: false,
             logger: null);
         Assert.That(coldAutoPlan.ShouldExecute, Is.True);
-        Assert.That(coldAutoPlan.Shards.Count, Is.EqualTo(4));
+        Assert.That(coldAutoPlan.Shards.Count, Is.EqualTo(6));
 
         // Explicit --shards 6 scales up to min(fixtureCount=6, hostMaxActiveWorkers=8) = 6.
         RunPlanPreparationResult explicitSixPlan = TestExecutionHelper.PrepareRunPlan(
@@ -507,7 +716,7 @@ public class ShardingAndTrxMergerTests
         Assert.That(reducedSubsetPlan.ShouldExecute, Is.True);
         Assert.That(reducedSubsetPlan.Shards.Count, Is.EqualTo(3));
 
-        // Full assembly still has unseen ExtraFastA + zero ExtraFastB -> falls back to 4 shards.
+        // Full assembly still has unseen ExtraFastA + zero ExtraFastB -> falls back to ActiveCap ceiling (6).
         RunPlanPreparationResult fullWithUnseenPlan = TestExecutionHelper.PrepareRunPlan(
             2026,
             assemblyPath,
@@ -521,7 +730,7 @@ public class ShardingAndTrxMergerTests
             shimEnabled: false,
             logger: null);
         Assert.That(fullWithUnseenPlan.ShouldExecute, Is.True);
-        Assert.That(fullWithUnseenPlan.Shards.Count, Is.EqualTo(4));
+        Assert.That(fullWithUnseenPlan.Shards.Count, Is.EqualTo(6));
 
         // Explicit --shards 4 on Subset overrides makespan reduction.
         RunPlanPreparationResult explicitFourSubsetPlan = TestExecutionHelper.PrepareRunPlan(
@@ -1095,6 +1304,159 @@ public class ShardingAndTrxMergerTests
 
         await supervisor.DrainAsync();
         Assert.That(launcher.Workers.All(w => w.IsTerminated), Is.True);
+    }
+
+    [Test]
+    public void CreatePlanWithDiagnostics_BootCostGatedWaveModes_SelectsStaticExplicitOrHybridDeterministically()
+    {
+        const ulong TwelveGiB = 12UL * 1024 * 1024 * 1024;
+        const int activeCap = 4;
+
+        // 12 isolated-doc units with distinct weights (100s, 95s, ..., 45s -> total = 870s, perWorker = 217.5s >= 4 * 15s = 60s).
+        var units12 = Enumerable.Range(1, 12)
+            .Select(i => new DiscoveredFixtureTests(
+                $"WaveSuite.Iso{i:D2}",
+                new[] { $"WaveSuite.Iso{i:D2}.Run" },
+                TotalMethodsInFixture: 1,
+                MethodCategories: new Dictionary<string, IReadOnlyCollection<string>>
+                {
+                    [$"WaveSuite.Iso{i:D2}.Run"] = new[] { "RevitIsolatedDoc" }
+                },
+                FixtureCategories: new[] { "RevitIsolatedDoc" }))
+            .ToArray();
+
+        var heavyMethodDurations = Enumerable.Range(1, 12)
+            .ToDictionary(
+                i => $"WaveSuite.Iso{i:D2}.Run",
+                i => (105.0 - i * 5.0) * 1000.0); // 100s down to 45s
+
+        var heavyPriors = new ShardTimingPriors(TargetMethodDurationsMs: heavyMethodDurations);
+
+        // Gate 1: explicit --shards -> "explicit", chunkCount <= ActiveCap
+        ShardPlanResult explicitPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            heavyPriors,
+            requestedShards: 3,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(explicitPlan.WaveMode, Is.EqualTo(DurationWeightedLptSharder.ExplicitWaveMode));
+        Assert.That(explicitPlan.Shards.Count, Is.EqualTo(3));
+
+        // Gate 2: --no-shim -> "static", chunkCount <= ActiveCap
+        ShardPlanResult noShimPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: false,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(noShimPlan.WaveMode, Is.EqualTo(DurationWeightedLptSharder.StaticWaveMode));
+        Assert.That(noShimPlan.Shards.Count, Is.LessThanOrEqualTo(activeCap));
+
+        // Gate 3: initial available RAM < 12 GiB -> "static", chunkCount <= ActiveCap
+        ShardPlanResult lowRamPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB - 1);
+        Assert.That(lowRamPlan.WaveMode, Is.EqualTo(DurationWeightedLptSharder.StaticWaveMode));
+        Assert.That(lowRamPlan.Shards.Count, Is.LessThanOrEqualTo(activeCap));
+
+        // Gate 4: estimated per-worker work < 4 * B_boot (cold prior 15,000 ms => threshold 60,000 ms).
+        // Total = 4 * 59,000 = 236,000 ms => perWorker = 59,000 < 60,000 => "static".
+        var shortPriors = new ShardTimingPriors(
+            TargetMethodDurationsMs: Enumerable.Range(1, 12)
+                .ToDictionary(i => $"WaveSuite.Iso{i:D2}.Run", _ => 236_000.0 / 12.0));
+        ShardPlanResult shortColdPlan = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            shortPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(shortColdPlan.WaveMode, Is.EqualTo(DurationWeightedLptSharder.StaticWaveMode));
+        Assert.That(shortColdPlan.Shards.Count, Is.LessThanOrEqualTo(activeCap));
+
+        // Empirical B_boot override: total = 4 * 80,000 = 320,000 ms => perWorker = 80,000 ms.
+        // With B_boot = 25,000 ms (4 * B_boot = 100,000 ms), 80,000 < 100,000 => "static".
+        // With B_boot = 20,000 ms (4 * B_boot = 80,000 ms), 80,000 >= 80,000 => "hybrid".
+        var boundaryDurations = Enumerable.Range(1, 12)
+            .ToDictionary(i => $"WaveSuite.Iso{i:D2}.Run", _ => 320_000.0 / 12.0);
+        ShardPlanResult highBootStatic = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            new ShardTimingPriors(TargetMethodDurationsMs: boundaryDurations, BootDurationMs: 25_000.0),
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(highBootStatic.WaveMode, Is.EqualTo(DurationWeightedLptSharder.StaticWaveMode));
+        Assert.That(highBootStatic.Shards.Count, Is.LessThanOrEqualTo(activeCap));
+
+        ShardPlanResult exactBoundaryHybrid = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            new ShardTimingPriors(TargetMethodDurationsMs: boundaryDurations, BootDurationMs: 20_000.0),
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(exactBoundaryHybrid.WaveMode, Is.EqualTo(DurationWeightedLptSharder.HybridWaveMode));
+        Assert.That(exactBoundaryHybrid.Shards.Count, Is.EqualTo(Math.Min(12, 2 * activeCap)));
+
+        // All gates false: "hybrid" mode, min(unitCount=12, 2 * ActiveCap=8) = 8 LPT-ordered chunks,
+        // heaviest first in Wave 1 (non-increasing EstimatedWeightMs), deterministic across calls.
+        ShardPlanResult hybridPlanA = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12,
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        ShardPlanResult hybridPlanB = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            units12.Reverse().ToArray(),
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+
+        Assert.That(hybridPlanA.WaveMode, Is.EqualTo(DurationWeightedLptSharder.HybridWaveMode));
+        Assert.That(hybridPlanA.Shards.Count, Is.EqualTo(8));
+        for (int i = 0; i < hybridPlanA.Shards.Count; i++)
+        {
+            Assert.That(hybridPlanA.Shards[i].ShardIndex, Is.EqualTo(i));
+            Assert.That(hybridPlanA.Shards[i].RicaunTestFilters, Is.EqualTo(hybridPlanB.Shards[i].RicaunTestFilters));
+            if (i > 0)
+            {
+                Assert.That(
+                    hybridPlanA.Shards[i - 1].EstimatedWeightMs,
+                    Is.GreaterThanOrEqualTo(hybridPlanA.Shards[i].EstimatedWeightMs),
+                    "Hybrid chunks must be ordered heaviest-first so Wave 1 runs the heaviest chunks.");
+            }
+        }
+
+        // Fewer units than 2 * ActiveCap: chunkCount == min(unitCount=5, 2 * 4) = 5.
+        var fiveUnits = units12.Take(5).ToArray();
+        ShardPlanResult hybridFive = DurationWeightedLptSharder.CreatePlanWithDiagnostics(
+            fiveUnits,
+            heavyPriors,
+            requestedShards: null,
+            maxActiveCap: activeCap,
+            granularity: ShardGranularity.IsolatedDocMethods,
+            shimEnabled: true,
+            initialAvailableBytes: TwelveGiB);
+        Assert.That(hybridFive.WaveMode, Is.EqualTo(DurationWeightedLptSharder.HybridWaveMode));
+        Assert.That(hybridFive.Shards.Count, Is.EqualTo(5));
     }
 
     private sealed class NoOpDisposable : IDisposable

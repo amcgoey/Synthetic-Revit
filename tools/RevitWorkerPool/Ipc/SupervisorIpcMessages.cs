@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
 using RevitWorkerPool.Execution;
+using RevitWorkerPool.Sharding;
 
 namespace RevitWorkerPool.Ipc;
 
@@ -16,6 +17,167 @@ public static class SupervisorIpcCommands
     public const string Status = "status";
     public const string Drain = "drain";
     public const string SetMaxWorkers = "setMaxWorkers";
+    public const string SetMaxConcurrentBoots = "setMaxConcurrentBoots";
+    public const string SetHeartbeatSeconds = "setHeartbeatSeconds";
+}
+
+/// <summary>
+/// Envelope discriminators used in opt-in NDJSON streaming (<c>--stream-progress</c>).
+/// </summary>
+public static class SupervisorIpcStreamTypes
+{
+    public const string Progress = "progress";
+    public const string Result = "result";
+}
+
+/// <summary>
+/// Well-known <see cref="ProgressEvent.Kind"/> values emitted during streaming execution.
+/// </summary>
+public static class ProgressEventKinds
+{
+    public const string Plan = "plan";
+    public const string ShardStarted = "shardStarted";
+    public const string ShardCompleted = "shardCompleted";
+    public const string Failure = "failure";
+    public const string Heartbeat = "heartbeat";
+}
+
+/// <summary>
+/// Structured progress milestone, failure/timeout diagnostic, or heartbeat event
+/// streamed over control IPC and <c>RevitWorkerPool run --stream-progress</c>.
+/// </summary>
+public sealed class ProgressEvent
+{
+    [JsonProperty("kind")]
+    public required string Kind { get; init; }
+
+    [JsonProperty("timestampUtc")]
+    public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
+
+    [JsonProperty("runId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? RunId { get; init; }
+
+    [JsonProperty("version", NullValueHandling = NullValueHandling.Ignore)]
+    public int? Version { get; init; }
+
+    // plan fields
+    [JsonProperty("unitCount", NullValueHandling = NullValueHandling.Ignore)]
+    public int? UnitCount { get; init; }
+
+    [JsonProperty("fixtureCount", NullValueHandling = NullValueHandling.Ignore)]
+    public int? FixtureCount { get; init; }
+
+    [JsonProperty("shardCount", NullValueHandling = NullValueHandling.Ignore)]
+    public int? ShardCount { get; init; }
+
+    [JsonProperty("waveMode", NullValueHandling = NullValueHandling.Ignore)]
+    public string? WaveMode { get; init; }
+
+    [JsonProperty("activeCap", NullValueHandling = NullValueHandling.Ignore)]
+    public int? ActiveCap { get; init; }
+
+    [JsonProperty("maxConcurrentBoots", NullValueHandling = NullValueHandling.Ignore)]
+    public int? MaxConcurrentBoots { get; init; }
+
+    [JsonProperty("granularity", NullValueHandling = NullValueHandling.Ignore)]
+    public string? Granularity { get; init; }
+
+    [JsonProperty("warnings", NullValueHandling = NullValueHandling.Ignore)]
+    public IReadOnlyList<string>? Warnings { get; init; }
+
+    // shardStarted / shardCompleted / failure shared fields
+    [JsonProperty("shardIndex", NullValueHandling = NullValueHandling.Ignore)]
+    public int? ShardIndex { get; init; }
+
+    [JsonProperty("workerId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? WorkerId { get; init; }
+
+    [JsonProperty("testCount", NullValueHandling = NullValueHandling.Ignore)]
+    public int? TestCount { get; init; }
+
+    [JsonProperty("estimatedMs", NullValueHandling = NullValueHandling.Ignore)]
+    public double? EstimatedMs { get; init; }
+
+    // shardCompleted fields
+    [JsonProperty("actualMs", NullValueHandling = NullValueHandling.Ignore)]
+    public double? ActualMs { get; init; }
+
+    [JsonProperty("passed", NullValueHandling = NullValueHandling.Ignore)]
+    public int? Passed { get; init; }
+
+    [JsonProperty("failed", NullValueHandling = NullValueHandling.Ignore)]
+    public int? Failed { get; init; }
+
+    [JsonProperty("skipped", NullValueHandling = NullValueHandling.Ignore)]
+    public int? Skipped { get; init; }
+
+    [JsonProperty("status", NullValueHandling = NullValueHandling.Ignore)]
+    public string? Status { get; init; }
+
+    // failure fields
+    [JsonProperty("testName", NullValueHandling = NullValueHandling.Ignore)]
+    public string? TestName { get; init; }
+
+    [JsonProperty("reason", NullValueHandling = NullValueHandling.Ignore)]
+    public string? Reason { get; init; }
+
+    [JsonProperty("timeoutKind", NullValueHandling = NullValueHandling.Ignore)]
+    public string? TimeoutKind { get; init; }
+
+    [JsonProperty("lastCompletedTest", NullValueHandling = NullValueHandling.Ignore)]
+    public string? LastCompletedTest { get; init; }
+
+    [JsonProperty("silentDurationMs", NullValueHandling = NullValueHandling.Ignore)]
+    public double? SilentDurationMs { get; init; }
+
+    [JsonProperty("unexecutedTests", NullValueHandling = NullValueHandling.Ignore)]
+    public IReadOnlyList<string>? UnexecutedTests { get; init; }
+
+    // heartbeat fields
+    [JsonProperty("completedTests", NullValueHandling = NullValueHandling.Ignore)]
+    public int? CompletedTests { get; init; }
+
+    [JsonProperty("totalTests", NullValueHandling = NullValueHandling.Ignore)]
+    public int? TotalTests { get; init; }
+
+    [JsonProperty("activeWorkers", NullValueHandling = NullValueHandling.Ignore)]
+    public int? ActiveWorkers { get; init; }
+
+    [JsonProperty("bootingWorkers", NullValueHandling = NullValueHandling.Ignore)]
+    public int? BootingWorkers { get; init; }
+
+    [JsonProperty("queuedShards", NullValueHandling = NullValueHandling.Ignore)]
+    public int? QueuedShards { get; init; }
+
+    [JsonProperty("elapsedSec", NullValueHandling = NullValueHandling.Ignore)]
+    public double? ElapsedSec { get; init; }
+
+    [JsonProperty("etaSec", NullValueHandling = NullValueHandling.Ignore)]
+    public double? EtaSec { get; init; }
+}
+
+/// <summary>
+/// NDJSON envelope emitted for incremental progress events.
+/// </summary>
+public sealed class ProgressStreamEnvelope
+{
+    [JsonProperty("type")]
+    public string Type { get; init; } = SupervisorIpcStreamTypes.Progress;
+
+    [JsonProperty("event")]
+    public required ProgressEvent Event { get; init; }
+}
+
+/// <summary>
+/// NDJSON final envelope emitted by <c>RevitWorkerPool run --stream-progress</c>.
+/// </summary>
+public sealed class ResultStreamEnvelope
+{
+    [JsonProperty("type")]
+    public string Type { get; init; } = SupervisorIpcStreamTypes.Result;
+
+    [JsonProperty("runResult")]
+    public required OneShotRunResult RunResult { get; init; }
 }
 
 /// <summary>
@@ -47,6 +209,18 @@ public sealed class SupervisorIpcRequest
     [JsonProperty("maxWorkers")]
     public int? MaxWorkers { get; init; }
 
+    [JsonProperty("maxConcurrentBoots", NullValueHandling = NullValueHandling.Ignore)]
+    public int? MaxConcurrentBoots { get; init; }
+
+    [JsonProperty("heartbeatSeconds", NullValueHandling = NullValueHandling.Ignore)]
+    public int? HeartbeatSeconds { get; init; }
+
+    [JsonProperty("streamProgress")]
+    public bool StreamProgress { get; init; }
+
+    [JsonProperty("runId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? RunId { get; init; }
+
     [JsonProperty("run")]
     public SupervisorRunPayload? Run { get; init; }
 }
@@ -77,8 +251,11 @@ public sealed class SupervisorRunPayload
     [JsonProperty("bootTimeoutSeconds")]
     public double BootTimeoutSeconds { get; init; } = 120;
 
+    [JsonProperty("inactivityTimeoutSeconds")]
+    public double InactivityTimeoutSeconds { get; init; } = 600;
+
     [JsonProperty("executionTimeoutSeconds")]
-    public double ExecutionTimeoutSeconds { get; init; } = 600;
+    public double ExecutionTimeoutSeconds { get; init; } = 3600;
 
     [JsonProperty("workerId")]
     public string? WorkerId { get; init; }
@@ -91,6 +268,21 @@ public sealed class SupervisorRunPayload
 
     [JsonProperty("diagnostics")]
     public bool Diagnostics { get; init; }
+
+    [JsonProperty("shardGranularity")]
+    public string ShardGranularity { get; init; } = nameof(Sharding.ShardGranularity.IsolatedDocMethods);
+
+    [JsonProperty("splitThresholdSeconds")]
+    public int SplitThresholdSeconds { get; init; } = DurationWeightedLptSharder.DefaultSplitThresholdSeconds;
+
+    [JsonProperty("heartbeatSeconds", NullValueHandling = NullValueHandling.Ignore)]
+    public int? HeartbeatSeconds { get; init; }
+
+    [JsonProperty("runId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? RunId { get; init; }
+
+    [JsonProperty("telemetryHistoryCap", NullValueHandling = NullValueHandling.Ignore)]
+    public int? TelemetryHistoryCap { get; init; }
 }
 
 /// <summary>
@@ -98,6 +290,9 @@ public sealed class SupervisorRunPayload
 /// </summary>
 public sealed class SupervisorIpcResponse
 {
+    [JsonProperty("type")]
+    public string Type { get; init; } = SupervisorIpcStreamTypes.Result;
+
     [JsonProperty("requestId")]
     public string RequestId { get; init; } = string.Empty;
 
@@ -130,6 +325,9 @@ public sealed class SupervisorIpcResponse
 
     [JsonProperty("scaleResult")]
     public ScaleResult? ScaleResult { get; init; }
+
+    [JsonProperty("heartbeatResult", NullValueHandling = NullValueHandling.Ignore)]
+    public HeartbeatResult? HeartbeatResult { get; init; }
 }
 
 /// <summary>
@@ -308,6 +506,36 @@ public sealed class ScaleResult
 
     [JsonProperty("activeCap")]
     public int ActiveCap { get; init; }
+
+    [JsonProperty("error")]
+    public string? Error { get; init; }
+
+    [JsonProperty("status")]
+    public PoolStatusSnapshot? Status { get; init; }
+}
+
+/// <summary>
+/// Result returned from a supervisor <c>setHeartbeatSeconds</c> / <c>heartbeat</c> request.
+/// </summary>
+public sealed class HeartbeatResult
+{
+    [JsonProperty("success")]
+    public bool Success { get; init; }
+
+    [JsonProperty("exitCode")]
+    public int ExitCode { get; init; }
+
+    [JsonProperty("previousHeartbeatSeconds")]
+    public int PreviousHeartbeatSeconds { get; init; }
+
+    [JsonProperty("heartbeatSeconds")]
+    public int HeartbeatSeconds { get; init; }
+
+    [JsonProperty("runId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? RunId { get; init; }
+
+    [JsonProperty("updatedRuns")]
+    public int UpdatedRuns { get; init; }
 
     [JsonProperty("error")]
     public string? Error { get; init; }
