@@ -161,6 +161,30 @@ namespace SyntheticTests.RevitDOM
         }
 
         [Test]
+        public void ScheduleFilterModel_IntValue_SerializesAndDeserializesAsIntegerValueJsonProperty()
+        {
+            var filter = new ScheduleFilterModel
+            {
+                FieldIndex = 1,
+                FieldName = "Level",
+                ValueType = "Integer",
+                IntValue = 42
+            };
+
+            string json = Newtonsoft.Json.JsonConvert.SerializeObject(filter);
+            StringAssert.Contains("\"IntegerValue\":42", json);
+            StringAssert.DoesNotContain("\"IntValue\"", json);
+
+            var roundTripped = Newtonsoft.Json.JsonConvert.DeserializeObject<ScheduleFilterModel>(json);
+            Assert.IsNotNull(roundTripped);
+            Assert.AreEqual(42, roundTripped!.IntValue);
+
+            var fromLegacyJson = Newtonsoft.Json.JsonConvert.DeserializeObject<ScheduleFilterModel>("{\"FieldIndex\":0,\"ValueType\":\"Integer\",\"IntegerValue\":-7}");
+            Assert.IsNotNull(fromLegacyJson);
+            Assert.AreEqual(-7, fromLegacyJson!.IntValue);
+        }
+
+        [Test]
         public void PocoJsonSerializer_FromJson_RoutesModelTextAndSpotDimensionCorrectly()
         {
             // Arrange

@@ -4,6 +4,7 @@ using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -142,7 +143,7 @@ namespace SyntheticTests.RevitDOM
                 Assert.IsNotNull(wallType);
                 Assert.IsNotNull(unrelatedElement);
 
-                long unrelatedId = BuiltInIdHelper.GetIdValue(unrelatedElement!.Id);
+                long unrelatedId = unrelatedElement!.Id.ToLong();
                 Assert.Greater(unrelatedId, 0);
 
                 // Positive ID pointing to a Level (not a ParameterElement) must never throw InvalidCastException

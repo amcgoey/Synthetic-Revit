@@ -6,7 +6,7 @@ namespace Synthetic.RevitDOM.Models
     public class RedirectionAuditItem
     {
         /// <summary>
-        /// Gets or sets the target element ID formatted as a string via <c>BuiltInIdHelper.GetIdValue</c>.
+        /// Gets or sets the target element ID formatted as a string via <c>ElementIdExtensions.ToLong</c>.
         /// </summary>
         public string TargetElementId { get; set; } = string.Empty;
 

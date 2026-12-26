@@ -41,11 +41,11 @@ namespace SyntheticTests.RevitDOM
             Assert.IsFalse(BuiltInIdHelper.TryGetBuiltInCategoryName(ElementId.InvalidElementId, out _));
 
             // Valid BuiltInParameter and BuiltInCategory round-trip via Id
-            long scaleIdVal = BuiltInIdHelper.GetIdValue(new ElementId(BuiltInParameter.VIEW_SCALE));
+            long scaleIdVal = BuiltInParameter.VIEW_SCALE.ToElementId().ToLong();
             Assert.IsTrue(BuiltInIdHelper.TryGetBuiltInParameterName(scaleIdVal, out string? bipName));
             Assert.AreEqual("VIEW_SCALE", bipName);
 
-            long doorsCatVal = BuiltInIdHelper.GetIdValue(new ElementId(BuiltInCategory.OST_Doors));
+            long doorsCatVal = BuiltInCategory.OST_Doors.ToElementId().ToLong();
             Assert.IsTrue(BuiltInIdHelper.TryGetBuiltInCategoryName(doorsCatVal, out string? bicName));
             Assert.AreEqual("OST_Doors", bicName);
 
@@ -160,10 +160,10 @@ META	2	1
                     Assert.IsNull(service.ToParameterIdModel(ElementId.InvalidElementId, doc));
 
                     // Built-in parameter by ElementId
-                    ElementId scaleId = new ElementId(BuiltInParameter.VIEW_SCALE);
+                    ElementId scaleId = BuiltInParameter.VIEW_SCALE.ToElementId();
                     ParameterIdModel scaleModel = service.ToParameterIdModel(scaleId, doc, isTemplate: true);
                     Assert.AreEqual("VIEW_SCALE", scaleModel.BuiltInParameterName);
-                    Assert.AreEqual(BuiltInIdHelper.GetIdValue(scaleId), scaleModel.Id);
+                    Assert.AreEqual(scaleId.ToLong(), scaleModel.Id);
                     Assert.IsTrue(scaleModel.IsTemplate);
                     Assert.AreEqual(scaleId, service.ResolveParameterId(scaleModel, doc));
 
@@ -190,7 +190,7 @@ META	2	1
                     // Positive ID is IGNORED under default CrossDocument mode
                     var positiveOnlyCrossDoc = new ParameterIdModel
                     {
-                        Id = BuiltInIdHelper.GetIdValue(spe.Id),
+                        Id = spe.Id.ToLong(),
                         IsTemplate = false
                     };
                     Assert.AreEqual(ElementId.InvalidElementId,
@@ -237,7 +237,7 @@ META	2	1
                     {
                         Name = "Ticket414_SharedNote",
                         SharedGuid = "not-a-valid-guid-bip",
-                        Id = BuiltInIdHelper.GetIdValue(scaleId),
+                        Id = scaleId.ToLong(),
                         IsTemplate = true
                     };
                     Assert.AreEqual(ElementId.InvalidElementId,
@@ -251,7 +251,7 @@ META	2	1
                     {
                         Name = "Ticket414_SharedNote",
                         SharedGuid = "not-a-valid-guid-pos",
-                        Id = BuiltInIdHelper.GetIdValue(spe.Id),
+                        Id = spe.Id.ToLong(),
                         IsTemplate = false
                     };
                     Assert.AreEqual(ElementId.InvalidElementId,
