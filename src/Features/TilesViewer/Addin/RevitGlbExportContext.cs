@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 
 namespace Synthetic.Features.TilesViewer
 {
@@ -147,11 +148,7 @@ namespace Synthetic.Features.TilesViewer
                 return;
             }
 
-#if REVIT2023
-            long materialId = node.MaterialId.IntegerValue;
-#else
-            long materialId = node.MaterialId.Value;
-#endif
+            long materialId = node.MaterialId.ToLong();
             Autodesk.Revit.DB.Color color = node.Color;
             bool hasValidColor = color != null && color.IsValid;
             var sample = new RevitMaterialSample(

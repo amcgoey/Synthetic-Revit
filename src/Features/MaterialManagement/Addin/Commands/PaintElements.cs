@@ -167,7 +167,7 @@ namespace Synthetic.Features.MaterialManagement.Commands
                 {
                     foreach (ElementId id in uniqueIds)
                     {
-                        long idValue = GetElementIdNumericValue(id);
+                        long idValue = id.ToLong();
                         Element? element = document.GetElement(id);
                         if (element == null || !element.IsValidObject)
                         {
@@ -268,15 +268,6 @@ namespace Synthetic.Features.MaterialManagement.Commands
             }
 
             return element.Category?.Name ?? element.GetType().Name;
-        }
-
-        private static long GetElementIdNumericValue(ElementId id)
-        {
-#if REVIT2023
-            return id.IntegerValue;
-#else
-            return id.Value;
-#endif
         }
     }
 }

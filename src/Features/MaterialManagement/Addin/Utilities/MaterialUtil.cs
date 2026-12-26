@@ -6,6 +6,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Visual;
 using Synthetic.Platform.IO;
+using Synthetic.Platform.Revit;
 using revitDB = Autodesk.Revit.DB;
 using revitDoc = Autodesk.Revit.DB.Document;
 using revitMaterial = Autodesk.Revit.DB.Material;
@@ -73,13 +74,9 @@ namespace Synthetic.Features.MaterialManagement.Utilities
 
             revitDB.ElementId appearanceAssetID = Material.AppearanceAssetId;
 
-#if REVIT2023
-            if (appearanceAssetID.IntegerValue != -1)
-#else
-            if (appearanceAssetID.Value != -1)
-#endif
-                {
-                    paths = new List<string>();
+            if (appearanceAssetID != null && appearanceAssetID.ToLong() != -1L)
+            {
+                paths = new List<string>();
                 revitDB.AppearanceAssetElement? assetElem = Material.Document.GetElement(appearanceAssetID) as revitDB.AppearanceAssetElement;
 
                 if (assetElem != null)
