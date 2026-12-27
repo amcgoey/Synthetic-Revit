@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
@@ -18,12 +20,14 @@ public class CleanLaunchShimNet8ProbeTests
     private const uint StatusNoMoreFiles = 0x80000006;
     private const uint StatusNoSuchFile = 0xC000000F;
     private const uint StatusObjectNameNotFound = 0xC0000034;
+    private const int ErrorSharingViolation = 32;
 
     private string _tempRoot = string.Empty;
     private string _appDataRoot = string.Empty;
     private string _programDataRoot = string.Empty;
     private string _programFilesRoot = string.Empty;
     private string _profileRoot = string.Empty;
+    private string _outsideFilePath = string.Empty;
     private string _shimDllPath = string.Empty;
     private string _launcherDllPath = string.Empty;
     private string _probeExePath = string.Empty;
@@ -48,6 +52,7 @@ public class CleanLaunchShimNet8ProbeTests
         _programDataRoot = Path.Combine(_tempRoot, "ProgramData");
         _programFilesRoot = Path.Combine(_tempRoot, "ProgramFiles");
         _profileRoot = Path.Combine(_tempRoot, "CleanProfile");
+        _outsideFilePath = Path.Combine(_tempRoot, "outside_file.txt");
     }
 
     [TearDown]
@@ -72,7 +77,8 @@ public class CleanLaunchShimNet8ProbeTests
             hostAppDataSettings: hostAppDataSettings,
             hostProgramDataAdminSettings: hostProgramDataAdminSettings,
             hostProgramFilesAdminSettings: hostProgramFilesAdminSettings,
-            seedRicaunInAllPluginsRoots: false);
+            seedRicaunInAllPluginsRoots: false,
+            otherYear: "2026");
 
         string outJsonPath = Path.Combine(_tempRoot, "probe2027_output.json");
         var launcher = new CleanDetoursProcessLauncher(_shimDllPath, _launcherDllPath);
@@ -83,6 +89,8 @@ public class CleanLaunchShimNet8ProbeTests
             ExecutablePath = _probeExePath,
             Arguments =
                 $"--year 2027 " +
+                $"--other-year 2026 " +
+                $"--outside-file \"{_outsideFilePath}\" " +
                 $"--appdata \"{_appDataRoot}\" " +
                 $"--programdata \"{_programDataRoot}\" " +
                 $"--programfiles \"{_programFilesRoot}\" " +
@@ -93,7 +101,8 @@ public class CleanLaunchShimNet8ProbeTests
                 ["SYNTHETIC_CLEAN_SHIM_APPDATA_ROOT"] = _appDataRoot,
                 ["SYNTHETIC_CLEAN_SHIM_PROGRAMDATA_ROOT"] = _programDataRoot,
                 ["SYNTHETIC_CLEAN_SHIM_PROGRAMFILES_ROOT"] = _programFilesRoot,
-                ["SYNTHETIC_CLEAN_SHIM_PROFILE_DIR"] = _profileRoot
+                ["SYNTHETIC_CLEAN_SHIM_PROFILE_DIR"] = _profileRoot,
+                ["SYNTHETIC_CLEAN_SHIM_REVIT_INSTALL_DIR"] = null
             }
         };
 
@@ -221,6 +230,15 @@ public class CleanLaunchShimNet8ProbeTests
             Assert.That(await File.ReadAllTextAsync(programDataAdminFile), Is.EqualTo(hostProgramDataAdminSettings));
             Assert.That(await File.ReadAllTextAsync(programFilesAdminFile), Is.EqualTo(hostProgramFilesAdminSettings));
 
+            // 7b. Active Revit install-dir FILE_SHARE_READ coercion (Issues #434 & #442).
+            AssertDualOpenSucceeded(report.ActiveCloudFeaturesReadShare, "activeCloudFeaturesReadShare");
+            AssertDualOpenSucceeded(report.ActiveWeatherStationsReadShare, "activeWeatherStationsReadShare");
+            AssertDualOpenSharingViolation(report.SiblingYearReadShare, "siblingYearReadShare");
+            AssertDualOpenSharingViolation(report.OutsideFileReadShare, "outsideFileReadShare");
+            AssertDualOpenSharingViolation(report.ActiveWriteAccessReadShare, "activeWriteAccessReadShare");
+            AssertDualOpenSharingViolation(report.ActiveOpenAlwaysReadShare, "activeOpenAlwaysReadShare");
+            AssertDualOpenSharingViolation(report.ActiveBackupSemanticsReadShare, "activeBackupSemanticsReadShare");
+
             // 8. Grandchild does not inherit shim and sees unfiltered trees + original host settings.
             Assert.That(report.GrandchildError, Is.Null);
             Assert.That(report.GrandchildExitCode, Is.EqualTo(0));
@@ -239,6 +257,8 @@ public class CleanLaunchShimNet8ProbeTests
             Assert.That(grandchild.AppDataAddInsSettingsInitialRead, Is.EqualTo(hostAppDataSettings));
             Assert.That(grandchild.ProgramDataAdminSettingsInitialRead, Is.EqualTo(hostProgramDataAdminSettings));
             Assert.That(grandchild.ProgramFilesAdminSettingsInitialRead, Is.EqualTo(hostProgramFilesAdminSettings));
+            AssertDualOpenSharingViolation(grandchild.ActiveCloudFeaturesReadShare, "grandchild.activeCloudFeaturesReadShare");
+            AssertDualOpenSharingViolation(grandchild.ActiveWeatherStationsReadShare, "grandchild.activeWeatherStationsReadShare");
         }
 
         // Verify LaunchedWorkerProcess.DisposeAsync() cleaned up per-PID virtual profile directory.
@@ -374,7 +394,153 @@ public class CleanLaunchShimNet8ProbeTests
         Assert.That(report.ProgramDataBundleDirs, Is.Empty);
         Assert.That(report.ProgramFilesBundleDirs, Is.Empty);
         Assert.That(report.InternalETransmitDbExists, Is.True);
+        AssertDualOpenSharingViolation(report.ActiveCloudFeaturesReadShare, "invalidYear.activeCloudFeaturesReadShare");
+        AssertDualOpenSharingViolation(report.ActiveWeatherStationsReadShare, "invalidYear.activeWeatherStationsReadShare");
     }
+
+    [Test]
+    public async Task Net8Probe_CustomInstallDir_CoercesReadShareOnlyInsideCustomRoot()
+    {
+        SeedMockTree(
+            "2027",
+            seedHostSettings: false,
+            hostAppDataSettings: null,
+            hostProgramDataAdminSettings: null,
+            hostProgramFilesAdminSettings: null,
+            seedRicaunInAllPluginsRoots: false);
+
+        string customInstallDir = Path.Combine(_tempRoot, "CustomRevitInstall");
+        Directory.CreateDirectory(customInstallDir);
+        string customInstallFile = Path.Combine(customInstallDir, "cloudfeatures.json");
+        File.WriteAllText(customInstallFile, "{\"mock\":\"custom\"}");
+
+        string outJsonPath = Path.Combine(_tempRoot, "custom_install_output.json");
+        var launcher = new CleanDetoursProcessLauncher(_shimDllPath, _launcherDllPath);
+
+        var request = new WorkerLaunchRequest
+        {
+            RevitVersion = 2027,
+            ExecutablePath = _probeExePath,
+            Arguments =
+                $"--year 2027 " +
+                $"--outside-file \"{_outsideFilePath}\" " +
+                $"--custom-install-file \"{customInstallFile}\" " +
+                $"--appdata \"{_appDataRoot}\" " +
+                $"--programdata \"{_programDataRoot}\" " +
+                $"--programfiles \"{_programFilesRoot}\" " +
+                $"--out \"{outJsonPath}\" " +
+                $"--no-nt-apis",
+            AdditionalEnvironmentVariables = new Dictionary<string, string?>
+            {
+                ["SYNTHETIC_CLEAN_SHIM_APPDATA_ROOT"] = _appDataRoot,
+                ["SYNTHETIC_CLEAN_SHIM_PROGRAMDATA_ROOT"] = _programDataRoot,
+                ["SYNTHETIC_CLEAN_SHIM_PROGRAMFILES_ROOT"] = _programFilesRoot,
+                ["SYNTHETIC_CLEAN_SHIM_PROFILE_DIR"] = _profileRoot,
+                ["SYNTHETIC_CLEAN_SHIM_REVIT_INSTALL_DIR"] = customInstallDir
+            }
+        };
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(request);
+        await worker.WaitForExitAsync();
+
+        Assert.That(worker.ExitCode, Is.EqualTo(0));
+        ProbeReportDto? report = JsonSerializer.Deserialize<ProbeReportDto>(await File.ReadAllTextAsync(outJsonPath));
+        Assert.That(report, Is.Not.Null);
+        Assert.That(report!.HasRevitCleanShim, Is.True);
+        AssertDualOpenSucceeded(report.CustomInstallReadShare, "customInstallReadShare");
+        AssertDualOpenSharingViolation(report.OutsideFileReadShare, "outsideFileReadShare");
+    }
+
+    [Test]
+    public async Task Net8Probe_ShortPath83_CoercesReadShareInActiveInstallDir()
+    {
+        SeedMockTree(
+            "2027",
+            seedHostSettings: false,
+            hostAppDataSettings: null,
+            hostProgramDataAdminSettings: null,
+            hostProgramFilesAdminSettings: null,
+            seedRicaunInAllPluginsRoots: false);
+
+        string longPath = Path.Combine(_programFilesRoot, "Autodesk", "Revit 2027", "cloudfeatures.json");
+        string? shortPath = TryGetShortPathName(longPath);
+        if (string.IsNullOrWhiteSpace(shortPath) ||
+            string.Equals(shortPath, longPath, StringComparison.OrdinalIgnoreCase) ||
+            !shortPath.Contains('~'))
+        {
+            Assert.Ignore($"8.3 short paths are unavailable or disabled on this volume (long='{longPath}', short='{shortPath}').");
+        }
+
+        string outJsonPath = Path.Combine(_tempRoot, "short_path_output.json");
+        var launcher = new CleanDetoursProcessLauncher(_shimDllPath, _launcherDllPath);
+
+        var request = new WorkerLaunchRequest
+        {
+            RevitVersion = 2027,
+            ExecutablePath = _probeExePath,
+            Arguments =
+                $"--year 2027 " +
+                $"--short-path-file \"{shortPath}\" " +
+                $"--appdata \"{_appDataRoot}\" " +
+                $"--programdata \"{_programDataRoot}\" " +
+                $"--programfiles \"{_programFilesRoot}\" " +
+                $"--out \"{outJsonPath}\" " +
+                $"--no-nt-apis",
+            AdditionalEnvironmentVariables = new Dictionary<string, string?>
+            {
+                ["SYNTHETIC_CLEAN_SHIM_APPDATA_ROOT"] = _appDataRoot,
+                ["SYNTHETIC_CLEAN_SHIM_PROGRAMDATA_ROOT"] = _programDataRoot,
+                ["SYNTHETIC_CLEAN_SHIM_PROGRAMFILES_ROOT"] = _programFilesRoot,
+                ["SYNTHETIC_CLEAN_SHIM_PROFILE_DIR"] = _profileRoot,
+                ["SYNTHETIC_CLEAN_SHIM_REVIT_INSTALL_DIR"] = null
+            }
+        };
+
+        await using LaunchedWorkerProcess worker = await launcher.LaunchAsync(request);
+        await worker.WaitForExitAsync();
+
+        Assert.That(worker.ExitCode, Is.EqualTo(0));
+        ProbeReportDto? report = JsonSerializer.Deserialize<ProbeReportDto>(await File.ReadAllTextAsync(outJsonPath));
+        Assert.That(report, Is.Not.Null);
+        Assert.That(report!.HasRevitCleanShim, Is.True);
+        AssertDualOpenSucceeded(report.ShortPathReadShare, "shortPathReadShare");
+    }
+
+    private static void AssertDualOpenSucceeded(SharingProbeResultDto? result, string label)
+    {
+        Assert.That(result, Is.Not.Null, $"{label} was null.");
+        Assert.That(result!.OpenedFirst, Is.True, $"{label}: expected first CreateFileW open to succeed.");
+        Assert.That(result.OpenedSecond, Is.True, $"{label}: expected second CreateFileW open to succeed (got Win32 error {result.SecondLastError}).");
+    }
+
+    private static void AssertDualOpenSharingViolation(SharingProbeResultDto? result, string label)
+    {
+        Assert.That(result, Is.Not.Null, $"{label} was null.");
+        Assert.That(result!.OpenedFirst, Is.True, $"{label}: expected first CreateFileW open to succeed.");
+        Assert.That(result.OpenedSecond, Is.False, $"{label}: expected second CreateFileW open to fail with ERROR_SHARING_VIOLATION (32).");
+        Assert.That(result.SecondLastError, Is.EqualTo(ErrorSharingViolation), $"{label}: expected ERROR_SHARING_VIOLATION (32).");
+    }
+
+    private static string? TryGetShortPathName(string longPath)
+    {
+        uint required = GetShortPathNameW(longPath, null, 0);
+        if (required == 0)
+        {
+            return null;
+        }
+
+        var buffer = new StringBuilder(checked((int)required + 1));
+        uint written = GetShortPathNameW(longPath, buffer, (uint)buffer.Capacity);
+        if (written == 0 || written >= buffer.Capacity)
+        {
+            return null;
+        }
+
+        return buffer.ToString();
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetShortPathNameW(string lpszLongPath, StringBuilder? lpszShortPath, uint cchBuffer);
 
     private void SeedMockTree(
         string year,
@@ -382,7 +548,8 @@ public class CleanLaunchShimNet8ProbeTests
         string? hostAppDataSettings,
         string? hostProgramDataAdminSettings,
         string? hostProgramFilesAdminSettings,
-        bool seedRicaunInAllPluginsRoots)
+        bool seedRicaunInAllPluginsRoots,
+        string? otherYear = null)
     {
         string appDataAddins = Path.Combine(_appDataRoot, "Autodesk", "Revit", "Addins", year);
         Directory.CreateDirectory(appDataAddins);
@@ -454,6 +621,24 @@ public class CleanLaunchShimNet8ProbeTests
         string legacyETransmitDir = Path.Combine(_programFilesRoot, "Autodesk", $"eTransmit for Revit {year}");
         Directory.CreateDirectory(legacyETransmitDir);
         File.WriteAllText(Path.Combine(legacyETransmitDir, "eTransmitForRevitDB.dll"), $"MOCK_ETRANSMIT_DB_{year}");
+
+        string activeInstallDir = Path.Combine(_programFilesRoot, "Autodesk", $"Revit {year}");
+        Directory.CreateDirectory(activeInstallDir);
+        File.WriteAllText(Path.Combine(activeInstallDir, "cloudfeatures.json"), "{\"mock\":true}");
+
+        string activeEnUsDir = Path.Combine(activeInstallDir, "en-US");
+        Directory.CreateDirectory(activeEnUsDir);
+        File.WriteAllText(Path.Combine(activeEnUsDir, "SiteAndWeatherStationName.txt"), "MOCK_WEATHER_STATIONS");
+
+        if (!string.IsNullOrWhiteSpace(otherYear))
+        {
+            string siblingInstallDir = Path.Combine(_programFilesRoot, "Autodesk", $"Revit {otherYear}");
+            Directory.CreateDirectory(siblingInstallDir);
+            File.WriteAllText(Path.Combine(siblingInstallDir, "cloudfeatures.json"), "{\"mock\":\"sibling\"}");
+        }
+
+        Directory.CreateDirectory(_tempRoot);
+        File.WriteAllText(_outsideFilePath, "MOCK_OUTSIDE_FILE");
 
         if (seedHostSettings)
         {
@@ -724,6 +909,33 @@ public class CleanLaunchShimNet8ProbeTests
         [JsonPropertyName("programDataAdminSettingsAfterBothWritesRead")]
         public string? ProgramDataAdminSettingsAfterBothWritesRead { get; init; }
 
+        [JsonPropertyName("activeCloudFeaturesReadShare")]
+        public SharingProbeResultDto? ActiveCloudFeaturesReadShare { get; init; }
+
+        [JsonPropertyName("activeWeatherStationsReadShare")]
+        public SharingProbeResultDto? ActiveWeatherStationsReadShare { get; init; }
+
+        [JsonPropertyName("siblingYearReadShare")]
+        public SharingProbeResultDto? SiblingYearReadShare { get; init; }
+
+        [JsonPropertyName("outsideFileReadShare")]
+        public SharingProbeResultDto? OutsideFileReadShare { get; init; }
+
+        [JsonPropertyName("activeWriteAccessReadShare")]
+        public SharingProbeResultDto? ActiveWriteAccessReadShare { get; init; }
+
+        [JsonPropertyName("activeOpenAlwaysReadShare")]
+        public SharingProbeResultDto? ActiveOpenAlwaysReadShare { get; init; }
+
+        [JsonPropertyName("activeBackupSemanticsReadShare")]
+        public SharingProbeResultDto? ActiveBackupSemanticsReadShare { get; init; }
+
+        [JsonPropertyName("customInstallReadShare")]
+        public SharingProbeResultDto? CustomInstallReadShare { get; init; }
+
+        [JsonPropertyName("shortPathReadShare")]
+        public SharingProbeResultDto? ShortPathReadShare { get; init; }
+
         [JsonPropertyName("grandchildExitCode")]
         public int? GrandchildExitCode { get; init; }
 
@@ -732,5 +944,17 @@ public class CleanLaunchShimNet8ProbeTests
 
         [JsonPropertyName("grandchild")]
         public ProbeReportDto? Grandchild { get; init; }
+    }
+
+    private sealed class SharingProbeResultDto
+    {
+        [JsonPropertyName("openedFirst")]
+        public bool OpenedFirst { get; init; }
+
+        [JsonPropertyName("openedSecond")]
+        public bool OpenedSecond { get; init; }
+
+        [JsonPropertyName("secondLastError")]
+        public int SecondLastError { get; init; }
     }
 }

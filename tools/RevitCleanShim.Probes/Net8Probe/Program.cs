@@ -35,6 +35,12 @@ namespace RevitCleanShim.Probes.Net8Probe
         private const uint SlRestartScan = 0x00000001;
         private const uint SlReturnSingleEntry = 0x00000002;
 
+        private const uint GenericRead = 0x80000000u;
+        private const uint GenericWrite = 0x40000000u;
+        private const uint OpenExisting = 3u;
+        private const uint OpenAlways = 4u;
+        private const uint FileFlagBackupSemantics = 0x02000000u;
+
         private static readonly int[] AllDirectoryInfoClasses = { 1, 2, 3, 12, 37, 38 };
 
         public static int Main(string[] args)
@@ -185,6 +191,8 @@ namespace RevitCleanShim.Probes.Net8Probe
                     programFilesThirdPartyAddin);
             }
 
+            ExerciseSharingProbes(report, args, year, programFiles);
+
             ExerciseSettingsVirtualization(
                 report,
                 allowWrites: args.WriteSettings,
@@ -331,6 +339,139 @@ namespace RevitCleanShim.Probes.Net8Probe
             }
 
             _ = programDataSyntheticAddin;
+        }
+
+        private static void ExerciseSharingProbes(ProbeReport report, ProbeArgs args, string year, string programFiles)
+        {
+            string activeCloudFeaturesPath = Path.Combine(programFiles, "Autodesk", $"Revit {year}", "cloudfeatures.json");
+            string activeWeatherStationsPath = Path.Combine(programFiles, "Autodesk", $"Revit {year}", "en-US", "SiteAndWeatherStationName.txt");
+
+            report.ActiveCloudFeaturesReadShare = ProbeDualCreateFileW(
+                activeCloudFeaturesPath,
+                GenericRead,
+                0,
+                OpenExisting);
+
+            report.ActiveWeatherStationsReadShare = ProbeDualCreateFileW(
+                activeWeatherStationsPath,
+                GenericRead,
+                0,
+                OpenExisting);
+
+            if (!string.IsNullOrWhiteSpace(args.OtherYear))
+            {
+                string siblingCloudFeaturesPath = Path.Combine(programFiles, "Autodesk", $"Revit {args.OtherYear}", "cloudfeatures.json");
+                report.SiblingYearReadShare = ProbeDualCreateFileW(
+                    siblingCloudFeaturesPath,
+                    GenericRead,
+                    0,
+                    OpenExisting);
+            }
+
+            if (!string.IsNullOrWhiteSpace(args.OutsideFile))
+            {
+                report.OutsideFileReadShare = ProbeDualCreateFileW(
+                    args.OutsideFile,
+                    GenericRead,
+                    0,
+                    OpenExisting);
+            }
+
+            report.ActiveWriteAccessReadShare = ProbeDualCreateFileW(
+                activeCloudFeaturesPath,
+                GenericRead | GenericWrite,
+                0,
+                OpenExisting);
+
+            report.ActiveOpenAlwaysReadShare = ProbeDualCreateFileW(
+                activeCloudFeaturesPath,
+                GenericRead,
+                0,
+                OpenAlways);
+
+            report.ActiveBackupSemanticsReadShare = ProbeDualCreateFileW(
+                activeCloudFeaturesPath,
+                GenericRead,
+                0,
+                OpenExisting,
+                FileFlagBackupSemantics);
+
+            if (!string.IsNullOrWhiteSpace(args.CustomInstallFile))
+            {
+                report.CustomInstallReadShare = ProbeDualCreateFileW(
+                    args.CustomInstallFile,
+                    GenericRead,
+                    0,
+                    OpenExisting);
+            }
+
+            if (!string.IsNullOrWhiteSpace(args.ShortPathFile))
+            {
+                report.ShortPathReadShare = ProbeDualCreateFileW(
+                    args.ShortPathFile,
+                    GenericRead,
+                    0,
+                    OpenExisting);
+            }
+        }
+
+        private static SharingProbeResult? ProbeDualCreateFileW(
+            string? path,
+            uint desiredAccess,
+            uint shareMode,
+            uint creationDisposition,
+            uint flagsAndAttributes = 0)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return null;
+            }
+
+            using SafeFileHandle first = NativeMethods.CreateFileW(
+                path,
+                desiredAccess,
+                shareMode,
+                IntPtr.Zero,
+                creationDisposition,
+                flagsAndAttributes,
+                IntPtr.Zero);
+
+            if (first.IsInvalid)
+            {
+                return new SharingProbeResult
+                {
+                    OpenedFirst = false,
+                    OpenedSecond = false,
+                    SecondLastError = 0
+                };
+            }
+
+            using SafeFileHandle second = NativeMethods.CreateFileW(
+                path,
+                desiredAccess,
+                shareMode,
+                IntPtr.Zero,
+                creationDisposition,
+                flagsAndAttributes,
+                IntPtr.Zero);
+
+            if (second.IsInvalid)
+            {
+                int err = Marshal.GetLastWin32Error();
+                return new SharingProbeResult
+                {
+                    OpenedFirst = true,
+                    OpenedSecond = false,
+                    SecondLastError = err
+                };
+            }
+
+            return new SharingProbeResult
+            {
+                OpenedFirst = true,
+                OpenedSecond = true,
+                SecondLastError = 0
+            };
         }
 
         private static void ExerciseSettingsVirtualization(
@@ -734,13 +875,29 @@ namespace RevitCleanShim.Probes.Net8Probe
             string exePath = Process.GetCurrentProcess().MainModule?.FileName
                 ?? throw new InvalidOperationException("Cannot resolve Net8Probe executable path.");
 
-            string childArgs =
-                $"--year \"{year}\" " +
-                $"--appdata \"{appData}\" " +
-                $"--programdata \"{programData}\" " +
-                $"--programfiles \"{programFiles}\" " +
-                $"--no-settings-writes " +
-                $"--no-nt-apis";
+            var childArgsBuilder = new StringBuilder();
+            childArgsBuilder.Append($"--year \"{year}\" ");
+            childArgsBuilder.Append($"--appdata \"{appData}\" ");
+            childArgsBuilder.Append($"--programdata \"{programData}\" ");
+            childArgsBuilder.Append($"--programfiles \"{programFiles}\" ");
+            if (!string.IsNullOrWhiteSpace(args.OtherYear))
+            {
+                childArgsBuilder.Append($"--other-year \"{args.OtherYear}\" ");
+            }
+            if (!string.IsNullOrWhiteSpace(args.OutsideFile))
+            {
+                childArgsBuilder.Append($"--outside-file \"{args.OutsideFile}\" ");
+            }
+            if (!string.IsNullOrWhiteSpace(args.CustomInstallFile))
+            {
+                childArgsBuilder.Append($"--custom-install-file \"{args.CustomInstallFile}\" ");
+            }
+            if (!string.IsNullOrWhiteSpace(args.ShortPathFile))
+            {
+                childArgsBuilder.Append($"--short-path-file \"{args.ShortPathFile}\" ");
+            }
+            childArgsBuilder.Append("--no-settings-writes --no-nt-apis");
+            string childArgs = childArgsBuilder.ToString();
 
             var psi = new ProcessStartInfo
             {
@@ -895,6 +1052,18 @@ namespace RevitCleanShim.Probes.Net8Probe
                     case "--programfiles" when i + 1 < args.Length:
                         parsed.ProgramFilesRoot = args[++i];
                         break;
+                    case "--other-year" when i + 1 < args.Length:
+                        parsed.OtherYear = args[++i];
+                        break;
+                    case "--outside-file" when i + 1 < args.Length:
+                        parsed.OutsideFile = args[++i];
+                        break;
+                    case "--custom-install-file" when i + 1 < args.Length:
+                        parsed.CustomInstallFile = args[++i];
+                        break;
+                    case "--short-path-file" when i + 1 < args.Length:
+                        parsed.ShortPathFile = args[++i];
+                        break;
                     case "--out" when i + 1 < args.Length:
                         parsed.OutputPath = args[++i];
                         break;
@@ -919,6 +1088,10 @@ namespace RevitCleanShim.Probes.Net8Probe
             public string? AppDataRoot;
             public string? ProgramDataRoot;
             public string? ProgramFilesRoot;
+            public string? OtherYear;
+            public string? OutsideFile;
+            public string? CustomInstallFile;
+            public string? ShortPathFile;
             public string? OutputPath;
             public bool SpawnGrandchild;
             public bool WriteSettings = true;
@@ -952,6 +1125,16 @@ namespace RevitCleanShim.Probes.Net8Probe
                 public IntPtr PointerOrStatus;
                 public IntPtr Information;
             }
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            public static extern SafeFileHandle CreateFileW(
+                string lpFileName,
+                uint dwDesiredAccess,
+                uint dwShareMode,
+                IntPtr lpSecurityAttributes,
+                uint dwCreationDisposition,
+                uint dwFlagsAndAttributes,
+                IntPtr hTemplateFile);
 
             [DllImport("ntdll.dll", ExactSpelling = true)]
             public static extern uint NtQueryDirectoryFile(
@@ -1235,6 +1418,33 @@ namespace RevitCleanShim.Probes.Net8Probe
         [JsonPropertyName("programDataAdminSettingsAfterBothWritesRead")]
         public string? ProgramDataAdminSettingsAfterBothWritesRead { get; set; }
 
+        [JsonPropertyName("activeCloudFeaturesReadShare")]
+        public SharingProbeResult? ActiveCloudFeaturesReadShare { get; set; }
+
+        [JsonPropertyName("activeWeatherStationsReadShare")]
+        public SharingProbeResult? ActiveWeatherStationsReadShare { get; set; }
+
+        [JsonPropertyName("siblingYearReadShare")]
+        public SharingProbeResult? SiblingYearReadShare { get; set; }
+
+        [JsonPropertyName("outsideFileReadShare")]
+        public SharingProbeResult? OutsideFileReadShare { get; set; }
+
+        [JsonPropertyName("activeWriteAccessReadShare")]
+        public SharingProbeResult? ActiveWriteAccessReadShare { get; set; }
+
+        [JsonPropertyName("activeOpenAlwaysReadShare")]
+        public SharingProbeResult? ActiveOpenAlwaysReadShare { get; set; }
+
+        [JsonPropertyName("activeBackupSemanticsReadShare")]
+        public SharingProbeResult? ActiveBackupSemanticsReadShare { get; set; }
+
+        [JsonPropertyName("customInstallReadShare")]
+        public SharingProbeResult? CustomInstallReadShare { get; set; }
+
+        [JsonPropertyName("shortPathReadShare")]
+        public SharingProbeResult? ShortPathReadShare { get; set; }
+
         [JsonPropertyName("grandchildExitCode")]
         public int? GrandchildExitCode { get; set; }
 
@@ -1243,5 +1453,17 @@ namespace RevitCleanShim.Probes.Net8Probe
 
         [JsonPropertyName("grandchild")]
         public ProbeReport? Grandchild { get; set; }
+    }
+
+    internal sealed class SharingProbeResult
+    {
+        [JsonPropertyName("openedFirst")]
+        public bool OpenedFirst { get; set; }
+
+        [JsonPropertyName("openedSecond")]
+        public bool OpenedSecond { get; set; }
+
+        [JsonPropertyName("secondLastError")]
+        public int SecondLastError { get; set; }
     }
 }

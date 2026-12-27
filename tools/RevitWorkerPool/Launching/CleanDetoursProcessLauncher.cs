@@ -101,6 +101,20 @@ public sealed class CleanDetoursProcessLauncher : IWorkerProcessLauncher
             };
         }
 
+        bool hasExplicitInstallDir =
+            request.AdditionalEnvironmentVariables is not null &&
+            request.AdditionalEnvironmentVariables.ContainsKey("SYNTHETIC_CLEAN_SHIM_REVIT_INSTALL_DIR");
+
+        if (!hasExplicitInstallDir)
+        {
+            string? installDir = Path.GetDirectoryName(fullExePath);
+            if (!string.IsNullOrWhiteSpace(installDir))
+            {
+                extraEnv ??= new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+                extraEnv["SYNTHETIC_CLEAN_SHIM_REVIT_INSTALL_DIR"] = installDir;
+            }
+        }
+
         byte[] environmentBlock = StandardProcessLauncher.BuildUnicodeEnvironmentBlock(request, workerId, extraEnv);
         string commandLineText = string.IsNullOrWhiteSpace(request.Arguments)
             ? $"\"{fullExePath}\""
