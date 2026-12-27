@@ -4,6 +4,7 @@ using System.Linq;
 using NUnit.Framework;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -35,7 +36,7 @@ namespace SyntheticTests.RevitDOM
                         filterElem = ParameterFilterElement.Create(doc, "Extraction Test Filter", categoryIds);
 
                         // Build native filter rule using preprocessor guards
-                        ElementId parameterId = new ElementId((int)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                        ElementId parameterId = BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS.ToElementId();
 #if REVIT2023
                         FilterRule rule1 = ParameterFilterRuleFactory.CreateContainsRule(parameterId, "abc", true);
                         FilterRule rule2 = ParameterFilterRuleFactory.CreateContainsRule(parameterId, "def", true);
@@ -100,7 +101,7 @@ namespace SyntheticTests.RevitDOM
                     tg.Start();
 
                     var category = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Walls);
-                    long catIdVal = BuiltInIdHelper.GetIdValue(category.Id);
+                    long catIdVal = category.Id.ToLong();
 
                     // Build a nested logical rules model
                     var rule1 = new FilterRuleModel
@@ -165,7 +166,7 @@ namespace SyntheticTests.RevitDOM
             {
                 SerializationResultModel.ClearWarnings();
                 var category = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Walls);
-                var commentsParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                var commentsParamId = BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS.ToElementId();
                 var translator = new ParameterFilterElementTranslator(new RevitIdentityService());
 
                 ParameterFilterElement? sourceFilter = null;
@@ -296,7 +297,7 @@ namespace SyntheticTests.RevitDOM
                     Class = "Autodesk.Revit.DB.ParameterFilterElement",
                     Categories = new List<CategoryIdModel>
                     {
-                        new CategoryIdModel { Id = BuiltInIdHelper.GetIdValue(wallsCat.Id), Name = wallsCat.Name }
+                        new CategoryIdModel { Id = wallsCat.Id.ToLong(), Name = wallsCat.Name }
                     },
                     RootRule = new FilterRuleModel
                     {
@@ -357,7 +358,7 @@ namespace SyntheticTests.RevitDOM
                     Class = "Autodesk.Revit.DB.ParameterFilterElement",
                     Categories = new List<CategoryIdModel>
                     {
-                        new CategoryIdModel { Id = BuiltInIdHelper.GetIdValue(wallsCat.Id), Name = wallsCat.Name }
+                        new CategoryIdModel { Id = wallsCat.Id.ToLong(), Name = wallsCat.Name }
                     },
                     RootRule = new FilterRuleModel
                     {
@@ -438,7 +439,7 @@ namespace SyntheticTests.RevitDOM
                     Class = "Autodesk.Revit.DB.ParameterFilterElement",
                     Categories = new List<CategoryIdModel>
                     {
-                        new CategoryIdModel { Id = BuiltInIdHelper.GetIdValue(wallsCat.Id), Name = wallsCat.Name }
+                        new CategoryIdModel { Id = wallsCat.Id.ToLong(), Name = wallsCat.Name }
                     },
                     RootRule = new FilterRuleModel
                     {

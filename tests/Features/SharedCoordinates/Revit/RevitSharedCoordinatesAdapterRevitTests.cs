@@ -109,6 +109,18 @@ namespace SyntheticTests.Features.SharedCoordinates
         }
 
         [Test]
+        public void GetLinkedModelLevels_OutOfInt32RangeIdString_ReturnsEmptyListWithoutOverflow()
+        {
+            Document doc = EnsureBaselineDocument();
+            var adapter = new RevitSharedCoordinatesAdapter(doc);
+
+            IReadOnlyList<LevelItem> levels = adapter.GetLinkedModelLevels("3000000000");
+
+            Assert.IsNotNull(levels);
+            Assert.IsEmpty(levels);
+        }
+
+        [Test]
         public void SyncSharedSites_NullRequestOrMissingReferenceDatum_ThrowsExpectedException()
         {
             Document doc = EnsureBaselineDocument();

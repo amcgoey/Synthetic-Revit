@@ -6,6 +6,7 @@ using System.Threading;
 using Autodesk.Revit.DB;
 using Newtonsoft.Json;
 using RevitView = Autodesk.Revit.DB.View;
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -95,11 +96,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                     if (liveElement == null) continue; // No match found, skip
 
                     // Generate unique fake target ID for this standard element
-#if REVIT2023
-                    ElementId fakeTargetId = new ElementId((int)(fakeIdCounter--));
-#else
-                    ElementId fakeTargetId = new ElementId(fakeIdCounter--);
-#endif
+                    ElementId fakeTargetId = (fakeIdCounter--).ToElementId();
 
                     string canonicalKey = StandardTypeMetadataRegistry.GetCanonicalKey(incomingModel);
 
@@ -276,8 +273,8 @@ namespace Synthetic.RevitDOM.Operations.Diffing
             ref long fakeIdCounter,
             DuplicateClusterModel cluster)
         {
-            ElementId fakeTargetId = BuiltInIdHelper.CreateElementId(fakeIdCounter--);
-            long liveIdVal = BuiltInIdHelper.GetIdValue(liveCategory.Id);
+            ElementId fakeTargetId = (fakeIdCounter--).ToElementId();
+            long liveIdVal = liveCategory.Id.ToLong();
             string canonicalKey = StandardTypeMetadataRegistry.GetCanonicalKey(incomingCategory);
 
             var liveModel = new CategoryModel { IsTemplate = incomingCategory.IsTemplate };
@@ -425,11 +422,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                     ElementId id = p.AsElementId();
                     if (id != null)
                     {
-#if REVIT2023
-                        return id.IntegerValue.ToString();
-#else
-                        return id.Value.ToString();
-#endif
+                        return id.ToLong().ToString();
                     }
                     break;
             }
@@ -445,11 +438,7 @@ namespace Synthetic.RevitDOM.Operations.Diffing
                     : ElementId.InvalidElementId;
                 if (targetId != ElementId.InvalidElementId)
                 {
-#if REVIT2023
-                    return targetId.IntegerValue.ToString();
-#else
-                    return targetId.Value.ToString();
-#endif
+                    return targetId.ToLong().ToString();
                 }
                 return string.Empty;
             }

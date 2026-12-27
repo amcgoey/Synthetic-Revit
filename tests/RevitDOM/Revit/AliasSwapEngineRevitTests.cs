@@ -19,17 +19,6 @@ namespace SyntheticTests.RevitDOM
     {
         #region Helper Methods
 
-        private long GetRawIdValue(ElementId id)
-        {
-            var prop = id.GetType().GetProperty("Value");
-            if (prop != null)
-            {
-                return (long)prop.GetValue(id);
-            }
-            var intProp = id.GetType().GetProperty("IntegerValue");
-            return Convert.ToInt64(intProp!.GetValue(id));
-        }
-
         private Wall CreateWall(Document doc, out Level level1, out Level level2)
         {
             level1 = Level.Create(doc, 0.0);
@@ -924,9 +913,9 @@ namespace SyntheticTests.RevitDOM
                     var wallBaseSwap = result.Items.FirstOrDefault(i =>
                         i.Status == RedirectionItemStatus.Swapped &&
                         i.Phase == RedirectionPhase.Parameters &&
-                        i.TargetElementId == GetRawIdValue(wall.Id).ToString() &&
-                        i.OldId == GetRawIdValue(level1.Id).ToString() &&
-                        i.NewId == GetRawIdValue(level2.Id).ToString());
+                        i.TargetElementId == wall.Id.ToLong().ToString() &&
+                        i.OldId == level1.Id.ToLong().ToString() &&
+                        i.NewId == level2.Id.ToLong().ToString());
                     Assert.IsNotNull(wallBaseSwap, "Itemized audit log should include the wall base constraint parameter swap with string ElementIds.");
 
                     tg.RollBack();
@@ -1041,7 +1030,7 @@ namespace SyntheticTests.RevitDOM
                     AliasSwapEngine.SwapElementReferences(doc, new Dictionary<ElementId, ElementId>()));
 
                 Assert.Throws<InvalidOperationException>(() =>
-                    AliasSwapEngine.SwapElementReferences(doc, new ElementId(BuiltInCategory.OST_Walls), new ElementId(BuiltInCategory.OST_Doors)));
+                    AliasSwapEngine.SwapElementReferences(doc, BuiltInCategory.OST_Walls.ToElementId(), BuiltInCategory.OST_Doors.ToElementId()));
             });
         }
 

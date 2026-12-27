@@ -11,6 +11,7 @@ using Autodesk.Revit.UI.Events;
 using Synthetic.Features.MultiModelPdfExport.Adapters;
 using Synthetic.Features.MultiModelPdfExport.Models;
 using Synthetic.Features.MultiModelPdfExport.Services;
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
 using View = Autodesk.Revit.DB.View;
 
@@ -1108,7 +1109,7 @@ namespace Synthetic.Features.MultiModelPdfExport.Adapters
             bool hasNonBuiltInParameter = false;
             foreach (TableCellCombinedParameterData entry in sourceRule)
             {
-                if (entry != null && GetElementIdValue(entry.ParamId) > 0)
+                if (entry != null && entry.ParamId != null && entry.ParamId.ToLong() > 0)
                 {
                     hasNonBuiltInParameter = true;
                     break;
@@ -1130,7 +1131,7 @@ namespace Synthetic.Features.MultiModelPdfExport.Adapters
                     continue;
                 }
 
-                long paramIdValue = GetElementIdValue(entry.ParamId);
+                long paramIdValue = entry.ParamId.ToLong();
                 if (paramIdValue < 0)
                 {
                     remappedRule.Add(CloneCombinedParameterData(entry, entry.ParamId));
@@ -1321,7 +1322,7 @@ namespace Synthetic.Features.MultiModelPdfExport.Adapters
                     continue;
                 }
 
-                long numericId = GetElementIdValue(view.Id);
+                long numericId = view.Id.ToLong();
                 if (!seenIds.Add(numericId))
                 {
                     continue;
@@ -1505,15 +1506,6 @@ namespace Synthetic.Features.MultiModelPdfExport.Adapters
                 Debug.WriteLine($"[MultiModelPdfExport] NormalizePathForKey fallback for '{path}': {ex.Message}");
                 return path.Trim().TrimEnd('\\', '/').ToUpperInvariant();
             }
-        }
-
-        private static long GetElementIdValue(ElementId id)
-        {
-#if REVIT2023
-            return id.IntegerValue;
-#else
-            return id.Value;
-#endif
         }
 
         private static IReadOnlyList<string> PromoteStagedExports(

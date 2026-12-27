@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.UI;
 using View = Autodesk.Revit.DB.View;
 
@@ -284,7 +285,7 @@ namespace Synthetic.Features.ViewManagement.Utilities
                 throw new ArgumentException("Target drafting view name cannot be null or whitespace.", nameof(targetDraftingName));
             }
 
-            ElementId legendComponentCategoryId = new ElementId(BuiltInCategory.OST_LegendComponents);
+            ElementId legendComponentCategoryId = BuiltInCategory.OST_LegendComponents.ToElementId();
 
             ViewDrafting newDrafting = ViewDrafting.Create(doc, draftingViewFamilyType.Id);
             newDrafting.Scale = legend.Scale;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
 
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Translation;
 using Synthetic.RevitDOM.Operations;
@@ -203,7 +204,7 @@ namespace Synthetic.RevitDOM.Operations
             // 2. Opt-in SameDocument positive ID lookup (never blind-cast non-ParameterElement IDs)
             if (mode == IdentityMatchMode.SameDocument && !parameterId.IsTemplate && parameterId.Id > 0 && effectiveDoc != null)
             {
-                if (effectiveDoc.GetElement(BuiltInIdHelper.CreateElementId(parameterId.Id)) is ParameterElement paramElem)
+                if (effectiveDoc.GetElement(parameterId.Id.ToElementId()) is ParameterElement paramElem)
                 {
                     Definition? def = paramElem.GetDefinition();
                     if (def != null)
@@ -371,7 +372,7 @@ namespace Synthetic.RevitDOM.Operations
 
         private static bool IsViewTemplateParameter(Parameter param)
         {
-            return ViewTemplateParameterClassifier.IsViewTemplateParameterId(BuiltInIdHelper.GetIdValue(param.Id));
+            return ViewTemplateParameterClassifier.IsViewTemplateParameterId(param.Id.ToLong());
         }
 
         private static bool ModifyElementIdParameter(Parameter param, ElementIdModel? valModel, Document doc)

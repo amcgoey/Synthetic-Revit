@@ -4,6 +4,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using RevitView = Autodesk.Revit.DB.View;
 
+using Synthetic.Platform.Revit;
 using Synthetic.RevitDOM.Models;
 using Synthetic.RevitDOM.Operations;
 using Synthetic.RevitDOM;
@@ -1522,12 +1523,7 @@ namespace Synthetic.RevitDOM.Translation
         private static bool IsTitleBlockCategory(FamilySymbol symbol)
         {
             Category? cat = symbol.Category ?? symbol.Family?.FamilyCategory;
-            if (cat == null) return false;
-#if REVIT2023
-            return cat.Id.IntegerValue == (int)BuiltInCategory.OST_TitleBlocks;
-#else
-            return cat.Id.Value == (long)BuiltInCategory.OST_TitleBlocks;
-#endif
+            return cat.IsBuiltInCategory(BuiltInCategory.OST_TitleBlocks);
         }
 
         private void InjectPlanSettings(ViewPlan viewPlan, PlanSettingsModel settings, Document doc, string viewName)

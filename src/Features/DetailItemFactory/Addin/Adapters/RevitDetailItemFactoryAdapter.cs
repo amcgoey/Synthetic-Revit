@@ -969,16 +969,7 @@ namespace Synthetic.Features.DetailItemFactory.Adapters
 
         private static bool IsLegendComponent(Element element)
         {
-            if (element.Category == null)
-            {
-                return false;
-            }
-
-#if REVIT2023
-            return element.Category.Id.IntegerValue == (int)BuiltInCategory.OST_LegendComponents;
-#else
-            return element.Category.Id.Value == (long)BuiltInCategory.OST_LegendComponents;
-#endif
+            return element.Category.IsBuiltInCategory(BuiltInCategory.OST_LegendComponents);
         }
 
         private static (string FamilyName, string TypeName) ResolveElementNames(Document doc, Element element, bool isLegendComponent)

@@ -786,7 +786,7 @@ META	2	1
                 Assert.IsNotNull(speB);
 
                 View? sourceTemplate = null;
-                ElementId scaleParamId = new ElementId(BuiltInParameter.VIEW_SCALE);
+                ElementId scaleParamId = BuiltInParameter.VIEW_SCALE.ToElementId();
 
                 using (var t = new Transaction(docA, "Create Source View Template"))
                 {
@@ -924,11 +924,11 @@ META	2	1
                 ViewSchedule? sourceSchedule = null;
                 docA.ExecuteTransaction("Create Source Door Schedule", FailurePipelines.ObserveOnly(), () =>
                 {
-                    sourceSchedule = ViewSchedule.CreateSchedule(docA, new ElementId(BuiltInCategory.OST_Doors));
+                    sourceSchedule = ViewSchedule.CreateSchedule(docA, BuiltInCategory.OST_Doors.ToElementId());
                     sourceSchedule.Name = "Ticket414_Door_Schedule";
 
                     var schedulable = sourceSchedule.Definition.GetSchedulableFields();
-                    SchedulableField markField = schedulable.First(f => f.ParameterId == new ElementId(BuiltInParameter.ALL_MODEL_MARK));
+                    SchedulableField markField = schedulable.First(f => f.ParameterId == BuiltInParameter.ALL_MODEL_MARK.ToElementId());
                     SchedulableField sharedField = schedulable.First(f => f.ParameterId == speA!.Id);
 
                     sourceSchedule.Definition.AddField(markField);
@@ -952,7 +952,7 @@ META	2	1
                     BuiltInIdHelper.TryParseBuiltInParameter(markParam!.BuiltInParameterName, out BuiltInParameter parsedMark) &&
                     parsedMark == BuiltInParameter.ALL_MODEL_MARK,
                     $"Expected BuiltInParameterName resolving to ALL_MODEL_MARK (-1001203), got '{markParam.BuiltInParameterName}'.");
-                Assert.AreEqual(BuiltInIdHelper.GetIdValue(new ElementId(BuiltInParameter.ALL_MODEL_MARK)), markParam.Id);
+                Assert.AreEqual(BuiltInParameter.ALL_MODEL_MARK.ToElementId().ToLong(), markParam.Id);
                 Assert.IsNotNull(sharedParam);
                 Assert.AreEqual(sharedGuid.ToString(), sharedParam!.SharedGuid);
                 Assert.AreNotEqual(speA!.UniqueId, sharedParam.SharedGuid, "Schedule field must serialize GuidValue, never doc-local UniqueId.");
@@ -973,7 +973,7 @@ META	2	1
                     .FirstOrDefault(s => !s.IsTemplate && s.Name == "Ticket414_Door_Schedule");
                 Assert.IsNotNull(targetSchedule);
                 Assert.AreEqual(2, targetSchedule!.Definition.GetFieldCount());
-                Assert.AreEqual(new ElementId(BuiltInParameter.ALL_MODEL_MARK), targetSchedule.Definition.GetField(0).ParameterId);
+                Assert.AreEqual(BuiltInParameter.ALL_MODEL_MARK.ToElementId(), targetSchedule.Definition.GetField(0).ParameterId);
                 Assert.AreEqual(speB!.Id, targetSchedule.Definition.GetField(1).ParameterId);
             }
             finally
@@ -1220,7 +1220,7 @@ META	2	1
             Assert.IsNotEmpty(symbolsA, "Need a loadable FamilySymbol in TestTemplate.");
 
             var sameCatPair = symbolsA
-                .GroupBy(s => BuiltInIdHelper.GetIdValue(s.Category.Id))
+                .GroupBy(s => s.Category.Id.ToLong())
                 .Select(g => g.GroupBy(s => s.Family.Name, StringComparer.OrdinalIgnoreCase).Select(fg => fg.First()).ToList())
                 .FirstOrDefault(list => list.Count >= 2);
 
@@ -1234,7 +1234,7 @@ META	2	1
             Level levelA;
             Phase phaseA;
             ParameterFilterElement filterA;
-            ElementId wallsCatId = BuiltInIdHelper.ToElementId(BuiltInCategory.OST_Walls);
+            ElementId wallsCatId = BuiltInCategory.OST_Walls.ToElementId();
 
             using (var tA = new Transaction(docA, "Setup Cold Batch Filter Source"))
             {
@@ -1249,9 +1249,9 @@ META	2	1
                 // GetFilterableParametersInCommon and rejected by SetElementFilter; WALL_BASE_CONSTRAINT (Level) and PHASE_CREATED (Phase)
                 // are real filterable ElementId parameters on Walls.
                 filterA = ParameterFilterElement.Create(docA, "Ticket417_ColdBatch_Filter", new[] { wallsCatId });
-                var phaseParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.PHASE_CREATED);
-                var levelParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.WALL_BASE_CONSTRAINT);
-                var commentsParamId = BuiltInIdHelper.ToElementId(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+                var phaseParamId = BuiltInParameter.PHASE_CREATED.ToElementId();
+                var levelParamId = BuiltInParameter.WALL_BASE_CONSTRAINT.ToElementId();
+                var commentsParamId = BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS.ToElementId();
 
 #if REVIT2023
                 FilterRule phaseRule = ParameterFilterRuleFactory.CreateEqualsRule(phaseParamId, phaseA.Id);
@@ -1262,7 +1262,7 @@ META	2	1
                 FilterRule levelRule = new FilterElementIdRule(new ParameterValueProvider(levelParamId), new FilterNumericEquals(), levelA.Id);
                 FilterRule invertedComments = new FilterInverseRule(new FilterStringRule(new ParameterValueProvider(commentsParamId), new FilterStringContains(), "ExcludeMe"));
 #endif
-                FilterRule hasNoValueMark = ParameterFilterRuleFactory.CreateHasNoValueParameterRule(BuiltInIdHelper.ToElementId(BuiltInParameter.ALL_MODEL_MARK));
+                FilterRule hasNoValueMark = ParameterFilterRuleFactory.CreateHasNoValueParameterRule(BuiltInParameter.ALL_MODEL_MARK.ToElementId());
 
                 filterA.SetElementFilter(new LogicalAndFilter(new List<ElementFilter>
                 {
@@ -1339,8 +1339,8 @@ META	2	1
             var invertedLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
             var hasNoValueLeaf = rtModel.RootRule.InnerRules.First(r => r.ParameterId?.Id == (long)BuiltInParameter.ALL_MODEL_MARK);
 
-            Assert.AreEqual(BuiltInIdHelper.GetIdValue(phaseB.Id), phaseLeaf.RuleElementId?.Id, "Phase FilterElementIdRule must bind to docB Phase.");
-            Assert.AreEqual(BuiltInIdHelper.GetIdValue(levelB.Id), levelLeaf.RuleElementId?.Id, "Level FilterElementIdRule must bind to docB Level.");
+            Assert.AreEqual(phaseB.Id.ToLong(), phaseLeaf.RuleElementId?.Id, "Phase FilterElementIdRule must bind to docB Phase.");
+            Assert.AreEqual(levelB.Id.ToLong(), levelLeaf.RuleElementId?.Id, "Level FilterElementIdRule must bind to docB Level.");
             Assert.IsTrue(invertedLeaf.IsInverted, "FilterInverseRule must round-trip IsInverted=true.");
             Assert.AreEqual("ExcludeMe", invertedLeaf.RuleValue);
             Assert.AreEqual("HasNoValue", hasNoValueLeaf.RuleType);
@@ -1379,11 +1379,11 @@ META	2	1
             Assert.IsNotNull(builtFilter);
             var builtIdRule = builtFilter!.GetRules().Single() as FilterElementIdRule;
             Assert.IsNotNull(builtIdRule);
-            Assert.AreEqual(BuiltInIdHelper.GetIdValue(importedSymB!.Id), BuiltInIdHelper.GetIdValue(builtIdRule!.RuleValue),
+            Assert.AreEqual(importedSymB!.Id.ToLong(), builtIdRule!.RuleValue.ToLong(),
                 "FilterElementIdRule must bind to the newly imported FamilySymbol in docB.");
             if (decoySymIdB != null)
             {
-                Assert.AreNotEqual(BuiltInIdHelper.GetIdValue(decoySymIdB), BuiltInIdHelper.GetIdValue(builtIdRule.RuleValue),
+                Assert.AreNotEqual(decoySymIdB.ToLong(), builtIdRule.RuleValue.ToLong(),
                     "FamilyName disambiguation must prevent binding to colliding-name decoy FamilySymbol.");
             }
         }

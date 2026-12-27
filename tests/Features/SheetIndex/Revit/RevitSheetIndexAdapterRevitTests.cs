@@ -228,7 +228,7 @@ META	2	1
 
                         IList<SchedulableField> schedulableFields = populatedSchedule.Definition.GetSchedulableFields();
                         SchedulableField sheetNumberSchedField = schedulableFields.First(sf =>
-                            sf.ParameterId == new ElementId(BuiltInParameter.SHEET_NUMBER));
+                            sf.ParameterId == BuiltInParameter.SHEET_NUMBER.ToElementId());
                         SchedulableField intSchedField = schedulableFields.First(sf =>
                             string.Equals(sf.GetName(doc), intParamName, StringComparison.Ordinal));
                         SchedulableField doubleSchedField = schedulableFields.First(sf =>
@@ -247,7 +247,7 @@ META	2	1
                         ViewSchedule emptySchedule = ViewSchedule.CreateSheetList(doc);
                         emptySchedule.Name = emptyScheduleName;
                         SchedulableField emptyNumSchedField = emptySchedule.Definition.GetSchedulableFields().First(sf =>
-                            sf.ParameterId == new ElementId(BuiltInParameter.SHEET_NUMBER));
+                            sf.ParameterId == BuiltInParameter.SHEET_NUMBER.ToElementId());
                         ScheduleField emptyNumField = emptySchedule.Definition.AddField(emptyNumSchedField);
                         emptySchedule.Definition.AddFilter(
                             new ScheduleFilter(emptyNumField.FieldId, ScheduleFilterType.Equal, "DOES_NOT_EXIST_" + uniqueSuffix));
@@ -324,9 +324,9 @@ META	2	1
 
                     IList<SchedulableField> schedulableFields = schedule.Definition.GetSchedulableFields();
                     SchedulableField drawnBySchedField = schedulableFields.First(sf =>
-                        sf.ParameterId == new ElementId(BuiltInParameter.SHEET_DRAWN_BY));
+                        sf.ParameterId == BuiltInParameter.SHEET_DRAWN_BY.ToElementId());
                     SchedulableField numSchedField = schedulableFields.First(sf =>
-                        sf.ParameterId == new ElementId(BuiltInParameter.SHEET_NUMBER));
+                        sf.ParameterId == BuiltInParameter.SHEET_NUMBER.ToElementId());
 
                     ScheduleField drawnByField = schedule.Definition.AddField(drawnBySchedField);
                     ScheduleField numField = schedule.Definition.AddField(numSchedField);

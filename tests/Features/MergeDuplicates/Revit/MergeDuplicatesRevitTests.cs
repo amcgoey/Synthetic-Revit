@@ -88,14 +88,14 @@ namespace SyntheticTests.Features.MergeDuplicates
             }
 
             Category cat = symbol.Category;
-            if (cat != null && cat.Id == new ElementId(BuiltInCategory.OST_TitleBlocks))
+            if (cat.IsBuiltInCategory(BuiltInCategory.OST_TitleBlocks))
             {
                 ViewSheet sheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
                 return doc.Create.NewFamilyInstance(XYZ.Zero, symbol, sheet);
             }
 
             if (symbol.Family.FamilyCategory.CategoryType == CategoryType.Annotation ||
-                symbol.Family.FamilyCategory.Id == new ElementId(BuiltInCategory.OST_DetailComponents))
+                symbol.Family.FamilyCategory.IsBuiltInCategory(BuiltInCategory.OST_DetailComponents))
             {
                 ViewFamilyType? draftingViewType = new FilteredElementCollector(doc)
                     .OfClass(typeof(ViewFamilyType))
@@ -267,7 +267,7 @@ namespace SyntheticTests.Features.MergeDuplicates
                     assembly = AssemblyInstance.Create(
                         doc,
                         new List<ElementId> { wall.Id },
-                        new ElementId(BuiltInCategory.OST_Walls));
+                        BuiltInCategory.OST_Walls.ToElementId());
                 });
 
             assemblyType = doc.GetElement(assembly!.GetTypeId()) as AssemblyType;

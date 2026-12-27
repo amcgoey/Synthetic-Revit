@@ -112,11 +112,7 @@ namespace Synthetic.Platform.Revit
 
             foreach (int id in elementIds)
             {
-#if REVIT2023
-                revitElemIds.Add(new RevitElemId(id));
-#else
-                revitElemIds.Add(new RevitElemId((long)id));
-#endif
+                revitElemIds.Add(id.ToElementId());
             }
 
             CopyPasteOptions cpo = new CopyPasteOptions();
@@ -158,11 +154,7 @@ namespace Synthetic.Platform.Revit
             List<RevitElem> elementsMerged = new List<RevitElem>();
             List<RevitElem> elementsFailed = new List<RevitElem>();
 
-#if REVIT2023
-            long groupId = element.GroupId.IntegerValue;
-#else
-            long groupId = element.GroupId.Value;
-#endif
+            long groupId = element.GroupId.ToLong();
             if (groupId == -1)
             {
                 RevitDB.Parameter parameter = element.get_Parameter(BuiltInParameter.FAMILY_ELEM_SUBCATEGORY);

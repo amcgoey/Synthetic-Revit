@@ -15,6 +15,7 @@ using Synthetic.Features.ShadowStudy.Models;
 using Synthetic.Features.ShadowStudy.Services;
 using Synthetic.Features.ShadowStudy.Settings;
 using Synthetic.Features.ShadowStudy.ViewModels;
+using Synthetic.Platform.Revit;
 using Synthetic.Platform.Settings;
 using Synthetic.Platform.UI;
 using SyntheticTests.Fixtures;
@@ -410,7 +411,7 @@ namespace SyntheticTests.Features.ShadowStudy
                     var ogs = new OverrideGraphicSettings();
                     ogs.SetSurfaceForegroundPatternId(solidFill.Id);
                     ogs.SetSurfaceForegroundPatternColor(new Color(210, 115, 70));
-                    shaded3D.SetCategoryOverrides(new ElementId(BuiltInCategory.OST_Walls), ogs);
+                    shaded3D.SetCategoryOverrides(BuiltInCategory.OST_Walls.ToElementId(), ogs);
                 }
 
                 tx.Commit();

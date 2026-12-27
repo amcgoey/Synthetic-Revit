@@ -475,7 +475,7 @@ namespace SyntheticTests.Features.MaterialManagement
         {
             var failures16 = CreateSyntheticFailures(16);
             var outcome16 = new PaintElementsBatchOutcome(
-                paintedElementIds: new[] { CreateElementId(999) },
+                paintedElementIds: new[] { 999.ToElementId() },
                 failures: failures16,
                 totalRequestedCount: 17,
                 batchCommitted: true);
@@ -762,22 +762,13 @@ namespace SyntheticTests.Features.MaterialManagement
             for (int i = 1; i <= count; i++)
             {
                 failures.Add(new PaintElementFailure(
-                    CreateElementId(i),
+                    i.ToElementId(),
                     i,
                     $"Element {i}",
                     $"Failure {i}"));
             }
 
             return failures;
-        }
-
-        private static ElementId CreateElementId(int idValue)
-        {
-#if REVIT2023
-            return new ElementId(idValue);
-#else
-            return new ElementId((long)idValue);
-#endif
         }
     }
 }

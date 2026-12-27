@@ -43,7 +43,7 @@ namespace SyntheticTests.Features.MultiModelPdfExport
                 placeholderSheet.SheetNumber = "PDF-900";
                 placeholderSheet.Name = "UNPLACED PLACEHOLDER";
 
-                ViewSchedule wallSchedule = ViewSchedule.CreateSchedule(doc, new ElementId(BuiltInCategory.OST_Walls));
+                ViewSchedule wallSchedule = ViewSchedule.CreateSchedule(doc, BuiltInCategory.OST_Walls.ToElementId());
                 wallSchedule.Name = "WALL SCHEDULE";
 
                 PrintManager printManager = doc.PrintManager;
