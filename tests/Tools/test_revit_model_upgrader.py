@@ -13,22 +13,13 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 UPGRADER_SCRIPT_PATH = os.path.join(
     REPO_ROOT, "tools", "RevitModelUpgrader", "revit_model_upgrader.py"
 )
-TEST_EXECUTOR_SCRIPT_PATH = os.path.join(
-    REPO_ROOT,
-    ".agents",
-    "plugins",
-    "revit-development",
-    "skills",
-    "revit-tests",
-    "scripts",
-    "test_executor.py",
-)
-
 _upgrader_spec = importlib.util.spec_from_file_location(
     "revit_model_upgrader", UPGRADER_SCRIPT_PATH
 )
 rmu = importlib.util.module_from_spec(_upgrader_spec)
 _upgrader_spec.loader.exec_module(rmu)
+
+TEST_EXECUTOR_SCRIPT_PATH = os.path.join(rmu.TEST_EXECUTOR_SCRIPTS_DIR, "test_executor.py")
 
 _te_spec = importlib.util.spec_from_file_location("test_executor", TEST_EXECUTOR_SCRIPT_PATH)
 te = importlib.util.module_from_spec(_te_spec)
@@ -536,6 +527,28 @@ class TestRevitModelUpgraderStagingAndBatchExecution(unittest.TestCase):
             self.assertIn(expected_template_2027, planned_targets)
 
 
+def _find_retired_skill_paths(content):
+    # Build patterns via concatenation so this test file does not match itself.
+    agents_tok = r"\.agents"
+    skills_tok = "skills"
+    retired_re = re.compile(
+        agents_tok
+        + r"[/\\]"
+        + skills_tok
+        + r"|[\"']"
+        + agents_tok
+        + r"[\"']\s*,\s*[\"']"
+        + skills_tok
+        + r"[\"']"
+    )
+    matches = []
+    for match in retired_re.finditer(content):
+        lineno = content.count("\n", 0, match.start()) + 1
+        snippet = " ".join(part.strip() for part in match.group(0).splitlines())
+        matches.append((lineno, snippet))
+    return matches
+
+
 class TestPluginSkillScriptPathIntegrity(unittest.TestCase):
     def test_upgrader_scripts_dir_contains_required_modules(self):
         self.assertTrue(os.path.isdir(rmu.TEST_EXECUTOR_SCRIPTS_DIR))
@@ -546,22 +559,35 @@ class TestPluginSkillScriptPathIntegrity(unittest.TestCase):
             os.path.isfile(os.path.join(rmu.TEST_EXECUTOR_SCRIPTS_DIR, "guid_whitelister.py"))
         )
 
+    def test_find_retired_skill_paths_matches_single_and_multiline_patterns(self):
+        agents_q = '".agents"'
+        skills_q = '"skills"'
+        sample = "\n".join(
+            [
+                "valid = os.path.join(repo, " + agents_q + ', "plugins", "revit-development", ' + skills_q + ")",
+                'slash = "' + ".agents" + "/" + "skills" + '"',
+                "join_one = os.path.join(repo, " + agents_q + ", " + skills_q + ")",
+                "join_multi = os.path.join(",
+                "    repo,",
+                "    " + agents_q + ",",
+                "    " + skills_q + ",",
+                ")",
+            ]
+        )
+        matches = _find_retired_skill_paths(sample)
+        self.assertEqual([lineno for lineno, _ in matches], [2, 3, 6])
+        self.assertEqual(
+            [snippet for _, snippet in matches],
+            [
+                ".agents" + "/" + "skills",
+                agents_q + ", " + skills_q,
+                agents_q + ", " + skills_q,
+            ],
+        )
+
     def test_no_retired_agents_skills_paths_in_code_files(self):
         skip_dirs = {"bin", "obj", "__pycache__", "TestResults", "third_party", ".git"}
         code_exts = {".py", ".cs", ".ps1", ".targets", ".props", ".csproj", ".bat", ".cmd", ".sh"}
-        # Build patterns via concatenation so this test file does not match itself.
-        agents_tok = r"\.agents"
-        skills_tok = "skills"
-        retired_re = re.compile(
-            agents_tok
-            + r"[/\\]"
-            + skills_tok
-            + r"|[\"']"
-            + agents_tok
-            + r"[\"']\s*,\s*[\"']"
-            + skills_tok
-            + r"[\"']"
-        )
         offenders = []
         for root_name in ("tools", "tests", "src", "build"):
             root_path = os.path.join(REPO_ROOT, root_name)
@@ -574,10 +600,10 @@ class TestPluginSkillScriptPathIntegrity(unittest.TestCase):
                         continue
                     full_path = os.path.join(dirpath, filename)
                     with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                        for lineno, line in enumerate(f, start=1):
-                            if retired_re.search(line):
-                                rel_path = os.path.relpath(full_path, REPO_ROOT)
-                                offenders.append(f"{rel_path}:{lineno}: {line.strip()}")
+                        content = f.read()
+                    for lineno, snippet in _find_retired_skill_paths(content):
+                        rel_path = os.path.relpath(full_path, REPO_ROOT)
+                        offenders.append(f"{rel_path}:{lineno}: {snippet}")
         self.assertEqual(offenders, [], msg="Retired plugin skill paths found:\n" + "\n".join(offenders))
 
 
