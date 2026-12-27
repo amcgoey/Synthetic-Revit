@@ -448,6 +448,7 @@ public class CleanLaunchShimNet8ProbeTests
         Assert.That(report, Is.Not.Null);
         Assert.That(report!.HasRevitCleanShim, Is.True);
         AssertDualOpenSucceeded(report.CustomInstallReadShare, "customInstallReadShare");
+        AssertDualOpenSharingViolation(report.ActiveCloudFeaturesReadShare, "customInstall.activeCloudFeaturesReadShare");
         AssertDualOpenSharingViolation(report.OutsideFileReadShare, "outsideFileReadShare");
     }
 

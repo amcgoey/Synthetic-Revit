@@ -1256,7 +1256,7 @@ public class SchedulerLookaheadPipelineTests
     }
 
     [Test]
-    public async Task SetMaxWorkers_LowerFrom8To4_FinishesActiveRuns_PreservesReadyStandby_TrimsOnlySurplusBootsAndLookahead_AndGatesDispatch()
+    public async Task SetMaxWorkers_LowerFrom8To3_FinishesActiveRuns_PreservesReadyStandby_TrimsOnlySurplusBootsAndLookahead_AndGatesDispatch()
     {
         const ulong GiB = 1024UL * 1024 * 1024;
         var releaseAllRuns = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
