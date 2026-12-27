@@ -164,7 +164,7 @@ public class WorkerPoolTelemetryTests
         Assert.That(rec.ShardGranularity, Is.EqualTo("IsolatedDocMethods"));
         Assert.That(rec.SplitThresholdSeconds, Is.EqualTo(DurationWeightedLptSharder.DefaultSplitThresholdSeconds));
         Assert.That(rec.ActiveCap, Is.EqualTo(8));
-        Assert.That(rec.MaxConcurrentBoots, Is.EqualTo(8));
+        Assert.That(rec.MaxConcurrentBoots, Is.EqualTo(4));
         Assert.That(rec.TotalTests, Is.EqualTo(3));
         Assert.That(rec.Passed, Is.EqualTo(3));
         Assert.That(rec.Failed, Is.EqualTo(0));

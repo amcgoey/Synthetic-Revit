@@ -2230,21 +2230,21 @@ public static class Program
         writer.WriteLine("Usage:");
         writer.WriteLine(
             "  RevitWorkerPool warm [--version <Year>] [--count <N>] [--boot-timeout-seconds <Sec>] " +
-            "[--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
+            "[--max-workers <1-8>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool run --version <Year> --assembly <DllPath> --trx <TrxPath> " +
             "[--filter <Fragment>] [--category <Name>] [--shards <N>] [--inactivity-timeout-seconds <Sec>] [--timeout-seconds <Sec>] [--boot-timeout-seconds <Sec>] " +
-            "[--worker-id <Id>] [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--telemetry-history-cap <N>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--stream-progress] [--json] [--diagnostics]");
+            "[--worker-id <Id>] [--max-workers <1-8>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--telemetry-history-cap <N>] [--project-root <Path>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--one-shot] [--stream-progress] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool status [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
-            "  RevitWorkerPool scale --max-workers <1-16> [--pipe-name <Name>] [--json] [--diagnostics]");
+            "  RevitWorkerPool scale --max-workers <1-8> [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool heartbeat --seconds <0-3600> [--run-id <Id>] [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
             "  RevitWorkerPool drain [--when-idle | --force] [--pipe-name <Name>] [--json] [--diagnostics]");
         writer.WriteLine(
-            "  RevitWorkerPool --supervisor [--max-workers <1-16>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--telemetry-history-cap <N>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
+            "  RevitWorkerPool --supervisor [--max-workers <1-8>] [--max-concurrent-boots <1-16>] [--heartbeat-seconds <0-3600>] [--telemetry-history-cap <N>] [--pipe-name <Name>] [--idle-ttl-minutes <20-30>] [--no-shim] [--project-root <Path>] [--diagnostics]");
     }
 
     internal sealed record WarmCliOptions(

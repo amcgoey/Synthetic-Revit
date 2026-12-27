@@ -1115,6 +1115,8 @@ namespace
 
         LPCWSTR effectiveFileName = lpFileName;
         std::wstring virtualPath;
+        bool isVirtualized = false;
+        DWORD effectiveShareMode = dwShareMode;
         if (lpFileName != nullptr)
         {
             PathFilter& filter = PathFilter::Instance();
@@ -1125,18 +1127,29 @@ namespace
             {
                 EnsureVirtualizedSeedFile(virtualPath, seedJson, dwCreationDisposition != CREATE_NEW);
                 effectiveFileName = virtualPath.c_str();
+                isVirtualized = true;
             }
             else if (!filter.IsPathAllowed(lpFileName))
             {
                 SetLastError(ERROR_FILE_NOT_FOUND);
                 return INVALID_HANDLE_VALUE;
             }
+
+            if (!isVirtualized &&
+                dwDesiredAccess == GENERIC_READ &&
+                dwShareMode == 0 &&
+                dwCreationDisposition == OPEN_EXISTING &&
+                (dwFlagsAndAttributes & FILE_FLAG_BACKUP_SEMANTICS) == 0 &&
+                filter.IsRevitInstallPath(effectiveFileName))
+            {
+                effectiveShareMode |= FILE_SHARE_READ;
+            }
         }
 
         const HANDLE hResult = RealCreateFileW(
             effectiveFileName,
             dwDesiredAccess,
-            dwShareMode,
+            effectiveShareMode,
             lpSecurityAttributes,
             dwCreationDisposition,
             dwFlagsAndAttributes,

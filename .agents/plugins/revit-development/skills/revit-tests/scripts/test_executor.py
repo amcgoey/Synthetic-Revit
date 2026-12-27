@@ -4543,8 +4543,8 @@ def run_test_suite(
     if shards is not None and shards < 1:
         print(f"[ERROR] --shards must be >= 1 (got {shards}).")
         sys.exit(2)
-    if max_workers is not None and not (1 <= max_workers <= 16):
-        print(f"[ERROR] --max-workers must be between 1 and 16 (got {max_workers}).")
+    if max_workers is not None and not (1 <= max_workers <= 8):
+        print(f"[ERROR] --max-workers must be between 1 and 8 (got {max_workers}).")
         sys.exit(2)
     if max_concurrent_boots is not None and not (1 <= max_concurrent_boots <= 16):
         print(f"[ERROR] --max-concurrent-boots must be between 1 and 16 (got {max_concurrent_boots}).")
@@ -4937,14 +4937,14 @@ def parse_cli_args(argv=None):
         dest="max_workers",
         type=int,
         default=None,
-        help="Override Worker Pool max active workers (1-16); triggers live resize on a running supervisor",
+        help="Override Worker Pool max active workers (1-8); triggers live resize on a running supervisor",
     )
     parser.add_argument(
         "--max-concurrent-boots",
         dest="max_concurrent_boots",
         type=int,
         default=None,
-        help="Override Worker Pool max concurrent booting workers (1-16); defaults to min(ActiveCap, 8)",
+        help="Override Worker Pool max concurrent booting workers (1-16); defaults to min(ActiveCap, 4)",
     )
     parser.add_argument(
         "--inactivity-timeout-seconds",
@@ -5028,8 +5028,8 @@ def parse_cli_args(argv=None):
         )
     if args.shards is not None and args.shards < 1:
         parser.error("--shards must be >= 1.")
-    if args.max_workers is not None and not (1 <= args.max_workers <= 16):
-        parser.error("--max-workers must be between 1 and 16.")
+    if args.max_workers is not None and not (1 <= args.max_workers <= 8):
+        parser.error("--max-workers must be between 1 and 8.")
     if args.max_concurrent_boots is not None and not (1 <= args.max_concurrent_boots <= 16):
         parser.error("--max-concurrent-boots must be between 1 and 16.")
     if args.timeout_seconds is not None and args.timeout_seconds < 1:

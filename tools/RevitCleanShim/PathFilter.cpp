@@ -12,6 +12,7 @@ namespace synthetic::shim
         constexpr wchar_t kEnvProgramDataRoot[] = L"SYNTHETIC_CLEAN_SHIM_PROGRAMDATA_ROOT";
         constexpr wchar_t kEnvProgramFilesRoot[] = L"SYNTHETIC_CLEAN_SHIM_PROGRAMFILES_ROOT";
         constexpr wchar_t kEnvProfileDir[] = L"SYNTHETIC_CLEAN_SHIM_PROFILE_DIR";
+        constexpr wchar_t kEnvRevitInstallDir[] = L"SYNTHETIC_CLEAN_SHIM_REVIT_INSTALL_DIR";
         constexpr wchar_t kAllowedBundleName[] = L"ricaun.RevitTest.Application.bundle";
         constexpr wchar_t kETransmitDbName[] = L"eTransmitForRevitDB.dll";
         constexpr wchar_t kAddInsSettingsSeed[] = L"{\"DisableAllAddIns\":false,\"AddInItemSettings\":[]}";
@@ -60,6 +61,26 @@ namespace synthetic::shim
             result.append(right);
             return result;
         }
+
+        std::wstring ExpandLongPathOrKeep(std::wstring_view path)
+        {
+            std::wstring input(path);
+            const DWORD needed = GetLongPathNameW(input.c_str(), nullptr, 0);
+            if (needed == 0)
+            {
+                return input;
+            }
+
+            std::wstring buffer(needed, L'\0');
+            const DWORD written = GetLongPathNameW(input.c_str(), buffer.data(), needed);
+            if (written == 0 || written >= needed)
+            {
+                return input;
+            }
+
+            buffer.resize(written);
+            return buffer;
+        }
     }
 
     PathFilter& PathFilter::Instance() noexcept
@@ -77,17 +98,20 @@ namespace synthetic::shim
         std::wstring programData;
         std::wstring programFiles;
         std::wstring profileDir;
+        std::wstring revitInstallDir;
         (void)TryGetEnvironmentVar(kEnvAppDataRoot, appData);
         (void)TryGetEnvironmentVar(kEnvProgramDataRoot, programData);
         (void)TryGetEnvironmentVar(kEnvProgramFilesRoot, programFiles);
         (void)TryGetEnvironmentVar(kEnvProfileDir, profileDir);
+        (void)TryGetEnvironmentVar(kEnvRevitInstallDir, revitInstallDir);
 
         m_envAppDataRoot = NormalizeRoot(appData);
         m_envProgramDataRoot = NormalizeRoot(programData);
         m_envProgramFilesRoot = NormalizeRoot(programFiles);
         m_envProfileRoot = NormalizeRoot(profileDir);
+        m_envRevitInstallDir = NormalizeRoot(revitInstallDir);
 
-        Configure(year, m_envAppDataRoot, m_envProgramDataRoot, m_envProgramFilesRoot, m_envProfileRoot);
+        Configure(year, m_envAppDataRoot, m_envProgramDataRoot, m_envProgramFilesRoot, m_envProfileRoot, m_envRevitInstallDir);
     }
 
     void PathFilter::EnsureInitialized()
@@ -123,7 +147,7 @@ namespace synthetic::shim
             ? m_envProfileRoot
             : ResolveDefaultProfileRoot();
 
-        Configure(m_year, appData, programData, programFiles, profileRoot);
+        Configure(m_year, appData, programData, programFiles, profileRoot, m_envRevitInstallDir);
     }
 
     void PathFilter::Configure(
@@ -131,7 +155,8 @@ namespace synthetic::shim
         std::wstring_view appDataRoot,
         std::wstring_view programDataRoot,
         std::wstring_view programFilesRoot,
-        std::wstring_view profileRoot)
+        std::wstring_view profileRoot,
+        std::wstring_view revitInstallDir)
     {
         // Trim whitespace around year value.
         while (!year.empty() && (year.front() == L' ' || year.front() == L'\t'))
@@ -195,13 +220,29 @@ namespace synthetic::shim
 
         if (!m_programFilesRoot.empty() && m_hasValidYear)
         {
-            m_programFilesRevitInternalAddinsDir = JoinPath(m_programFilesRoot, L"Autodesk\\Revit " + m_year + L"\\AddIns");
+            m_programFilesRevitInstallDir = JoinPath(m_programFilesRoot, L"Autodesk\\Revit " + m_year);
+            m_programFilesRevitInternalAddinsDir = JoinPath(m_programFilesRevitInstallDir, L"AddIns");
             m_programFilesETransmitDir = JoinPath(m_programFilesRoot, L"Autodesk\\eTransmit for Revit " + m_year);
         }
         else
         {
+            m_programFilesRevitInstallDir.clear();
             m_programFilesRevitInternalAddinsDir.clear();
             m_programFilesETransmitDir.clear();
+        }
+
+        const std::wstring normalizedInstallDir = NormalizeRoot(revitInstallDir);
+        if (!m_hasValidYear)
+        {
+            m_revitInstallDir.clear();
+        }
+        else if (!normalizedInstallDir.empty())
+        {
+            m_revitInstallDir = normalizedInstallDir;
+        }
+        else
+        {
+            m_revitInstallDir = m_programFilesRevitInstallDir;
         }
 
         m_appDataSettingsRoot = m_appDataRoot.empty()
@@ -213,6 +254,30 @@ namespace synthetic::shim
         m_programFilesAdminRoot = m_programFilesRoot.empty()
             ? std::wstring()
             : JoinPath(m_programFilesRoot, L"Autodesk\\Revit\\Admin");
+    }
+
+    bool PathFilter::IsRevitInstallPath(std::wstring_view rawPath) const
+    {
+        if (m_revitInstallDir.empty() || rawPath.empty())
+        {
+            return false;
+        }
+
+        const std::wstring canonicalInput = CanonicalizePath(rawPath);
+        if (canonicalInput.empty())
+        {
+            return false;
+        }
+
+        const std::wstring expandedInput = CanonicalizePath(ExpandLongPathOrKeep(canonicalInput));
+        const std::wstring expandedRoot = CanonicalizePath(ExpandLongPathOrKeep(m_revitInstallDir));
+        if (expandedInput.empty() || expandedRoot.empty())
+        {
+            return false;
+        }
+
+        std::wstring_view rel;
+        return TryGetRelativeSubpath(expandedInput, expandedRoot, rel) && !rel.empty();
     }
 
     bool PathFilter::IsFilteredAddinsYearDirectory(std::wstring_view canonicalDir, std::wstring_view addinsRoot) const

@@ -811,13 +811,13 @@ public class SchedulerLookaheadPipelineTests
     }
 
     [Test]
-    public async Task MaxConcurrentBoots_ThrottlesMultiWaveWarmCountEightAndTen_AndAwaitsAllWavesWithoutStalling()
+    public async Task MaxConcurrentBoots_ThrottlesMultiWaveWarmCountSixAndEight_AndAwaitsAllWavesWithoutStalling()
     {
         const ulong GiB = 1024UL * 1024 * 1024;
         int currentBooting = 0;
         int peakBooting = 0;
-        var wave1FourBooting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var wave2FourBooting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wave1ThreeBooting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wave2ThreeBooting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var wave3TwoBooting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseWave1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseWave2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -830,23 +830,23 @@ public class SchedulerLookaheadPipelineTests
             int bootingNow = Interlocked.Increment(ref currentBooting);
             UpdateMax(ref peakBooting, bootingNow);
 
-            if (idx == 4)
+            if (idx == 3)
             {
-                wave1FourBooting.TrySetResult(true);
+                wave1ThreeBooting.TrySetResult(true);
+            }
+            else if (idx == 6)
+            {
+                wave2ThreeBooting.TrySetResult(true);
             }
             else if (idx == 8)
-            {
-                wave2FourBooting.TrySetResult(true);
-            }
-            else if (idx == 10)
             {
                 wave3TwoBooting.TrySetResult(true);
             }
 
             server.InitialIsBusy = true;
-            Task gate = idx <= 4
+            Task gate = idx <= 3
                 ? releaseWave1.Task
-                : (idx <= 8 ? releaseWave2.Task : releaseWave3.Task);
+                : (idx <= 6 ? releaseWave2.Task : releaseWave3.Task);
 
             _ = Task.Run(async () =>
             {
@@ -861,43 +861,43 @@ public class SchedulerLookaheadPipelineTests
             });
         }, usesCleanShim: true);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 10, maxConcurrentBoots: 4);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(32UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 3);
 
-        // Start warm --count 8 with PendingCount == 0: Wave 1 must cap at MaxConcurrentBoots = 4.
-        Task<WarmResult> warm8Task = supervisor.WarmAsync(2026, count: 8, bootTimeout: TimeSpan.FromSeconds(10));
-        await wave1FourBooting.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { Booting: 4, ReadyStandby: 0 });
+        // Start warm --count 6 with PendingCount == 0: Wave 1 must cap at MaxConcurrentBoots = 3.
+        Task<WarmResult> warm6Task = supervisor.WarmAsync(2026, count: 6, bootTimeout: TimeSpan.FromSeconds(10));
+        await wave1ThreeBooting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Booting: 3, ReadyStandby: 0 });
         await Task.Delay(50);
 
-        Assert.That(Volatile.Read(ref peakBooting), Is.EqualTo(4));
-        Assert.That(warm8Task.IsCompleted, Is.False);
+        Assert.That(Volatile.Read(ref peakBooting), Is.EqualTo(3));
+        Assert.That(warm6Task.IsCompleted, Is.False);
 
         // Release Wave 1 -> BootWorkerAsync must trigger Wave 2 even though PendingCount == 0, and WarmAsync must wait for Wave 2.
         releaseWave1.TrySetResult(true);
-        await wave2FourBooting.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { ReadyStandby: 4, Booting: 4 });
-        Assert.That(Volatile.Read(ref peakBooting), Is.EqualTo(4));
-        Assert.That(warm8Task.IsCompleted, Is.False, "WarmAsync must await wave 2 before returning.");
+        await wave2ThreeBooting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { ReadyStandby: 3, Booting: 3 });
+        Assert.That(Volatile.Read(ref peakBooting), Is.EqualTo(3));
+        Assert.That(warm6Task.IsCompleted, Is.False, "WarmAsync must await wave 2 before returning.");
 
-        // Release Wave 2 -> WarmAsync completes with all 8 ReadyStandby workers.
+        // Release Wave 2 -> WarmAsync completes with all 6 ReadyStandby workers.
         releaseWave2.TrySetResult(true);
+        WarmResult warm6 = await warm6Task.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.That(warm6.Success, Is.True, warm6.Error);
+        Assert.That(warm6.TargetCount, Is.EqualTo(6));
+        Assert.That(warm6.ReadyCount, Is.EqualTo(6));
+        Assert.That(warm6.Status!.TotalResident, Is.EqualTo(6));
+
+        // Now warm --count 8 -> Wave 3 launches remaining 2 workers up to MaxActiveWorkers = 8.
+        Task<WarmResult> warm8Task = supervisor.WarmAsync(2026, count: 8, bootTimeout: TimeSpan.FromSeconds(10));
+        await wave3TwoBooting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        releaseWave3.TrySetResult(true);
+
         WarmResult warm8 = await warm8Task.WaitAsync(TimeSpan.FromSeconds(4));
         Assert.That(warm8.Success, Is.True, warm8.Error);
         Assert.That(warm8.TargetCount, Is.EqualTo(8));
         Assert.That(warm8.ReadyCount, Is.EqualTo(8));
         Assert.That(warm8.Status!.TotalResident, Is.EqualTo(8));
-
-        // Now warm --count 10 -> Wave 3 launches remaining 2 workers up to MaxActiveWorkers = 10.
-        Task<WarmResult> warm10Task = supervisor.WarmAsync(2026, count: 10, bootTimeout: TimeSpan.FromSeconds(10));
-        await wave3TwoBooting.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        releaseWave3.TrySetResult(true);
-
-        WarmResult warm10 = await warm10Task.WaitAsync(TimeSpan.FromSeconds(4));
-        Assert.That(warm10.Success, Is.True, warm10.Error);
-        Assert.That(warm10.TargetCount, Is.EqualTo(10));
-        Assert.That(warm10.ReadyCount, Is.EqualTo(10));
-        Assert.That(warm10.Status!.TotalResident, Is.EqualTo(10));
-        Assert.That(Volatile.Read(ref peakBooting), Is.EqualTo(4));
+        Assert.That(Volatile.Read(ref peakBooting), Is.EqualTo(3));
     }
 
     [Test]
@@ -1129,7 +1129,7 @@ public class SchedulerLookaheadPipelineTests
     }
 
     [Test]
-    public async Task SetMaxWorkers_RaiseFrom8To16_WakesQueuedRunsImmediately_RespectingMaxConcurrentBootsAndRamGuard()
+    public async Task SetMaxWorkers_RaiseFrom4To8_WakesQueuedRunsImmediately_RespectingMaxConcurrentBootsAndRamGuard()
     {
         const ulong GiB = 1024UL * 1024 * 1024;
         int currentBooting = 0;
@@ -1169,10 +1169,10 @@ public class SchedulerLookaheadPipelineTests
             };
         }, usesCleanShim: false);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 4);
 
-        // Queue 12 single-shard runs against cap=8 -> 8 active, 4 queued.
-        var runTasks = Enumerable.Range(0, 12)
+        // Queue 8 single-shard runs against cap=4 -> 4 active, 4 queued.
+        var runTasks = Enumerable.Range(0, 8)
             .Select(i => supervisor.RunAsync(new OneShotRunOptions
             {
                 RevitVersion = 2026,
@@ -1184,18 +1184,18 @@ public class SchedulerLookaheadPipelineTests
             }))
             .ToArray();
 
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 8, QueuedRuns: 4 });
-        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(8));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 4, QueuedRuns: 4 });
+        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(4));
 
-        // Live-raise 8 -> 16: the 4 queued runs must wake and dispatch immediately without releasing the first 8.
-        ScaleResult raised = supervisor.SetMaxWorkers(16);
+        // Live-raise 4 -> 8: the 4 queued runs must wake and dispatch immediately without releasing the first 4.
+        ScaleResult raised = supervisor.SetMaxWorkers(8);
         Assert.That(raised.Success, Is.True, raised.Error);
-        Assert.That(raised.PreviousCap, Is.EqualTo(8));
-        Assert.That(raised.ActiveCap, Is.EqualTo(16));
+        Assert.That(raised.PreviousCap, Is.EqualTo(4));
+        Assert.That(raised.ActiveCap, Is.EqualTo(8));
 
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 12, QueuedRuns: 0 } && Volatile.Read(ref peakActive) == 12);
-        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(8));
-        Assert.That(Volatile.Read(ref peakActive), Is.EqualTo(12));
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 8, QueuedRuns: 0 } && Volatile.Read(ref peakActive) == 8);
+        Assert.That(Volatile.Read(ref peakBooting), Is.LessThanOrEqualTo(4));
+        Assert.That(Volatile.Read(ref peakActive), Is.EqualTo(8));
 
         releaseAllRuns.TrySetResult(true);
         OneShotRunResult[] results = await Task.WhenAll(runTasks).WaitAsync(TimeSpan.FromSeconds(5));
@@ -1203,7 +1203,7 @@ public class SchedulerLookaheadPipelineTests
     }
 
     [Test]
-    public async Task SetMaxWorkers_RaiseFrom8To16_UpdatesInFlightWarmTargetTracking()
+    public async Task SetMaxWorkers_RaiseFrom4To8_UpdatesInFlightWarmTargetTracking()
     {
         const ulong GiB = 1024UL * 1024 * 1024;
         var releaseFirstWave = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1213,7 +1213,7 @@ public class SchedulerLookaheadPipelineTests
         using var launcher = new StubWorkerProcessLauncher((server, launchReq) =>
         {
             int idx = Interlocked.Increment(ref launched);
-            if (idx == 4)
+            if (idx == 2)
             {
                 wave1Booting.TrySetResult(true);
             }
@@ -1221,7 +1221,7 @@ public class SchedulerLookaheadPipelineTests
             server.InitialIsBusy = true;
             _ = Task.Run(async () =>
             {
-                if (idx <= 4)
+                if (idx <= 2)
                 {
                     await releaseFirstWave.Task.ConfigureAwait(false);
                 }
@@ -1235,28 +1235,28 @@ public class SchedulerLookaheadPipelineTests
             });
         }, usesCleanShim: true);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 4);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 4, maxConcurrentBoots: 2);
 
-        // Start warm count=10 while cap=8 -> initially capped to 8.
-        Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 10, bootTimeout: TimeSpan.FromSeconds(10));
+        // Start warm count=6 while cap=4 -> initially capped to 4.
+        Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 6, bootTimeout: TimeSpan.FromSeconds(10));
         await wave1Booting.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { Booting: 4, ReadyStandby: 0 });
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Booting: 2, ReadyStandby: 0 });
 
-        // Raise cap 8 -> 16 while warm(count=10) is in flight -> target must expand to 10!
-        ScaleResult raised = supervisor.SetMaxWorkers(16);
+        // Raise cap 4 -> 8 while warm(count=6) is in flight -> target must expand to 6!
+        ScaleResult raised = supervisor.SetMaxWorkers(8);
         Assert.That(raised.Success, Is.True, raised.Error);
-        Assert.That(raised.Status!.Versions[2026].StandbyTarget, Is.EqualTo(10));
+        Assert.That(raised.Status!.Versions[2026].StandbyTarget, Is.EqualTo(6));
 
         releaseFirstWave.TrySetResult(true);
         WarmResult warm = await warmTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.That(warm.Success, Is.True, warm.Error);
-        Assert.That(warm.TargetCount, Is.EqualTo(10));
-        Assert.That(warm.ReadyCount, Is.EqualTo(10));
-        Assert.That(warm.Status!.TotalResident, Is.EqualTo(10));
+        Assert.That(warm.TargetCount, Is.EqualTo(6));
+        Assert.That(warm.ReadyCount, Is.EqualTo(6));
+        Assert.That(warm.Status!.TotalResident, Is.EqualTo(6));
     }
 
     [Test]
-    public async Task SetMaxWorkers_LowerFrom16To8_FinishesActiveRuns_PreservesReadyStandby_TrimsOnlySurplusBootsAndLookahead_AndGatesDispatch()
+    public async Task SetMaxWorkers_LowerFrom8To3_FinishesActiveRuns_PreservesReadyStandby_TrimsOnlySurplusBootsAndLookahead_AndGatesDispatch()
     {
         const ulong GiB = 1024UL * 1024 * 1024;
         var releaseAllRuns = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1267,9 +1267,9 @@ public class SchedulerLookaheadPipelineTests
         {
             int idx = Interlocked.Increment(ref launched);
             server.InitialIsBusy = true;
-            // First 10 workers (2 ready standby + 8 active) finish booting quickly.
-            // Workers 11..12 stay booting so we can verify cap drop trims surplus unassigned booting workers.
-            bool holdBoot = idx > 10;
+            // First 6 workers (2 ready standby + 4 active) finish booting quickly.
+            // Workers 7..8 stay booting so we can verify cap drop trims surplus unassigned booting workers.
+            bool holdBoot = idx > 6;
             _ = Task.Run(async () =>
             {
                 if (holdBoot)
@@ -1291,15 +1291,15 @@ public class SchedulerLookaheadPipelineTests
             };
         }, usesCleanShim: true);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 16);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 8);
 
         // Warm 2 ready Standby Workers for Revit 2024 (separate version so Revit 2026 runs won't consume them).
         WarmResult warm2024 = await supervisor.WarmAsync(2024, count: 2, bootTimeout: TimeSpan.FromSeconds(10));
         Assert.That(warm2024.Success, Is.True, warm2024.Error);
         Assert.That(supervisor.GetStatus().ReadyStandby, Is.EqualTo(2));
 
-        // Start 10 single-shard Revit 2026 runs: 8 become Active (workers 3..10), 2 stay Booting (workers 11..12).
-        var runTasks = Enumerable.Range(0, 10)
+        // Start 6 single-shard Revit 2026 runs: 4 become Active (workers 3..6), 2 stay Booting (workers 7..8).
+        var runTasks = Enumerable.Range(0, 6)
             .Select(i => supervisor.RunAsync(new OneShotRunOptions
             {
                 RevitVersion = 2026,
@@ -1311,21 +1311,21 @@ public class SchedulerLookaheadPipelineTests
             }))
             .ToArray();
 
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { ReadyStandby: 2, Active: 8, Booting: 2, TotalResident: 12 });
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { ReadyStandby: 2, Active: 4, Booting: 2, TotalResident: 8 });
 
-        // Lower 16 -> 6:
-        // - 8 Active runs MUST keep running and finish naturally.
+        // Lower 8 -> 3:
+        // - 4 Active runs MUST keep running and finish naturally.
         // - 2 ReadyStandby (Revit 2024) MUST be preserved.
         // - 2 unassigned Booting workers (Revit 2026) MUST be trimmed immediately.
-        ScaleResult lowered = supervisor.SetMaxWorkers(6);
+        ScaleResult lowered = supervisor.SetMaxWorkers(3);
         Assert.That(lowered.Success, Is.True, lowered.Error);
-        Assert.That(lowered.PreviousCap, Is.EqualTo(16));
-        Assert.That(lowered.ActiveCap, Is.EqualTo(6));
+        Assert.That(lowered.PreviousCap, Is.EqualTo(8));
+        Assert.That(lowered.ActiveCap, Is.EqualTo(3));
 
-        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 8, ReadyStandby: 2, Booting: 0, QueuedRuns: 2 });
+        await WaitForConditionAsync(() => supervisor.GetStatus() is { Active: 4, ReadyStandby: 2, Booting: 0, QueuedRuns: 2 });
         Assert.That(supervisor.GetStatus().Versions[2024].ReadyStandby, Is.EqualTo(2), "Ready Standby Workers must be preserved on cap drop.");
 
-        // Release active runs; the 2 queued runs complete cleanly without exceeding cap 6 once settled.
+        // Release active runs; the 2 queued runs complete cleanly without exceeding cap 3 once settled.
         holdLateBoots.TrySetResult(true);
         releaseAllRuns.TrySetResult(true);
         OneShotRunResult[] results = await Task.WhenAll(runTasks).WaitAsync(TimeSpan.FromSeconds(8));
@@ -1334,12 +1334,11 @@ public class SchedulerLookaheadPipelineTests
     }
 
     [TestCase(1, 1)]
+    [TestCase(2, 2)]
     [TestCase(4, 4)]
-    [TestCase(6, 6)]
-    [TestCase(8, 8)]
-    [TestCase(12, 8)]
-    [TestCase(16, 8)]
-    public async Task MaxConcurrentBoots_DefaultsToMinOfActiveCapAndEight(int activeCap, int expectedDefault)
+    [TestCase(6, 4)]
+    [TestCase(8, 4)]
+    public async Task MaxConcurrentBoots_DefaultsToMinOfActiveCapAndFour(int activeCap, int expectedDefault)
     {
         const ulong GiB = 1024UL * 1024 * 1024;
         using var launcher = new StubWorkerProcessLauncher();
@@ -1383,33 +1382,33 @@ public class SchedulerLookaheadPipelineTests
             });
         }, usesCleanShim: true);
 
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 4);
-        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(4));
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 2);
+        Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(2));
 
-        // Raising 4 -> 8 recalculates default MaxConcurrentBoots to 8.
+        // Raising 2 -> 4 recalculates default MaxConcurrentBoots to 4.
+        ScaleResult upTo4 = supervisor.SetMaxWorkers(4);
+        Assert.That(upTo4.Success, Is.True);
+        Assert.That(upTo4.Status!.MaxConcurrentBoots, Is.EqualTo(4));
+
+        // Raising 4 -> 8 caps default MaxConcurrentBoots at 4.
         ScaleResult upTo8 = supervisor.SetMaxWorkers(8);
         Assert.That(upTo8.Success, Is.True);
-        Assert.That(upTo8.Status!.MaxConcurrentBoots, Is.EqualTo(8));
+        Assert.That(upTo8.Status!.MaxConcurrentBoots, Is.EqualTo(4));
 
-        // Raising 8 -> 16 caps default MaxConcurrentBoots at 8.
-        ScaleResult upTo16 = supervisor.SetMaxWorkers(16);
-        Assert.That(upTo16.Success, Is.True);
-        Assert.That(upTo16.Status!.MaxConcurrentBoots, Is.EqualTo(8));
+        // Start warming 3 workers (all boot concurrently under MaxConcurrentBoots=4).
+        Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 3, bootTimeout: TimeSpan.FromSeconds(10));
+        await WaitForConditionAsync(() => supervisor.GetStatus().Booting == 3);
 
-        // Start warming 5 workers (all boot concurrently under MaxConcurrentBoots=8).
-        Task<WarmResult> warmTask = supervisor.WarmAsync(2026, count: 5, bootTimeout: TimeSpan.FromSeconds(10));
-        await WaitForConditionAsync(() => supervisor.GetStatus().Booting == 5);
-
-        // Lowering activeCap to 5 recalculates default MaxConcurrentBoots to 5 while letting all 5 in-flight boots finish!
-        ScaleResult downTo5 = supervisor.SetMaxWorkers(5);
-        Assert.That(downTo5.Success, Is.True);
-        Assert.That(downTo5.Status!.MaxConcurrentBoots, Is.EqualTo(5));
-        Assert.That(supervisor.GetStatus().Booting, Is.EqualTo(5), "In-flight boots must be allowed to finish.");
+        // Lowering activeCap to 3 recalculates default MaxConcurrentBoots to 3 while letting all 3 in-flight boots finish!
+        ScaleResult downTo3 = supervisor.SetMaxWorkers(3);
+        Assert.That(downTo3.Success, Is.True);
+        Assert.That(downTo3.Status!.MaxConcurrentBoots, Is.EqualTo(3));
+        Assert.That(supervisor.GetStatus().Booting, Is.EqualTo(3), "In-flight boots must be allowed to finish.");
 
         releaseBoots.TrySetResult(true);
         WarmResult warm = await warmTask.WaitAsync(TimeSpan.FromSeconds(4));
         Assert.That(warm.Success, Is.True, warm.Error);
-        Assert.That(warm.ReadyCount, Is.EqualTo(5));
+        Assert.That(warm.ReadyCount, Is.EqualTo(3));
     }
 
     [Test]
@@ -1417,11 +1416,11 @@ public class SchedulerLookaheadPipelineTests
     {
         const ulong GiB = 1024UL * 1024 * 1024;
         using var launcher = new StubWorkerProcessLauncher();
-        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 8, maxConcurrentBoots: 3);
+        await using var supervisor = CreateSupervisor(launcher, new StubMemoryProbe(64UL * GiB), maxActiveWorkers: 4, maxConcurrentBoots: 3);
 
         Assert.That(supervisor.GetStatus().MaxConcurrentBoots, Is.EqualTo(3));
 
-        ScaleResult up = supervisor.SetMaxWorkers(16);
+        ScaleResult up = supervisor.SetMaxWorkers(8);
         Assert.That(up.Success, Is.True);
         Assert.That(up.Status!.MaxConcurrentBoots, Is.EqualTo(3));
 
