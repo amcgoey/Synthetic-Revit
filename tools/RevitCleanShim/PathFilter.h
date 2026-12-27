@@ -36,9 +36,18 @@ namespace synthetic::shim
             std::wstring_view appDataRoot,
             std::wstring_view programDataRoot,
             std::wstring_view programFilesRoot,
-            std::wstring_view profileRoot = {});
+            std::wstring_view profileRoot = {},
+            std::wstring_view revitInstallDir = {});
 
         bool HasValidYear() const noexcept { return m_hasValidYear; }
+
+        /// <summary>
+        /// Returns true if <paramref name="rawPath"/> resides strictly inside the active
+        /// Revit install directory (custom SYNTHETIC_CLEAN_SHIM_REVIT_INSTALL_DIR or
+        /// &lt;ProgramFiles&gt;\Autodesk\Revit &lt;Year&gt;\*). Expands 8.3 short paths via
+        /// GetLongPathNameW before matching. Fails closed (returns false) when year is invalid.
+        /// </summary>
+        bool IsRevitInstallPath(std::wstring_view rawPath) const;
 
         /// <summary>
         /// Returns true if enumerating <paramref name="canonicalDir"/> requires entry-level filtering.
@@ -116,6 +125,7 @@ namespace synthetic::shim
         std::wstring m_envProgramDataRoot;
         std::wstring m_envProgramFilesRoot;
         std::wstring m_envProfileRoot;
+        std::wstring m_envRevitInstallDir;
 
         std::wstring m_appDataRoot;
         std::wstring m_programDataRoot;
@@ -132,6 +142,8 @@ namespace synthetic::shim
         std::wstring m_appDataPluginsRoot;
         std::wstring m_programDataPluginsRoot;
         std::wstring m_programFilesPluginsRoot;
+        std::wstring m_programFilesRevitInstallDir;
+        std::wstring m_revitInstallDir;
         std::wstring m_programFilesRevitInternalAddinsDir;
         std::wstring m_programFilesETransmitDir;
 
