@@ -1883,7 +1883,7 @@ public class SupervisorLifecycleTests
             new SupervisorOptions
             {
                 PipeName = pipeName,
-                MaxActiveWorkers = 8,
+                MaxActiveWorkers = 4,
                 CurrentLatestVersion = 2026,
                 IdleTimeout = TimeSpan.FromMinutes(25),
                 TimingCacheDirectory = Path.Combine(_tempRoot, "timing_cache"),
@@ -1903,23 +1903,23 @@ public class SupervisorLifecycleTests
         Assert.That(missingResp.Success, Is.False);
         Assert.That(missingResp.ExitCode, Is.EqualTo(2));
 
-        // Out of range (0 and 17) -> exit 2
-        foreach (int bad in new[] { 0, 17 })
+        // Out of range (0 and 9) -> exit 2
+        foreach (int bad in new[] { 0, 9 })
         {
             SupervisorIpcResponse badResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, bad, TimeSpan.FromSeconds(5));
             Assert.That(badResp.Success, Is.False);
             Assert.That(badResp.ExitCode, Is.EqualTo(2));
         }
 
-        // Valid resize 8 -> 16 returns ScaleResult + PoolStatusSnapshot with RAM/boot diagnostics
-        SupervisorIpcResponse upResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 16, TimeSpan.FromSeconds(5));
+        // Valid resize 4 -> 8 returns ScaleResult + PoolStatusSnapshot with RAM/boot diagnostics
+        SupervisorIpcResponse upResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 8, TimeSpan.FromSeconds(5));
         Assert.That(upResp.Success, Is.True, upResp.Error);
         Assert.That(upResp.ExitCode, Is.EqualTo(0));
-        Assert.That(upResp.ScaleResult!.PreviousCap, Is.EqualTo(8));
-        Assert.That(upResp.ScaleResult.ActiveCap, Is.EqualTo(16));
-        Assert.That(upResp.Status!.ActiveCap, Is.EqualTo(16));
+        Assert.That(upResp.ScaleResult!.PreviousCap, Is.EqualTo(4));
+        Assert.That(upResp.ScaleResult.ActiveCap, Is.EqualTo(8));
+        Assert.That(upResp.Status!.ActiveCap, Is.EqualTo(8));
         Assert.That(upResp.Status.AdmissionFloor, Is.EqualTo(4));
-        Assert.That(upResp.Status.MaxConcurrentBoots, Is.EqualTo(8));
+        Assert.That(upResp.Status.MaxConcurrentBoots, Is.EqualTo(4));
         Assert.That(upResp.Status.AvailableMemoryBytes, Is.EqualTo(16UL * 1024 * 1024 * 1024));
         Assert.That(upResp.Status.RamAdmissionAllowed, Is.True);
         Assert.That(upResp.Status.BootThrottled, Is.False);
@@ -1938,18 +1938,18 @@ public class SupervisorLifecycleTests
             TimeSpan.FromSeconds(5));
         await WaitForStatusAsync(pipeName, s => s.DrainingWhenIdle);
 
-        SupervisorIpcResponse rejectedDuringDrain = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 8, TimeSpan.FromSeconds(5));
+        SupervisorIpcResponse rejectedDuringDrain = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 4, TimeSpan.FromSeconds(5));
         Assert.That(rejectedDuringDrain.Success, Is.False);
         Assert.That(rejectedDuringDrain.ExitCode, Is.EqualTo(2));
         Assert.That(rejectedDuringDrain.Error, Does.Contain("draining when idle"));
-        Assert.That(supervisor.GetStatus().ActiveCap, Is.EqualTo(16));
+        Assert.That(supervisor.GetStatus().ActiveCap, Is.EqualTo(8));
 
         releaseRun.TrySetResult(true);
         await activeRun.WaitAsync(TimeSpan.FromSeconds(5));
         await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Direct call on terminal drained supervisor also rejects with exit 2
-        ScaleResult afterDrain = supervisor.SetMaxWorkers(8);
+        ScaleResult afterDrain = supervisor.SetMaxWorkers(4);
         Assert.That(afterDrain.Success, Is.False);
         Assert.That(afterDrain.ExitCode, Is.EqualTo(2));
     }
@@ -3768,12 +3768,12 @@ public class SupervisorLifecycleTests
         SupervisorIpcResponse updateResp = await SupervisorIpcClient.SetMaxConcurrentBootsAsync(pipeName, 3, TimeSpan.FromSeconds(5));
         Assert.That(updateResp.Success, Is.True, updateResp.Error);
         Assert.That(updateResp.ExitCode, Is.EqualTo(0));
-        Assert.That(updateResp.ScaleResult!.PreviousCap, Is.EqualTo(8));
+        Assert.That(updateResp.ScaleResult!.PreviousCap, Is.EqualTo(4));
         Assert.That(updateResp.ScaleResult.ActiveCap, Is.EqualTo(3));
         Assert.That(updateResp.Status!.MaxConcurrentBoots, Is.EqualTo(3));
 
         // Explicit boot cap must persist when active worker cap is resized afterwards.
-        SupervisorIpcResponse resizeWorkersResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 12, TimeSpan.FromSeconds(5));
+        SupervisorIpcResponse resizeWorkersResp = await SupervisorIpcClient.SetMaxWorkersAsync(pipeName, 6, TimeSpan.FromSeconds(5));
         Assert.That(resizeWorkersResp.Success, Is.True, resizeWorkersResp.Error);
         Assert.That(resizeWorkersResp.Status!.MaxConcurrentBoots, Is.EqualTo(3));
 

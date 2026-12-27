@@ -10,13 +10,13 @@ namespace RevitWorkerPool.Supervisor;
 public sealed class SupervisorOptions
 {
     public const int MinMaxActiveWorkers = 1;
-    public const int MaxMaxActiveWorkers = 16;
+    public const int MaxMaxActiveWorkers = 8;
     public const int DefaultMaxActiveWorkers = 8;
     public const int DefaultWarmWorkerCount = 2;
     public const int DefaultAdmissionFloor = 4;
     public const int MinMaxConcurrentBoots = 1;
     public const int MaxMaxConcurrentBoots = 16;
-    public const int DefaultMaxConcurrentBootsCap = 8;
+    public const int DefaultMaxConcurrentBootsCap = 4;
     public const int MinHeartbeatSeconds = 0;
     public const int MaxHeartbeatSeconds = 3600;
     public const int DefaultHeartbeatSeconds = 60;
@@ -32,7 +32,7 @@ public sealed class SupervisorOptions
 
     /// <summary>
     /// Optional explicit cap on concurrent worker boots (<c>1..16</c>).
-    /// When <see langword="null"/>, defaults dynamically to <c>min(ActiveCap, 8)</c>
+    /// When <see langword="null"/>, defaults dynamically to <c>min(ActiveCap, 4)</c>
     /// and recalculates on live <c>setMaxWorkers</c> updates.
     /// </summary>
     public int? MaxConcurrentBoots { get; init; }
