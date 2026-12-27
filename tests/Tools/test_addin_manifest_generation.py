@@ -6,7 +6,15 @@ import unittest
 import xml.etree.ElementTree as ET
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-TEST_EXECUTOR_DIR = os.path.join(REPO_ROOT, ".agents", "skills", "revit-tests", "scripts")
+TEST_EXECUTOR_DIR = os.path.join(
+    REPO_ROOT,
+    ".agents",
+    "plugins",
+    "revit-development",
+    "skills",
+    "revit-tests",
+    "scripts",
+)
 if TEST_EXECUTOR_DIR not in sys.path:
     sys.path.insert(0, TEST_EXECUTOR_DIR)
 

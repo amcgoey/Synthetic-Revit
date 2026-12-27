@@ -12,7 +12,13 @@ UPGRADER_DIR = os.path.dirname(os.path.abspath(__file__))
 UPGRADER_CSPROJ = os.path.join(UPGRADER_DIR, "RevitModelUpgrader.csproj")
 REPO_ROOT = os.path.abspath(os.path.join(UPGRADER_DIR, "..", ".."))
 TEST_EXECUTOR_SCRIPTS_DIR = os.path.join(
-    REPO_ROOT, ".agents", "skills", "revit-tests", "scripts"
+    REPO_ROOT,
+    ".agents",
+    "plugins",
+    "revit-development",
+    "skills",
+    "revit-tests",
+    "scripts",
 )
 
 if TEST_EXECUTOR_SCRIPTS_DIR not in sys.path:

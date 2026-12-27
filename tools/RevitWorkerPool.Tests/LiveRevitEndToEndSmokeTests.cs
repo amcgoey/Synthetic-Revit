@@ -100,8 +100,8 @@ public class LiveRevitEndToEndSmokeTests
         string poolExePath = Path.Combine(repoRoot, "tools", "bin", "RevitWorkerPool", "RevitWorkerPool.exe");
         string shimDllPath = Path.Combine(repoRoot, "tools", "bin", "RevitWorkerPool", "RevitCleanShim.dll");
         string launcherDllPath = Path.Combine(repoRoot, "tools", "bin", "RevitWorkerPool", "RevitCleanLauncher.dll");
-        string testExecutorPath = Path.Combine(repoRoot, ".agents", "skills", "revit-tests", "scripts", "test_executor.py");
-        string journalToolPath = Path.Combine(repoRoot, ".agents", "skills", "revit-journal-telemetry", "scripts", "revit_journal_tool.py");
+        string testExecutorPath = Path.Combine(repoRoot, ".agents", "plugins", "revit-development", "skills", "revit-tests", "scripts", "test_executor.py");
+        string journalToolPath = Path.Combine(repoRoot, ".agents", "plugins", "revit-development", "skills", "revit-journal-telemetry", "scripts", "revit_journal_tool.py");
         string testResultsRoot = Path.Combine(repoRoot, "tests", "TestResults");
 
         Assert.That(File.Exists(poolExePath), Is.True, $"Missing RevitWorkerPool.exe at '{poolExePath}'.");

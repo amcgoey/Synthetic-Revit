@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,14 @@ UPGRADER_SCRIPT_PATH = os.path.join(
     REPO_ROOT, "tools", "RevitModelUpgrader", "revit_model_upgrader.py"
 )
 TEST_EXECUTOR_SCRIPT_PATH = os.path.join(
-    REPO_ROOT, ".agents", "skills", "revit-tests", "scripts", "test_executor.py"
+    REPO_ROOT,
+    ".agents",
+    "plugins",
+    "revit-development",
+    "skills",
+    "revit-tests",
+    "scripts",
+    "test_executor.py",
 )
 
 _upgrader_spec = importlib.util.spec_from_file_location(
@@ -526,6 +534,51 @@ class TestRevitModelUpgraderStagingAndBatchExecution(unittest.TestCase):
         expected_template_2027 = os.path.join(REPO_ROOT, "tests", "Assets", "test_models", "TestTemplate2027.rvt")
         if not os.path.exists(expected_template_2027):
             self.assertIn(expected_template_2027, planned_targets)
+
+
+class TestPluginSkillScriptPathIntegrity(unittest.TestCase):
+    def test_upgrader_scripts_dir_contains_required_modules(self):
+        self.assertTrue(os.path.isdir(rmu.TEST_EXECUTOR_SCRIPTS_DIR))
+        self.assertTrue(
+            os.path.isfile(os.path.join(rmu.TEST_EXECUTOR_SCRIPTS_DIR, "test_executor.py"))
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(rmu.TEST_EXECUTOR_SCRIPTS_DIR, "guid_whitelister.py"))
+        )
+
+    def test_no_retired_agents_skills_paths_in_code_files(self):
+        skip_dirs = {"bin", "obj", "__pycache__", "TestResults", "third_party", ".git"}
+        code_exts = {".py", ".cs", ".ps1", ".targets", ".props", ".csproj", ".bat", ".cmd", ".sh"}
+        # Build patterns via concatenation so this test file does not match itself.
+        agents_tok = r"\.agents"
+        skills_tok = "skills"
+        retired_re = re.compile(
+            agents_tok
+            + r"[/\\]"
+            + skills_tok
+            + r"|[\"']"
+            + agents_tok
+            + r"[\"']\s*,\s*[\"']"
+            + skills_tok
+            + r"[\"']"
+        )
+        offenders = []
+        for root_name in ("tools", "tests", "src", "build"):
+            root_path = os.path.join(REPO_ROOT, root_name)
+            if not os.path.isdir(root_path):
+                continue
+            for dirpath, dirnames, filenames in os.walk(root_path):
+                dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+                for filename in filenames:
+                    if os.path.splitext(filename)[1].lower() not in code_exts:
+                        continue
+                    full_path = os.path.join(dirpath, filename)
+                    with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                        for lineno, line in enumerate(f, start=1):
+                            if retired_re.search(line):
+                                rel_path = os.path.relpath(full_path, REPO_ROOT)
+                                offenders.append(f"{rel_path}:{lineno}: {line.strip()}")
+        self.assertEqual(offenders, [], msg="Retired plugin skill paths found:\n" + "\n".join(offenders))
 
 
 if __name__ == "__main__":
