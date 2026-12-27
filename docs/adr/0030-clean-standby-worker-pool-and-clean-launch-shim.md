@@ -1,6 +1,6 @@
 # ADR 0030 - Clean Standby Worker Pool, Clean-Launch Shim, and Startup Gate
 
-Status: Accepted (amended by the Spec #256, Spec #423, and Auto-Balancing, Hang Watchdog, Live Progress, and Telemetry Addenda below)
+Status: Accepted (amended by the Spec #256, Spec #423, Auto-Balancing, Hang Watchdog, Live Progress, and Telemetry, and Install-Directory Read-Share Coercion and Pool Cap Tuning Addenda below)
 
 ## Context
 Isolated cold **Revit Tests** ([ADR 0018](0018-universal-add-in-bootstrap-manifest-routing-and-studio-deployment.md)) allow concurrent builds and preserve open interactive Revit sessions, but four operational bottlenecks remain across Revit `2023–2027`:
@@ -24,7 +24,7 @@ We adopt a standalone tooling subsystem (`tools/RevitWorkerPool` and `tools/Revi
 2. **Surgical User-Mode Clean-Launch Shim Behind `IWorkerProcessLauncher`:**
    - The **Worker Pool** isolates process creation behind an `IWorkerProcessLauncher` seam with two production adapters (`CleanDetoursProcessLauncher` default; zero-hook `StandardProcessLauncher` via `--no-shim` / `SYNTHETIC_CLEAN_SHIM=0`) plus an in-process test double (`StubWorkerProcessLauncher`).
    - `CleanDetoursProcessLauncher` spawns `Revit.exe` with a signed (`CN=Synthetic`) x64 user-mode Microsoft Detours hook DLL injected solely into `Revit.exe` (never propagated into `msedgewebview2.exe`, `AdskIdentityManager`, or other child processes).
-   - To cover both `.NET Framework 4.8` (2023–2024) and `.NET 8/10` (2025–2027+), the shim filters directory enumeration (`FindFirstFile*` and `NtQueryDirectoryFile`/`NtQueryDirectoryFileEx`) and file open/attribute calls (`CreateFileW`/`NtCreateFile`/`NtOpenFile`/`GetFileAttributes*`) strictly on Revit's `.addin` roots (`%APPDATA%`, `%ProgramData%`, `%ProgramFiles%`) and `ApplicationPlugins` roots—exposing only Autodesk built-ins, `%APPDATA%\...\Synthetic<Year>.addin`, and `%APPDATA%\Autodesk\ApplicationPlugins\ricaun.RevitTest.Application.bundle` (while keeping `eTransmitForRevitDB.dll` readable on disk and hiding legacy `%ProgramData%\...\Synthetic*.addin`).
+   - To cover both `.NET Framework 4.8` (2023–2024) and `.NET 8/10` (2025–2027+), the shim filters directory enumeration (`FindFirstFile*` and `NtQueryDirectoryFile`/`NtQueryDirectoryFileEx`) and file open/attribute calls (`CreateFileW`/`NtCreateFile`/`NtOpenFile`/`GetFileAttributes*`) strictly on Revit's `.addin` roots (`%APPDATA%`, `%ProgramData%`, `%ProgramFiles%`) and `ApplicationPlugins` roots—exposing only Autodesk built-ins, `%APPDATA%\...\Synthetic<Year>.addin`, and `%APPDATA%\Autodesk\ApplicationPlugins\ricaun.RevitTest.Application.bundle` (while keeping `eTransmitForRevitDB.dll` readable on disk and hiding legacy `%ProgramData%\...\Synthetic*.addin`) *(amended by the Install-Directory Read-Share Coercion and Pool Cap Tuning Addendum below)*.
    - Reads and writes to `AddInsSettings.json` and `AdminSettings.json` are virtualized per worker PID into `%TEMP%\SyntheticCleanProfile\<PID>\`, preventing `APIInterop!updateAddInsSettings` write races against interactive Revit.
    - `CleanDetoursProcessLauncher` fails closed with a clear diagnostic error on injection or startup failure rather than silently degrading to an unshimmed Revit process.
 
@@ -95,9 +95,9 @@ Status: Accepted — supersedes the `4`-worker host cap, `TotalResident <= 5` lo
 
 Status: Accepted — supersedes the Spec #256 Addendum's `1..10` worker ceiling and warning-only cap mismatch for explicit CLI `--max-workers` flags, gates manual `--no-pool` behind `--allow-visible-revit`, and adds cross-worktree discovery/auto-build, bounded pre-pipe boot retry, `lockedDesktop` detection, narrow deterministic cold fallback, `0`-test fail-fast, and the MSBuild `SYN003` guard.
 
-1. **Host-Wide `1..16` Ceiling & Live `setMaxWorkers` Resizing (Supersedes Spec #256 Addendum §3 `1..10` ceiling & explicit-CLI warning-only mismatch):**
-   - Raises `SupervisorOptions.MaxMaxActiveWorkers` from `10` to `16` while keeping `DefaultMaxActiveWorkers = 8`, `AdmissionFloor = 4`, `MaxConcurrentBoots = 4` *(superseded by the Auto-Balancing, Hang Watchdog, Live Progress, and Telemetry Addendum below)*, and the `10 GiB` / `12 GiB` RAM admission guards unchanged.
-   - Adds `scale --max-workers <1-16>` CLI and `setMaxWorkers` IPC command (`scale` exits `2` when stopped, draining, or `DrainingWhenIdle`).
+1. **Host-Wide `1..16` Ceiling & Live `setMaxWorkers` Resizing (Supersedes Spec #256 Addendum §3 `1..10` ceiling & explicit-CLI warning-only mismatch; `1..16` ceiling lowered to `1..8` by the Install-Directory Read-Share Coercion and Pool Cap Tuning Addendum below):**
+   - Raises `SupervisorOptions.MaxMaxActiveWorkers` from `10` to `16` *(lowered back to `8` below)* while keeping `DefaultMaxActiveWorkers = 8`, `AdmissionFloor = 4`, `MaxConcurrentBoots = 4` *(superseded by the Auto-Balancing, Hang Watchdog, Live Progress, and Telemetry Addendum below)*, and the `10 GiB` / `12 GiB` RAM admission guards unchanged.
+   - Adds `scale --max-workers <1-16>` *(now `<1-8>`)* CLI and `setMaxWorkers` IPC command (`scale` exits `2` when stopped, draining, or `DrainingWhenIdle`).
    - Explicit CLI `--max-workers` on [test_executor.py](../../.agents/plugins/revit-development/skills/revit-tests/scripts/test_executor.py), `warm`, or `run` (`ExplicitMaxWorkers`) resizes a running supervisor live via `setMaxWorkers`; ambient `SYNTHETIC_WORKER_POOL_MAX_WORKERS` stays non-mutating (warning-only on mismatch).
    - Raising wakes queued runs and expands active warm targets immediately; lowering finishes active runs, preserves `ReadyStandby`, trims only surplus lookahead/unassigned booting workers, caps standby targets, and gates new dispatches.
 
@@ -125,7 +125,7 @@ Status: Accepted — supersedes Decision §3's `660s` cold timeout, Decision §4
 
 1. **Isolation-Aware Sharding & `ActiveCap` Scaling (`S1 B`, `D1`, `S5 A`):**
    - Defaults to `IsolatedDocMethods` granularity (splitting `[RevitIsolatedDocTest]` methods—including inside mixed-category fixtures—while keeping `RevitAdapterTest` and `RevitSmokeTest` suites at fixture level), configurable via `--shard-granularity <IsolatedDocMethods|ThresholdMethods|FixtureOnly>`, `--split-threshold-seconds <N>` (default `30`), and optional `[DoNotSplitFixture]` opt-out.
-   - Auto-shard ceiling scales with `ActiveCap` (`8` default, `1–16`), replacing `DefaultAutoShardCap = 4`, and keys off scheduling unit count (with `RicaunTestFilter` overload co-location and `TrxWriter` duplicate-count guards).
+   - Auto-shard ceiling scales with `ActiveCap` (`8` default, `1–16`; lowered to `1–8` by the Install-Directory Read-Share Coercion and Pool Cap Tuning Addendum below), replacing `DefaultAutoShardCap = 4`, and keys off scheduling unit count (with `RicaunTestFilter` overload co-location and `TrxWriter` duplicate-count guards).
 
 2. **Boot-Cost-Gated Hybrid LPT & Bounded Multi-Worker Lookahead (`S2 D`, `D2`, `S2 B`):**
    - Tracks rolling per-version post-gate boot duration `B_boot` (cold prior `15s`).
@@ -137,7 +137,7 @@ Status: Accepted — supersedes Decision §3's `660s` cold timeout, Decision §4
      3. `RevitPipeTestClient` resolves on `response.Tests != null`, `100ms` before `ricaun` clears `IsTestRunning`/`IsBusy`.
 
 3. **Configurable `MaxConcurrentBoots` & Fail-Closed Journal Gate (`G5`, `D3`, `S1 A`):**
-   - Promoted from `const int = 4` to configurable `--max-concurrent-boots <1-16>` / `SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS`, defaulting to `min(ActiveCap, 8)` (recalculated dynamically on live `setMaxWorkers` unless explicitly overridden).
+   - Promoted from `const int = 4` to configurable `--max-concurrent-boots <1-16>` / `SYNTHETIC_WORKER_POOL_MAX_CONCURRENT_BOOTS`, defaulting to `min(ActiveCap, 4)` *(lowered from `min(ActiveCap, 8)` by the Install-Directory Read-Share Coercion and Pool Cap Tuning Addendum below; explicit override range `1–16` remains unchanged)* (recalculated dynamically on live `setMaxWorkers` unless explicitly overridden).
    - Remains strictly bounded by the `2 GiB`/booting-worker RAM reservation, `10 GiB` admission floor above `4`, and per-version journal creation gate with `acquireTimeout >= MaxConcurrentBoots * 10s` failing closed on timeout (no unserialized bypass; event-driven watcher follow-up tracked in issue `#463`).
 
 4. **Two-Tier Hang Watchdog, Sibling Isolation, & Cold Timeout (`S3 B`, `D4`, `S6 B+`):**
@@ -152,3 +152,45 @@ Status: Accepted — supersedes Decision §3's `660s` cold timeout, Decision §4
 6. **Adaptive Telemetry Store & Run-Count Pruning (`S5 A`, `D6`, `S7 A`):**
    - Evolves `%LOCALAPPDATA%\Synthetic\WorkerPool\fixture_timings_<Year>.json` in place with additive versioned fields (`schemaVersion`, `bootDurationEmaMs`, `methods`, `categoryMediansMs`), reusing `FixtureTimingCache`'s existing mutex and atomic-write helpers (no separate hot-state file or speculative `N = 1` storage interface).
    - Rotating append-only `telemetry_runs.jsonl` is mutex-guarded, corrupt-line-tolerant, guaranteed on error/zero-match/timeout paths, and pruned to the latest `50` runs (configurable), with a per-TFM snapshot saved under `tests/TestResults/<RunId>/telemetry_<ver>[_<tfm>].json`.
+
+## Addendum: Install-Directory Read-Share Coercion and Pool Cap Tuning
+
+Status: Accepted — amends Decision §2, Spec #423 Addendum §1, and Auto-Balancing Addendum §3
+
+### Root Cause (`#434` & `#442`)
+Across Revit `2023–2027`, `Utility!FileUtil::TextFile::detectEncoding` opens static read-only install files via `mfc140u!CFile::CFile(path, 0x8000)`, which maps to `GENERIC_READ`, `dwShareMode = 0` (exclusive lock), `OPEN_EXISTING (3)`, and `FILE_ATTRIBUTE_NORMAL (0x80)` with no `FILE_FLAG_BACKUP_SEMANTICS` (full evidence and upstream Autodesk report in [2026-12-26-revit-detectencoding-sharing-violation.md](../research/2026-12-26-revit-detectencoding-sharing-violation.md)). Concurrent same-version workers fail with `ERROR_SHARING_VIOLATION (32)`:
+- **`#434` (observed on Revit `2027` only):** Pre-pipe collision on `<Revit 2027>\cloudfeatures.json` inside `DesktopMFCApp::InitNativeInstance+0x724`, aborting via uncaught `CFileException(11, 32)` → `ucrtbase!abort` (`0xC0000409`).
+- **`#442` (observed on Revit `2025/2026/2027`; latently exposed on `2023/2024`):** Collision on `<Revit <Year>>\en-US\SiteAndWeatherStationName.txt` inside `EssentialsDB!CitiesList::initialize+0x174` during `NewProjectDocument`; unwinding the `CFileException` triggers a null-dereference in `RevitDBCore!DocContextMgr::getDocContext+0x15` (`0xC0000005`).
+
+### 1. Surgical `HookCreateFileW` Read-Share Coercion (Amends Decision §2)
+- `CleanDetoursProcessLauncher` forwards the worker executable's actual install root via `SYNTHETIC_CLEAN_SHIM_REVIT_INSTALL_DIR` (when unset, `PathFilter` falls back to `<ProgramFiles>\Autodesk\Revit <Year>\`).
+- `PathFilter::IsRevitInstallPath` fails closed (returns `false`) when the Revit year is invalid, expands 8.3 short paths via `GetLongPathNameW` before canonicalization, and matches only paths strictly beneath the active install root.
+- Inside `HookCreateFileW` (after virtualization and allowlist checks), `RevitCleanShim.dll` sets `effectiveShareMode |= FILE_SHARE_READ` **only** when all six guards hold:
+  1. `!isVirtualized`
+  2. `dwDesiredAccess == GENERIC_READ`
+  3. `dwShareMode == 0`
+  4. `dwCreationDisposition == OPEN_EXISTING`
+  5. `(dwFlagsAndAttributes & FILE_FLAG_BACKUP_SEMANTICS) == 0`
+  6. `filter.IsRevitInstallPath(effectiveFileName)`
+- **Intentional asymmetry:** Coercion runs strictly in `HookCreateFileW`, leaving `NtCreateFile`, `NtOpenFile`, `CreateFileA`, and `CreateFile2` uncoerced to avoid NT-layer bitmask and directory-attribute edge cases (`mfc140u!CFile::Open` routes through `CreateFileW`).
+- **Residual scope limit:** Windows NT evaluates sharing flags symmetrically across handles. A concurrent **unshimmed** same-version `Revit.exe` (interactive Revit, `--no-shim`, or `--no-pool`) still opens with `dwShareMode = 0` and can collide with a shimmed worker.
+
+### 2. Pool Cap Tuning (`D6` & `D7`; Amends Spec #423 Addendum §1 & Auto-Balancing Addendum §3)
+- **`D6` — Default boot cap (`DefaultMaxConcurrentBootsCap = 4`):** Lowers the default concurrent-boot cap from `min(ActiveCap, 8)` to `min(ActiveCap, 4)` to distribute boot CPU spikes while keeping `--max-concurrent-boots <1-16>` configurable.
+- **`D7` — Active-worker ceiling (`MaxMaxActiveWorkers = 8`):** Lowers Spec #423's `1..16` ceiling back to `1..8` (`DefaultMaxActiveWorkers = 8` unchanged). Shard-handoff lookahead warmup (`WorkerPoolSupervisor.cs`) is budgeted *above* `ActiveCap` (`CountTotalSlotsLocked() < ActiveCap + lookaheadCap`), so lowering the active ceiling to `8` preserves lookahead warmup behavior.
+- **Live 8-core A/B telemetry (i9-9900, `8` physical cores / `16` logical threads, `64 GB` RAM):**
+  - Scaling `activeCap` from `8` to `12` yielded no wall-clock gain (`57.51 min` max version in the hybrid `12->8` run vs. `59.66 min` in a pure-`8` 5-version suite), stalled Revit `2026` at boot (`120s` pipe timeout), and delayed other versions' first boots (`2025` peaked at `119.8s`).
+  - Overlapping `activeCap = 8` with `maxConcurrentBoots = 8` drove `15–17` resident `Revit.exe` processes (`100%` CPU, queue depth up to `85`) and crashed Revit `2026` PID `13988` (`0xC0000005` in `coreclr.dll`). Minimum available RAM stayed `>= 29.1 GB`, confirming CPU/scheduler contention rather than memory pressure.
+  - Running `activeCap = 8` with `maxConcurrentBoots = 4` capped peak resident `Revit.exe` processes at `12`, tightened boot times to `32.7–45.2s` (`39.0s` avg), cut idle skew to `12.60%`, and passed `562/562` in `10.88 min` (`51.64 tests/min`, `0` crashes).
+
+### Rejected Alternatives
+- **`Option A` (boot serialization + runtime crash retry):** Serializes same-version boots (`~N × 18s`) while still allowing `#442` crashes, wasted shards, and WER dumps.
+- **`Option B` (boot gate + `NewProjectDocument` mutex):** Leaves non-fixture `CitiesList::initialize` callers and other `TextFile::detectEncoding` static-file reads unguarded while serializing boots.
+- **`Option D` (`maxWorkersPerVersion = 1`):** Eliminates same-version races structurally, but serializes single-version suites sharply (e.g., solo Revit `2026` `RevitIsolatedDoc` grows from `~5–8 min` to `~25+ min`).
+- **`S1 B` (2-file allowlist):** Breaks on any third static file or future Revit version opened via `TextFile::detectEncoding`.
+- **`S1 C` (broader `<ProgramFiles>\Autodesk\*`):** Adds `CommonProgramFiles` plumbing without evidence that shared Autodesk components call `TextFile::open`.
+- **`S2 B` (`HookNtCreateFile` / `HookNtOpenFile` coercion):** Introduces NT-level access-mask and directory/attribute edge cases unnecessary for `mfc140u!CFile::Open`.
+- **`S3 B` (`WorkerPoolSupervisor` mid-run shard retry):** Expands supervisor scope and risks masking unrelated future regressions.
+
+### Revisit Trigger
+Remove the `HookCreateFileW` read-share coercion once an upstream Autodesk release removes `dwShareMode = 0` from `Utility!FileUtil::TextFile::detectEncoding` (passes `CFile::shareDenyNone` / `FILE_SHARE_READ`) and fixes the `DocContextMgr::getDocContext` unwind null-dereference across all supported Revit versions.
