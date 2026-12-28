@@ -187,6 +187,7 @@ $wixArgs = @(
     "-p:Platform=x64",
     "-p:SyntheticStagingRoot=$StagingRoot",
     "-p:SyntheticHarvestRoot=$harvestRoot",
+    "--no-incremental",
     "--nologo"
 )
 if (-not [string]::IsNullOrWhiteSpace($SyntheticVersion)) {

@@ -15,7 +15,7 @@ if (-not (Test-Path -LiteralPath $MsiPath)) {
     throw "MSI file not found at '$MsiPath'."
 }
 
-$resolvedMsiPath = (Resolve-Path -LiteralPath $MsiPath).Path
+$resolvedMsiPath = (Resolve-Path -LiteralPath $MsiPath).ProviderPath
 
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $msiOpenDatabaseModeReadOnly = 0
@@ -390,6 +390,26 @@ if ($customActions.ContainsKey("RemoveGoogleMapsRegistry")) {
     Assert-True (($t -band $noImpersonateFlag) -ne 0) "RemoveGoogleMapsRegistry must have Impersonate=no, Type=$t."
 }
 
+$caBinaryView = $database.GetType().InvokeMember(
+    "OpenView",
+    "InvokeMethod",
+    $null,
+    $database,
+    @("SELECT `Name`, `Data` FROM `Binary` WHERE `Name` = 'SyntheticCustomActionsDll'")
+)
+$caBinaryView.GetType().InvokeMember("Execute", "InvokeMethod", $null, $caBinaryView, $null) | Out-Null
+$caBinaryRecord = $caBinaryView.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $caBinaryView, $null)
+Assert-True ($null -ne $caBinaryRecord) "Binary table must contain 'SyntheticCustomActionsDll'."
+if ($null -ne $caBinaryRecord) {
+    $caBinarySize = [int]$caBinaryRecord.GetType().InvokeMember("DataSize", "GetProperty", $null, $caBinaryRecord, @(2))
+    Assert-True ($caBinarySize -gt 250000) "Binary/SyntheticCustomActionsDll must include embedded CAB payload (>250000 bytes), got $caBinarySize bytes."
+    $caStream = $caBinaryRecord.GetType().InvokeMember("ReadStream", "InvokeMethod", $null, $caBinaryRecord, @(2, $caBinarySize, 1))
+    Assert-True ($null -ne $caStream -and $caStream.StartsWith("MZ")) "Binary/SyntheticCustomActionsDll stream must start with PE header 'MZ'."
+    Assert-True ($null -ne $caStream -and $caStream.IndexOf("MSCF", [System.StringComparison]::Ordinal) -gt 0) "Binary/SyntheticCustomActionsDll stream must contain embedded 'MSCF' cabinet header."
+    Assert-True ($null -ne $caStream -and $caStream.IndexOf("CustomAction.config", [System.StringComparison]::OrdinalIgnoreCase) -gt 0) "Binary/SyntheticCustomActionsDll CAB must contain 'CustomAction.config' for CLR v4.0 activation."
+}
+$caBinaryView.GetType().InvokeMember("Close", "InvokeMethod", $null, $caBinaryView, $null) | Out-Null
+
 $execSeq = @{}
 foreach ($r in (Get-MsiTableRows -Db $database -TableName "InstallExecuteSequence")) {
     $execSeq[$r.Action] = $r
@@ -397,6 +417,21 @@ foreach ($r in (Get-MsiTableRows -Db $database -TableName "InstallExecuteSequenc
 
 foreach ($seqAction in @("CostFinalize", "InstallInitialize", "RemoveFolders", "ZeroFeatureGuard", "StageFirmwideSettings", "RollbackFirmwideSettings", "WriteFirmwideSettings", "CommitFirmwideSettings", "RemoveFirmwideSettings", "NormalizeGoogleMapsApiKey", "SetEffectiveGoogleMapsApiKeyFromInput", "SetEffectiveGoogleMapsApiKeyFromExisting", "WriteGoogleMapsApiKey", "RemoveGoogleMapsRegistry")) {
     Assert-True ($execSeq.ContainsKey($seqAction)) "InstallExecuteSequence missing '$seqAction'."
+}
+
+Assert-True ($execSeq.ContainsKey("SetLEGACY_ASSETS_DIR")) "InstallExecuteSequence missing 'SetLEGACY_ASSETS_DIR'."
+$removeFoldersExKey = $execSeq.Keys | Where-Object { $_ -like 'Wix*RemoveFoldersEx*' } | Select-Object -First 1
+Assert-True ($null -ne $removeFoldersExKey) "InstallExecuteSequence missing Wix*RemoveFoldersEx* action."
+if ($execSeq.ContainsKey("SetLEGACY_ASSETS_DIR") -and $null -ne $removeFoldersExKey) {
+    $laSeq = [int]$execSeq["SetLEGACY_ASSETS_DIR"].Sequence
+    $rfExSeq = [int]$execSeq[$removeFoldersExKey].Sequence
+    Assert-True ($laSeq -lt $rfExSeq) "SetLEGACY_ASSETS_DIR ($laSeq) must run before $removeFoldersExKey ($rfExSeq)."
+}
+Assert-True ($customActions.ContainsKey("SetLEGACY_ASSETS_DIR")) "CustomAction table missing 'SetLEGACY_ASSETS_DIR'."
+if ($customActions.ContainsKey("SetLEGACY_ASSETS_DIR")) {
+    $laTarget = $customActions["SetLEGACY_ASSETS_DIR"].Target
+    Assert-True ($laTarget -match '\[CommonAppDataFolder\]') "SetLEGACY_ASSETS_DIR Target must use '[CommonAppDataFolder]', got '$laTarget'."
+    Assert-True ($laTarget -notmatch '\[ProgramDataSyntheticDir\]') "SetLEGACY_ASSETS_DIR Target must not use '[ProgramDataSyntheticDir]' (unresolved before CostFinalize), got '$laTarget'."
 }
 
 if ($execSeq.ContainsKey("ZeroFeatureGuard") -and $execSeq.ContainsKey("CostFinalize") -and $execSeq.ContainsKey("InstallInitialize")) {

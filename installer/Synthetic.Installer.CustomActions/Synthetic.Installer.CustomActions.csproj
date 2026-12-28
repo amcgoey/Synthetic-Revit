@@ -22,9 +22,59 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="CustomAction.config" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Windows.Forms" />
   </ItemGroup>
 
   <Import Project="..\..\build\Synthetic.Version.targets" />
+
+  <UsingTask TaskName="VerifySfxCabIntegrity"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <CaDllPath ParameterType="System.String" Required="true" />
+      <SfxStubPath ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs">
+        <![CDATA[
+        var bytes = System.IO.File.ReadAllBytes(CaDllPath);
+        var stubLen = System.IO.File.Exists(SfxStubPath) ? new System.IO.FileInfo(SfxStubPath).Length : 200000L;
+        var mscfOffset = -1;
+        for (int i = 64; i <= bytes.Length - 4; i++)
+        {
+            if (bytes[i] == 0x4D && bytes[i + 1] == 0x53 && bytes[i + 2] == 0x43 && bytes[i + 3] == 0x46)
+            {
+                mscfOffset = i;
+                break;
+            }
+        }
+        if (bytes.Length <= stubLen || mscfOffset < 0)
+        {
+            Log.LogError(null, "SYN003", null, null, 0, 0, 0, 0,
+                $"Packed custom action '{CaDllPath}' ({bytes.Length} bytes) is missing its embedded MSCF cabinet payload (stub size: {stubLen} bytes).");
+            return false;
+        }
+        var cabText = System.Text.Encoding.ASCII.GetString(bytes, mscfOffset, bytes.Length - mscfOffset);
+        if (cabText.IndexOf("CustomAction.config", System.StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            Log.LogError(null, "SYN003", null, null, 0, 0, 0, 0,
+                $"Packed custom action '{CaDllPath}' is missing 'CustomAction.config' inside its embedded CAB (required for CLR v4.0 activation).");
+            return false;
+        }
+        ]]>
+      </Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="VerifyPackedCustomAction"
+          AfterTargets="PackCustomAction;AfterCompile"
+          Condition="'$(DesignTimeBuild)' != 'true' And Exists('$(IntermediateOutputPath)$(TargetCAFileName)')">
+    <VerifySfxCabIntegrity CaDllPath="$(IntermediateOutputPath)$(TargetCAFileName)"
+                           SfxStubPath="$(SfxCADll)" />
+  </Target>
 </Project>

@@ -113,11 +113,11 @@
       </Directory>
     </StandardDirectory>
 
-    <!-- Legacy Assets directory path for recursive cleanup -->
+    <!-- Legacy Assets directory path for recursive cleanup (must be set before Wix4RemoveFoldersEx_X64 / CostInitialize) -->
     <Property Id="LEGACY_ASSETS_DIR" Secure="yes" />
     <SetProperty Id="LEGACY_ASSETS_DIR"
-                 Value="[ProgramDataSyntheticDir]Assets"
-                 After="CostFinalize"
+                 Value="[CommonAppDataFolder]Autodesk\Revit\Addins\Synthetic\Assets"
+                 After="AppSearch"
                  Sequence="execute" />
 
     <!-- Core component group: hardened ProgramData ACLs + legacy cleanup -->
