@@ -4,6 +4,7 @@ import type {
   CameraFovMode,
   CameraProjectionMode,
   CameraStatePayload,
+  EnuOffsetMeters,
   SetCameraPayload
 } from '../contracts/ipc';
 import {
@@ -172,7 +173,8 @@ export class EnuInputController {
     latDeg: number,
     lonDeg: number,
     ellipsoidHeightMeters: number,
-    preserveWorldPose = false
+    preserveWorldPose = false,
+    modelOffsetDeltaEnu?: EnuOffsetMeters
   ): void {
     const origin = Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, ellipsoidHeightMeters);
     const nextEnuToFixed = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
@@ -220,6 +222,21 @@ export class EnuInputController {
         pitchRad: this.activeProjection === 'twoPoint' ? 0 : pitchRad
       };
       this.targetEnu = { east: nextTargetEnu.x, north: nextTargetEnu.y, up: nextTargetEnu.z };
+    } else if (modelOffsetDeltaEnu) {
+      this.pose = {
+        position: {
+          east: this.pose.position.east + modelOffsetDeltaEnu.east,
+          north: this.pose.position.north + modelOffsetDeltaEnu.north,
+          up: this.pose.position.up + modelOffsetDeltaEnu.up
+        },
+        headingRad: this.pose.headingRad,
+        pitchRad: this.pose.pitchRad
+      };
+      this.targetEnu = {
+        east: this.targetEnu.east + modelOffsetDeltaEnu.east,
+        north: this.targetEnu.north + modelOffsetDeltaEnu.north,
+        up: this.targetEnu.up + modelOffsetDeltaEnu.up
+      };
     }
 
     this.enuToFixed = nextEnuToFixed;

@@ -22,6 +22,7 @@ vi.mock('../../src/camera/enuInputController', () => ({
 
 interface FakeModel {
   show: boolean;
+  ready: boolean;
   modelMatrix: unknown;
   boundingSphere: { center: unknown; radius: number };
   readyEvent: { addEventListener: ReturnType<typeof vi.fn> };
@@ -31,22 +32,31 @@ interface FakeModel {
 
 function createFakeModel(radius = 25): FakeModel {
   const listeners: Array<() => void> = [];
-  return {
+  const model: FakeModel = {
     show: false,
+    ready: false,
     modelMatrix: {},
     boundingSphere: { center: { x: 1, y: 2, z: 3 }, radius },
     readyEvent: {
       addEventListener: vi.fn((cb: () => void) => {
         listeners.push(cb);
+        return () => {
+          const idx = listeners.indexOf(cb);
+          if (idx >= 0) {
+            listeners.splice(idx, 1);
+          }
+        };
       })
     },
     destroy: vi.fn(),
     triggerReady: () => {
-      for (const cb of listeners) {
+      model.ready = true;
+      for (const cb of [...listeners]) {
         cb();
       }
     }
   };
+  return model;
 }
 
 function createFakeTransport(): {
@@ -322,7 +332,7 @@ describe('CesiumViewerApp', () => {
     });
     await flushMicrotasks();
 
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledWith(40.7128, -74.006, 15, true);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledWith(40.7128, -74.006, 15, false);
     expect(cameraControllerSpies.flyToBoundingSphere).toHaveBeenCalledWith(originEcefToken, 60);
 
     // 2. Start loadModel with an older placement, then send updatePlacement before loadModel resolves
@@ -362,7 +372,7 @@ describe('CesiumViewerApp', () => {
 
     // Cached latestPlacement should be applied to the newly resolved model
     expect(model.modelMatrix).toBe(updatedMatrixToken);
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.361, -71.059, 20, true);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.361, -71.059, 20, false);
 
     // 3. Subsequent updatePlacement updates modelMatrix in-place with zero additional fromGltfAsync calls
     model.modelMatrix = { tag: 'old' };
@@ -383,7 +393,7 @@ describe('CesiumViewerApp', () => {
 
     expect(fromGltfAsync).toHaveBeenCalledTimes(1);
     expect(model.modelMatrix).toBe(updatedMatrixToken);
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.362, -71.058, 22, true);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.362, -71.058, 22, false);
   });
 
   it('handles setInteractionMode, defers EnuInputController ENU origin rebase until final: true, and exits to navigate on Escape', async () => {
@@ -1914,5 +1924,470 @@ describe('CesiumViewerApp', () => {
 
     app.dispose();
     expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards pre-ready flyToModel boundingSphere access, deduplicates listeners, and cleans up on loadModel replacement and dispose', async () => {
+    const firstModel = createFakeModel(25);
+    const secondModel = createFakeModel(35);
+    const thirdModel = createFakeModel(45);
+    let firstBoundingSphereReads = 0;
+    const firstSphere = { center: { x: 10, y: 20, z: 30 }, radius: 25 };
+    Object.defineProperty(firstModel, 'boundingSphere', {
+      get() {
+        firstBoundingSphereReads += 1;
+        if (!firstModel.ready) {
+          throw new Error('DeveloperError: model is not ready');
+        }
+        return firstSphere;
+      }
+    });
+
+    const fromGltfAsync = vi
+      .fn()
+      .mockResolvedValueOnce(firstModel)
+      .mockResolvedValueOnce(secondModel)
+      .mockResolvedValueOnce(thirdModel);
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1),
+      clearInterval: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    });
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        scene: {
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } }
+        }
+      })),
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      },
+      Cartesian3: Object.assign(vi.fn(), { fromDegrees: vi.fn().mockReturnValue({}) }),
+      Transforms: { eastNorthUpToFixedFrame: vi.fn().mockReturnValue({}) },
+      Matrix3: { fromRotationZ: vi.fn().mockReturnValue({}) },
+      Matrix4: Object.assign(vi.fn(), {
+        fromTranslation: vi.fn().mockReturnValue({}),
+        fromRotationTranslation: vi.fn().mockReturnValue({}),
+        multiply: vi.fn().mockReturnValue({})
+      }),
+      Axis: { Y: 'Y', X: 'X' },
+      Model: { fromGltfAsync }
+    });
+
+    const placement = {
+      origin: { latDeg: 40.6461, lonDeg: -111.498, ellipsoidHeightMeters: 2200 },
+      internalToEnuYawRad: 0,
+      originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+    };
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, createFakeUi());
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    // Send setCamera first so loadModel does not install its own auto-flyTo listener
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
+      payload: {
+        pose: {
+          positionEnu: { east: 1, north: -20, up: 5 },
+          forwardEnu: { east: 0, north: 1, up: 0 },
+          upEnu: { east: 0, north: 0, up: 1 }
+        },
+        hfovDeg: 70,
+        vfovDeg: 43,
+        fovMode: 'hfov',
+        projection: 'threePoint',
+        verticalShiftRad: 0,
+        orthoWidthMeters: 50,
+        preservePosition: false
+      }
+    });
+    await flushMicrotasks();
+
+    // 1. Pre-ready repeated flyToModel calls do not read boundingSphere and register at most 1 listener
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      payload: { revision: 1, modelUrl: 'https://synthetic-viewer.local/models/m1.glb', placement }
+    });
+    await flushMicrotasks();
+
+    fake.emitIncoming({ schemaVersion: IPC_SCHEMA_VERSION, type: 'flyToModel', payload: {} });
+    fake.emitIncoming({ schemaVersion: IPC_SCHEMA_VERSION, type: 'flyToModel', payload: {} });
+    await flushMicrotasks();
+
+    expect(firstBoundingSphereReads).toBe(0);
+    expect(firstModel.readyEvent.addEventListener).toHaveBeenCalledTimes(1);
+
+    // Firing ready executes flyToBoundingSphere exactly once
+    firstModel.triggerReady();
+    expect(firstBoundingSphereReads).toBe(1);
+    expect(cameraControllerSpies.flyToBoundingSphere).toHaveBeenCalledTimes(1);
+    expect(cameraControllerSpies.flyToBoundingSphere).toHaveBeenCalledWith(firstSphere.center, 25);
+
+    // 2. loadModel replacement removes pending listener so superseded model fires 0 times
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      payload: { revision: 2, modelUrl: 'https://synthetic-viewer.local/models/m2.glb', placement }
+    });
+    await flushMicrotasks();
+
+    fake.emitIncoming({ schemaVersion: IPC_SCHEMA_VERSION, type: 'flyToModel', payload: {} });
+    await flushMicrotasks();
+    expect(secondModel.readyEvent.addEventListener).toHaveBeenCalledTimes(1);
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      payload: { revision: 3, modelUrl: 'https://synthetic-viewer.local/models/m3.glb', placement }
+    });
+    await flushMicrotasks();
+
+    cameraControllerSpies.flyToBoundingSphere.mockClear();
+    secondModel.triggerReady();
+    expect(cameraControllerSpies.flyToBoundingSphere).not.toHaveBeenCalled();
+
+    // 3. dispose() removes pending listener so disposed model fires 0 times
+    fake.emitIncoming({ schemaVersion: IPC_SCHEMA_VERSION, type: 'flyToModel', payload: {} });
+    await flushMicrotasks();
+    expect(thirdModel.readyEvent.addEventListener).toHaveBeenCalledTimes(1);
+
+    app.dispose();
+    thirdModel.triggerReady();
+    expect(cameraControllerSpies.flyToBoundingSphere).not.toHaveBeenCalled();
+  });
+
+  it('preserves world pose on pointercancel release, tracks net delta on subsequent non-drag shifts and datum flips, and honors explicit flyTo after setCamera', async () => {
+    const canvasListeners = new Map<string, Set<EventListener>>();
+    const windowListeners = new Map<string, Set<EventListener>>();
+    const canvas = {
+      style: { cursor: '' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!canvasListeners.has(type)) canvasListeners.set(type, new Set());
+        canvasListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        canvasListeners.get(type)?.delete(fn);
+      })
+    };
+
+    vi.stubGlobal('window', {
+      setInterval: vi.fn(() => 1),
+      clearInterval: vi.fn(),
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+        windowListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        windowListeners.get(type)?.delete(fn);
+      })
+    });
+
+    const initialPlacement = {
+      origin: { latDeg: 40.6461, lonDeg: -111.498, ellipsoidHeightMeters: 0 },
+      internalToEnuYawRad: 0,
+      originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+    };
+    let activePickOrigin = initialPlacement.origin;
+    const model = createFakeModel(30);
+
+    vi.stubGlobal('Cesium', {
+      VERSION: '1.148.1',
+      Cartesian2: RealCesium.Cartesian2,
+      Cartesian3: RealCesium.Cartesian3,
+      Matrix3: RealCesium.Matrix3,
+      Matrix4: RealCesium.Matrix4,
+      Transforms: RealCesium.Transforms,
+      Ray: RealCesium.Ray,
+      Axis: { Y: 'Y', X: 'X' },
+      SkyAtmosphere: vi.fn(),
+      Tonemapper: { PBR_NEUTRAL: 'PBR_NEUTRAL' },
+      Model: { fromGltfAsync: vi.fn().mockResolvedValue(model) },
+      Cesium3DTileset: {
+        fromUrl: vi.fn().mockResolvedValue({
+          allTilesLoaded: { addEventListener: vi.fn() },
+          tileFailed: { addEventListener: vi.fn() },
+          asset: {}
+        })
+      },
+      Viewer: vi.fn().mockImplementation(() => ({
+        destroy: vi.fn(),
+        scene: {
+          canvas,
+          highDynamicRange: false,
+          postProcessStages: { tonemapper: null },
+          primitives: { add: vi.fn(), remove: vi.fn() },
+          creditDisplay: { _currentFrameCredits: { screenCredits: [] } },
+          pickPositionSupported: false
+        },
+        camera: {
+          getPickRay: vi.fn((pos: RealCesium.Cartesian2) => {
+            const pickEnuToFixed = RealCesium.Transforms.eastNorthUpToFixedFrame(
+              RealCesium.Cartesian3.fromDegrees(
+                activePickOrigin.lonDeg,
+                activePickOrigin.latDeg,
+                activePickOrigin.ellipsoidHeightMeters
+              )
+            );
+            const origin = RealCesium.Matrix4.multiplyByPoint(
+              pickEnuToFixed,
+              new RealCesium.Cartesian3((pos.x - 100) * 0.5, 0, 50),
+              new RealCesium.Cartesian3()
+            );
+            const dir = RealCesium.Matrix4.multiplyByPointAsVector(
+              pickEnuToFixed,
+              new RealCesium.Cartesian3(0, 0, -1),
+              new RealCesium.Cartesian3()
+            );
+            return new RealCesium.Ray(origin, dir);
+          })
+        }
+      }))
+    });
+
+    const fake = createFakeTransport();
+    const bridge = new HostBridge(fake.transport);
+    const app = new CesiumViewerApp(bridge, createFakeUi());
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'init',
+      payload: { apiKey: 'k', cacheBytes: 1024, cacheOverflowBytes: 512 }
+    });
+    await flushMicrotasks();
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'loadModel',
+      payload: {
+        revision: 1,
+        modelUrl: 'https://synthetic-viewer.local/models/deer-valley.glb',
+        placement: initialPlacement
+      }
+    });
+    await flushMicrotasks();
+    model.triggerReady();
+    cameraControllerSpies.flyToBoundingSphere.mockClear();
+
+    // Establish hasReceivedSetCamera = true
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setCamera',
+      payload: {
+        pose: {
+          positionEnu: { east: 10, north: -40, up: 20 },
+          forwardEnu: { east: 0, north: 1, up: -0.2 },
+          upEnu: { east: 0, north: 0.2, up: 1 }
+        },
+        hfovDeg: 70,
+        vfovDeg: 45,
+        fovMode: 'hfov',
+        projection: 'threePoint',
+        verticalShiftRad: 0,
+        orthoWidthMeters: 50,
+        preservePosition: false
+      }
+    });
+    await flushMicrotasks();
+    cameraControllerSpies.setEnuOrigin.mockClear();
+
+    // 1. Background launch elevation shift (0 m -> 2200 m, flyTo: false): tracks net delta, suppresses flyTo
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 40.6461, lonDeg: -111.498, ellipsoidHeightMeters: 2200 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.6461, -111.498, 2200, false);
+    expect(cameraControllerSpies.flyToBoundingSphere).not.toHaveBeenCalled();
+
+    // 2. Opposite-sign LocalReference -> SurveyedAsl flip (origin 2200->0, offset.up 0->2200)
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 40.6461, lonDeg: -111.498, ellipsoidHeightMeters: 0 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 2200 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(
+      40.6461,
+      -111.498,
+      0,
+      false,
+      { east: 0, north: 0, up: 2200 }
+    );
+
+    // 3. Opposite-sign SurveyedAsl -> LocalReference flip (origin 0->2200, offset.up 2200->0)
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 40.6461, lonDeg: -111.498, ellipsoidHeightMeters: 2200 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: 0 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(
+      40.6461,
+      -111.498,
+      2200,
+      false,
+      { east: 0, north: 0, up: -2200 }
+    );
+
+    // 4. SelectedLevel shift (origin unchanged at 2200, offset.up 0 -> -10)
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 40.6461, lonDeg: -111.498, ellipsoidHeightMeters: 2200 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: -10 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(
+      40.6461,
+      -111.498,
+      2200,
+      false,
+      { east: 0, north: 0, up: -10 }
+    );
+
+    // 5. Explicit user updatePlacement (flyTo: true) still frames even after hasReceivedSetCamera === true
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 40.65, lonDeg: -111.5, ellipsoidHeightMeters: 2250 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: -10 }
+        },
+        flyTo: true
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.65, -111.5, 2250, false);
+    expect(cameraControllerSpies.flyToBoundingSphere).toHaveBeenCalledTimes(1);
+
+    // 6. Explicit flyToModel IPC still frames even after hasReceivedSetCamera === true
+    cameraControllerSpies.flyToBoundingSphere.mockClear();
+    fake.emitIncoming({ schemaVersion: IPC_SCHEMA_VERSION, type: 'flyToModel', payload: {} });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.flyToBoundingSphere).toHaveBeenCalledTimes(1);
+
+    // 7. MoveModel drag (deferred rebase) + pointercancel release preserves world pose (true), then subsequent non-drag shift uses false
+    activePickOrigin = { latDeg: 40.65, lonDeg: -111.5, ellipsoidHeightMeters: 2250 };
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'setInteractionMode',
+      payload: { mode: 'moveModel' }
+    });
+    await flushMicrotasks();
+    cameraControllerSpies.setEnuOrigin.mockClear();
+
+    for (const fn of canvasListeners.get('pointerdown') ?? []) {
+      fn({ button: 0, pointerId: 7, clientX: 100, clientY: 100, preventDefault: vi.fn() } as unknown as Event);
+    }
+    for (const fn of windowListeners.get('pointermove') ?? []) {
+      fn({ pointerId: 7, clientX: 130, clientY: 100 } as unknown as Event);
+    }
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 40.6501, lonDeg: -111.5001, ellipsoidHeightMeters: 2250 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: -10 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).not.toHaveBeenCalled();
+
+    for (const fn of windowListeners.get('pointercancel') ?? []) {
+      fn({ pointerId: 7 } as unknown as Event);
+    }
+    expect(fake.sent.some((m) => m.type === 'modelMoved' && m.payload.final === true)).toBe(true);
+
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 40.6502, lonDeg: -111.5002, ellipsoidHeightMeters: 2250 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: -10 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledTimes(1);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledWith(40.6502, -111.5002, 2250, true);
+
+    // Next non-drag update must NOT reuse the cleared pendingFinalMovePlacement flag
+    fake.emitIncoming({
+      schemaVersion: IPC_SCHEMA_VERSION,
+      type: 'updatePlacement',
+      payload: {
+        placement: {
+          origin: { latDeg: 40.6502, lonDeg: -111.5002, ellipsoidHeightMeters: 2300 },
+          internalToEnuYawRad: 0,
+          originOffsetEnuMeters: { east: 0, north: 0, up: -10 }
+        },
+        flyTo: false
+      }
+    });
+    await flushMicrotasks();
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.6502, -111.5002, 2300, false);
+
+    app.dispose();
   });
 });

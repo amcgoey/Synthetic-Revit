@@ -855,4 +855,60 @@ describe('EnuInputController', () => {
 
     controller.dispose();
   });
+
+  it('tracks modelOffsetDeltaEnu when preserveWorldPose is false and keeps world pose anchored on opposite-sign datum flips', () => {
+    vi.stubGlobal('Cesium', RealCesium);
+    const { viewer, getLastView } = createInteractiveHarness();
+    const controller = new EnuInputController(viewer, 40.6461, -111.498, 0);
+
+    // SurveyedAsl: origin at 0 m, model at +2200 m offset, camera 20 m above model (up = 2220 m)
+    controller.applySetCamera({
+      pose: {
+        positionEnu: { east: 10, north: -40, up: 2220 },
+        forwardEnu: { east: 0, north: 1, up: -0.2 },
+        upEnu: { east: 0, north: 0.2, up: 1 }
+      },
+      hfovDeg: 70,
+      vfovDeg: 45,
+      fovMode: 'hfov',
+      projection: 'threePoint',
+      verticalShiftRad: 0,
+      orthoWidthMeters: 50,
+      preservePosition: false
+    });
+    const surveyedWorldPos = RealCesium.Cartesian3.clone(getLastView()!.destination);
+
+    // 1. SurveyedAsl -> LocalReference flip: origin +2200 m, offsetDelta -2200 m -> ~0 m world jump
+    // (tolerance 1e-3 m accounts for WGS84 geodetic curvature across 2,200 m vertical separation at 41 m horizontal offset)
+    controller.setEnuOrigin(40.6461, -111.498, 2200, false, { east: 0, north: 0, up: -2200 });
+    const localWorldPos = RealCesium.Cartesian3.clone(getLastView()!.destination);
+    expect(RealCesium.Cartesian3.distance(surveyedWorldPos, localWorldPos)).toBeLessThan(1e-3);
+    expect(controller.getPose().position).toEqual({ east: 10, north: -40, up: 20 });
+
+    // 2. LocalReference -> SurveyedAsl flip: origin -2200 m, offsetDelta +2200 m -> ~0 m world jump
+    controller.setEnuOrigin(40.6461, -111.498, 0, false, { east: 0, north: 0, up: 2200 });
+    expect(RealCesium.Cartesian3.distance(surveyedWorldPos, getLastView()!.destination)).toBeLessThan(1e-3);
+    expect(controller.getPose().position).toEqual({ east: 10, north: -40, up: 2220 });
+
+    // 3. Within-mode LocalReference elevation lift (0 m -> 2200 m, no offset delta): camera lifts +2200 m
+    controller.setEnuOrigin(40.6461, -111.498, 2200, false);
+    const liftedDist = RealCesium.Cartesian3.distance(surveyedWorldPos, getLastView()!.destination);
+    expect(liftedDist).toBeCloseTo(2200, 3);
+    expect(controller.getPose().position).toEqual({ east: 10, north: -40, up: 2220 });
+
+    // 4. SelectedLevel + horizontal offset shift tracks delta in ENU while preserving heading/pitch
+    const headingBeforeShift = controller.getPose().headingRad;
+    const pitchBeforeShift = controller.getPose().pitchRad;
+    controller.setEnuOrigin(40.6461, -111.498, 2200, false, { east: 5, north: -3, up: -10 });
+    expect(controller.getPose().position).toEqual({ east: 15, north: -43, up: 2210 });
+    expect(controller.getPose().headingRad).toBeCloseTo(headingBeforeShift, 9);
+    expect(controller.getPose().pitchRad).toBeCloseTo(pitchBeforeShift, 9);
+
+    // 5. preserveWorldPose: true ignores modelOffsetDeltaEnu and locks world pose
+    const lockedWorldPos = RealCesium.Cartesian3.clone(getLastView()!.destination);
+    controller.setEnuOrigin(40.6461, -111.498, 2205, true, { east: 99, north: 99, up: 99 });
+    expect(RealCesium.Cartesian3.distance(lockedWorldPos, getLastView()!.destination)).toBeLessThan(1e-6);
+
+    controller.dispose();
+  });
 });
