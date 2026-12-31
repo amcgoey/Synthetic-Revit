@@ -31,6 +31,8 @@ namespace Synthetic.Platform.Geolocation
     /// </summary>
     public static class GeolocationAutoSeeder
     {
+        public const double SurveyedTerrainMatchToleranceMeters = 50.0;
+
         private const double BostonDefaultLatitudeDegrees = 42.36;
         private const double BostonDefaultLongitudeDegrees = -71.06;
         private const double BostonMatchToleranceDegrees = 0.05;
@@ -121,19 +123,39 @@ namespace Synthetic.Platform.Geolocation
         }
 
         /// <summary>
-        /// Infers <see cref="VerticalDatumMode.SurveyedAsl"/> when ActiveProjectLocation elevation or SurveyPoint Shared Z
-        /// exceeds 0.01 ft or when a GeoCoordinateSystemId is present; otherwise <see cref="VerticalDatumMode.LocalReference"/>.
+        /// Always returns <see cref="VerticalDatumMode.LocalReference"/> offline per ADR-0032's global default policy
+        /// (including offline callers such as <c>ProjectGeolocationViewModel</c> and <c>TilesViewerPlacementBuilder</c>).
+        /// Parameter signature is retained for source compatibility. Online auto-seed upgrades to
+        /// <see cref="VerticalDatumMode.SurveyedAsl"/> only via <see cref="ShouldUpgradeToSurveyedAsl"/>.
         /// </summary>
         public static VerticalDatumMode InferVerticalDatumMode(GeolocationReadContextOutcome context, bool hasGeoCoordinateSystemId)
         {
-            if (Math.Abs(context.ActiveLocationElevationFeet) > SharedCoordinateToleranceFeet ||
-                Math.Abs(context.SurveyPointSharedElevationFeet) > SharedCoordinateToleranceFeet ||
-                hasGeoCoordinateSystemId)
+            return VerticalDatumMode.LocalReference;
+        }
+
+        /// <summary>
+        /// Returns true when the project's ActiveProjectLocation elevation is meaningfully non-zero (&gt; 0.01 ft)
+        /// and (including optional <paramref name="referenceLevelInternalZFeet"/>) agrees with Google terrain
+        /// elevation within <paramref name="maxDeltaMeters"/>. Evaluates
+        /// <see cref="GeolocationReadContextOutcome.ActiveLocationElevationFeet"/> exclusively because an unclipped
+        /// Survey Point moves only the marker icon (ADR-0032).
+        /// </summary>
+        public static bool ShouldUpgradeToSurveyedAsl(
+            GeolocationReadContextOutcome context,
+            double terrainElevationAslMeters,
+            double referenceLevelInternalZFeet = 0.0,
+            double maxDeltaMeters = SurveyedTerrainMatchToleranceMeters)
+        {
+            if (context == null) throw new ArgumentNullException(nameof(context));
+
+            if (Math.Abs(context.ActiveLocationElevationFeet) <= SharedCoordinateToleranceFeet)
             {
-                return VerticalDatumMode.SurveyedAsl;
+                return false;
             }
 
-            return VerticalDatumMode.LocalReference;
+            double effectiveElevationMeters = GeolocationFrame.InternationalFeetToMeters(
+                context.ActiveLocationElevationFeet + referenceLevelInternalZFeet);
+            return Math.Abs(effectiveElevationMeters - terrainElevationAslMeters) <= maxDeltaMeters;
         }
 
         /// <summary>
