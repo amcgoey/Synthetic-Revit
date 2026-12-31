@@ -2599,6 +2599,500 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(expectedRevision, revision);
         }
 
+        private sealed class FakeGoogleMapsRestClient : IGoogleMapsRestClient
+        {
+            public List<string> GeocodeAddresses { get; } = new List<string>();
+            public List<(double Lat, double Lon)> ElevationCoords { get; } = new List<(double, double)>();
+
+            public Func<string, string, CancellationToken, Task<GoogleMapsGeocodeOutcome>> GeocodeAsyncHandler { get; set; } =
+                (address, _, __) => Task.FromResult(GoogleMapsGeocodeOutcome.Success(new[]
+                {
+                    new GoogleMapsGeocodeCandidate(address, 40.6374, -111.4783)
+                }));
+
+            public Func<double, double, string, CancellationToken, Task<GoogleMapsElevationOutcome>> ElevationAsyncHandler { get; set; } =
+                (_, __, ___, ____) => Task.FromResult(GoogleMapsElevationOutcome.Success(2200.0, 4.7));
+
+            public Task<GoogleMapsGeocodeOutcome> GeocodeAddressAsync(
+                string address,
+                string apiKey,
+                CancellationToken cancellationToken = default)
+            {
+                GeocodeAddresses.Add(address);
+                return GeocodeAsyncHandler(address, apiKey, cancellationToken);
+            }
+
+            public Task<GoogleMapsElevationOutcome> GetElevationAsync(
+                double latitudeDegrees,
+                double longitudeDegrees,
+                string apiKey,
+                CancellationToken cancellationToken = default)
+            {
+                ElevationCoords.Add((latitudeDegrees, longitudeDegrees));
+                return ElevationAsyncHandler(latitudeDegrees, longitudeDegrees, apiKey, cancellationToken);
+            }
+        }
+
+        private sealed class ManualDispatchAdapterDispatcher : ICoalescedRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>
+        {
+            private readonly Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter _adapter;
+            private bool _isBusy;
+
+            public ManualDispatchAdapterDispatcher(Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter adapter)
+            {
+                _adapter = adapter;
+            }
+
+            public event EventHandler? IsBusyChanged;
+            public bool IsBusy
+            {
+                get => _isBusy;
+                set
+                {
+                    if (_isBusy != value)
+                    {
+                        _isBusy = value;
+                        IsBusyChanged?.Invoke(this, EventArgs.Empty);
+                    }
+                }
+            }
+
+            public Func<Type, DispatchStatus?>? InterceptStatus { get; set; }
+
+            public void CancelCurrent() { }
+
+            public Task<RevitDispatchOutcome<TOutcome>> DispatchAsync<TRequest, TOutcome>(
+                TRequest request,
+                Func<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter, TRequest, CancellationToken, IProgress<ProgressState>?, TOutcome> operation,
+                RevitDispatchMode mode = RevitDispatchMode.RejectIfBusy,
+                IProgress<ProgressState>? progress = null)
+            {
+                DispatchStatus? intercepted = InterceptStatus?.Invoke(typeof(TOutcome));
+                if (intercepted.HasValue)
+                {
+                    return Task.FromResult(RevitDispatchOutcome<TOutcome>.Failed(intercepted.Value));
+                }
+
+                TOutcome value = operation(_adapter, request, CancellationToken.None, progress);
+                return Task.FromResult(RevitDispatchOutcome<TOutcome>.Succeeded(value));
+            }
+        }
+
+        [Test]
+        public async Task InitializeSession_DeerValleyZeroElevationAddressGeolocated_AwaitsAutoSeedAndPlacesAtTerrainHeight()
+        {
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                GeocodeAsyncHandler = async (_, __, ___) =>
+                {
+                    await Task.Delay(20);
+                    return GoogleMapsGeocodeOutcome.Success(new[]
+                    {
+                        new GoogleMapsGeocodeCandidate("Deer Valley, Park City, UT", 40.6374, -111.4783)
+                    });
+                },
+                ElevationAsyncHandler = async (_, __, ___, ____) =>
+                {
+                    await Task.Delay(20);
+                    return GoogleMapsElevationOutcome.Success(2200.0, 4.7);
+                }
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var view = new TilesViewerViewOption("view-dv", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var ctx = new TilesViewerDocumentContext
+            {
+                DocumentTitle = "DeerValley.rvt",
+                ActiveViewUniqueId = "view-dv",
+                EligibleViews = new[] { view },
+                GeolocationContext = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    NativeLatitudeDegrees = 0.0,
+                    NativeLongitudeDegrees = 0.0,
+                    ActiveLocationElevationFeet = 0.0,
+                    ProjectAddress = "Deer Valley, Park City, UT"
+                }
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+            coordinator.InitializeSession();
+            await coordinator.LocateDrawer.WaitForInitialLaunchAutoSeedAsync(TimeSpan.FromSeconds(2));
+            await Task.Delay(80);
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(VerticalDatumMode.LocalReference, coordinator.LocateDrawer.VerticalDatumMode);
+            Assert.AreEqual(2200.0, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            double expectedUndulation = Egm96GeoidGrid.GetUndulationMeters(40.6374, -111.4783);
+            Assert.AreEqual(2200.0 + expectedUndulation, host.SentLoadModels[0].Payload.Placement.Origin.EllipsoidHeightMeters, 1e-3);
+            Assert.IsEmpty(host.SentUpdatePlacements, "Background launch auto-seed must not emit pre-loadModel flyTo updates.");
+        }
+
+        [Test]
+        public async Task InitializeSession_TrulySurveyedDeerValley_UpgradesToSurveyedAslAndOrdersLoadModelBeforeRefreshedSetCamera()
+        {
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                // Complete asynchronously during ExportAndLoadViewAsync's 2 s wait so initial bundled snapshot
+                // runs in LocalReference and M3 triggers the awaited follow-up ReadViewCameraSnapshot in SurveyedAsl.
+                ElevationAsyncHandler = async (_, __, ___, ____) =>
+                {
+                    await Task.Delay(30);
+                    return GoogleMapsElevationOutcome.Success(2200.0, 4.7);
+                }
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var view = new TilesViewerViewOption("view-dv", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var ctx = new TilesViewerDocumentContext
+            {
+                DocumentTitle = "DeerValleySurveyed.rvt",
+                ActiveViewUniqueId = "view-dv",
+                EligibleViews = new[] { view },
+                GeolocationContext = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    NativeLatitudeDegrees = 40.6374,
+                    NativeLongitudeDegrees = -111.4783,
+                    ActiveLocationElevationFeet = 7218.0
+                }
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+            coordinator.InitializeSession();
+            await coordinator.LocateDrawer.WaitForInitialLaunchAutoSeedAsync(TimeSpan.FromSeconds(2));
+            await Task.Delay(50);
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, coordinator.LocateDrawer.VerticalDatumMode);
+            Assert.AreEqual(2200.0, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+
+            // First call is from bundled export in LocalReference; second is the awaited M3 refresh in SurveyedAsl.
+            Assert.AreEqual(2, adapter.ReadCameraSnapshotCalls.Count);
+            Assert.AreEqual(VerticalDatumMode.LocalReference, adapter.ReadCameraSnapshotCalls[0].Frame.VerticalDatumMode);
+            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, adapter.ReadCameraSnapshotCalls[1].Frame.VerticalDatumMode);
+
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.AreEqual(1, host.SentCameras.Count);
+            double expectedUndulation = Egm96GeoidGrid.GetUndulationMeters(40.6374, -111.4783);
+            Assert.AreEqual(expectedUndulation, host.SentLoadModels[0].Payload.Placement.Origin.EllipsoidHeightMeters, 1e-3);
+
+            int loadIndex = host.CallLog.IndexOf("loadModel");
+            int camIndex = host.CallLog.IndexOf("setCamera");
+            Assert.GreaterOrEqual(loadIndex, 0);
+            Assert.Greater(camIndex, loadIndex, "loadModel must always be sent strictly before setCamera.");
+        }
+
+        [Test]
+        public async Task InitializeSession_LateDatumUpgradeAfterTimeout_RefreshesCameraWhenInitialized()
+        {
+            var elevationTcs = new TaskCompletionSource<GoogleMapsElevationOutcome>();
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                ElevationAsyncHandler = (_, __, ___, ____) => elevationTcs.Task
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var view = new TilesViewerViewOption("view-dv", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var ctx = new TilesViewerDocumentContext
+            {
+                DocumentTitle = "DeerValleyLate.rvt",
+                ActiveViewUniqueId = "view-dv",
+                EligibleViews = new[] { view },
+                GeolocationContext = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    NativeLatitudeDegrees = 40.6374,
+                    NativeLongitudeDegrees = -111.4783,
+                    ActiveLocationElevationFeet = 7218.0
+                }
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+            coordinator.InitializeSession();
+            // Wait past the 2s bounded launch auto-seed timeout
+            await Task.Delay(2300);
+
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.AreEqual(1, host.SentCameras.Count);
+            // Initial bundled export recorded 1 call in LocalReference
+            Assert.AreEqual(1, adapter.ReadCameraSnapshotCalls.Count);
+            Assert.AreEqual(VerticalDatumMode.LocalReference, adapter.ReadCameraSnapshotCalls[0].Frame.VerticalDatumMode);
+
+            // Late auto-seed resolves and upgrades LocalReference -> SurveyedAsl
+            elevationTcs.SetResult(GoogleMapsElevationOutcome.Success(2200.0, 4.7));
+            await coordinator.LocateDrawer.WaitForInitialLaunchAutoSeedAsync(TimeSpan.FromSeconds(2));
+
+            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, coordinator.LocateDrawer.VerticalDatumMode);
+            Assert.AreEqual(2, adapter.ReadCameraSnapshotCalls.Count);
+            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, adapter.ReadCameraSnapshotCalls[1].Frame.VerticalDatumMode);
+            Assert.AreEqual(2, host.SentCameras.Count);
+            Assert.AreEqual(1, host.SentUpdatePlacements.Count);
+            Assert.AreNotEqual(true, host.SentUpdatePlacements[0].FlyTo);
+        }
+
+        [Test]
+        public async Task InitializeSession_LateDatumUpgradeBeforeHostInitialized_InvalidatesStalePendingCamera()
+        {
+            var elevationTcs = new TaskCompletionSource<GoogleMapsElevationOutcome>();
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                ElevationAsyncHandler = (_, __, ___, ____) => elevationTcs.Task
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var view = new TilesViewerViewOption("view-dv", "Perspective 1", isDefault3D: false, isPerspective: true, isActive: true);
+            var ctx = new TilesViewerDocumentContext
+            {
+                DocumentTitle = "DeerValleyPreInit.rvt",
+                ActiveViewUniqueId = "view-dv",
+                EligibleViews = new[] { view },
+                GeolocationContext = new GeolocationReadContextOutcome
+                {
+                    Succeeded = true,
+                    StorageState = GeolocationStorageState.None,
+                    NativeLatitudeDegrees = 40.6374,
+                    NativeLongitudeDegrees = -111.4783,
+                    ActiveLocationElevationFeet = 7218.0
+                }
+            };
+
+            var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+            coordinator.InitializeSession();
+            // Wait past the 2s bounded timeout while host is NOT yet initialized
+            await Task.Delay(2300);
+
+            // Initial bundled export recorded 1 call in LocalReference
+            Assert.AreEqual(1, adapter.ReadCameraSnapshotCalls.Count);
+            Assert.AreEqual(VerticalDatumMode.LocalReference, adapter.ReadCameraSnapshotCalls[0].Frame.VerticalDatumMode);
+
+            elevationTcs.SetResult(GoogleMapsElevationOutcome.Success(2200.0, 4.7));
+            await coordinator.LocateDrawer.WaitForInitialLaunchAutoSeedAsync(TimeSpan.FromSeconds(2));
+
+            Assert.AreEqual(2, adapter.ReadCameraSnapshotCalls.Count);
+            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, adapter.ReadCameraSnapshotCalls[1].Frame.VerticalDatumMode);
+
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(1, host.SentLoadModels.Count);
+            Assert.AreEqual(1, host.SentCameras.Count);
+            int loadIndex = host.CallLog.IndexOf("loadModel");
+            int camIndex = host.CallLog.IndexOf("setCamera");
+            Assert.Greater(camIndex, loadIndex);
+        }
+
+        [Test]
+        public async Task ExportAndLoadView_DisposeAndViewSwitchAbort_RedetectIsolated_AndBusyRefreshClearsPendingCamera()
+        {
+            var configProvider = new FakeGoogleMapsConfigProvider();
+
+            // A. Dispose during 2 s wait aborts without calling SendLoadModel
+            var tcsDispose = new TaskCompletionSource<GoogleMapsElevationOutcome>();
+            var restDispose = new FakeGoogleMapsRestClient { ElevationAsyncHandler = (_, __, ___, ____) => tcsDispose.Task };
+            using (var qg = new GoogleMapsQuotaGuard(restDispose, configProvider))
+            {
+                var viewA = new TilesViewerViewOption("view-a", "View A", false, true, true);
+                var ctx = new TilesViewerDocumentContext
+                {
+                    DocumentTitle = "DisposeTest.rvt",
+                    ActiveViewUniqueId = "view-a",
+                    EligibleViews = new[] { viewA },
+                    GeolocationContext = new GeolocationReadContextOutcome
+                    {
+                        Succeeded = true,
+                        StorageState = GeolocationStorageState.None,
+                        NativeLatitudeDegrees = 40.6374,
+                        NativeLongitudeDegrees = -111.4783
+                    }
+                };
+                var host = new Fake3DTilesViewerHost();
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(
+                    new FakeTilesViewerAdapter { ContextToReturn = ctx });
+                using (var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: qg))
+                {
+                    coordinator.InitializeSession();
+                    host.RaiseReady();
+                    host.RaiseInitialized();
+                    Assert.IsEmpty(host.SentLoadModels);
+                }
+
+                tcsDispose.TrySetResult(GoogleMapsElevationOutcome.Success(2200.0, 4.7));
+                await Task.Delay(50);
+                Assert.IsEmpty(host.SentLoadModels);
+            }
+
+            // B. Manual Redetect hanging does not stall concurrent view export
+            var tcsRedetect = new TaskCompletionSource<GoogleMapsElevationOutcome>();
+            DateTimeOffset clock = new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.Zero);
+            int callNum = 0;
+            var restRedetect = new FakeGoogleMapsRestClient
+            {
+                ElevationAsyncHandler = (_, __, ___, ____) =>
+                {
+                    callNum++;
+                    // First call fails so GoogleMapsQuotaGuard does not cache the coordinate;
+                    // second call (manual Redetect) hangs on tcsRedetect.
+                    return callNum == 1
+                        ? Task.FromResult(GoogleMapsElevationOutcome.Failure(GoogleMapsApiErrorKind.OfflineOrTimeout, "Transient"))
+                        : tcsRedetect.Task;
+                }
+            };
+            using (var qg = new GoogleMapsQuotaGuard(restRedetect, configProvider, () => clock))
+            {
+                var view1 = new TilesViewerViewOption("view-1", "View 1", false, true, true);
+                var ctx = new TilesViewerDocumentContext
+                {
+                    DocumentTitle = "RedetectIsolation.rvt",
+                    ActiveViewUniqueId = "view-1",
+                    EligibleViews = new[] { view1 },
+                    GeolocationContext = new GeolocationReadContextOutcome
+                    {
+                        Succeeded = true,
+                        StorageState = GeolocationStorageState.None,
+                        NativeLatitudeDegrees = 40.6374,
+                        NativeLongitudeDegrees = -111.4783
+                    }
+                };
+                var host = new Fake3DTilesViewerHost();
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(
+                    new FakeTilesViewerAdapter { ContextToReturn = ctx });
+                using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: qg);
+                coordinator.InitializeSession();
+                await coordinator.LocateDrawer.WaitForInitialLaunchAutoSeedAsync(TimeSpan.FromSeconds(2));
+                host.RaiseReady();
+                host.RaiseInitialized();
+                Assert.AreEqual(1, host.SentLoadModels.Count);
+
+                // Advance past endpoint cooldown so manual Redetect dispatches the hanging call
+                clock = clock.AddSeconds(5);
+                Task hangingRedetect = coordinator.LocateDrawer.RedetectLocationAsync();
+                Assert.IsFalse(hangingRedetect.IsCompleted);
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                coordinator.RefreshCommand.Execute(null);
+                sw.Stop();
+                Assert.AreEqual(2, host.SentLoadModels.Count);
+                Assert.Less(sw.ElapsedMilliseconds, 1000, "Manual Redetect must not stall view export.");
+
+                tcsRedetect.TrySetCanceled();
+            }
+
+            // C. Follow-up ReadViewCameraSnapshot BusyRejected clears _pendingSetCamera and updates status/diagnostic
+            var restBusy = new FakeGoogleMapsRestClient
+            {
+                // Complete asynchronously during the 2 s wait so M3 executes the follow-up ReadViewCameraSnapshot.
+                ElevationAsyncHandler = async (_, __, ___, ____) =>
+                {
+                    await Task.Delay(30);
+                    return GoogleMapsElevationOutcome.Success(2200.0, 4.7);
+                }
+            };
+            using (var qg = new GoogleMapsQuotaGuard(restBusy, configProvider))
+            {
+                var viewBusy = new TilesViewerViewOption("view-b", "View Busy", false, true, true);
+                var ctx = new TilesViewerDocumentContext
+                {
+                    DocumentTitle = "BusyRefresh.rvt",
+                    ActiveViewUniqueId = "view-b",
+                    EligibleViews = new[] { viewBusy },
+                    GeolocationContext = new GeolocationReadContextOutcome
+                    {
+                        Succeeded = true,
+                        StorageState = GeolocationStorageState.None,
+                        NativeLatitudeDegrees = 40.6374,
+                        NativeLongitudeDegrees = -111.4783,
+                        ActiveLocationElevationFeet = 7218.0
+                    }
+                };
+                var host = new Fake3DTilesViewerHost();
+                var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+                var dispatcher = new ManualDispatchAdapterDispatcher(adapter)
+                {
+                    InterceptStatus = t => t == typeof(CameraSnapshotOutcome) ? DispatchStatus.BusyRejected : (DispatchStatus?)null
+                };
+                using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: qg);
+                coordinator.InitializeSession();
+                await coordinator.LocateDrawer.WaitForInitialLaunchAutoSeedAsync(TimeSpan.FromSeconds(2));
+                await Task.Delay(60);
+                host.RaiseReady();
+                host.RaiseInitialized();
+
+                Assert.AreEqual(1, host.SentLoadModels.Count);
+                Assert.IsEmpty(host.SentCameras, "BusyRejected follow-up snapshot must clear stale _pendingSetCamera.");
+                StringAssert.Contains("busy", coordinator.DiagnosticMessage.ToLowerInvariant());
+                StringAssert.Contains("busy", coordinator.StatusMessage.ToLowerInvariant());
+            }
+
+            // D. Switching SelectedView during the 2 s wait aborts stale export without sending loadModel for the old view
+            var tcsSwitch = new TaskCompletionSource<GoogleMapsElevationOutcome>();
+            var restSwitch = new FakeGoogleMapsRestClient { ElevationAsyncHandler = (_, __, ___, ____) => tcsSwitch.Task };
+            using (var qg = new GoogleMapsQuotaGuard(restSwitch, configProvider))
+            {
+                var viewA = new TilesViewerViewOption("view-old", "Old View", false, true, true);
+                var viewB = new TilesViewerViewOption("view-new", "New View", false, true, false);
+                var ctx = new TilesViewerDocumentContext
+                {
+                    DocumentTitle = "SwitchTest.rvt",
+                    ActiveViewUniqueId = "view-old",
+                    EligibleViews = new[] { viewA, viewB },
+                    GeolocationContext = new GeolocationReadContextOutcome
+                    {
+                        Succeeded = true,
+                        StorageState = GeolocationStorageState.None,
+                        NativeLatitudeDegrees = 40.6374,
+                        NativeLongitudeDegrees = -111.4783
+                    }
+                };
+                var host = new Fake3DTilesViewerHost();
+                var adapter = new FakeTilesViewerAdapter { ContextToReturn = ctx };
+                var dispatcher = new SynchronousRevitDispatcher<Synthetic.Features.TilesViewer.Adapters.IRevitTilesViewerAdapter>(adapter);
+                using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: qg);
+                coordinator.InitializeSession();
+                host.RaiseReady();
+                host.RaiseInitialized();
+                Assert.IsEmpty(host.SentLoadModels);
+
+                // Switch view while initial auto-seed wait is still pending
+                coordinator.SelectedView = viewB;
+                tcsSwitch.TrySetResult(GoogleMapsElevationOutcome.Success(2200.0, 4.7));
+                await coordinator.LocateDrawer.WaitForInitialLaunchAutoSeedAsync(TimeSpan.FromSeconds(2));
+                await Task.Delay(50);
+
+                Assert.AreEqual(1, host.SentLoadModels.Count, "Only the newly selected view should emit loadModel.");
+                Assert.AreEqual("view-new", coordinator.LoadedGeometryViewUniqueId);
+            }
+        }
+
         private sealed class RecordingPromptService : IUserPromptService
         {
             private readonly Func<bool> _onConfirm;

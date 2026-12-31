@@ -395,11 +395,13 @@
                                    Foreground="{DynamicResource Synthetic.Brushes.TextPrimary}"/>
 
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                            <RadioButton Content="Ground Level"
+                            <RadioButton Content="Ground Level (Google Terrain)"
+                                         ToolTip="Anchors the Reference Level to Google terrain elevation."
                                          Margin="0,0,12,0"
                                          IsEnabled="{Binding CanEditLocation}"
                                          IsChecked="{Binding VerticalDatumMode, Converter={StaticResource EnumToBooleanConverter}, ConverterParameter={x:Static geo:VerticalDatumMode.LocalReference}}"/>
-                            <RadioButton Content="Surveyed Elevation"
+                            <RadioButton Content="Surveyed Elevation (Revit ASL)"
+                                         ToolTip="Uses Revit shared elevation directly as elevation above sea level."
                                          IsEnabled="{Binding CanEditLocation}"
                                          IsChecked="{Binding VerticalDatumMode, Converter={StaticResource EnumToBooleanConverter}, ConverterParameter={x:Static geo:VerticalDatumMode.SurveyedAsl}}"/>
                         </StackPanel>

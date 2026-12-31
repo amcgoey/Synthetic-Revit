@@ -458,14 +458,17 @@ namespace SyntheticTests.Features.TilesViewer
         }
 
         [Test]
-        public async Task InitializeSession_SavedAnchorOrSurveyedAslOrLinkedModel_SkipsOnlineAutoSeed()
+        public async Task InitializeSession_SavedAnchorAndLinkedModelSkipAutoSeed_WhileUnsavedNonZeroElevationChecksElevationOnce()
         {
             var configProvider = new FakeGoogleMapsConfigProvider();
-            var restClient = new FakeGoogleMapsRestClient();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                ElevationAsyncHandler = (_, __, ___, ____) => Task.FromResult(GoogleMapsElevationOutcome.Success(12.5, 4.7))
+            };
             using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
             var host = new Fake3DTilesViewerHost();
 
-            // 1. Saved anchor
+            // 1. Saved anchor skips online auto-seed
             var savedCtx = BuildContext(
                 GeolocationStorageState.Valid,
                 new GeolocationAnchor { SchemaVersion = 1, LatitudeDegrees = 40.7128, LongitudeDegrees = -74.0060 },
@@ -478,7 +481,11 @@ namespace SyntheticTests.Features.TilesViewer
                 await c1.LocateDrawer.WaitForPendingOnlineLookupAsync();
             }
 
-            // 2. SurveyedAsl native SiteLocation (non-zero ActiveLocationElevationFeet)
+            Assert.AreEqual(0, restClient.GeocodeAddresses.Count);
+            Assert.AreEqual(0, restClient.ElevationCoords.Count);
+
+            // 2. Unsaved non-zero ActiveLocationElevationFeet (50 ft = 15.24 m) starts LocalReference offline
+            //    and runs 1 Elevation API lookup to evaluate ShouldUpgradeToSurveyedAsl (|15.24 - 12.5| <= 50 m -> upgrades).
             var surveyedCtx = BuildContext(
                 GeolocationStorageState.None,
                 nativeLatDeg: 37.7749,
@@ -491,9 +498,14 @@ namespace SyntheticTests.Features.TilesViewer
             {
                 c2.InitializeSession();
                 await c2.LocateDrawer.WaitForPendingOnlineLookupAsync();
+                Assert.AreEqual(VerticalDatumMode.SurveyedAsl, c2.LocateDrawer.VerticalDatumMode);
+                Assert.AreEqual(12.5, c2.LocateDrawer.GroundElevationAslMeters, 1e-6);
             }
 
-            // 3. Linked model anchor candidate
+            Assert.AreEqual(0, restClient.GeocodeAddresses.Count);
+            Assert.AreEqual(1, restClient.ElevationCoords.Count);
+
+            // 3. Linked model anchor candidate skips online auto-seed
             var linkedCtx = BuildContext(
                 GeolocationStorageState.None,
                 nativeLatDeg: 0.0,
@@ -520,7 +532,7 @@ namespace SyntheticTests.Features.TilesViewer
             }
 
             Assert.AreEqual(0, restClient.GeocodeAddresses.Count);
-            Assert.AreEqual(0, restClient.ElevationCoords.Count);
+            Assert.AreEqual(1, restClient.ElevationCoords.Count);
         }
 
         [TestCase(GoogleMapsApiErrorKind.RequestDenied, "HTTP 403 REQUEST_DENIED for key=AIzaFakeKey1234567890", "REQUEST_DENIED")]
@@ -2354,6 +2366,272 @@ namespace SyntheticTests.Features.TilesViewer
             Assert.AreEqual(1, adapter.SavedAnchors.Count);
             Assert.AreEqual("Level 2", adapter.SavedAnchors[0].ReferenceLevelName);
             Assert.AreEqual(12.0, adapter.SavedAnchors[0].ReferenceLevelInternalZFeet, 1e-6);
+        }
+
+        private sealed class TrackingSynchronizationContext : SynchronizationContext
+        {
+            public int PostCount { get; private set; }
+
+            public override void Post(SendOrPostCallback d, object? state)
+            {
+                PostCount++;
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    SynchronizationContext? previous = Current;
+                    SetSynchronizationContext(this);
+                    try
+                    {
+                        d(state);
+                    }
+                    finally
+                    {
+                        SetSynchronizationContext(previous);
+                    }
+                });
+            }
+        }
+
+        [Test]
+        public async Task WaitForPendingOnlineLookupAsync_WithTimeout_ResumesOnCallerSynchronizationContext()
+        {
+            var elevationTcs = new TaskCompletionSource<GoogleMapsElevationOutcome>();
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                ElevationAsyncHandler = (_, __, ___, ____) => elevationTcs.Task
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(GeolocationStorageState.None, nativeLatDeg: 40.6374, nativeLonDeg: -111.4783)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+
+            var trackingContext = new TrackingSynchronizationContext();
+            SynchronizationContext? priorContext = SynchronizationContext.Current;
+            SynchronizationContext? contextAfterTimeout = null;
+            SynchronizationContext? contextAfterCompletion = null;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(trackingContext);
+                coordinator.InitializeSession();
+
+                await coordinator.LocateDrawer.WaitForPendingOnlineLookupAsync(TimeSpan.FromMilliseconds(25));
+                contextAfterTimeout = SynchronizationContext.Current;
+
+                elevationTcs.SetResult(GoogleMapsElevationOutcome.Success(2200.0, 4.7));
+                await coordinator.LocateDrawer.WaitForPendingOnlineLookupAsync(TimeSpan.FromSeconds(2));
+                contextAfterCompletion = SynchronizationContext.Current;
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(priorContext);
+            }
+
+            Assert.AreSame(trackingContext, contextAfterTimeout);
+            Assert.AreSame(trackingContext, contextAfterCompletion);
+            Assert.Greater(trackingContext.PostCount, 0);
+        }
+
+        [Test]
+        public async Task ApplyGeocodeCandidateAsync_WhenInSurveyedAsl_SwitchesToLocalReferenceAppliesTerrainAndKeepsFlyTo()
+        {
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                GeocodeAsyncHandler = (_, __, ___) => Task.FromResult(GoogleMapsGeocodeOutcome.Success(new[]
+                {
+                    new GoogleMapsGeocodeCandidate("Deer Valley Resort, Park City, UT", 40.6374, -111.4783)
+                })),
+                ElevationAsyncHandler = (_, __, ___, ____) => Task.FromResult(GoogleMapsElevationOutcome.Success(2200.0, 4.7))
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 40.7128,
+                LongitudeDegrees = -74.0060,
+                VerticalDatumMode = VerticalDatumMode.SurveyedAsl,
+                GroundElevationAslMeters = 0.0
+            };
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(GeolocationStorageState.Valid, savedAnchor)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, coordinator.LocateDrawer.VerticalDatumMode);
+
+            coordinator.LocateDrawer.SearchQuery = "Deer Valley Resort";
+            await coordinator.LocateDrawer.SearchAddressAsync();
+
+            Assert.AreEqual(VerticalDatumMode.LocalReference, coordinator.LocateDrawer.VerticalDatumMode);
+            Assert.AreEqual(2200.0, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+            Assert.IsTrue(coordinator.LocateDrawer.IsDirty);
+            Assert.AreEqual(1, host.SentUpdatePlacements.Count);
+            Assert.AreEqual(true, host.SentUpdatePlacements[0].FlyTo);
+        }
+
+        [Test]
+        public async Task ManualToggle_SurveyedAslToLocalReference_AutoFetchesOnceWithSinglePushAndCachesZeroSeaLevelTerrain()
+        {
+            var elevationTcs = new TaskCompletionSource<GoogleMapsElevationOutcome>();
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                ElevationAsyncHandler = (_, __, ___, ____) => elevationTcs.Task
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 42.3601,
+                LongitudeDegrees = -71.0589,
+                VerticalDatumMode = VerticalDatumMode.SurveyedAsl,
+                GroundElevationAslMeters = 0.0,
+                VerticalNudgeMeters = 3.0
+            };
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(GeolocationStorageState.Valid, savedAnchor)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            Assert.IsEmpty(host.SentUpdatePlacements);
+
+            // Toggle SurveyedAsl -> LocalReference: suppresses transient 0 m push while lookup is pending
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.LocalReference;
+            Assert.AreEqual(1, restClient.ElevationCoords.Count);
+            Assert.IsEmpty(host.SentUpdatePlacements, "Transient 0 m push must be suppressed while fetching terrain.");
+
+            // Return true 0.0 m coastal terrain
+            elevationTcs.SetResult(GoogleMapsElevationOutcome.Success(0.0, 4.7));
+            await coordinator.LocateDrawer.WaitForPendingOnlineLookupAsync();
+
+            Assert.AreEqual(1, host.SentUpdatePlacements.Count, "Expected single placement push after fetch completes.");
+            Assert.AreNotEqual(true, host.SentUpdatePlacements[0].FlyTo);
+            Assert.AreEqual(0.0, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+            Assert.AreEqual(0.0, coordinator.LocateDrawer.VerticalNudgeMeters, 1e-6);
+
+            // Toggle back to SurveyedAsl and return to LocalReference: true 0.0 m is cached -> NO second API call
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.SurveyedAsl;
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.LocalReference;
+            await coordinator.LocateDrawer.WaitForPendingOnlineLookupAsync();
+
+            Assert.AreEqual(1, restClient.ElevationCoords.Count, "Cached true 0.0 m coastal terrain must not be re-fetched.");
+            Assert.AreEqual(3, host.SentUpdatePlacements.Count);
+        }
+
+        [Test]
+        public async Task ManualToggle_SurveyedAslToLocalReference_WhenCancelledByRapidToggle_IgnoresStaleResponse()
+        {
+            var elevationTcs = new TaskCompletionSource<GoogleMapsElevationOutcome>();
+            CancellationToken capturedToken = default;
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                ElevationAsyncHandler = (_, __, ___, ct) =>
+                {
+                    capturedToken = ct;
+                    return elevationTcs.Task;
+                }
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var savedAnchor = new GeolocationAnchor
+            {
+                SchemaVersion = 1,
+                LatitudeDegrees = 40.6374,
+                LongitudeDegrees = -111.4783,
+                VerticalDatumMode = VerticalDatumMode.SurveyedAsl,
+                GroundElevationAslMeters = 0.0
+            };
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(GeolocationStorageState.Valid, savedAnchor)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+            coordinator.InitializeSession();
+            host.RaiseReady();
+            host.RaiseInitialized();
+
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.LocalReference;
+            Assert.IsFalse(capturedToken.IsCancellationRequested);
+
+            // Rapidly toggle back to SurveyedAsl before fetch finishes
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.SurveyedAsl;
+            Assert.IsTrue(capturedToken.IsCancellationRequested);
+
+            // Late failure arrives after cancellation
+            elevationTcs.SetResult(GoogleMapsElevationOutcome.Failure(GoogleMapsApiErrorKind.OfflineOrTimeout, "Timed out"));
+            await coordinator.LocateDrawer.WaitForPendingOnlineLookupAsync();
+
+            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, coordinator.LocateDrawer.VerticalDatumMode);
+            Assert.IsFalse(coordinator.LocateDrawer.HasErrorBanner);
+            Assert.AreEqual(1, host.SentUpdatePlacements.Count, "Only the SurveyedAsl push should have been sent.");
+        }
+
+        [Test]
+        public async Task ElevationLookupFailure_KeepsLocalReferenceFallsBackToZeroAndIncludesFallbackHint()
+        {
+            var configProvider = new FakeGoogleMapsConfigProvider();
+            var restClient = new FakeGoogleMapsRestClient
+            {
+                ElevationAsyncHandler = (_, __, ___, ____) =>
+                    Task.FromResult(GoogleMapsElevationOutcome.Failure(GoogleMapsApiErrorKind.OfflineOrTimeout, "Network unreachable"))
+            };
+            using var quotaGuard = new GoogleMapsQuotaGuard(restClient, configProvider);
+
+            var adapter = new FakeTilesViewerAdapter
+            {
+                ContextToReturn = BuildContext(
+                    GeolocationStorageState.None,
+                    nativeLatDeg: 40.6374,
+                    nativeLonDeg: -111.4783)
+            };
+            var host = new Fake3DTilesViewerHost();
+            var dispatcher = new SynchronousRevitDispatcher<IRevitTilesViewerAdapter>(adapter);
+
+            using var coordinator = new TilesViewerCoordinator(dispatcher, host, configProvider, quotaGuard: quotaGuard);
+            coordinator.InitializeSession();
+            await coordinator.LocateDrawer.WaitForPendingOnlineLookupAsync();
+
+            Assert.AreEqual(VerticalDatumMode.LocalReference, coordinator.LocateDrawer.VerticalDatumMode);
+            Assert.AreEqual(0.0, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+            Assert.IsTrue(coordinator.LocateDrawer.HasErrorBanner);
+            StringAssert.Contains("Using 0 m fallback", coordinator.LocateDrawer.ErrorBannerMessage);
+            StringAssert.Contains("Pick Street Grade on Map", coordinator.LocateDrawer.ErrorBannerMessage);
+
+            // Same actionable hint on manual SurveyedAsl -> LocalReference failure
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.SurveyedAsl;
+            coordinator.LocateDrawer.VerticalDatumMode = VerticalDatumMode.LocalReference;
+            await coordinator.LocateDrawer.WaitForPendingOnlineLookupAsync();
+
+            Assert.AreEqual(VerticalDatumMode.LocalReference, coordinator.LocateDrawer.VerticalDatumMode);
+            Assert.AreEqual(0.0, coordinator.LocateDrawer.GroundElevationAslMeters, 1e-6);
+            StringAssert.Contains("Using 0 m fallback", coordinator.LocateDrawer.ErrorBannerMessage);
+            StringAssert.Contains("Pick Street Grade on Map", coordinator.LocateDrawer.ErrorBannerMessage);
         }
     }
 }
