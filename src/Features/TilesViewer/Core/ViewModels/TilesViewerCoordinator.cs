@@ -78,13 +78,18 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private LoadModelPayload? _lastSentLoadModel;
         private byte[]? _lastSentGlbBytes;
         private SetCameraPayload? _pendingSetCamera;
+        private VerticalDatumMode? _pendingSetCameraDatumMode;
         private SetCameraPayload? _lastSentSetCamera;
+        private VerticalDatumMode? _lastSentSetCameraDatumMode;
         private SetSunPayload? _pendingSetSun;
         private SetSunPayload? _lastSentSetSun;
         private SetSafeFramePayload? _pendingSetSafeFrame;
         private IDisposable? _dirtyDebounceTimer;
         private Task<bool>? _saveAndCloseTask;
         private CancellationTokenSource? _activePngCaptureCts;
+        private long _exportSequence;
+        private long _lateDatumRefreshSequence;
+        private bool _isAwaitingLateDatumCameraRefresh;
 
         public TilesViewerCoordinator(
             ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
@@ -122,7 +127,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 () => _disposed,
                 quotaGuard,
                 SyncPlacementBannersFromLocateDrawer,
-                selectionService);
+                selectionService,
+                () => HasLoadedModel);
             ViewsDrawer = new ViewsDrawerViewModel(
                 view => SelectedView = view,
                 SendCameraFromViewsDrawer,
@@ -1979,6 +1985,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private async Task ExportAndLoadViewAsync(TilesViewerViewOption view, bool syncCamera = true)
         {
+            long exportId = ++_exportSequence;
+            ++_lateDatumRefreshSequence;
+            _isAwaitingLateDatumCameraRefresh = false;
             try
             {
                 IsExporting = true;
@@ -1988,6 +1997,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 GeolocationFrame? liveFrame = syncCamera
                     ? LocateDrawer.BuildCurrentPlacement().ResolvedFrame
                     : null;
+                VerticalDatumMode? initialDatumMode = liveFrame?.VerticalDatumMode;
 
                 RevitDispatchOutcome<TilesViewerCameraAndExportOutcome> outcome =
                     await _dispatcher.DispatchAsync<(string ViewId, GeolocationFrame? Frame, bool SyncCamera), TilesViewerCameraAndExportOutcome>(
@@ -2002,12 +2012,10 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                             },
                         RevitDispatchMode.RejectIfBusy);
 
-                if (_disposed)
+                if (_disposed || !string.Equals(SelectedView?.UniqueId, view.UniqueId, StringComparison.Ordinal))
                 {
                     return;
                 }
-
-                IsExporting = false;
 
                 if (!outcome.IsSuccess || outcome.Value == null)
                 {
@@ -2049,6 +2057,13 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     RevertSelectedViewOnRejection();
                     DiagnosticMessage = $"Export of '{view.Name}' did not succeed ({exportedGlb.Status}).";
                     StatusMessage = "Export failed.";
+                    return;
+                }
+
+                await LocateDrawer.WaitForInitialLaunchAutoSeedAsync(TimeSpan.FromSeconds(2));
+
+                if (_disposed || !string.Equals(SelectedView?.UniqueId, view.UniqueId, StringComparison.Ordinal))
+                {
                     return;
                 }
 
@@ -2095,31 +2110,94 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 _previousSelectedView = view;
                 IsModelDirty = false;
 
+                bool snapshotRefreshFailed = false;
                 if (syncCamera &&
-                    outcome.Value.CameraSnapshot != null &&
-                    outcome.Value.CameraSnapshot.Succeeded &&
-                    outcome.Value.CameraSnapshot.Snapshot != null &&
-                    SelectedView != null &&
-                    string.Equals(outcome.Value.CameraSnapshot.Snapshot.ViewUniqueId, SelectedView.UniqueId, StringComparison.Ordinal))
+                    initialDatumMode.HasValue &&
+                    placement.ResolvedFrame != null &&
+                    initialDatumMode.Value != placement.ResolvedFrame.VerticalDatumMode)
+                {
+                    RevitDispatchOutcome<CameraSnapshotOutcome> refreshOutcome =
+                        await _dispatcher.DispatchAsync<(string ViewId, GeolocationFrame Frame), CameraSnapshotOutcome>(
+                            (view.UniqueId, placement.ResolvedFrame),
+                            (adapter, input, _, __) => adapter.ReadViewCameraSnapshot(input.ViewId, input.Frame),
+                            RevitDispatchMode.CoalesceLatest);
+
+                    if (_disposed || !string.Equals(SelectedView?.UniqueId, view.UniqueId, StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    if (!refreshOutcome.IsSuccess || refreshOutcome.Value == null)
+                    {
+                        snapshotRefreshFailed = true;
+                        _pendingSetCamera = null;
+                        _pendingSetCameraDatumMode = null;
+                        StatusMessage = FormatDispatchRejectionStatus(refreshOutcome.Status);
+                        if (refreshOutcome.Status == DispatchStatus.BusyRejected)
+                        {
+                            _hasPlacementDiagnostic = false;
+                            DiagnosticMessage = "Revit is currently busy; camera alignment could not refresh after datum upgrade. Click Refresh to sync camera.";
+                        }
+                        else if (refreshOutcome.Status == DispatchStatus.Faulted || refreshOutcome.Status == DispatchStatus.NoActiveDocument)
+                        {
+                            _hasPlacementDiagnostic = false;
+                            DiagnosticMessage = Scrub(refreshOutcome.ErrorMessage ?? StatusMessage);
+                        }
+                    }
+                    else if (!refreshOutcome.Value.Succeeded || refreshOutcome.Value.Snapshot == null)
+                    {
+                        snapshotRefreshFailed = true;
+                        _pendingSetCamera = null;
+                        _pendingSetCameraDatumMode = null;
+                        DiagnosticMessage = Scrub(refreshOutcome.Value.ErrorMessage ?? $"Unable to read camera for '{view.Name}'.");
+                        StatusMessage = refreshOutcome.Value.IsViewNotFound
+                            ? $"View '{view.Name}' is no longer available."
+                            : "Failed to read view camera.";
+                    }
+                    else
+                    {
+                        _pendingSetCamera = ViewsDrawer.ApplyCameraSnapshot(
+                            refreshOutcome.Value.Snapshot,
+                            preservePosition: false);
+                        _pendingSetCameraDatumMode = placement.ResolvedFrame.VerticalDatumMode;
+                        _pendingSetSun = ViewsDrawer.BuildCurrentSetSunPayload();
+                    }
+                }
+                else if (syncCamera &&
+                         outcome.Value.CameraSnapshot != null &&
+                         outcome.Value.CameraSnapshot.Succeeded &&
+                         outcome.Value.CameraSnapshot.Snapshot != null &&
+                         SelectedView != null &&
+                         string.Equals(outcome.Value.CameraSnapshot.Snapshot.ViewUniqueId, SelectedView.UniqueId, StringComparison.Ordinal))
                 {
                     _pendingSetCamera = ViewsDrawer.ApplyCameraSnapshot(
                         outcome.Value.CameraSnapshot.Snapshot,
                         preservePosition: false);
+                    _pendingSetCameraDatumMode = placement.ResolvedFrame?.VerticalDatumMode;
                     _pendingSetSun = ViewsDrawer.BuildCurrentSetSunPayload();
                 }
 
-                StatusMessage = $"Prepared '{view.Name}' ({exportedGlb.TriangleCount:N0} triangles).";
+                if (!snapshotRefreshFailed)
+                {
+                    StatusMessage = $"Prepared '{view.Name}' ({exportedGlb.TriangleCount:N0} triangles).";
+                }
 
                 TryFlushPendingLoadModel();
             }
             catch (Exception ex)
             {
-                if (!_disposed)
+                if (!_disposed && exportId == _exportSequence)
                 {
-                    IsExporting = false;
                     RevertSelectedViewOnRejection();
                     DiagnosticMessage = Scrub(ex.Message);
                     StatusMessage = "Export failed.";
+                }
+            }
+            finally
+            {
+                if (!_disposed && exportId == _exportSequence)
+                {
+                    IsExporting = false;
                 }
             }
         }
@@ -2201,7 +2279,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 }
 
                 SetCameraPayload payload = ViewsDrawer.ApplyCameraSnapshot(snapshot, preservePosition: false);
-                SendCameraFromViewsDrawer(payload);
+                SendCameraFromViewsDrawer(payload, liveFrame.VerticalDatumMode);
                 SetSunPayload? sunPayload = ViewsDrawer.BuildCurrentSetSunPayload();
                 if (sunPayload != null)
                 {
@@ -2307,8 +2385,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             // 3. Replay active setCamera (always preservePosition = false on fresh host init)
             SetCameraPayload? pendingCam = _pendingSetCamera;
+            VerticalDatumMode? pendingCamDatum = _pendingSetCameraDatumMode;
             _pendingSetCamera = null;
-            if (pendingCam != null || wasCrashReplay || _lastSentSetCamera != null)
+            _pendingSetCameraDatumMode = null;
+            if (!_isAwaitingLateDatumCameraRefresh &&
+                (pendingCam != null || wasCrashReplay || _lastSentSetCamera != null))
             {
                 SetCameraPayload? replayCam = ViewsDrawer.BuildCurrentSetCameraPayload(preservePosition: false)
                     ?? pendingCam
@@ -2317,6 +2398,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 {
                     replayCam.PreservePosition = false;
                     _lastSentSetCamera = replayCam;
+                    _lastSentSetCameraDatumMode = pendingCamDatum ?? _lastSentSetCameraDatumMode;
                     _host.SendSetCamera(replayCam);
                 }
             }
@@ -2369,12 +2451,18 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private void SendCameraFromViewsDrawer(SetCameraPayload payload)
         {
+            SendCameraFromViewsDrawer(payload, LocateDrawer.BuildCurrentPlacement().ResolvedFrame?.VerticalDatumMode);
+        }
+
+        private void SendCameraFromViewsDrawer(SetCameraPayload payload, VerticalDatumMode? datumMode)
+        {
             if (_disposed || payload == null)
             {
                 return;
             }
 
             _lastSentSetCamera = payload;
+            _lastSentSetCameraDatumMode = datumMode;
             if (_isInitialized)
             {
                 _host.SendSetCamera(payload);
@@ -2382,6 +2470,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             else
             {
                 _pendingSetCamera = payload;
+                _pendingSetCameraDatumMode = datumMode;
             }
         }
 
@@ -2435,8 +2524,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 if (_pendingSetCamera != null)
                 {
                     SetCameraPayload cameraPayload = _pendingSetCamera;
+                    VerticalDatumMode? cameraDatum = _pendingSetCameraDatumMode;
                     _pendingSetCamera = null;
+                    _pendingSetCameraDatumMode = null;
                     _lastSentSetCamera = cameraPayload;
+                    _lastSentSetCameraDatumMode = cameraDatum;
                     _host.SendSetCamera(cameraPayload);
                 }
 
@@ -2823,6 +2915,130 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 _hasPlacementDiagnostic = false;
                 DiagnosticMessage = string.Empty;
             }
+
+            VerticalDatumMode? nextDatumMode = placement.ResolvedFrame?.VerticalDatumMode;
+            if (!nextDatumMode.HasValue ||
+                placement.ResolvedFrame == null ||
+                !LocateDrawer.IsApplyingLaunchAutoSeedResult)
+            {
+                return;
+            }
+
+            bool shouldRefreshForDatumFlip = false;
+            if (_pendingSetCamera != null &&
+                _pendingSetCameraDatumMode.HasValue &&
+                _pendingSetCameraDatumMode.Value != nextDatumMode.Value)
+            {
+                _pendingSetCamera = null;
+                _pendingSetCameraDatumMode = null;
+                shouldRefreshForDatumFlip = true;
+            }
+            else if (_pendingSetCamera == null &&
+                     (HasLoadedModel || !_isInitialized) &&
+                     _lastSentSetCameraDatumMode.HasValue &&
+                     _lastSentSetCameraDatumMode.Value != nextDatumMode.Value)
+            {
+                shouldRefreshForDatumFlip = true;
+            }
+            else if (!_isInitialized &&
+                     _pendingSetCamera == null &&
+                     _pendingLoadModel != null &&
+                     !IsExporting)
+            {
+                shouldRefreshForDatumFlip = true;
+            }
+
+            if (shouldRefreshForDatumFlip && SelectedView != null)
+            {
+                _ = RefreshCameraSnapshotForDatumFlipAsync(SelectedView, placement.ResolvedFrame);
+            }
+        }
+
+        private async Task RefreshCameraSnapshotForDatumFlipAsync(
+            TilesViewerViewOption view,
+            GeolocationFrame upgradedFrame)
+        {
+            long refreshId = ++_lateDatumRefreshSequence;
+            _isAwaitingLateDatumCameraRefresh = true;
+            try
+            {
+                RevitDispatchOutcome<CameraSnapshotOutcome> outcome =
+                    await _dispatcher.DispatchAsync<(string ViewId, GeolocationFrame Frame), CameraSnapshotOutcome>(
+                        (view.UniqueId, upgradedFrame),
+                        (adapter, input, _, __) => adapter.ReadViewCameraSnapshot(input.ViewId, input.Frame),
+                        RevitDispatchMode.CoalesceLatest);
+
+                if (refreshId == _lateDatumRefreshSequence)
+                {
+                    _isAwaitingLateDatumCameraRefresh = false;
+                }
+
+                if (_disposed ||
+                    refreshId != _lateDatumRefreshSequence ||
+                    !string.Equals(SelectedView?.UniqueId, view.UniqueId, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                if (outcome.Status == DispatchStatus.Superseded || outcome.Status == DispatchStatus.Cancelled)
+                {
+                    return;
+                }
+
+                if (!outcome.IsSuccess || outcome.Value == null)
+                {
+                    _pendingSetCamera = null;
+                    _pendingSetCameraDatumMode = null;
+                    StatusMessage = FormatDispatchRejectionStatus(outcome.Status);
+                    if (outcome.Status == DispatchStatus.BusyRejected)
+                    {
+                        _hasPlacementDiagnostic = false;
+                        DiagnosticMessage = "Revit is currently busy; camera alignment could not refresh after datum upgrade. Click Refresh to sync camera.";
+                    }
+                    else if (outcome.Status == DispatchStatus.Faulted || outcome.Status == DispatchStatus.NoActiveDocument)
+                    {
+                        _hasPlacementDiagnostic = false;
+                        DiagnosticMessage = Scrub(outcome.ErrorMessage ?? StatusMessage);
+                    }
+
+                    return;
+                }
+
+                CameraSnapshotOutcome snapshotOutcome = outcome.Value;
+                if (!snapshotOutcome.Succeeded || snapshotOutcome.Snapshot == null)
+                {
+                    _pendingSetCamera = null;
+                    _pendingSetCameraDatumMode = null;
+                    DiagnosticMessage = Scrub(snapshotOutcome.ErrorMessage ?? $"Unable to read camera for '{view.Name}'.");
+                    StatusMessage = snapshotOutcome.IsViewNotFound
+                        ? $"View '{view.Name}' is no longer available."
+                        : "Failed to read view camera.";
+                    return;
+                }
+
+                if (!string.Equals(snapshotOutcome.Snapshot.ViewUniqueId, view.UniqueId, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                SetCameraPayload payload = ViewsDrawer.ApplyCameraSnapshot(snapshotOutcome.Snapshot, preservePosition: false);
+                SendCameraFromViewsDrawer(payload, upgradedFrame.VerticalDatumMode);
+            }
+            catch (Exception ex)
+            {
+                if (refreshId == _lateDatumRefreshSequence)
+                {
+                    _isAwaitingLateDatumCameraRefresh = false;
+                }
+
+                if (!_disposed &&
+                    refreshId == _lateDatumRefreshSequence &&
+                    string.Equals(SelectedView?.UniqueId, view.UniqueId, StringComparison.Ordinal))
+                {
+                    DiagnosticMessage = Scrub(ex.Message);
+                    StatusMessage = "Failed to read view camera.";
+                }
+            }
         }
 
         private string Scrub(string? text)
@@ -2839,6 +3055,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             _disposed = true;
+            _isAwaitingLateDatumCameraRefresh = false;
             CancelActivePngCapture();
             LocateDrawer.Dispose();
             ViewsDrawer.Dispose();
@@ -2849,7 +3066,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _lastSentLoadModel = null;
             _lastSentGlbBytes = null;
             _pendingSetCamera = null;
+            _pendingSetCameraDatumMode = null;
             _lastSentSetCamera = null;
+            _lastSentSetCameraDatumMode = null;
             _pendingSetSun = null;
             _lastSentSetSun = null;
             _dispatcher.IsBusyChanged -= OnDispatcherIsBusyChanged;

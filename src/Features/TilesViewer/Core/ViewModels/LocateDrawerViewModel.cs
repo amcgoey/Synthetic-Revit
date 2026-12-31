@@ -46,6 +46,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
     {
         private const double BostonFallbackLatitudeDegrees = 42.36;
         private const double BostonFallbackLongitudeDegrees = -71.06;
+        private const string ElevationFallbackHint =
+            "Using 0 m fallback — enter Ground Elevation (ASL) manually or click Pick Street Grade on Map.";
         public const string NavigateInteractionMode = "navigate";
 
         private readonly ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> _dispatcher;
@@ -56,11 +58,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private readonly Func<string?, string> _scrub;
         private readonly Action<string>? _setStatus;
         private readonly Func<bool> _isDisposed;
+        private readonly Func<bool> _hasLoadedModel;
         private readonly Action? _onDraftPlacementChanged;
         private readonly CancellationTokenSource _sessionCts = new CancellationTokenSource();
+        private readonly Dictionary<(long LatE6, long LonE6), double> _fetchedTerrainMeters =
+            new Dictionary<(long LatE6, long LonE6), double>();
 
         private CancellationTokenSource? _lookupCts;
         private Task _activeOnlineLookupTask = Task.CompletedTask;
+        private Task _initialAutoSeedTask = Task.CompletedTask;
+        private bool _isApplyingLaunchAutoSeedResult;
         private long _draftGeneration;
         private long _activeSearchRequestId;
         private bool _hasAttemptedLaunchAutoSeed;
@@ -119,7 +126,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             Func<bool>? isDisposed = null,
             GoogleMapsQuotaGuard? quotaGuard = null,
             Action? onDraftPlacementChanged = null,
-            ISingleItemSelectionService? selectionService = null)
+            ISingleItemSelectionService? selectionService = null,
+            Func<bool>? hasLoadedModel = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -128,6 +136,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             _scrub = scrub ?? (s => s ?? string.Empty);
             _setStatus = setStatus;
             _isDisposed = isDisposed ?? (() => false);
+            _hasLoadedModel = hasLoadedModel ?? (() => true);
             _quotaGuard = quotaGuard;
             _onDraftPlacementChanged = onDraftPlacementChanged;
 
@@ -327,6 +336,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         internal event Action<TilesViewerPlacementOutcome>? PlacementUpdated;
 
         internal bool IsLocalOperationBusy => _isLocalOperationBusy;
+        internal bool IsApplyingLaunchAutoSeedResult => _isApplyingLaunchAutoSeedResult;
 
         public bool IsRevitBusy
         {
@@ -550,9 +560,27 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         _draftGeneration++;
                         _draftAnchor.VerticalDatumMode = value;
                         IsDirty = true;
-                        if (value == VerticalDatumMode.SurveyedAsl && IsPickStreetGradeActive)
+
+                        if (value == VerticalDatumMode.SurveyedAsl)
                         {
-                            SetInteractionMode(ViewerInteractionModes.Navigate);
+                            CancelPendingLookup();
+                            if (IsPickStreetGradeActive)
+                            {
+                                SetInteractionMode(ViewerInteractionModes.Navigate);
+                            }
+
+                            _onDraftPlacementChanged?.Invoke();
+                            PushPlacementUpdate(flyTo: false);
+                            return;
+                        }
+
+                        if (_quotaGuard != null &&
+                            HasValidNonZeroCoordinates(_draftAnchor.LatitudeDegrees, _draftAnchor.LongitudeDegrees) &&
+                            !_fetchedTerrainMeters.ContainsKey(
+                                ToTerrainCacheKey(_draftAnchor.LatitudeDegrees, _draftAnchor.LongitudeDegrees)))
+                        {
+                            _activeOnlineLookupTask = FetchTerrainElevationForCurrentDraftAsync();
+                            return;
                         }
 
                         _onDraftPlacementChanged?.Invoke();
@@ -913,7 +941,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     _hasAttemptedLaunchAutoSeed = true;
                     if (ShouldRunOnlineAutoSeed(_latestGeoContext, seed))
                     {
-                        _activeOnlineLookupTask = RunSmartAutoSeedAsync(_latestGeoContext, seed, isRedetect: false);
+                        Task autoSeedTask = RunSmartAutoSeedAsync(_latestGeoContext, seed, isRedetect: false);
+                        _initialAutoSeedTask = autoSeedTask;
+                        _activeOnlineLookupTask = autoSeedTask;
                     }
                 }
             }
@@ -926,7 +956,51 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             return TilesViewerPlacementBuilder.BuildForAnchor(_latestGeoContext, !IsReadOnlySchema ? _draftAnchor : null);
         }
 
-        public Task WaitForPendingOnlineLookupAsync() => _activeOnlineLookupTask;
+        public Task WaitForPendingOnlineLookupAsync(TimeSpan? timeout = null) =>
+            WaitWithOptionalTimeoutAsync(_activeOnlineLookupTask, timeout);
+
+        public Task WaitForInitialLaunchAutoSeedAsync(TimeSpan timeout) =>
+            WaitWithOptionalTimeoutAsync(_initialAutoSeedTask, timeout);
+
+        private static async Task WaitWithOptionalTimeoutAsync(Task pending, TimeSpan? timeout)
+        {
+            if (pending == null)
+            {
+                return;
+            }
+
+            if (pending.IsCompleted)
+            {
+                await pending;
+                return;
+            }
+
+            if (timeout == null)
+            {
+                await pending;
+                return;
+            }
+
+            if (timeout.Value <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            using var delayCts = new CancellationTokenSource();
+            try
+            {
+                Task delayTask = Task.Delay(timeout.Value, delayCts.Token);
+                Task completed = await Task.WhenAny(pending, delayTask);
+                if (completed == pending)
+                {
+                    await pending;
+                }
+            }
+            finally
+            {
+                delayCts.Cancel();
+            }
+        }
 
         public Task RedetectLocationAsync()
         {
@@ -1069,6 +1143,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             updated.LatitudeDegrees = candidate.LatitudeDegrees;
             updated.LongitudeDegrees = candidate.LongitudeDegrees;
+            updated.VerticalDatumMode = VerticalDatumMode.LocalReference;
             updated.NeedsRefinement = false;
             updated.Provenance = "Manual";
 
@@ -1103,7 +1178,9 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
             if (elevation.IsSuccess && elevation.ElevationMeters.HasValue)
             {
-                target.GroundElevationAslMeters = elevation.ElevationMeters.Value;
+                double terrainMeters = elevation.ElevationMeters.Value;
+                target.GroundElevationAslMeters = terrainMeters;
+                RecordFetchedTerrain(target.LatitudeDegrees, target.LongitudeDegrees, terrainMeters);
                 target.VerticalNudgeMeters = 0.0;
             }
             else
@@ -1113,10 +1190,63 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                 ErrorBannerMessage = FormatGoogleMapsErrorBanner(
                     elevation.ErrorKind,
                     elevation.ErrorMessage,
-                    "terrain elevation lookup");
+                    "terrain elevation lookup",
+                    ElevationFallbackHint);
             }
 
             return true;
+        }
+
+        private async Task FetchTerrainElevationForCurrentDraftAsync()
+        {
+            if (_quotaGuard == null || _draftAnchor == null || _disposed || _isDisposed())
+            {
+                return;
+            }
+
+            CancellationToken ct = BeginNewLookupToken();
+            long capturedGeneration = _draftGeneration;
+            GeolocationAnchor updated = _draftAnchor.Clone();
+            ErrorBannerMessage = string.Empty;
+
+            try
+            {
+                if (!await TryApplyTerrainElevationAsync(updated, capturedGeneration, ct))
+                {
+                    return;
+                }
+
+                RunWithDraftUpdatesSuppressed(() =>
+                {
+                    if (_draftAnchor != null)
+                    {
+                        _draftAnchor.GroundElevationAslMeters = updated.GroundElevationAslMeters;
+                        _draftAnchor.VerticalNudgeMeters = 0.0;
+                    }
+
+                    GroundElevationAslMeters = updated.GroundElevationAslMeters;
+                    VerticalNudgeMeters = 0.0;
+                });
+
+                UpdateStatusBadge();
+                _onDraftPlacementChanged?.Invoke();
+                PushPlacementUpdate(flyTo: false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled by toggling back to SurveyedAsl, newer lookup, edit, or disposal.
+            }
+            catch (ObjectDisposedException)
+            {
+                // Disposed while lookup was in flight.
+            }
+            catch (Exception ex)
+            {
+                if (!IsStaleOrDisposed(capturedGeneration, ct))
+                {
+                    ErrorBannerMessage = _scrub(ex.Message);
+                }
+            }
         }
 
         /// <summary>
@@ -2483,18 +2613,17 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private void PushPlacementUpdate(bool flyTo)
         {
             TilesViewerPlacementOutcome placement = BuildCurrentPlacement();
-            PlacementUpdated?.Invoke(placement);
-            if (!placement.CanLoadModel || placement.Placement == null)
+            if (placement.CanLoadModel && placement.Placement != null)
             {
-                return;
+                _host.SendUpdatePlacement(new UpdatePlacementPayload
+                {
+                    Placement = placement.Placement,
+                    FlyTo = flyTo ? true : (bool?)null,
+                    LotBoundaries = BuildCurrentLotBoundariesPayload()
+                });
             }
 
-            _host.SendUpdatePlacement(new UpdatePlacementPayload
-            {
-                Placement = placement.Placement,
-                FlyTo = flyTo ? true : (bool?)null,
-                LotBoundaries = BuildCurrentLotBoundariesPayload()
-            });
+            PlacementUpdated?.Invoke(placement);
         }
 
         private void UpdateStatusBadge()
@@ -2631,7 +2760,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     }
 
                     _hasOnlineSeededPlacement = true;
-                    ApplyAutoSeedResult(seeded, isRedetect, flyTo: true);
+                    ApplyAutoSeedResult(seeded, isRedetect, flyTo: isRedetect);
                     _setStatus?.Invoke($"Auto-seeded site from '{top.FormattedAddress}'.");
                     return;
                 }
@@ -2657,17 +2786,26 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
                         if (elevation.IsSuccess && elevation.ElevationMeters.HasValue)
                         {
-                            seeded.GroundElevationAslMeters = elevation.ElevationMeters.Value;
+                            double terrainMeters = elevation.ElevationMeters.Value;
+                            seeded.GroundElevationAslMeters = terrainMeters;
+                            RecordFetchedTerrain(seeded.LatitudeDegrees, seeded.LongitudeDegrees, terrainMeters);
                             seeded.VerticalNudgeMeters = 0.0;
+                            seeded.VerticalDatumMode = GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(
+                                context,
+                                terrainMeters,
+                                seeded.ReferenceLevelInternalZFeet)
+                                ? VerticalDatumMode.SurveyedAsl
+                                : VerticalDatumMode.LocalReference;
                             _hasOnlineSeededPlacement = true;
-                            ApplyAutoSeedResult(seeded, isRedetect, flyTo: true);
+                            ApplyAutoSeedResult(seeded, isRedetect, flyTo: isRedetect);
                             return;
                         }
 
                         ErrorBannerMessage = FormatGoogleMapsErrorBanner(
                             elevation.ErrorKind,
                             elevation.ErrorMessage,
-                            "terrain elevation lookup");
+                            "terrain elevation lookup",
+                            ElevationFallbackHint);
                     }
 
                     if (isRedetect)
@@ -2719,10 +2857,60 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             UpdateStatusBadge();
             _onDraftPlacementChanged?.Invoke();
 
-            if (flyTo)
+            bool priorApplyingLaunch = _isApplyingLaunchAutoSeedResult;
+            if (!isRedetect)
             {
-                PushPlacementUpdate(flyTo: true);
+                _isApplyingLaunchAutoSeedResult = true;
             }
+
+            try
+            {
+                if (flyTo && (isRedetect || _hasLoadedModel()))
+                {
+                    PushPlacementUpdate(flyTo: true);
+                }
+                else if (_hasLoadedModel())
+                {
+                    PushPlacementUpdate(flyTo: false);
+                }
+                else
+                {
+                    TilesViewerPlacementOutcome placement = BuildCurrentPlacement();
+                    PlacementUpdated?.Invoke(placement);
+                }
+            }
+            finally
+            {
+                _isApplyingLaunchAutoSeedResult = priorApplyingLaunch;
+            }
+        }
+
+        private void RecordFetchedTerrain(double latitudeDegrees, double longitudeDegrees, double elevationMeters)
+        {
+            if (!HasValidNonZeroCoordinates(latitudeDegrees, longitudeDegrees) ||
+                double.IsNaN(elevationMeters) ||
+                double.IsInfinity(elevationMeters))
+            {
+                return;
+            }
+
+            _fetchedTerrainMeters[ToTerrainCacheKey(latitudeDegrees, longitudeDegrees)] = elevationMeters;
+        }
+
+        private static (long LatE6, long LonE6) ToTerrainCacheKey(double latitudeDegrees, double longitudeDegrees)
+        {
+            return (
+                (long)Math.Round(latitudeDegrees * 1_000_000.0, MidpointRounding.AwayFromZero),
+                (long)Math.Round(longitudeDegrees * 1_000_000.0, MidpointRounding.AwayFromZero));
+        }
+
+        private static bool HasValidNonZeroCoordinates(double latitudeDegrees, double longitudeDegrees)
+        {
+            return !double.IsNaN(latitudeDegrees) &&
+                   !double.IsInfinity(latitudeDegrees) &&
+                   !double.IsNaN(longitudeDegrees) &&
+                   !double.IsInfinity(longitudeDegrees) &&
+                   (Math.Abs(latitudeDegrees) > 1e-6 || Math.Abs(longitudeDegrees) > 1e-6);
         }
 
         private CancellationToken BeginNewLookupToken()
@@ -2760,7 +2948,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private string FormatGoogleMapsErrorBanner(
             GoogleMapsApiErrorKind errorKind,
             string? rawMessage,
-            string operationLabel)
+            string operationLabel,
+            string? fallbackHint = null)
         {
             string detail = _scrub(rawMessage);
             string prefix = errorKind switch
@@ -2783,9 +2972,16 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                     $"Google Maps {operationLabel} failed."
             };
 
-            return string.IsNullOrWhiteSpace(detail)
+            string message = string.IsNullOrWhiteSpace(detail)
                 ? prefix
-                : _scrub($"{prefix} ({detail})");
+                : $"{prefix} ({detail})";
+
+            if (!string.IsNullOrWhiteSpace(fallbackHint))
+            {
+                message = $"{message} {fallbackHint}";
+            }
+
+            return _scrub(message);
         }
 
         private static GeolocationAnchor CreateBostonFallbackAnchor(
