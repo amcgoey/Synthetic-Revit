@@ -333,7 +333,7 @@ namespace SyntheticTests.Features.Geolocation
             StringAssert.Contains("Native SiteLocation", vm.ProvenanceBadgeText);
             Assert.AreEqual(37.7749, vm.LatitudeDegrees, 1e-9);
             Assert.AreEqual(-122.4194, vm.LongitudeDegrees, 1e-9);
-            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, vm.VerticalDatumMode);
+            Assert.AreEqual(VerticalDatumMode.LocalReference, vm.VerticalDatumMode);
 
             vm.SaveAnchorCommand.Execute(null);
 

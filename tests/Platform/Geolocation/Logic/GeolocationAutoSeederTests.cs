@@ -74,7 +74,7 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(AutoSeedProvenance.NativeSiteLocation, result.Provenance);
             Assert.AreEqual(42.3583, result.DraftAnchor.LatitudeDegrees, 1e-9);
             Assert.AreEqual(-71.0617, result.DraftAnchor.LongitudeDegrees, 1e-9);
-            Assert.AreEqual(VerticalDatumMode.SurveyedAsl, result.DraftAnchor.VerticalDatumMode);
+            Assert.AreEqual(VerticalDatumMode.LocalReference, result.DraftAnchor.VerticalDatumMode);
         }
 
         [Test]
@@ -99,20 +99,19 @@ namespace SyntheticTests.Platform.Geolocation
         }
 
         [Test]
-        [TestCase(0.011, 0.0, null, VerticalDatumMode.SurveyedAsl)]
-        [TestCase(-0.011, 0.0, null, VerticalDatumMode.SurveyedAsl)]
-        [TestCase(0.01, 0.0, null, VerticalDatumMode.LocalReference)]
-        [TestCase(-0.01, 0.0, null, VerticalDatumMode.LocalReference)]
-        [TestCase(0.0, 0.011, null, VerticalDatumMode.SurveyedAsl)]
-        [TestCase(0.0, -0.011, null, VerticalDatumMode.SurveyedAsl)]
-        [TestCase(0.0, 0.01, null, VerticalDatumMode.LocalReference)]
-        [TestCase(0.0, 0.0, "EPSG:2227", VerticalDatumMode.SurveyedAsl)]
-        [TestCase(0.0, 0.0, "   ", VerticalDatumMode.LocalReference)]
+        [TestCase(0.011, 0.0, null)]
+        [TestCase(-0.011, 0.0, null)]
+        [TestCase(0.01, 0.0, null)]
+        [TestCase(-0.01, 0.0, null)]
+        [TestCase(0.0, 0.011, null)]
+        [TestCase(0.0, -0.011, null)]
+        [TestCase(0.0, 0.01, null)]
+        [TestCase(0.0, 0.0, "EPSG:2227")]
+        [TestCase(0.0, 0.0, "   ")]
         public void SeedFromNativeContext_VerticalDatumInference_RespectsExactBoundaryTolerances(
             double activeLocationElevationFeet,
             double surveyPointSharedElevationFeet,
-            string? geoCoordinateSystemId,
-            VerticalDatumMode expectedMode)
+            string? geoCoordinateSystemId)
         {
             var context = new GeolocationReadContextOutcome
             {
@@ -127,7 +126,7 @@ namespace SyntheticTests.Platform.Geolocation
 
             GeolocationAutoSeedResult result = GeolocationAutoSeeder.SeedFromNativeContext(context);
 
-            Assert.AreEqual(expectedMode, result.DraftAnchor.VerticalDatumMode);
+            Assert.AreEqual(VerticalDatumMode.LocalReference, result.DraftAnchor.VerticalDatumMode);
         }
 
         [Test]
@@ -287,6 +286,125 @@ namespace SyntheticTests.Platform.Geolocation
             Assert.AreEqual(AutoSeedProvenance.LinkedModelAnchor, result.Provenance);
             Assert.IsTrue(result.DraftAnchor.NeedsRefinement);
             Assert.AreEqual("Unshared.rvt", result.DraftAnchor.SourceModelTitle);
+        }
+
+        [Test]
+        public void ShouldUpgradeToSurveyedAsl_NullContext_ThrowsArgumentNullException()
+        {
+            Assert.Throws<System.ArgumentNullException>(() =>
+                GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(null!, 2200.0));
+        }
+
+        [Test]
+        public void ShouldUpgradeToSurveyedAsl_DeerValleySurveyedElevationMatchingTerrain_ReturnsTrue()
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                ActiveLocationElevationFeet = 7218.0
+            };
+
+            Assert.IsTrue(GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(context, 2200.0));
+        }
+
+        [Test]
+        public void ShouldUpgradeToSurveyedAsl_UnclippedSurveyPointOnly_ReturnsFalse()
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                ActiveLocationElevationFeet = 0.0,
+                SurveyPointSharedElevationFeet = 7218.0
+            };
+
+            Assert.IsFalse(GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(context, 2200.0));
+        }
+
+        [Test]
+        public void ShouldUpgradeToSurveyedAsl_ActiveLocationSurveyedWithDivergentSurveyPoint_ReturnsTrue()
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                ActiveLocationElevationFeet = 7218.0,
+                SurveyPointSharedElevationFeet = 100.0
+            };
+
+            Assert.IsTrue(GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(context, 2200.0));
+        }
+
+        [Test]
+        [TestCase(0.0, -10.0, 0.0)]
+        [TestCase(0.0, 7218.0, 2200.0)]
+        [TestCase(0.01, 0.0, 0.003048)]
+        [TestCase(-0.01, 0.0, -0.003048)]
+        public void ShouldUpgradeToSurveyedAsl_ActiveLocationWithinZeroTolerance_ReturnsFalseBeforeAddingLevelZ(
+            double activeLocationElevationFeet,
+            double referenceLevelInternalZFeet,
+            double terrainElevationAslMeters)
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                ActiveLocationElevationFeet = activeLocationElevationFeet
+            };
+
+            Assert.IsFalse(GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(
+                context,
+                terrainElevationAslMeters,
+                referenceLevelInternalZFeet));
+        }
+
+        [Test]
+        [TestCase(0.0, null)]
+        [TestCase(100.0, null)]
+        [TestCase(0.0, "UT83-NF")]
+        public void ShouldUpgradeToSurveyedAsl_DeerValleyZeroOrHundredFootOrGisZero_ReturnsFalse(
+            double activeLocationElevationFeet,
+            string? geoCoordinateSystemId)
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                ActiveLocationElevationFeet = activeLocationElevationFeet,
+                GeoCoordinateSystemId = geoCoordinateSystemId
+            };
+
+            Assert.IsFalse(GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(context, 2200.0));
+        }
+
+        [Test]
+        [TestCase(-200.0, false)]
+        [TestCase(-100.0, true)]
+        public void ShouldUpgradeToSurveyedAsl_WithReferenceLevelInternalZFeet_AppliesOffsetWhenActiveLocationNonZero(
+            double referenceLevelInternalZFeet,
+            bool expected)
+        {
+            var context = new GeolocationReadContextOutcome
+            {
+                ActiveLocationElevationFeet = 7218.0
+            };
+
+            Assert.AreEqual(
+                expected,
+                GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(context, 2200.0, referenceLevelInternalZFeet));
+        }
+
+        [Test]
+        [TestCase(2235.9, false)]
+        [TestCase(2236.0, true)]
+        [TestCase(2236.1, true)]
+        [TestCase(2335.9, true)]
+        [TestCase(2336.0, true)]
+        [TestCase(2336.1, false)]
+        public void ShouldUpgradeToSurveyedAsl_DeltaToleranceBoundary_RespectsExactFiftyMeters(
+            double terrainElevationAslMeters,
+            bool expected)
+        {
+            // 7500 International Feet = 2286.0 meters exactly.
+            var context = new GeolocationReadContextOutcome
+            {
+                ActiveLocationElevationFeet = 7500.0
+            };
+
+            Assert.AreEqual(
+                expected,
+                GeolocationAutoSeeder.ShouldUpgradeToSurveyedAsl(context, terrainElevationAslMeters));
         }
     }
 }
