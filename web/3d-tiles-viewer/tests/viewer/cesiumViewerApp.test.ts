@@ -332,7 +332,7 @@ describe('CesiumViewerApp', () => {
     });
     await flushMicrotasks();
 
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledWith(40.7128, -74.006, 15, false);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenCalledWith(40.7128, -74.006, 15, false, undefined);
     expect(cameraControllerSpies.flyToBoundingSphere).toHaveBeenCalledWith(originEcefToken, 60);
 
     // 2. Start loadModel with an older placement, then send updatePlacement before loadModel resolves
@@ -372,7 +372,7 @@ describe('CesiumViewerApp', () => {
 
     // Cached latestPlacement should be applied to the newly resolved model
     expect(model.modelMatrix).toBe(updatedMatrixToken);
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.361, -71.059, 20, false);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.361, -71.059, 20, false, undefined);
 
     // 3. Subsequent updatePlacement updates modelMatrix in-place with zero additional fromGltfAsync calls
     model.modelMatrix = { tag: 'old' };
@@ -393,7 +393,7 @@ describe('CesiumViewerApp', () => {
 
     expect(fromGltfAsync).toHaveBeenCalledTimes(1);
     expect(model.modelMatrix).toBe(updatedMatrixToken);
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.362, -71.058, 22, false);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(42.362, -71.058, 22, false, undefined);
   });
 
   it('handles setInteractionMode, defers EnuInputController ENU origin rebase until final: true, and exits to navigate on Escape', async () => {
@@ -2228,7 +2228,7 @@ describe('CesiumViewerApp', () => {
       }
     });
     await flushMicrotasks();
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.6461, -111.498, 2200, false);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.6461, -111.498, 2200, false, undefined);
     expect(cameraControllerSpies.flyToBoundingSphere).not.toHaveBeenCalled();
 
     // 2. Opposite-sign LocalReference -> SurveyedAsl flip (origin 2200->0, offset.up 0->2200)
@@ -2311,7 +2311,7 @@ describe('CesiumViewerApp', () => {
       }
     });
     await flushMicrotasks();
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.65, -111.5, 2250, false);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.65, -111.5, 2250, false, undefined);
     expect(cameraControllerSpies.flyToBoundingSphere).toHaveBeenCalledTimes(1);
 
     // 6. Explicit flyToModel IPC still frames even after hasReceivedSetCamera === true
@@ -2386,7 +2386,7 @@ describe('CesiumViewerApp', () => {
       }
     });
     await flushMicrotasks();
-    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.6502, -111.5002, 2300, false);
+    expect(cameraControllerSpies.setEnuOrigin).toHaveBeenLastCalledWith(40.6502, -111.5002, 2300, false, undefined);
 
     app.dispose();
   });

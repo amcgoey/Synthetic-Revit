@@ -89,6 +89,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private CancellationTokenSource? _activePngCaptureCts;
         private long _exportSequence;
         private long _lateDatumRefreshSequence;
+        private bool _isAwaitingLateDatumCameraRefresh;
 
         public TilesViewerCoordinator(
             ICoalescedRevitDispatcher<IRevitTilesViewerAdapter> dispatcher,
@@ -1985,6 +1986,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
         private async Task ExportAndLoadViewAsync(TilesViewerViewOption view, bool syncCamera = true)
         {
             long exportId = ++_exportSequence;
+            ++_lateDatumRefreshSequence;
+            _isAwaitingLateDatumCameraRefresh = false;
             try
             {
                 IsExporting = true;
@@ -2385,7 +2388,8 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             VerticalDatumMode? pendingCamDatum = _pendingSetCameraDatumMode;
             _pendingSetCamera = null;
             _pendingSetCameraDatumMode = null;
-            if (pendingCam != null || wasCrashReplay || _lastSentSetCamera != null)
+            if (!_isAwaitingLateDatumCameraRefresh &&
+                (pendingCam != null || wasCrashReplay || _lastSentSetCamera != null))
             {
                 SetCameraPayload? replayCam = ViewsDrawer.BuildCurrentSetCameraPayload(preservePosition: false)
                     ?? pendingCam
@@ -2913,28 +2917,33 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             VerticalDatumMode? nextDatumMode = placement.ResolvedFrame?.VerticalDatumMode;
-            if (!nextDatumMode.HasValue || placement.ResolvedFrame == null)
+            if (!nextDatumMode.HasValue ||
+                placement.ResolvedFrame == null ||
+                !LocateDrawer.IsApplyingLaunchAutoSeedResult)
             {
                 return;
             }
 
             bool shouldRefreshForDatumFlip = false;
-            if (!_isInitialized || _pendingSetCamera != null)
+            if (_pendingSetCamera != null &&
+                _pendingSetCameraDatumMode.HasValue &&
+                _pendingSetCameraDatumMode.Value != nextDatumMode.Value)
             {
-                if (_pendingSetCamera != null &&
-                    _pendingSetCameraDatumMode.HasValue &&
-                    _pendingSetCameraDatumMode.Value != nextDatumMode.Value &&
-                    LocateDrawer.IsApplyingLaunchAutoSeedResult)
-                {
-                    _pendingSetCamera = null;
-                    _pendingSetCameraDatumMode = null;
-                    shouldRefreshForDatumFlip = true;
-                }
+                _pendingSetCamera = null;
+                _pendingSetCameraDatumMode = null;
+                shouldRefreshForDatumFlip = true;
             }
-            else if (HasLoadedModel &&
+            else if (_pendingSetCamera == null &&
+                     (HasLoadedModel || !_isInitialized) &&
                      _lastSentSetCameraDatumMode.HasValue &&
-                     _lastSentSetCameraDatumMode.Value != nextDatumMode.Value &&
-                     LocateDrawer.IsApplyingLaunchAutoSeedResult)
+                     _lastSentSetCameraDatumMode.Value != nextDatumMode.Value)
+            {
+                shouldRefreshForDatumFlip = true;
+            }
+            else if (!_isInitialized &&
+                     _pendingSetCamera == null &&
+                     _pendingLoadModel != null &&
+                     !IsExporting)
             {
                 shouldRefreshForDatumFlip = true;
             }
@@ -2950,6 +2959,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             GeolocationFrame upgradedFrame)
         {
             long refreshId = ++_lateDatumRefreshSequence;
+            _isAwaitingLateDatumCameraRefresh = true;
             try
             {
                 RevitDispatchOutcome<CameraSnapshotOutcome> outcome =
@@ -2957,6 +2967,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
                         (view.UniqueId, upgradedFrame),
                         (adapter, input, _, __) => adapter.ReadViewCameraSnapshot(input.ViewId, input.Frame),
                         RevitDispatchMode.CoalesceLatest);
+
+                if (refreshId == _lateDatumRefreshSequence)
+                {
+                    _isAwaitingLateDatumCameraRefresh = false;
+                }
 
                 if (_disposed ||
                     refreshId != _lateDatumRefreshSequence ||
@@ -3011,6 +3026,11 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
             catch (Exception ex)
             {
+                if (refreshId == _lateDatumRefreshSequence)
+                {
+                    _isAwaitingLateDatumCameraRefresh = false;
+                }
+
                 if (!_disposed &&
                     refreshId == _lateDatumRefreshSequence &&
                     string.Equals(SelectedView?.UniqueId, view.UniqueId, StringComparison.Ordinal))
@@ -3035,6 +3055,7 @@ namespace Synthetic.Features.TilesViewer.ViewModels
             }
 
             _disposed = true;
+            _isAwaitingLateDatumCameraRefresh = false;
             CancelActivePngCapture();
             LocateDrawer.Dispose();
             ViewsDrawer.Dispose();

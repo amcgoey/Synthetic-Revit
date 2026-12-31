@@ -97,6 +97,7 @@ export class CesiumViewerApp {
   private pendingFinalMovePlacement = false;
   private removePendingFlyToReadyListener: (() => void) | null = null;
   private pendingFlyToReadyModel: CesiumNS.Model | null = null;
+  private pendingFlyToOnlyIfNoCamera = false;
 
   public constructor(bridge: HostBridge, ui: ViewerUiElements, options?: CesiumViewerAppOptions) {
     this.bridge = bridge;
@@ -397,13 +398,7 @@ export class CesiumViewerApp {
       }
 
       if (!hadLoadedModel && !this.hasReceivedSetCamera) {
-        const targetModel = nextModel;
-        this.removePendingFlyToReadyListener = targetModel.readyEvent.addEventListener(() => {
-          this.clearPendingFlyToReadyListener();
-          if (this.activeModel === targetModel && !this.hasReceivedSetCamera) {
-            this.flyToModel();
-          }
-        });
+        this.registerPendingFlyToReadyListener(nextModel, true);
       }
 
       this.bridge.sendLog('info', `Loaded glTF model revision ${payload.revision}.`, requestId);
@@ -563,38 +558,25 @@ export class CesiumViewerApp {
           origin.ellipsoidHeightMeters,
           true
         );
-      } else if (prevPlacement) {
-        const offsetDelta = {
-          east: placement.originOffsetEnuMeters.east - prevPlacement.originOffsetEnuMeters.east,
-          north: placement.originOffsetEnuMeters.north - prevPlacement.originOffsetEnuMeters.north,
-          up: placement.originOffsetEnuMeters.up - prevPlacement.originOffsetEnuMeters.up
-        };
-        const hasOffsetDelta =
-          Math.abs(offsetDelta.east) > 0 ||
-          Math.abs(offsetDelta.north) > 0 ||
-          Math.abs(offsetDelta.up) > 0;
-        if (hasOffsetDelta) {
-          this.cameraController?.setEnuOrigin(
-            origin.latDeg,
-            origin.lonDeg,
-            origin.ellipsoidHeightMeters,
-            false,
-            offsetDelta
-          );
-        } else {
-          this.cameraController?.setEnuOrigin(
-            origin.latDeg,
-            origin.lonDeg,
-            origin.ellipsoidHeightMeters,
-            false
-          );
-        }
       } else {
+        const offsetDelta = prevPlacement
+          ? {
+              east: placement.originOffsetEnuMeters.east - prevPlacement.originOffsetEnuMeters.east,
+              north: placement.originOffsetEnuMeters.north - prevPlacement.originOffsetEnuMeters.north,
+              up: placement.originOffsetEnuMeters.up - prevPlacement.originOffsetEnuMeters.up
+            }
+          : null;
+        const hasOffsetDelta =
+          offsetDelta !== null &&
+          (Math.abs(offsetDelta.east) > 0 ||
+            Math.abs(offsetDelta.north) > 0 ||
+            Math.abs(offsetDelta.up) > 0);
         this.cameraController?.setEnuOrigin(
           origin.latDeg,
           origin.lonDeg,
           origin.ellipsoidHeightMeters,
-          false
+          false,
+          hasOffsetDelta ? offsetDelta : undefined
         );
       }
     }
@@ -644,24 +626,36 @@ export class CesiumViewerApp {
     const remove = this.removePendingFlyToReadyListener;
     this.removePendingFlyToReadyListener = null;
     this.pendingFlyToReadyModel = null;
+    this.pendingFlyToOnlyIfNoCamera = false;
     remove?.();
+  }
+
+  private registerPendingFlyToReadyListener(
+    targetModel: CesiumNS.Model,
+    onlyIfNoCamera: boolean
+  ): void {
+    if (
+      this.pendingFlyToReadyModel === targetModel &&
+      this.removePendingFlyToReadyListener !== null &&
+      (!this.pendingFlyToOnlyIfNoCamera || onlyIfNoCamera)
+    ) {
+      return;
+    }
+    this.clearPendingFlyToReadyListener();
+    this.pendingFlyToReadyModel = targetModel;
+    this.pendingFlyToOnlyIfNoCamera = onlyIfNoCamera;
+    this.removePendingFlyToReadyListener = targetModel.readyEvent.addEventListener(() => {
+      this.clearPendingFlyToReadyListener();
+      if (this.activeModel === targetModel && (!onlyIfNoCamera || !this.hasReceivedSetCamera)) {
+        this.flyToModel();
+      }
+    });
   }
 
   private flyToModel(): void {
     if (!this.activeModel || !this.cameraController) return;
     if (!this.activeModel.ready) {
-      const targetModel = this.activeModel;
-      if (this.pendingFlyToReadyModel === targetModel && this.removePendingFlyToReadyListener !== null) {
-        return;
-      }
-      this.clearPendingFlyToReadyListener();
-      this.pendingFlyToReadyModel = targetModel;
-      this.removePendingFlyToReadyListener = targetModel.readyEvent.addEventListener(() => {
-        this.clearPendingFlyToReadyListener();
-        if (this.activeModel === targetModel) {
-          this.flyToModel();
-        }
-      });
+      this.registerPendingFlyToReadyListener(this.activeModel, false);
       return;
     }
     const sphere = this.activeModel.boundingSphere;

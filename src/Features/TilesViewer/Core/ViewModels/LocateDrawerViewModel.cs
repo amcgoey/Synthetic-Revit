@@ -964,13 +964,14 @@ namespace Synthetic.Features.TilesViewer.ViewModels
 
         private static async Task WaitWithOptionalTimeoutAsync(Task pending, TimeSpan? timeout)
         {
-            if (pending == null || pending.IsCompleted)
+            if (pending == null)
             {
-                if (pending != null && pending.IsFaulted)
-                {
-                    _ = pending.Exception;
-                }
+                return;
+            }
 
+            if (pending.IsCompleted)
+            {
+                await pending;
                 return;
             }
 
