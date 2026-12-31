@@ -95,6 +95,8 @@ export class CesiumViewerApp {
   };
   private hasReceivedSetCamera = false;
   private pendingFinalMovePlacement = false;
+  private removePendingFlyToReadyListener: (() => void) | null = null;
+  private pendingFlyToReadyModel: CesiumNS.Model | null = null;
 
   public constructor(bridge: HostBridge, ui: ViewerUiElements, options?: CesiumViewerAppOptions) {
     this.bridge = bridge;
@@ -374,6 +376,7 @@ export class CesiumViewerApp {
 
       const hadLoadedModel = this.activeModel !== null;
 
+      this.clearPendingFlyToReadyListener();
       if (this.activeModel) {
         this.viewer.scene.primitives.remove(this.activeModel);
         this.activeModel.destroy();
@@ -389,13 +392,15 @@ export class CesiumViewerApp {
         if (this.hasReceivedSetCamera && this.latestPlacement === payload.placement) {
           this.activeModel.modelMatrix = this.buildModelMatrix(this.latestPlacement);
         } else {
-          this.applyPlacementToActiveModel(this.latestPlacement, false);
+          this.applyPlacementToActiveModel(this.latestPlacement, false, this.latestPlacement);
         }
       }
 
       if (!hadLoadedModel && !this.hasReceivedSetCamera) {
-        nextModel.readyEvent.addEventListener(() => {
-          if (!this.hasReceivedSetCamera) {
+        const targetModel = nextModel;
+        this.removePendingFlyToReadyListener = targetModel.readyEvent.addEventListener(() => {
+          this.clearPendingFlyToReadyListener();
+          if (this.activeModel === targetModel && !this.hasReceivedSetCamera) {
             this.flyToModel();
           }
         });
@@ -409,13 +414,20 @@ export class CesiumViewerApp {
   }
 
   private updatePlacement(payload: UpdatePlacementPayload): void {
+    const prevPlacement = this.latestPlacement;
     this.latestPlacement = payload.placement;
     if (!this.viewer) return;
 
-    const forceImmediateClip = payload.flyTo === true || this.pendingFinalMovePlacement;
+    const isFinalMovePlacement = this.pendingFinalMovePlacement && payload.flyTo !== true;
+    const forceImmediateClip = payload.flyTo === true || isFinalMovePlacement;
     this.pendingFinalMovePlacement = false;
 
-    this.applyPlacementToActiveModel(payload.placement, payload.flyTo === true);
+    this.applyPlacementToActiveModel(
+      payload.placement,
+      payload.flyTo === true,
+      prevPlacement,
+      isFinalMovePlacement
+    );
     if (payload.lotBoundaries) {
       const hasActivePolygons =
         payload.lotBoundaries.enabled &&
@@ -536,10 +548,55 @@ export class CesiumViewerApp {
     this.toolController.setMode(mode);
   }
 
-  private applyPlacementToActiveModel(placement: ModelPlacement, flyTo: boolean): void {
+  private applyPlacementToActiveModel(
+    placement: ModelPlacement,
+    flyTo: boolean,
+    prevPlacement: ModelPlacement | null = null,
+    isFinalMovePlacement = false
+  ): void {
     const { origin } = placement;
     if (!this.toolController?.isDraggingModel) {
-      this.cameraController?.setEnuOrigin(origin.latDeg, origin.lonDeg, origin.ellipsoidHeightMeters, true);
+      if (isFinalMovePlacement) {
+        this.cameraController?.setEnuOrigin(
+          origin.latDeg,
+          origin.lonDeg,
+          origin.ellipsoidHeightMeters,
+          true
+        );
+      } else if (prevPlacement) {
+        const offsetDelta = {
+          east: placement.originOffsetEnuMeters.east - prevPlacement.originOffsetEnuMeters.east,
+          north: placement.originOffsetEnuMeters.north - prevPlacement.originOffsetEnuMeters.north,
+          up: placement.originOffsetEnuMeters.up - prevPlacement.originOffsetEnuMeters.up
+        };
+        const hasOffsetDelta =
+          Math.abs(offsetDelta.east) > 0 ||
+          Math.abs(offsetDelta.north) > 0 ||
+          Math.abs(offsetDelta.up) > 0;
+        if (hasOffsetDelta) {
+          this.cameraController?.setEnuOrigin(
+            origin.latDeg,
+            origin.lonDeg,
+            origin.ellipsoidHeightMeters,
+            false,
+            offsetDelta
+          );
+        } else {
+          this.cameraController?.setEnuOrigin(
+            origin.latDeg,
+            origin.lonDeg,
+            origin.ellipsoidHeightMeters,
+            false
+          );
+        }
+      } else {
+        this.cameraController?.setEnuOrigin(
+          origin.latDeg,
+          origin.lonDeg,
+          origin.ellipsoidHeightMeters,
+          false
+        );
+      }
     }
 
     if (this.activeModel) {
@@ -583,8 +640,30 @@ export class CesiumViewerApp {
     return Cesium.Matrix4.multiply(enuToFixed, localMatrix, new Cesium.Matrix4());
   }
 
+  private clearPendingFlyToReadyListener(): void {
+    const remove = this.removePendingFlyToReadyListener;
+    this.removePendingFlyToReadyListener = null;
+    this.pendingFlyToReadyModel = null;
+    remove?.();
+  }
+
   private flyToModel(): void {
     if (!this.activeModel || !this.cameraController) return;
+    if (!this.activeModel.ready) {
+      const targetModel = this.activeModel;
+      if (this.pendingFlyToReadyModel === targetModel && this.removePendingFlyToReadyListener !== null) {
+        return;
+      }
+      this.clearPendingFlyToReadyListener();
+      this.pendingFlyToReadyModel = targetModel;
+      this.removePendingFlyToReadyListener = targetModel.readyEvent.addEventListener(() => {
+        this.clearPendingFlyToReadyListener();
+        if (this.activeModel === targetModel) {
+          this.flyToModel();
+        }
+      });
+      return;
+    }
     const sphere = this.activeModel.boundingSphere;
     if (sphere && sphere.radius > 0) {
       this.cameraController.flyToBoundingSphere(sphere.center, sphere.radius);
@@ -709,6 +788,7 @@ export class CesiumViewerApp {
     this.lotBoundaryClipper?.dispose();
     this.lotBoundaryClipper = null;
     this.cameraController?.dispose();
+    this.clearPendingFlyToReadyListener();
     if (this.activeModel) {
       this.activeModel.destroy();
       this.activeModel = null;
