@@ -209,6 +209,164 @@ namespace SyntheticTests.Platform.Revit
             Assert.AreEqual(docsBefore, App.Documents.Size);
         }
 
+        #region FamilyEditScope Tests
+
+        [Test]
+        public void EditFamilyScope_NullInvalidNonEditableAndInPlace_ThrowExpectedExceptionsWithoutLeaking()
+        {
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Family editableFamily = FindEditableFamilyWithSymbol(doc);
+            int docsBefore = App.Documents.Size;
+
+            // Null arguments -> ArgumentNullException
+            Assert.Throws<ArgumentNullException>(() => ((Document)null!).EditFamilyScope(editableFamily));
+            Assert.Throws<ArgumentNullException>(() => doc.EditFamilyScope(null!));
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+
+            // Non-editable family -> InvalidOperationException (if present in fixture)
+            Family? nonEditableFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => !f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(nonEditableFamily, "Precondition: fixture must contain a non-editable, non-in-place family.");
+            Assert.Throws<InvalidOperationException>(() => doc.EditFamilyScope(nonEditableFamily!));
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+
+            // In-place family -> InvalidOperationException (if present in fixture or template)
+            Family? inPlaceFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsInPlace);
+            if (inPlaceFamily != null)
+            {
+                Assert.Throws<InvalidOperationException>(() => doc.EditFamilyScope(inPlaceFamily));
+                Assert.AreEqual(docsBefore, App.Documents.Size);
+            }
+
+            // Invalid family (deleted inside a committed transaction on isolated copy) -> InvalidOperationException
+            Family deletedFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .First(f => f.IsEditable && !f.IsInPlace && f.Id != editableFamily.Id);
+            doc.ExecuteTransaction("Delete Family For Invalid Test", FailurePipelines.ObserveOnly(), () =>
+            {
+                doc.Delete(deletedFamily.Id);
+            });
+            Assert.IsFalse(deletedFamily.IsValidObject, "Precondition: deleted family reference must be invalid.");
+            Assert.Throws<InvalidOperationException>(() => doc.EditFamilyScope(deletedFamily));
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+
+            // Invalid host document (closed isolated copy) -> InvalidOperationException
+            Document closedDoc = OpenIsolatedFamilyFixtureCopy();
+            Family familyFromClosedDoc = FindEditableFamilyWithSymbol(closedDoc);
+            Assert.IsTrue(closedDoc.Close(false));
+            Assert.IsFalse(closedDoc.IsValidObject, "Precondition: closed document must be invalid.");
+            Assert.Throws<InvalidOperationException>(() => closedDoc.EditFamilyScope(familyFromClosedDoc));
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+        }
+
+        [Test]
+        public void EditFamilyScope_EarlyCloseAndDispose_UnlocksSavedRfaForDiskReloadAndIsIdempotent()
+        {
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(doc);
+            ElementId symbolId = family.GetFamilySymbolIds().First();
+            string symbolName = ((FamilySymbol)doc.GetElement(symbolId)).Name;
+            int docsBefore = App.Documents.Size;
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "SyntheticEditScopeTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string safeFamilyFileName = string.Concat(family.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            string tempRfaPath = Path.Combine(tempDir, $"{safeFamilyFileName}.rfa");
+
+            try
+            {
+                FamilyEditScope capturedScope;
+                using (FamilyEditScope scope = doc.EditFamilyScope(family))
+                {
+                    capturedScope = scope;
+                    Assert.IsFalse(scope.IsDisposed);
+                    Assert.IsTrue(scope.Document.IsValidObject);
+                    Assert.AreEqual(docsBefore + 1, App.Documents.Size);
+
+                    scope.Document.ExecuteTransaction("Set Description Before Save", FailurePipelines.ObserveOnly(), () =>
+                    {
+                        FamilyManager fm = scope.Document.FamilyManager;
+                        FamilyType? matchType = fm.Types.Cast<FamilyType>().FirstOrDefault(t => t.Name == symbolName)
+                            ?? fm.CurrentType;
+                        Assert.IsNotNull(matchType, "Precondition: family document must contain a matching FamilyType.");
+                        fm.CurrentType = matchType;
+
+                        FamilyParameter? descParam = fm.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION);
+                        Assert.IsNotNull(descParam, "Precondition: family document must expose ALL_MODEL_DESCRIPTION.");
+                        fm.Set(descParam!, "ReloadedAfterEarlyClose");
+                    });
+
+                    scope.Document.SaveAs(tempRfaPath, new SaveAsOptions { OverwriteExistingFile = true });
+
+                    // Early CloseAndDispose unlocks the .rfa before disk LoadFamily.
+                    scope.CloseAndDispose();
+                    Assert.IsTrue(scope.IsDisposed);
+                    Assert.AreEqual(docsBefore, App.Documents.Size);
+                    Assert.Throws<ObjectDisposedException>(() => _ = scope.Document);
+
+                    Family? reloaded = null;
+                    doc.ExecuteTransaction("Reload Unlocked Family", FailurePipelines.ObserveOnly(), () =>
+                    {
+                        bool loaded = doc.LoadFamily(tempRfaPath, FamilyLoadOptions.OverwriteParameters, out reloaded);
+                        Assert.IsTrue(loaded, "LoadFamily from saved .rfa must succeed after early CloseAndDispose.");
+                    });
+
+                    Assert.IsNotNull(reloaded);
+                    FamilySymbol reloadedSymbol = (FamilySymbol)doc.GetElement(symbolId);
+                    Assert.AreEqual(
+                        "ReloadedAfterEarlyClose",
+                        reloadedSymbol.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION)!.AsString());
+
+                    // File handle must be unlocked for deletion.
+                    File.Delete(tempRfaPath);
+                    Assert.IsFalse(File.Exists(tempRfaPath));
+                }
+
+                // Trailing using Dispose() and extra CloseAndDispose() must be safe idempotent no-ops.
+                Assert.IsTrue(capturedScope.IsDisposed);
+                Assert.DoesNotThrow(() => capturedScope.Dispose());
+                Assert.DoesNotThrow(() => capturedScope.CloseAndDispose());
+                Assert.Throws<ObjectDisposedException>(() => _ = capturedScope.Document);
+                Assert.AreEqual(docsBefore, App.Documents.Size);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public void EditFamilyScope_AfterUsingDispose_ThrowsObjectDisposedExceptionAndRestoresDocumentCount()
+        {
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(doc);
+            int docsBefore = App.Documents.Size;
+
+            FamilyEditScope capturedScope;
+            using (FamilyEditScope scope = doc.EditFamilyScope(family))
+            {
+                capturedScope = scope;
+                Assert.IsFalse(scope.IsDisposed);
+                Assert.IsTrue(scope.Document.IsValidObject);
+                Assert.AreEqual(docsBefore + 1, App.Documents.Size);
+            }
+
+            Assert.IsTrue(capturedScope.IsDisposed);
+            Assert.Throws<ObjectDisposedException>(() => _ = capturedScope.Document);
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+        }
+
+        #endregion
+
         [Test]
         public void EnsureActivated_GuardsAndDefaultRegenerate_FollowsContract()
         {

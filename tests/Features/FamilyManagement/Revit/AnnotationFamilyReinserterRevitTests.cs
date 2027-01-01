@@ -135,6 +135,60 @@ namespace SyntheticTests.Features.FamilyManagement
         }
 
         [Test]
+        public void ForceReinsertAnnotation_EditFamilyOverride_NullValidAndThrowing_CleansUpLocallyWithoutLeaking()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            int docsBefore = App.Documents.Size;
+
+            IReadOnlyList<Family> eligibleFamilies = AnnotationFamilyReinserter.GetEligibleAnnotationFamilies(doc);
+            Assert.GreaterOrEqual(eligibleFamilies.Count, 3,
+                "Test template must contain at least 3 editable annotation families to test null, valid, and throwing overrides.");
+
+            string nullFamilyName = eligibleFamilies[0].Name;
+            string throwingFamilyName = eligibleFamilies[1].Name;
+            List<string> expectedReloaded = eligibleFamilies
+                .Skip(2)
+                .Select(f => f.Name)
+                .ToList();
+
+            int validOverrideCallCount = 0;
+            AnnotationReinsertOutcome outcome = AnnotationFamilyReinserter.ForceReinsertAnnotation(
+                doc,
+                onFamilyProcessed: null,
+                CancellationToken.None,
+                (hostDoc, family) =>
+                {
+                    if (string.Equals(family.Name, nullFamilyName, StringComparison.Ordinal))
+                    {
+                        return null;
+                    }
+
+                    if (string.Equals(family.Name, throwingFamilyName, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException("Simulated override exception.");
+                    }
+
+                    validOverrideCallCount++;
+                    return hostDoc.EditFamily(family);
+                });
+
+            Assert.IsFalse(outcome.WasCancelled);
+            Assert.IsTrue(outcome.HasErrors);
+            Assert.AreEqual(2, outcome.Errors.Count);
+            Assert.AreEqual(expectedReloaded.Count, validOverrideCallCount);
+
+            AnnotationReinsertError nullError = outcome.Errors.Single(e => e.FamilyName == nullFamilyName);
+            StringAssert.Contains("null or an invalid family document", nullError.ErrorMessage);
+
+            AnnotationReinsertError throwingError = outcome.Errors.Single(e => e.FamilyName == throwingFamilyName);
+            StringAssert.Contains("Simulated override exception.", throwingError.ErrorMessage);
+
+            CollectionAssert.AreEquivalent(expectedReloaded, outcome.ReloadedFamilies);
+            Assert.AreEqual(docsBefore, App.Documents.Size,
+                "Local CloseAndDispose cleanup for editFamilyOverride must leave App.Documents.Size unchanged.");
+        }
+
+        [Test]
         public void ForceReinsertAnnotation_SuppressesRoomNotEnclosed_LeavesUnrelatedWarningsIntact_AndDetachesFailuresProcessing()
         {
             Document doc = OpenIsolatedTestTemplateCopy();
