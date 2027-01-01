@@ -245,6 +245,69 @@ namespace SyntheticTests.Features.StandardsManagement
             Assert.AreEqual(docsBefore, App.Documents.Size, "Cancelled family run must still close opened family documents.");
         }
 
+        [Test]
+        public void Enforce_WorksharedLocalCopy_ChecksOutFamilyWorksetsViaStrictHelperAndLeavesDocumentCountInvariant()
+        {
+            string centralDir = Path.Combine(CurrentTestTempDirectory, "EnforcerCentral");
+            string localDir = Path.Combine(CurrentTestTempDirectory, "EnforcerLocal");
+            Directory.CreateDirectory(centralDir);
+            Directory.CreateDirectory(localDir);
+
+            string centralPath = Path.Combine(centralDir, "EnforcerCentral.rvt");
+            Document seedDoc = TrackDocument(OpenIsolatedTestTemplateCopy(targetFileName: "EnforcerSeed.rvt"));
+            Assert.IsTrue(seedDoc.CanEnableWorksharing(), "Test template must support enabling worksharing.");
+            seedDoc.EnableWorksharing("Shared Levels and Grids", "Workset1");
+
+            var saveCentralOpts = new SaveAsOptions { OverwriteExistingFile = true };
+            saveCentralOpts.SetWorksharingOptions(new WorksharingSaveAsOptions { SaveAsCentral = true });
+            seedDoc.SaveAs(centralPath, saveCentralOpts);
+            using (var relinquishOpts = new RelinquishOptions(true))
+            using (var transactOpts = new TransactWithCentralOptions())
+            {
+                WorksharingUtils.RelinquishOwnership(seedDoc, relinquishOpts, transactOpts);
+            }
+            seedDoc.CloseAndDispose();
+
+            string localPath = Path.Combine(localDir, "EnforcerLocal.rvt");
+            WorksharingUtils.CreateNewLocal(
+                ModelPathUtils.ConvertUserVisiblePathToModelPath(centralPath),
+                ModelPathUtils.ConvertUserVisiblePathToModelPath(localPath));
+
+            Document localDoc = TrackDocument(App.OpenDocumentFile(localPath));
+            int docsBefore = App.Documents.Size;
+
+            List<Family> titleBlocks = new FilteredElementCollector(localDoc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .Where(f => f.IsEditable && f.FamilyCategory.IsBuiltInCategory(BuiltInCategory.OST_TitleBlocks))
+                .ToList();
+            Assert.IsNotEmpty(titleBlocks, "Precondition: test template must contain at least one editable Title Block family.");
+
+            WorksetTable worksetTable = localDoc.GetWorksetTable();
+            WorksetId targetWorksetId = titleBlocks[0].WorksetId;
+            Workset? initialWorkset = worksetTable.GetWorkset(targetWorksetId);
+            Assert.IsNotNull(initialWorkset);
+            Assert.IsFalse(initialWorkset!.IsEditable, "Precondition: Title Block workset must start unowned in fresh local copy.");
+
+            var fakeEngine = new StubFamilySerializationEngine();
+            var enforcer = new RevitFamilyEnforcer(fakeEngine);
+            var dbResults = new List<SerializationResultModel>();
+            var options = new StandardsExecutionOptions
+            {
+                ProcessFamilies = true,
+                PurgeUnusedStyleTypes = false,
+                CategoryFilter = "Title Blocks Only"
+            };
+
+            enforcer.Enforce(localDoc, Array.Empty<ElementModel>(), options, (_, _, _) => { }, dbResults, CancellationToken.None, new FailureProcessingReport());
+
+            Workset? afterWorkset = worksetTable.GetWorkset(targetWorksetId);
+            Assert.IsNotNull(afterWorkset);
+            Assert.IsTrue(afterWorkset!.IsEditable, "Strict CheckoutFamilyWorksets must acquire ownership of the Title Block workset.");
+            Assert.IsTrue(fakeEngine.CallCount >= 1, "ToRevit should be invoked for Title Block families.");
+            Assert.AreEqual(docsBefore, App.Documents.Size, "RevitFamilyEnforcer must close all opened family documents.");
+        }
+
         private sealed class StubFamilySerializationEngine : IStandardSerializationEngine
         {
             public int CallCount { get; private set; }

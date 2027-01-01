@@ -6,7 +6,6 @@ using System.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
 using Autodesk.Revit.DB.ExtensibleStorage;
-using Synthetic.Features.FamilyManagement.Utilities;
 using Synthetic.Platform.Revit;
 
 namespace Synthetic.Features.FamilyManagement
@@ -113,7 +112,7 @@ namespace Synthetic.Features.FamilyManagement
             }
 
             if (families.Count > 0
-                && !FamilyBatchHelper.TryCheckoutFamilyWorksets(doc, families, out string? checkoutError))
+                && !doc.TryCheckoutFamilyWorksets(families, out string? checkoutError))
             {
                 outcome.WorksetCheckoutError = checkoutError;
                 return outcome;

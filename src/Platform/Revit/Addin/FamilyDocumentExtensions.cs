@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using Autodesk.Revit.DB;
@@ -105,6 +106,216 @@ namespace Synthetic.Platform.Revit
                 }
             }
         }
+
+        #region Workset Checkout
+
+        private static readonly TimeSpan DefaultWorksetLockTimeout = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// Checks out all distinct, currently unowned worksets associated with <paramref name="families"/>
+        /// using the 3-argument <see cref="WorksharingUtils.CheckoutWorksets(Document, ISet{WorksetId}, TransactWithCentralOptions)"/>
+        /// overload with a bounded-wait central lock callback.
+        /// </summary>
+        /// <param name="doc">The host Revit document.</param>
+        /// <param name="families">The families whose worksets should be checked out.</param>
+        /// <param name="lockTimeout">
+        /// Optional maximum duration to wait on central contention. Defaults to 5 seconds when <c>null</c>.
+        /// <see cref="TimeSpan.Zero"/> aborts immediately on lock contention.
+        /// </param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="doc"/> or <paramref name="families"/> is <c>null</c>.</exception>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="doc"/> is a linked document.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when <paramref name="doc"/> is invalid, read-only, has an open <see cref="Transaction"/>,
+        /// has an open <see cref="TransactionGroup"/> tracked by <see cref="DocumentTransactionExtensions"/>,
+        /// or when one or more requested worksets could not be acquired.
+        /// </exception>
+        /// <remarks>
+        /// External raw <see cref="TransactionGroup"/> instances started outside <see cref="DocumentTransactionExtensions"/>
+        /// are not visible to <see cref="DocumentTransactionExtensions.HasOpenTransactionGroup(Document)"/>; in Revit 2027,
+        /// invoking <c>WorksharingUtils.CheckoutWorksets</c> with non-empty unowned worksets inside such a group throws
+        /// <see cref="Autodesk.Revit.Exceptions.InternalException"/> even when <see cref="Document.IsModifiable"/> is <c>false</c>.
+        /// </remarks>
+        public static void CheckoutFamilyWorksets(
+            this Document doc,
+            IEnumerable<Family> families,
+            TimeSpan? lockTimeout = null)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (families == null) throw new ArgumentNullException(nameof(families));
+
+            if (!doc.IsValidObject)
+            {
+                throw new InvalidOperationException(
+                    "Cannot check out family worksets because the document is no longer valid.");
+            }
+
+            if (doc.IsLinked)
+            {
+                throw new ArgumentException(
+                    "Cannot check out family worksets on a linked document.",
+                    nameof(doc));
+            }
+
+            DocumentTransactionExtensions.EnsureDocumentWritableForEntry(doc, nameof(CheckoutFamilyWorksets));
+
+            if (doc.HasOpenTransactionGroup())
+            {
+                throw new InvalidOperationException(
+                    $"Cannot start '{nameof(CheckoutFamilyWorksets)}' while a TransactionGroup is open on the document.");
+            }
+
+            if (!doc.IsWorkshared)
+            {
+                return;
+            }
+
+            ModelPath? centralModelPath = doc.GetWorksharingCentralModelPath();
+            if (centralModelPath == null || centralModelPath.Empty)
+            {
+                return;
+            }
+
+            WorksetTable worksetTable = doc.GetWorksetTable();
+            var seenWorksetIds = new HashSet<int>();
+            var toAcquire = new HashSet<WorksetId>();
+            var requestedNumericIds = new List<int>();
+            var worksetNames = new Dictionary<int, string?>();
+
+            foreach (Family? family in families)
+            {
+                if (family == null || !family.IsValidObject)
+                {
+                    continue;
+                }
+
+                WorksetId? worksetId = family.WorksetId;
+                if (worksetId == null || worksetId == WorksetId.InvalidWorksetId)
+                {
+                    continue;
+                }
+
+                int numericId = worksetId.ToInt();
+                if (!seenWorksetIds.Add(numericId))
+                {
+                    continue;
+                }
+
+                Workset? workset = worksetTable.GetWorkset(worksetId);
+                if (workset == null || workset.IsEditable)
+                {
+                    continue;
+                }
+
+                toAcquire.Add(worksetId);
+                requestedNumericIds.Add(numericId);
+                worksetNames[numericId] = workset.Name;
+            }
+
+            if (toAcquire.Count == 0)
+            {
+                return;
+            }
+
+            TimeSpan effectiveTimeout = lockTimeout ?? DefaultWorksetLockTimeout;
+            ISet<WorksetId>? acquired;
+            using (var options = new TransactWithCentralOptions())
+            {
+                options.SetLockCallback(new BoundedWaitCentralLockedCallback(effectiveTimeout));
+                acquired = WorksharingUtils.CheckoutWorksets(doc, toAcquire, options);
+            }
+
+            var acquiredNumericIds = new List<int>(acquired?.Count ?? 0);
+            if (acquired != null)
+            {
+                foreach (WorksetId acquiredId in acquired)
+                {
+                    if (acquiredId != null && acquiredId != WorksetId.InvalidWorksetId)
+                    {
+                        acquiredNumericIds.Add(acquiredId.ToInt());
+                    }
+                }
+            }
+
+            IReadOnlyList<int> unacquiredIds = WorksetCheckoutPolicy.FindUnacquiredWorksetIds(
+                requestedNumericIds,
+                acquiredNumericIds);
+            if (unacquiredIds.Count > 0)
+            {
+                string message = WorksetCheckoutPolicy.FormatUnacquiredWorksetsMessage(unacquiredIds, worksetNames);
+                throw new WorksetOwnershipIncompleteException(message);
+            }
+        }
+
+        /// <summary>
+        /// Attempts to check out family worksets via <see cref="CheckoutFamilyWorksets(Document, IEnumerable{Family}, TimeSpan?)"/>,
+        /// translating only exogenous central/worksharing/server exceptions and incomplete ownership into <c>false</c>
+        /// with a diagnostic <paramref name="errorMessage"/>.
+        /// </summary>
+        /// <param name="doc">The host Revit document.</param>
+        /// <param name="families">The families whose worksets should be checked out.</param>
+        /// <param name="errorMessage">Populated with the diagnostic error message on exogenous or incomplete checkout failure; otherwise <c>null</c>.</param>
+        /// <param name="lockTimeout">
+        /// Optional maximum duration to wait on central contention. Defaults to 5 seconds when <c>null</c>.
+        /// <see cref="TimeSpan.Zero"/> aborts immediately on lock contention.
+        /// </param>
+        /// <returns><c>true</c> if checkout succeeded or was not needed; <c>false</c> on exogenous central/worksharing/server or partial ownership failure.</returns>
+        /// <remarks>
+        /// Programmer-error usage guards (<see cref="ArgumentNullException"/>, <see cref="ArgumentException"/>,
+        /// non-ownership <see cref="InvalidOperationException"/>) and unexpected external raw <see cref="TransactionGroup"/>
+        /// <see cref="Autodesk.Revit.Exceptions.InternalException"/> errors propagate loudly.
+        /// </remarks>
+        public static bool TryCheckoutFamilyWorksets(
+            this Document doc,
+            IEnumerable<Family> families,
+            out string? errorMessage,
+            TimeSpan? lockTimeout = null)
+        {
+            errorMessage = null;
+            try
+            {
+                doc.CheckoutFamilyWorksets(families, lockTimeout);
+                return true;
+            }
+            catch (Exception ex) when (
+                ex is Autodesk.Revit.Exceptions.CentralFileCommunicationException
+                || ex is Autodesk.Revit.Exceptions.CentralModelAccessDeniedException
+                || ex is Autodesk.Revit.Exceptions.CentralModelContentionException
+                || ex is Autodesk.Revit.Exceptions.CentralModelException
+                || ex is Autodesk.Revit.Exceptions.CentralModelVersionArchivedException
+                || ex is Autodesk.Revit.Exceptions.RevitServerCommunicationException
+                || ex is WorksetOwnershipIncompleteException)
+            {
+                errorMessage = ex.Message;
+                return false;
+            }
+        }
+
+        internal sealed class WorksetOwnershipIncompleteException : InvalidOperationException
+        {
+            public WorksetOwnershipIncompleteException(string message)
+                : base(message)
+            {
+            }
+        }
+
+        private sealed class BoundedWaitCentralLockedCallback : ICentralLockedCallback
+        {
+            private readonly Stopwatch _stopwatch;
+            private readonly TimeSpan _timeout;
+
+            public BoundedWaitCentralLockedCallback(TimeSpan timeout)
+            {
+                _timeout = timeout;
+                _stopwatch = Stopwatch.StartNew();
+            }
+
+            public bool ShouldWaitForLockAvailability()
+            {
+                return WorksetCheckoutPolicy.ShouldWait(_stopwatch.Elapsed, _timeout);
+            }
+        }
+
+        #endregion
 
         #region MarkChanged
 
