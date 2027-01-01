@@ -893,6 +893,224 @@ namespace SyntheticTests.Features.MergeDuplicates
             StringAssert.Contains("missing or invalid", outcome.ClusterReports[0].ErrorMessage);
         }
 
+        private (Document LocalDoc, string CentralPath, Family SourceFamily, Family DuplicatedFamily, DuplicateClusterModel TargetCluster, WorksetId TargetWorksetId)
+            CreateWorksharedSchemaMismatchScenario(string scenarioName, string duplicateSuffix, out RevitMergeDuplicatesAdapter adapter, out string step6Path, out string deletionErrorLogPath)
+        {
+            const string injectedParamName = "Schema_Mismatch_Test_Param";
+
+            string centralDir = Path.Combine(CurrentTestTempDirectory, scenarioName + "_Central");
+            string localDir = Path.Combine(CurrentTestTempDirectory, scenarioName + "_Local");
+            Directory.CreateDirectory(centralDir);
+            Directory.CreateDirectory(localDir);
+
+            string centralPath = Path.Combine(centralDir, scenarioName + "Central.rvt");
+            Document seedDoc = TrackDocument(OpenIsolatedTestTemplateCopy(targetFileName: scenarioName + "Seed.rvt"));
+
+            Family? sourceFamily = new FilteredElementCollector(seedDoc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(sourceFamily, "Precondition: test template must contain an editable non-in-place family.");
+            string sourceFamilyName = sourceFamily!.Name;
+
+            Family duplicatedFamily = DuplicateFamily(seedDoc, sourceFamily, duplicateSuffix, out string tempPath);
+            string duplicatedFamilyName = duplicatedFamily.Name;
+
+            Document famDoc = seedDoc.EditFamily(duplicatedFamily);
+            Assert.IsNotNull(famDoc);
+            TrackDocument(famDoc);
+            try
+            {
+                famDoc.ExecuteTransaction(
+                    "Add Parameter to Duplicate Family",
+                    FailurePipelines.ObserveOnly(),
+                    () => InjectParameterToFamily(famDoc.FamilyManager, injectedParamName));
+
+                famDoc.SaveAs(tempPath, new SaveAsOptions { OverwriteExistingFile = true });
+            }
+            finally
+            {
+                famDoc.CloseAndDispose();
+            }
+
+            seedDoc.ExecuteTransaction(
+                "Reload Modified Family",
+                FailurePipelines.ObserveOnly(),
+                () => seedDoc.LoadFamily(tempPath, FamilyLoadOptions.OverwriteParameters, out duplicatedFamily));
+
+            Assert.IsTrue(seedDoc.CanEnableWorksharing(), "Precondition: test template must support enabling worksharing.");
+            seedDoc.EnableWorksharing("Shared Levels and Grids", "Workset1");
+
+            var saveCentralOpts = new SaveAsOptions { OverwriteExistingFile = true };
+            saveCentralOpts.SetWorksharingOptions(new WorksharingSaveAsOptions { SaveAsCentral = true });
+            seedDoc.SaveAs(centralPath, saveCentralOpts);
+            using (var relinquishOpts = new RelinquishOptions(true))
+            using (var transactOpts = new TransactWithCentralOptions())
+            {
+                WorksharingUtils.RelinquishOwnership(seedDoc, relinquishOpts, transactOpts);
+            }
+            seedDoc.CloseAndDispose();
+
+            string localPath = Path.Combine(localDir, scenarioName + "Local.rvt");
+            WorksharingUtils.CreateNewLocal(
+                ModelPathUtils.ConvertUserVisiblePathToModelPath(centralPath),
+                ModelPathUtils.ConvertUserVisiblePathToModelPath(localPath));
+
+            Document localDoc = TrackDocument(App.OpenDocumentFile(localPath));
+            Assert.IsTrue(localDoc.IsWorkshared, "Precondition: opened local copy must be workshared.");
+            Assert.IsFalse(localDoc.IsDetached, "Precondition: opened local copy must not be detached.");
+
+            Family localPrimary = new FilteredElementCollector(localDoc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .First(f => f.Name.Equals(sourceFamilyName, StringComparison.OrdinalIgnoreCase));
+            Family localDuplicate = new FilteredElementCollector(localDoc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .First(f => f.Name.Equals(duplicatedFamilyName, StringComparison.OrdinalIgnoreCase));
+
+            Assert.IsTrue(localPrimary.IsEditable && !localPrimary.IsInPlace, "Precondition: primary family must be editable and non-in-place.");
+
+            WorksetTable worksetTable = localDoc.GetWorksetTable();
+            WorksetId targetWorksetId = localPrimary.WorksetId;
+            Workset? initialWorkset = worksetTable.GetWorkset(targetWorksetId);
+            Assert.IsNotNull(initialWorkset);
+            Assert.IsFalse(initialWorkset!.IsEditable, "Precondition: primary family workset must start unowned in fresh local copy.");
+
+            adapter = CreateAdapter(localDoc, null, out step6Path, out deletionErrorLogPath);
+            IReadOnlyList<ElementModel> candidates = adapter.HarvestAllCandidates(CancellationToken.None);
+            var clusters = MergeAnalysisEngine.BuildClustersFromModels(candidates, CancellationToken.None);
+            DuplicateClusterModel? targetCluster = clusters.FirstOrDefault(c => c.ClusterName.Contains(sourceFamilyName));
+            Assert.IsNotNull(targetCluster);
+
+            MergeAnalysisEngine.RunDeepScan(targetCluster!, CancellationToken.None);
+            Assert.IsTrue(targetCluster!.HasSchemaMismatch, "Precondition: cluster must detect injected parameter schema mismatch.");
+            MergeAnalysisEngine.GenerateRecommendations(targetCluster);
+
+            DuplicateItemModel primaryItem = targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == localPrimary.Id);
+            targetCluster.UpdatePrimaryItem(primaryItem);
+            DuplicateItemModel duplicateItem = targetCluster.Items.First(i => i.RevitElementId!.ToElementId() == localDuplicate.Id);
+            duplicateItem.IsIncludedForMerge = true;
+
+            bool markedInject = false;
+            foreach (TypeMappingModel mapping in targetCluster.TypeMappings)
+            {
+                if (mapping.RecommendedAction == RecommendedAction.Exclude)
+                {
+                    continue;
+                }
+
+                foreach (ParameterDiffRowModel row in mapping.ParameterResolutions)
+                {
+                    if (row.ParameterName.Equals(injectedParamName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        row.InjectParameter = true;
+                        markedInject = true;
+                    }
+                }
+            }
+
+            Assert.IsTrue(markedInject, "Precondition: expected at least one non-excluded ParameterDiffRowModel with InjectParameter == true.");
+
+            return (localDoc, centralPath, localPrimary, localDuplicate, targetCluster, targetWorksetId);
+        }
+
+        [Test]
+        public void ExecuteMergePlan_WorksharedParameterInjection_ChecksOutFamilyWorksetBeforeGroupAndClosesFamilyDoc()
+        {
+            var (localDoc, _, sourceFamily, duplicatedFamily, targetCluster, targetWorksetId) =
+                CreateWorksharedSchemaMismatchScenario(
+                    "WorksharedInjectSuccess",
+                    "11",
+                    out RevitMergeDuplicatesAdapter adapter,
+                    out _,
+                    out _);
+
+            string sourceFamilyName = sourceFamily.Name;
+            ElementId duplicateFamilyId = duplicatedFamily.Id;
+            int docCountBefore = UiApp.Application.Documents.Size;
+
+            MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                new MergePlanRequest(new[] { targetCluster }),
+                CancellationToken.None);
+
+            Assert.AreEqual(docCountBefore, UiApp.Application.Documents.Size, "EditFamily document must be closed without leaking.");
+            Assert.IsFalse(localDoc.HasOpenTransactionGroup(), "No TransactionGroup should remain open after execution.");
+            string? clusterError = outcome.ClusterReports.FirstOrDefault()?.ErrorMessage;
+            Assert.IsTrue(outcome.Succeeded, $"Workshared merge with parameter injection failed: {outcome.ErrorMessage} | Cluster: {clusterError}");
+
+            Workset? afterWorkset = localDoc.GetWorksetTable().GetWorkset(targetWorksetId);
+            Assert.IsNotNull(afterWorkset);
+            Assert.IsTrue(afterWorkset!.IsEditable, "Pre-group checkout must acquire ownership of the primary family workset.");
+
+            Assert.IsNull(localDoc.GetElement(duplicateFamilyId), "Duplicate family should be deleted after merge.");
+            Family reloadedPrimary = new FilteredElementCollector(localDoc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .First(f => f.Name.Equals(sourceFamilyName, StringComparison.OrdinalIgnoreCase));
+            FamilySymbol primarySymbol = (FamilySymbol)localDoc.GetElement(reloadedPrimary.GetFamilySymbolIds().First());
+            Assert.IsNotNull(primarySymbol.LookupParameter("Schema_Mismatch_Test_Param"));
+        }
+
+        [Test]
+        public void ExecuteMergePlan_WorksharedParameterInjectionCheckoutFailure_ReturnsFailedOutcomeWithoutMutatingDocument()
+        {
+            var (localDoc, centralPath, sourceFamily, duplicatedFamily, targetCluster, targetWorksetId) =
+                CreateWorksharedSchemaMismatchScenario(
+                    "WorksharedInjectFail",
+                    "12",
+                    out RevitMergeDuplicatesAdapter adapter,
+                    out string step6Path,
+                    out string deletionErrorLogPath);
+
+            ElementId duplicateFamilyId = duplicatedFamily.Id;
+            FamilySymbol initialPrimarySymbol = (FamilySymbol)localDoc.GetElement(sourceFamily.GetFamilySymbolIds().First());
+            Assert.IsNull(initialPrimarySymbol.LookupParameter("Schema_Mismatch_Test_Param"), "Precondition: primary family must not yet have the injected parameter.");
+            Assert.IsFalse(localDoc.IsModified, "Precondition: local document must start unmodified.");
+
+            string movedCentralPath = centralPath + ".unavailable";
+            File.Move(centralPath, movedCentralPath);
+
+            int docCountBefore = UiApp.Application.Documents.Size;
+            try
+            {
+                MergeBatchOutcome outcome = adapter.ExecuteMergePlan(
+                    new MergePlanRequest(new[] { targetCluster }),
+                    CancellationToken.None);
+
+                Assert.AreEqual(docCountBefore, UiApp.Application.Documents.Size, "Checkout failure must not leak documents.");
+                Assert.IsFalse(localDoc.HasOpenTransactionGroup(), "Checkout failure must not open or leak a TransactionGroup.");
+
+                Assert.IsFalse(outcome.Succeeded);
+                Assert.IsFalse(outcome.WasCancelled);
+                Assert.IsEmpty(outcome.SucceededClusterKeys);
+                Assert.IsEmpty(outcome.ClusterReports);
+                Assert.IsEmpty(outcome.FailureRecords);
+                Assert.IsNull(outcome.Step6LogPath);
+                Assert.IsNull(outcome.DeletionErrorLogPath);
+                Assert.IsFalse(string.IsNullOrWhiteSpace(outcome.ErrorMessage), "Checkout failure must report errorMessage.");
+
+                Assert.IsFalse(File.Exists(step6Path), "Step 6 log must not be written on pre-group checkout failure.");
+                Assert.IsFalse(File.Exists(deletionErrorLogPath), "Deletion error log must not be written on pre-group checkout failure.");
+
+                Workset? afterWorkset = localDoc.GetWorksetTable().GetWorkset(targetWorksetId);
+                Assert.IsNotNull(afterWorkset);
+                Assert.IsFalse(afterWorkset!.IsEditable, "Workset must remain unowned after failed checkout.");
+
+                Assert.IsNotNull(localDoc.GetElement(duplicateFamilyId), "Duplicate family must not be deleted on checkout failure.");
+                FamilySymbol afterPrimarySymbol = (FamilySymbol)localDoc.GetElement(sourceFamily.GetFamilySymbolIds().First());
+                Assert.IsNull(afterPrimarySymbol.LookupParameter("Schema_Mismatch_Test_Param"), "Parameter must not be injected on checkout failure.");
+                Assert.IsFalse(localDoc.IsModified, "Document must remain unmodified after pre-group checkout failure.");
+            }
+            finally
+            {
+                if (File.Exists(movedCentralPath) && !File.Exists(centralPath))
+                {
+                    File.Move(movedCentralPath, centralPath);
+                }
+            }
+        }
+
         private sealed class SynchronousTestProgress : IProgress<ProgressState>
         {
             private readonly Action<ProgressState> _onReport;

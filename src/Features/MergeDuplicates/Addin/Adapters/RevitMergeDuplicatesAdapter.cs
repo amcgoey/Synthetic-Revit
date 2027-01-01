@@ -147,6 +147,21 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
                     deletionErrorLogPath: null);
             }
 
+            List<Family> eligibleFamilies = CollectEligibleFamiliesForCheckout(request.Clusters);
+            if (eligibleFamilies.Count > 0
+                && !_doc.TryCheckoutFamilyWorksets(eligibleFamilies, out string? checkoutError))
+            {
+                return new MergeBatchOutcome(
+                    succeeded: false,
+                    wasCancelled: false,
+                    succeededClusterKeys: Array.Empty<string>(),
+                    clusterReports: Array.Empty<MergeExecutionReport>(),
+                    failureRecords: Array.Empty<FailureRecord>(),
+                    step6LogPath: null,
+                    deletionErrorLogPath: null,
+                    errorMessage: checkoutError);
+            }
+
             try
             {
                 bool committed = _doc.ExecuteCommittedBatchGroup("Merge Duplicates", () =>
@@ -383,6 +398,63 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
             return report.ExecutionSuccessStatus;
         }
 
+        private List<Family> CollectEligibleFamiliesForCheckout(IReadOnlyList<DuplicateClusterModel> clusters)
+        {
+            var eligibleFamilies = new List<Family>();
+            var seenFamilyIds = new HashSet<ElementId>();
+
+            foreach (DuplicateClusterModel cluster in clusters)
+            {
+                DuplicateItemModel? primaryItem = cluster.SelectedPrimary;
+                if (primaryItem == null || primaryItem.RevitElementId == null)
+                {
+                    continue;
+                }
+
+                Element? primElement = _doc.GetElement(primaryItem.RevitElementId.ToElementId());
+                if (TryGetEligibleFamilyForParameterInjection(cluster, primElement, out Family? primFamily, out _)
+                    && primFamily != null
+                    && seenFamilyIds.Add(primFamily.Id))
+                {
+                    eligibleFamilies.Add(primFamily);
+                }
+            }
+
+            return eligibleFamilies;
+        }
+
+        private static bool TryGetEligibleFamilyForParameterInjection(
+            DuplicateClusterModel cluster,
+            Element? primElement,
+            out Family? primFamily,
+            out IReadOnlyList<string> parametersToInject)
+        {
+            primFamily = null;
+            parametersToInject = Array.Empty<string>();
+
+            if (!(primElement is Family fam) || !fam.IsValidObject || !fam.IsEditable || fam.IsInPlace)
+            {
+                return false;
+            }
+
+            List<string> resolvedParameters = cluster.TypeMappings
+                .Where(m => m.RecommendedAction != RecommendedAction.Exclude)
+                .SelectMany(m => m.ParameterResolutions)
+                .Where(r => r.InjectParameter && !string.IsNullOrWhiteSpace(r.ParameterName))
+                .Select(r => r.ParameterName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (resolvedParameters.Count == 0)
+            {
+                return false;
+            }
+
+            primFamily = fam;
+            parametersToInject = resolvedParameters;
+            return true;
+        }
+
         private bool TryInjectMissingFamilyParameters(
             DuplicateClusterModel cluster,
             ref ElementId primaryId,
@@ -391,20 +463,12 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
             out string? errorMessage)
         {
             errorMessage = null;
-            if (RevitMergeDataCollector.IsSystemElement(primElement) || !(primElement is Family primFamily))
-            {
-                return true;
-            }
-
-            List<string> parametersToInject = cluster.TypeMappings
-                .Where(m => m.RecommendedAction != RecommendedAction.Exclude)
-                .SelectMany(m => m.ParameterResolutions)
-                .Where(r => r.InjectParameter && !string.IsNullOrWhiteSpace(r.ParameterName))
-                .Select(r => r.ParameterName)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (parametersToInject.Count == 0)
+            if (!TryGetEligibleFamilyForParameterInjection(
+                cluster,
+                primElement,
+                out Family? primFamily,
+                out IReadOnlyList<string> parametersToInject)
+                || primFamily == null)
             {
                 return true;
             }
