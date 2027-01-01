@@ -1480,10 +1480,7 @@ namespace Synthetic.RevitDOM.Translation
                     }
                     else if (doc.GetElement(desiredTbId) is FamilySymbol tbSymbol)
                     {
-                        if (!tbSymbol.IsActive)
-                        {
-                            tbSymbol.Activate();
-                        }
+                        tbSymbol.EnsureActivated(regenerate: true);
                         doc.Create.NewFamilyInstance(XYZ.Zero, tbSymbol, targetSheet);
                     }
                 }

@@ -310,10 +310,9 @@ namespace Synthetic.RevitDOM.Operations
 
                                 try
                                 {
-                                    if (!targetSymbol.IsActive && !activatedSymbols.Contains(targetSymbol.Id))
+                                    if (!activatedSymbols.Contains(targetSymbol.Id))
                                     {
-                                        targetSymbol.Activate();
-                                        doc.Regenerate();
+                                        targetSymbol.EnsureActivated();
                                         activatedSymbols.Add(targetSymbol.Id);
                                     }
 
