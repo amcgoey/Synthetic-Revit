@@ -82,10 +82,7 @@ namespace SyntheticTests.Features.MergeDuplicates
 
         private static FamilyInstance PlaceInstance(Document doc, FamilySymbol symbol)
         {
-            if (!symbol.IsActive)
-            {
-                symbol.Activate();
-            }
+            symbol.EnsureActivated();
 
             Category cat = symbol.Category;
             if (cat.IsBuiltInCategory(BuiltInCategory.OST_TitleBlocks))
