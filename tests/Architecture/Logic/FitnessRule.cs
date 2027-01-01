@@ -83,8 +83,10 @@ namespace SyntheticTests.Architecture
         WorkstationSecretGovernance = 13,
 
         /// <summary>
-        /// Enforces zero direct <c>.IntegerValue</c> accesses (regular, chained, and null-conditional; excluding <c>nameof(...)</c>)
-        /// and zero direct <c>new ElementId(...)</c> object creations across all <c>#if</c> syntax variants in <c>src/</c> and <c>tests/</c>
+        /// Enforces zero direct <c>.IntegerValue</c> accesses (regular, chained, and null-conditional; excluding <c>nameof(...)</c>),
+        /// zero direct <c>new ElementId(...)</c> object creations, zero <c>IFamilyLoadOptions</c> implementations
+        /// (direct, qualified, aliased, partial, conditional, nested, or transitive), and zero raw
+        /// <c>WorksharingUtils.CheckoutWorksets</c> invocations across all <c>#if</c> syntax variants in <c>src/</c> and <c>tests/</c>
         /// outside <c>src/Platform/Revit/Addin/</c> and dormant <c>src/Features/AutoTagger/</c>.
         /// </summary>
         PlatformRevitHelperGuard = 14

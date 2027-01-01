@@ -377,6 +377,311 @@ namespace Synthetic.Features.SheetIndex
         }
 
         [Test]
+        public void Rule14_PlatformRevitHelperGuard_BansIFamilyLoadOptionsImplementationsOutsideExclusions()
+        {
+            WorkspaceSourceFile directSrc = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/ShadowStudy/Addin/DirectLoadOptions.cs",
+                @"
+using Autodesk.Revit.DB;
+using RevitDB = Autodesk.Revit.DB;
+using LoadOptsAlias = Autodesk.Revit.DB.IFamilyLoadOptions;
+namespace Synthetic.Features.ShadowStudy
+{
+    public sealed class DirectOptions : IFamilyLoadOptions { }
+    public sealed class FullyQualifiedOptions : Autodesk.Revit.DB.IFamilyLoadOptions { }
+    public sealed class NamespaceAliasedOptions : RevitDB.IFamilyLoadOptions { }
+    public sealed class TypeAliasedOptions : LoadOptsAlias { }
+    public sealed class GlobalQualifiedOptions : global::Autodesk.Revit.DB.IFamilyLoadOptions { }
+    public sealed class OuterContainer
+    {
+        public abstract class NestedBaseOptions : IFamilyLoadOptions { }
+        public sealed class NestedSiblingDerived : NestedBaseOptions { }
+    }
+    public sealed class ExternalNestedDerived : OuterContainer.NestedBaseOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile partialPartA = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/SheetIndex/Addin/PartialOptions.PartA.cs",
+                @"
+namespace Synthetic.Features.SheetIndex
+{
+    public partial class PartialOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile partialPartB = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/SheetIndex/Addin/PartialOptions.PartB.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace Synthetic.Features.SheetIndex
+{
+    public partial class PartialOptions : IFamilyLoadOptions { }
+    public sealed class DerivedFromPartialOptions : PartialOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile conditionalSrc = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/Worksets/Addin/ConditionalOptions.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace Synthetic.Features.Worksets
+{
+#if REVIT2023
+    public class ConditionalOptions : IFamilyLoadOptions { }
+#else
+    public class ConditionalOptions { }
+#endif
+    public sealed class DerivedFromConditionalOptions : ConditionalOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile crossAreaTest = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Tests,
+                "Features/ShadowStudy/Revit/CrossAreaLoadOptionsTests.cs",
+                @"
+using Synthetic.Features.ShadowStudy;
+namespace SyntheticTests.Features.ShadowStudy
+{
+    public sealed class DerivedInTestsFromSrc : DirectOptions { }
+    public sealed class DerivedInTestsFromNestedSrc : OuterContainer.NestedBaseOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile autoTaggerTest = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Tests,
+                "Features/AutoTagger/Revit/AutoTaggerLoadOptionsTests.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace SyntheticTests.Features.AutoTagger
+{
+    public sealed class AutoTaggerTestOptions : IFamilyLoadOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile allowedPlatform = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Platform/Revit/Addin/AllowedLoadOptions.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace Synthetic.Platform.Revit
+{
+    public sealed class AllowedPlatformOptions : IFamilyLoadOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile allowedAutoTaggerSrc = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/AutoTagger/Addin/DormantLoadOptions.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace Synthetic.Features.AutoTagger
+{
+    public sealed class DormantSrcOptions : IFamilyLoadOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile unrelatedOption = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/SheetIndex/Core/UnrelatedOptions.cs",
+                @"
+namespace Synthetic.Features.SheetIndex
+{
+    public interface IFamilyLoadOptions { }
+    public sealed class LocalUnrelatedOptions : IFamilyLoadOptions { }
+}",
+                currentLatestVersion: 2027);
+
+            var syntheticSnapshot = ArchitectureWorkspaceSnapshot.CreateSyntheticForTest(
+                2027,
+                new[]
+                {
+                    directSrc,
+                    partialPartA,
+                    partialPartB,
+                    conditionalSrc,
+                    crossAreaTest,
+                    autoTaggerTest,
+                    allowedPlatform,
+                    allowedAutoTaggerSrc,
+                    unrelatedOption
+                });
+
+            IReadOnlyList<string> violations = ArchitectureFitnessRules.EvaluatePlatformRevitHelperGuard(syntheticSnapshot);
+            string combined = string.Join(Environment.NewLine, violations);
+
+            Assert.IsTrue(violations.Any(v => v.Contains("DirectOptions") && v.Contains("DirectLoadOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("FullyQualifiedOptions") && v.Contains("DirectLoadOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("NamespaceAliasedOptions") && v.Contains("DirectLoadOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("TypeAliasedOptions") && v.Contains("DirectLoadOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("GlobalQualifiedOptions") && v.Contains("DirectLoadOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("NestedBaseOptions") && v.Contains("DirectLoadOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("NestedSiblingDerived") && v.Contains("DirectLoadOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("ExternalNestedDerived") && v.Contains("DirectLoadOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("PartialOptions") && v.Contains("PartialOptions.PartB.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("DerivedFromPartialOptions") && v.Contains("PartialOptions.PartB.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("ConditionalOptions") && v.Contains("ConditionalOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("DerivedFromConditionalOptions") && v.Contains("ConditionalOptions.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("DerivedInTestsFromSrc") && v.Contains("CrossAreaLoadOptionsTests.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("DerivedInTestsFromNestedSrc") && v.Contains("CrossAreaLoadOptionsTests.cs")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("AutoTaggerTestOptions") && v.Contains("AutoTaggerLoadOptionsTests.cs")), combined);
+
+            Assert.IsFalse(violations.Any(v => v.Contains("AllowedLoadOptions.cs")), "src/Platform/Revit/Addin/ must be excluded: " + combined);
+            Assert.IsFalse(violations.Any(v => v.Contains("DormantLoadOptions.cs")), "src/Features/AutoTagger/ must be excluded: " + combined);
+            Assert.IsFalse(violations.Any(v => v.Contains("UnrelatedOptions.cs")), "Non-Revit IFamilyLoadOptions must be excluded: " + combined);
+        }
+
+        [Test]
+        public void Rule14_PlatformRevitHelperGuard_BansRawCheckoutWorksetsCallsOutsideExclusions()
+        {
+            WorkspaceSourceFile badSrc = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/ShadowStudy/Addin/BadCheckoutUsage.cs",
+                @"
+using Autodesk.Revit.DB;
+using RevitDB = Autodesk.Revit.DB;
+using WorksharingAlias = Autodesk.Revit.DB.WorksharingUtils;
+namespace Synthetic.Features.ShadowStudy
+{
+    public sealed class BadCheckoutUsage
+    {
+        public void Run(Document doc, System.Collections.Generic.ISet<WorksetId> ids)
+        {
+            WorksharingUtils.CheckoutWorksets(doc, ids);
+            Autodesk.Revit.DB.WorksharingUtils.CheckoutWorksets(doc, ids);
+            global::Autodesk.Revit.DB.WorksharingUtils.CheckoutWorksets(doc, ids);
+            RevitDB.WorksharingUtils.CheckoutWorksets(doc, ids);
+            WorksharingAlias.CheckoutWorksets(doc, ids);
+#if REVIT2023
+            WorksharingUtils.CheckoutWorksets(doc, ids);
+#endif
+        }
+        public string SafeName() => nameof(WorksharingUtils.CheckoutWorksets);
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile badStaticImportSrc = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/SheetIndex/Addin/StaticImportCheckout.cs",
+                @"
+using Autodesk.Revit.DB;
+using static Autodesk.Revit.DB.WorksharingUtils;
+namespace Synthetic.Features.SheetIndex
+{
+    public sealed class StaticImportCheckout
+    {
+        public void Run(Document doc, System.Collections.Generic.ISet<WorksetId> ids)
+        {
+            CheckoutWorksets(doc, ids);
+        }
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile autoTaggerTest = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Tests,
+                "Features/AutoTagger/Revit/AutoTaggerCheckoutTests.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace SyntheticTests.Features.AutoTagger
+{
+    public sealed class AutoTaggerCheckoutTests
+    {
+        public void Check(Document doc, System.Collections.Generic.ISet<WorksetId> ids)
+        {
+            WorksharingUtils.CheckoutWorksets(doc, ids);
+        }
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile allowedPlatform = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Platform/Revit/Addin/AllowedCheckout.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace Synthetic.Platform.Revit
+{
+    public static class AllowedCheckout
+    {
+        public static void Run(Document doc, System.Collections.Generic.ISet<WorksetId> ids)
+        {
+            WorksharingUtils.CheckoutWorksets(doc, ids);
+        }
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile allowedAutoTaggerSrc = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/AutoTagger/Addin/DormantCheckout.cs",
+                @"
+using Autodesk.Revit.DB;
+namespace Synthetic.Features.AutoTagger
+{
+    public static class DormantCheckout
+    {
+        public static void Run(Document doc, System.Collections.Generic.ISet<WorksetId> ids)
+        {
+            WorksharingUtils.CheckoutWorksets(doc, ids);
+        }
+    }
+}",
+                currentLatestVersion: 2027);
+
+            WorkspaceSourceFile unrelatedCall = ArchitectureWorkspaceSnapshot.CreateSyntheticSourceFile(
+                SourceArea.Src,
+                "Features/SheetIndex/Core/UnrelatedCheckout.cs",
+                @"
+namespace Synthetic.Features.SheetIndex
+{
+    public static class OtherHelper
+    {
+        public static void CheckoutWorksets() { }
+    }
+    public sealed class Caller
+    {
+        public void Run() => OtherHelper.CheckoutWorksets();
+    }
+}",
+                currentLatestVersion: 2027);
+
+            var syntheticSnapshot = ArchitectureWorkspaceSnapshot.CreateSyntheticForTest(
+                2027,
+                new[]
+                {
+                    badSrc,
+                    badStaticImportSrc,
+                    autoTaggerTest,
+                    allowedPlatform,
+                    allowedAutoTaggerSrc,
+                    unrelatedCall
+                });
+
+            IReadOnlyList<string> violations = ArchitectureFitnessRules.EvaluatePlatformRevitHelperGuard(syntheticSnapshot);
+            string combined = string.Join(Environment.NewLine, violations);
+
+            Assert.IsTrue(violations.Any(v => v.Contains("BadCheckoutUsage.cs:11")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("BadCheckoutUsage.cs:12")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("BadCheckoutUsage.cs:13")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("BadCheckoutUsage.cs:14")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("BadCheckoutUsage.cs:15")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("BadCheckoutUsage.cs:17")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("StaticImportCheckout.cs:10")), combined);
+            Assert.IsTrue(violations.Any(v => v.Contains("AutoTaggerCheckoutTests.cs:9")), combined);
+
+            Assert.IsFalse(violations.Any(v => v.Contains("BadCheckoutUsage.cs:20")), "nameof(...) must be excluded: " + combined);
+            Assert.IsFalse(violations.Any(v => v.Contains("AllowedCheckout.cs")), "src/Platform/Revit/Addin/ must be excluded: " + combined);
+            Assert.IsFalse(violations.Any(v => v.Contains("DormantCheckout.cs")), "src/Features/AutoTagger/ must be excluded: " + combined);
+            Assert.IsFalse(violations.Any(v => v.Contains("UnrelatedCheckout.cs")), "Unrelated CheckoutWorksets must be excluded: " + combined);
+        }
+
+        [Test]
         public void ViewTemplateLookupGuard_RejectsBareResolveElementIdForViewTemplateParameters()
         {
             IReadOnlyList<string> failures = ArchitectureFitnessRules.EvaluateViewTemplateLookupGuard(Snapshot);
