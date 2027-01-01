@@ -37,7 +37,7 @@ namespace Synthetic.Platform.Revit
 
             if (!IsDocumentValid(doc))
             {
-                RebuildDepths(docToDecrement: null, out _);
+                RebuildDepths(docToDecrement: null);
                 return false;
             }
 
@@ -47,7 +47,7 @@ namespace Synthetic.Platform.Revit
             }
             catch (Autodesk.Revit.Exceptions.InvalidObjectException)
             {
-                RebuildDepths(docToDecrement: null, out _);
+                RebuildDepths(docToDecrement: null);
                 depths = _openTransactionGroupDepths;
                 return depths != null && depths.TryGetValue(doc, out int depth) && depth > 0;
             }
@@ -496,7 +496,7 @@ namespace Synthetic.Platform.Revit
             }
             catch (Autodesk.Revit.Exceptions.InvalidObjectException)
             {
-                RebuildDepths(docToDecrement: null, out _);
+                RebuildDepths(docToDecrement: null);
                 if (!IsDocumentValid(doc))
                 {
                     return;
@@ -518,7 +518,7 @@ namespace Synthetic.Platform.Revit
 
             if (!IsDocumentValid(doc))
             {
-                RebuildDepths(docToDecrement: null, out _);
+                RebuildDepths(docToDecrement: null);
                 return;
             }
 
@@ -547,7 +547,7 @@ namespace Synthetic.Platform.Revit
             }
             catch (Autodesk.Revit.Exceptions.InvalidObjectException)
             {
-                RebuildDepths(docToDecrement: doc, out _);
+                RebuildDepths(docToDecrement: doc);
                 return;
             }
 
@@ -560,15 +560,15 @@ namespace Synthetic.Platform.Revit
             {
                 if (!IsDocumentValid(entry.Key) || entry.Value <= 0)
                 {
-                    RebuildDepths(docToDecrement: null, out _);
+                    RebuildDepths(docToDecrement: null);
                     return;
                 }
             }
         }
 
-        private static void RebuildDepths(Document? docToDecrement, out bool decremented)
+        private static void RebuildDepths(Document? docToDecrement)
         {
-            decremented = false;
+            bool decremented = false;
             Dictionary<Document, int>? depths = _openTransactionGroupDepths;
             if (depths == null || depths.Count == 0)
             {

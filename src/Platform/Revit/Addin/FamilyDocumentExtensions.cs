@@ -336,31 +336,16 @@ namespace Synthetic.Platform.Revit
         {
             ValidateFamilyDocumentForMarkChanged(familyDoc);
 
-            ElementId? viewId = new FilteredElementCollector(familyDoc)
-                .OfClass(typeof(ViewPlan))
-                .Cast<RevitView>()
-                .Where(v => !v.IsTemplate)
-                .Select(v => v.Id)
-                .FirstOrDefault();
+            ElementId? viewId = FindFirstNonTemplateViewId(familyDoc, typeof(ViewPlan));
 
             if (viewId == null || viewId == ElementId.InvalidElementId)
             {
-                viewId = new FilteredElementCollector(familyDoc)
-                    .OfClass(typeof(ViewSheet))
-                    .Cast<RevitView>()
-                    .Where(v => !v.IsTemplate)
-                    .Select(v => v.Id)
-                    .FirstOrDefault();
+                viewId = FindFirstNonTemplateViewId(familyDoc, typeof(ViewSheet));
             }
 
             if (viewId == null || viewId == ElementId.InvalidElementId)
             {
-                viewId = new FilteredElementCollector(familyDoc)
-                    .OfClass(typeof(RevitView))
-                    .Cast<RevitView>()
-                    .Where(v => !v.IsTemplate)
-                    .Select(v => v.Id)
-                    .FirstOrDefault();
+                viewId = FindFirstNonTemplateViewId(familyDoc, typeof(RevitView));
             }
 
             ElementId textTypeId = new FilteredElementCollector(familyDoc)
@@ -369,6 +354,16 @@ namespace Synthetic.Platform.Revit
                 .FirstOrDefault() ?? ElementId.InvalidElementId;
 
             return MarkChangedWithElements(familyDoc, viewId, textTypeId);
+        }
+
+        private static ElementId? FindFirstNonTemplateViewId(Document familyDoc, Type viewType)
+        {
+            return new FilteredElementCollector(familyDoc)
+                .OfClass(viewType)
+                .Cast<RevitView>()
+                .Where(v => !v.IsTemplate)
+                .Select(v => v.Id)
+                .FirstOrDefault();
         }
 
         internal static bool MarkChangedWithElements(Document familyDoc, ElementId? viewId, ElementId textTypeId)

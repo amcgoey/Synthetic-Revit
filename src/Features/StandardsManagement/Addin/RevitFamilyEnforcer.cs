@@ -60,9 +60,13 @@ namespace Synthetic.Features.StandardsManagement
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (doc.IsWorkshared && familiesToProcess.Count > 0)
+            if (familiesToProcess.Count > 0)
             {
-                reportProgress("Consolidate Project Standards", "Checking out family worksets...", dbResults.Count);
+                if (doc.IsWorkshared)
+                {
+                    reportProgress("Consolidate Project Standards", "Checking out family worksets...", dbResults.Count);
+                }
+
                 doc.CheckoutFamilyWorksets(familiesToProcess);
             }
 

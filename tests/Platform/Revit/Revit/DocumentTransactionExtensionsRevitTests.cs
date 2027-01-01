@@ -772,8 +772,8 @@ namespace SyntheticTests.Platform.Revit
             }
             finally
             {
-                CloseAndDisposeQuietly(familyDoc);
-                CloseAndDisposeQuietly(parentDoc);
+                familyDoc.CloseAndDispose();
+                parentDoc.CloseAndDispose();
                 try
                 {
                     if (Directory.Exists(tempRoot))
@@ -781,40 +781,9 @@ namespace SyntheticTests.Platform.Revit
                         Directory.Delete(tempRoot, recursive: true);
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Best-effort temp cleanup
-                }
-            }
-        }
-
-        private static void CloseAndDisposeQuietly(Document? doc)
-        {
-            if (doc == null)
-            {
-                return;
-            }
-
-            try
-            {
-                if (doc.IsValidObject)
-                {
-                    doc.Close(false);
-                }
-            }
-            catch
-            {
-                // Best-effort cleanup; BaseOneTimeTearDown asserts final Documents.Size
-            }
-            finally
-            {
-                try
-                {
-                    doc.Dispose();
-                }
-                catch
-                {
-                    // Best-effort disposal
+                    System.Diagnostics.Trace.WriteLine($"[DocumentTransactionExtensionsRevitTests] Failed to delete temp directory '{tempRoot}': {ex.Message}");
                 }
             }
         }

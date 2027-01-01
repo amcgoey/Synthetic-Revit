@@ -1049,9 +1049,9 @@ namespace SyntheticTests.RevitDOM
                         {
                             System.IO.Directory.Delete(tempDir, recursive: true);
                         }
-                        catch
+                        catch (Exception ex)
                         {
-                            // Best-effort temp cleanup
+                            System.Diagnostics.Trace.WriteLine($"[ViewTranslatorRevitTests] Failed to delete temp directory '{tempDir}': {ex.Message}");
                         }
                     }
                 }
