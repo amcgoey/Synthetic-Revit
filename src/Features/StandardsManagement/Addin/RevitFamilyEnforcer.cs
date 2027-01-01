@@ -244,7 +244,7 @@ namespace Synthetic.Features.StandardsManagement
                     loadPreprocessor.SetContext($"LoadFamily:{familyName}");
                     parentDoc.ExecuteTransaction("Load Family", loadPreprocessor, () =>
                     {
-                        parentDoc.LoadFamily(tempPath, new ImportFamilyLoadOptions(), out _);
+                        parentDoc.LoadFamily(tempPath, FamilyLoadOptions.OverwriteParameters, out _);
                     });
                 }
                 finally
@@ -320,24 +320,6 @@ namespace Synthetic.Features.StandardsManagement
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Failed cleaning up temp family directory {directoryPath}: {ex.Message}");
-            }
-        }
-
-
-
-        private class ImportFamilyLoadOptions : IFamilyLoadOptions
-        {
-            public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-            {
-                overwriteParameterValues = true;
-                return true;
-            }
-
-            public bool OnSharedFamilyFound(Family sharedFamily, bool familyInUse, out FamilySource source, out bool overwriteParameterValues)
-            {
-                source = FamilySource.Family;
-                overwriteParameterValues = true;
-                return true;
             }
         }
     }

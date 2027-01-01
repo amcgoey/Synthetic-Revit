@@ -22,31 +22,6 @@ using Synthetic.RevitDOM.Translation;
 namespace Synthetic.Features.MergeDuplicates.Adapters
 {
     /// <summary>
-    /// Standard family load options for duplicate merging, overwriting parameter values on reload.
-    /// </summary>
-    public sealed class MergeFamilyLoadOptions : IFamilyLoadOptions
-    {
-        /// <inheritdoc />
-        public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = true;
-            return true;
-        }
-
-        /// <inheritdoc />
-        public bool OnSharedFamilyFound(
-            Family sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = true;
-            return true;
-        }
-    }
-
-    /// <summary>
     /// Concrete Revit adapter implementing <see cref="IMergeDuplicatesAdapter"/>.
     /// Isolates Duplicate Candidate Harvesting and atomic merge execution behind pure POCO seams.
     /// </summary>
@@ -469,7 +444,7 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
 
                 if (anyInjected)
                 {
-                    loadedFamily = famDoc.LoadFamily(_doc, new MergeFamilyLoadOptions());
+                    loadedFamily = famDoc.LoadFamily(_doc, FamilyLoadOptions.OverwriteParameters);
                 }
             }
             catch (Exception ex)

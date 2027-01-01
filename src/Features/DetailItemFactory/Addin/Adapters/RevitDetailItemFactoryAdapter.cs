@@ -659,7 +659,7 @@ namespace Synthetic.Features.DetailItemFactory.Adapters
                 }
                 finally
                 {
-                    CloseAndDisposeDocument(familyDoc);
+                    familyDoc.CloseAndDispose();
                 }
 
                 ExecuteVerifiedTransaction(
@@ -667,7 +667,7 @@ namespace Synthetic.Features.DetailItemFactory.Adapters
                     "Load Family: " + planned.CleanFamilyName,
                     () =>
                     {
-                        bool loaded = doc.LoadFamily(planned.TargetPath, new SimpleFamilyLoadOptions(), out Family? loadedFamily);
+                        bool loaded = doc.LoadFamily(planned.TargetPath, FamilyLoadOptions.OverwriteParameters, out Family? loadedFamily);
                         if (!loaded || loadedFamily == null)
                         {
                             throw new InvalidOperationException($"Revit failed to load family '{planned.TargetFileName}' into the project.");
@@ -1007,37 +1007,6 @@ namespace Synthetic.Features.DetailItemFactory.Adapters
             return (
                 element.Category?.Name ?? "UnknownCategory",
                 element.Name ?? "UnknownType");
-        }
-
-        private static void CloseAndDisposeDocument(Document? document)
-        {
-            if (document == null)
-            {
-                return;
-            }
-
-            try
-            {
-                if (document.IsValidObject)
-                {
-                    document.Close(false);
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"RevitDetailItemFactoryAdapter: failed to close temporary family document: {ex.Message}");
-            }
-            finally
-            {
-                try
-                {
-                    document.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"RevitDetailItemFactoryAdapter: failed to dispose temporary family document: {ex.Message}");
-                }
-            }
         }
 
         private static void ReportProgress(
@@ -1387,22 +1356,6 @@ namespace Synthetic.Features.DetailItemFactory.Adapters
                 LineWeight = lineWeight;
                 LinePatternId = linePatternId;
                 LinePatternName = linePatternName;
-            }
-        }
-
-        private sealed class SimpleFamilyLoadOptions : IFamilyLoadOptions
-        {
-            public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-            {
-                overwriteParameterValues = true;
-                return true;
-            }
-
-            public bool OnSharedFamilyFound(Family sharedFamily, bool familyInUse, out FamilySource source, out bool overwriteParameterValues)
-            {
-                source = FamilySource.Family;
-                overwriteParameterValues = true;
-                return true;
             }
         }
     }
