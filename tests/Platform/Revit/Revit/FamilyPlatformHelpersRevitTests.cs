@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Events;
 using NUnit.Framework;
 using Synthetic.Platform.Revit;
 using SyntheticTests.Fixtures;
@@ -208,6 +209,239 @@ namespace SyntheticTests.Platform.Revit
             Assert.DoesNotThrow(() => secondFamilyDoc.CloseAndDispose());
             Assert.AreEqual(docsBefore, App.Documents.Size);
         }
+
+        #region MarkChanged Tests
+
+        [Test]
+        public void MarkChanged_NullDocument_ThrowsArgumentNullException()
+        {
+            Document? nullDoc = null;
+            Assert.Throws<ArgumentNullException>(() => nullDoc!.MarkChanged());
+        }
+
+        [Test]
+        public void MarkChanged_InvalidClosedDocument_ThrowsInvalidOperationException()
+        {
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(doc);
+
+            Document familyDoc = TrackDocument(doc.EditFamily(family));
+            familyDoc.CloseAndDispose();
+            Assert.IsFalse(familyDoc.IsValidObject, "Precondition: family document must be closed/invalid.");
+
+            Assert.Throws<InvalidOperationException>(() => familyDoc.MarkChanged());
+        }
+
+        [Test]
+        public void MarkChanged_NonFamilyProjectDocument_ThrowsInvalidOperationException()
+        {
+            Document projectDoc = OpenIsolatedFamilyFixtureCopy();
+            Assert.IsFalse(projectDoc.IsFamilyDocument, "Precondition: host document must be a project document.");
+
+            Assert.Throws<InvalidOperationException>(() => projectDoc.MarkChanged());
+        }
+
+        [Test]
+        public void MarkChanged_ReadOnlyFamilyDocument_ThrowsInvalidOperationException()
+        {
+            Document projectDoc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(projectDoc);
+
+            Document familyDoc = TrackDocument(projectDoc.EditFamily(family));
+            try
+            {
+                bool handlerInvoked = false;
+                bool sawReadOnly = false;
+                bool sawModifiable = true;
+                Exception? caught = null;
+
+                EventHandler<DocumentChangedEventArgs> handler = (_, args) =>
+                {
+                    Document? changedDoc = args.GetDocument();
+                    if (changedDoc == null || !changedDoc.IsValidObject || !changedDoc.Equals(familyDoc))
+                    {
+                        return;
+                    }
+
+                    if (handlerInvoked)
+                    {
+                        return;
+                    }
+
+                    handlerInvoked = true;
+                    sawReadOnly = changedDoc.IsReadOnly;
+                    sawModifiable = changedDoc.IsModifiable;
+                    try
+                    {
+                        changedDoc.MarkChanged();
+                    }
+                    catch (Exception ex)
+                    {
+                        caught = ex;
+                    }
+                };
+
+                App.DocumentChanged += handler;
+                try
+                {
+                    familyDoc.ExecuteTransaction("Trigger DocumentChanged ReadOnly State", FailurePipelines.ObserveOnly(), () =>
+                    {
+                        familyDoc.FamilyManager.NewType("ReadOnlyGuardProbeType");
+                    });
+                }
+                finally
+                {
+                    App.DocumentChanged -= handler;
+                }
+
+                Assert.IsTrue(handlerInvoked, "Precondition: DocumentChanged handler must fire for the family document.");
+                Assert.IsTrue(sawReadOnly, "Precondition: Document.IsReadOnly must be true during DocumentChanged.");
+                Assert.IsFalse(sawModifiable, "Precondition: Document.IsModifiable must be false during DocumentChanged.");
+                Assert.IsInstanceOf<InvalidOperationException>(
+                    caught,
+                    $"Expected InvalidOperationException when IsReadOnly is true, got: {caught}");
+            }
+            finally
+            {
+                familyDoc.CloseAndDispose();
+            }
+        }
+
+        [Test]
+        public void MarkChanged_ActivelyModifiableFamilyDocument_ThrowsInvalidOperationException()
+        {
+            Document projectDoc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(projectDoc);
+
+            Document familyDoc = TrackDocument(projectDoc.EditFamily(family));
+            try
+            {
+                familyDoc.ExecuteTransaction("Open Transaction Guard Check", FailurePipelines.ObserveOnly(), () =>
+                {
+                    Assert.IsTrue(familyDoc.IsModifiable, "Precondition: family document must be modifiable inside an open transaction.");
+                    Assert.Throws<InvalidOperationException>(() => familyDoc.MarkChanged());
+                });
+            }
+            finally
+            {
+                familyDoc.CloseAndDispose();
+            }
+        }
+
+        [Test]
+        public void MarkChanged_ValidEditableFamilyDocument_MarksModifiedWithZeroLeftoverTempNotes()
+        {
+            Document projectDoc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(projectDoc);
+            string tempRfaPath = GetTempFilePath("CleanFamilyToMark.rfa");
+
+            Document seedDoc = TrackDocument(projectDoc.EditFamily(family));
+            try
+            {
+                seedDoc.SaveAs(tempRfaPath, new SaveAsOptions { OverwriteExistingFile = true });
+            }
+            finally
+            {
+                seedDoc.CloseAndDispose();
+            }
+
+            Document familyDoc = TrackDocument(App.OpenDocumentFile(tempRfaPath));
+            try
+            {
+                Assert.IsTrue(familyDoc.IsFamilyDocument, "Precondition: opened document must be a family document.");
+                Assert.IsFalse(familyDoc.IsModified, "Precondition: freshly opened saved family document must start unmodified.");
+
+                int notesBefore = new FilteredElementCollector(familyDoc)
+                    .OfClass(typeof(TextNote))
+                    .Cast<TextNote>()
+                    .Count(n => string.Equals(n.Text?.Trim(), "test", StringComparison.Ordinal));
+
+                bool marked = familyDoc.MarkChanged();
+
+                int notesAfter = new FilteredElementCollector(familyDoc)
+                    .OfClass(typeof(TextNote))
+                    .Cast<TextNote>()
+                    .Count(n => string.Equals(n.Text?.Trim(), "test", StringComparison.Ordinal));
+
+                Assert.IsTrue(marked, "MarkChanged should succeed and return true on a valid editable family document.");
+                Assert.IsTrue(familyDoc.IsModified, "Family document must be marked as modified after MarkChanged succeeds.");
+                Assert.AreEqual(notesBefore, notesAfter, "MarkChanged must not leave any temporary 'test' TextNote behind.");
+            }
+            finally
+            {
+                familyDoc.CloseAndDispose();
+            }
+        }
+
+        [Test]
+        public void MarkChanged_WhenNoValidViewOrTextNoteTypeOrCreateFails_ReturnsFalseWithoutModifying()
+        {
+            Document projectDoc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(projectDoc);
+            string tempRfaPath = GetTempFilePath("MarkChangedNegativePaths.rfa");
+
+            Document seedDoc = TrackDocument(projectDoc.EditFamily(family));
+            try
+            {
+                seedDoc.SaveAs(tempRfaPath, new SaveAsOptions { OverwriteExistingFile = true });
+            }
+            finally
+            {
+                seedDoc.CloseAndDispose();
+            }
+
+            Document familyDoc = TrackDocument(App.OpenDocumentFile(tempRfaPath));
+            try
+            {
+                Assert.IsFalse(familyDoc.IsModified, "Precondition: reopened family document must start unmodified.");
+
+                ElementId? validViewId = new FilteredElementCollector(familyDoc)
+                    .OfClass(typeof(ViewPlan))
+                    .Cast<View>()
+                    .Where(v => !v.IsTemplate)
+                    .Select(v => v.Id)
+                    .FirstOrDefault();
+                ElementId validTextTypeId = new FilteredElementCollector(familyDoc)
+                    .OfClass(typeof(TextNoteType))
+                    .ToElementIds()
+                    .First();
+
+                Assert.IsNotNull(validViewId, "Precondition: family document must contain a non-template ViewPlan.");
+
+                int notesBefore = new FilteredElementCollector(familyDoc)
+                    .OfClass(typeof(TextNote))
+                    .GetElementCount();
+
+                // Revit forbids deleting the last TextNoteType or built-in family views, so exercise the
+                // negative branches directly via the internal helper seam on a clean family document.
+                Assert.IsFalse(FamilyDocumentExtensions.MarkChangedWithElements(familyDoc, null, validTextTypeId));
+                Assert.IsFalse(FamilyDocumentExtensions.MarkChangedWithElements(familyDoc, ElementId.InvalidElementId, validTextTypeId));
+                Assert.IsFalse(FamilyDocumentExtensions.MarkChangedWithElements(familyDoc, validViewId, ElementId.InvalidElementId));
+
+                // Also verify rollback-safe false return when TextNote.Create fails inside the transaction group.
+                View3D? view3D = new FilteredElementCollector(familyDoc)
+                    .OfClass(typeof(View3D))
+                    .Cast<View3D>()
+                    .FirstOrDefault(v => !v.IsTemplate);
+                if (view3D != null)
+                {
+                    Assert.IsFalse(FamilyDocumentExtensions.MarkChangedWithElements(familyDoc, view3D.Id, validTextTypeId));
+                }
+
+                int notesAfter = new FilteredElementCollector(familyDoc)
+                    .OfClass(typeof(TextNote))
+                    .GetElementCount();
+
+                Assert.IsFalse(familyDoc.IsModified, "Family document must remain unmodified when MarkChanged returns false.");
+                Assert.AreEqual(notesBefore, notesAfter, "No TextNote should be created or left behind when MarkChanged returns false.");
+            }
+            finally
+            {
+                familyDoc.CloseAndDispose();
+            }
+        }
+
+        #endregion
 
         #region FamilyEditScope Tests
 
