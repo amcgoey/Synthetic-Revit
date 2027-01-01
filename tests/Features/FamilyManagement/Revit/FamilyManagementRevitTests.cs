@@ -175,7 +175,7 @@ namespace SyntheticTests.Features.FamilyManagement
                     exceptionStorage.SetEntity(exceptionEntity);
                 });
 
-                Family? seededFamily = familyDoc.LoadFamily(doc, new SafeFamilyLoadOptions());
+                Family? seededFamily = familyDoc.LoadFamily(doc, FamilyLoadOptions.PreserveParameters);
                 Assert.IsNotNull(seededFamily, "Precondition: seeded family must load into host document.");
             }
             finally
