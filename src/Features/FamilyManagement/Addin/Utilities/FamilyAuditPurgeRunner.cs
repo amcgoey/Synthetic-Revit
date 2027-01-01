@@ -156,7 +156,7 @@ namespace Synthetic.Features.FamilyManagement
                     family.UniqueId
                 };
 
-                Document? familyDoc = null;
+                FamilyEditScope? familyScope = null;
                 try
                 {
                     Family? currentFamily = doc.GetElement(familyId) as Family;
@@ -173,18 +173,13 @@ namespace Synthetic.Features.FamilyManagement
                     familyName = currentFamily.Name ?? familyName;
                     familyResult[0] = familyName;
 
-                    familyDoc = ExecuteWithFailuresProcessing(
+                    familyScope = ExecuteWithFailuresProcessing(
                         doc.Application,
                         accessor => !Equals(accessor.GetDocument(), doc),
                         editFamilyPreprocessor,
                         $"EditFamily:{familyName}",
-                        () => doc.EditFamily(currentFamily));
-                    if (familyDoc == null || !familyDoc.IsValidObject)
-                    {
-                        familyResult.Add("Error: Failed to open valid family document.");
-                        outcome.Errors.Add(familyResult);
-                        continue;
-                    }
+                        () => doc.EditFamilyScope(currentFamily));
+                    Document familyDoc = familyScope.Document;
 
                     familyResult.Add("Opened successfully");
                     AppendFamilyWarnings(familyDoc, familyResult);
@@ -279,7 +274,7 @@ namespace Synthetic.Features.FamilyManagement
                 }
                 finally
                 {
-                    familyDoc.CloseAndDispose();
+                    familyScope?.Dispose();
                 }
 
                 onProgress?.Invoke(familyName);

@@ -57,6 +57,74 @@ namespace SyntheticTests.Features.StandardsManagement
         }
 
         [Test]
+        public void Enforce_EarlyCloseAndDispose_UnlocksSavedTempRfaSoDiskReloadPersistsMutation()
+        {
+            Document projDoc = OpenIsolatedTestTemplateCopy();
+            int docsBefore = App.Documents.Size;
+
+            const string markerParamName = "SyntheticUnlockMarker";
+            var fakeEngine = new StubFamilySerializationEngine();
+            fakeEngine.ToRevitHandler = (_, famDoc, preprocessor) =>
+            {
+                famDoc.ExecuteTransaction("Add Unlock Marker Parameter", preprocessor!, () =>
+                {
+                    FamilyManager fm = famDoc.FamilyManager;
+                    bool exists = fm.Parameters
+                        .Cast<FamilyParameter>()
+                        .Any(p => string.Equals(p.Definition.Name, markerParamName, StringComparison.Ordinal));
+                    if (!exists)
+                    {
+#if REVIT2023
+                        ForgeTypeId groupTypeId = ParameterUtils.GetParameterGroupTypeId(BuiltInParameterGroup.PG_IDENTITY_DATA);
+#else
+                        ForgeTypeId groupTypeId = GroupTypeId.IdentityData;
+#endif
+                        fm.AddParameter(markerParamName, groupTypeId, SpecTypeId.String.Text, isInstance: false);
+                    }
+                });
+
+                return Array.Empty<SerializationResultModel>();
+            };
+
+            var enforcer = new RevitFamilyEnforcer(fakeEngine);
+            var dbResults = new List<SerializationResultModel>();
+            var options = new StandardsExecutionOptions
+            {
+                ProcessFamilies = true,
+                PurgeUnusedStyleTypes = false,
+                CategoryFilter = "Title Blocks Only"
+            };
+
+            string beforeTempSnapshot = string.Join("|", Directory.GetDirectories(Path.GetTempPath(), "SyntheticFamilyEnforce_*"));
+
+            enforcer.Enforce(projDoc, Array.Empty<ElementModel>(), options, (_, _, _) => { }, dbResults, CancellationToken.None, new FailureProcessingReport());
+
+            Assert.AreEqual(docsBefore, App.Documents.Size, "FamilyEditScope must close and dispose all family documents.");
+            Assert.IsEmpty(dbResults.Where(r => !r.Success), "Disk reload after early CloseAndDispose must succeed without errors.");
+            Assert.GreaterOrEqual(fakeEngine.CallCount, 1, "Expected at least one Title Block family to be updated.");
+
+            List<Family> reloadedTitleBlocks = new FilteredElementCollector(projDoc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .Where(f => f.IsEditable && f.FamilyCategory != null && f.FamilyCategory.IsBuiltInCategory(BuiltInCategory.OST_TitleBlocks))
+                .ToList();
+            Assert.IsNotEmpty(reloadedTitleBlocks);
+
+            foreach (Family titleBlock in reloadedTitleBlocks)
+            {
+                ElementId? symbolId = titleBlock.GetFamilySymbolIds().FirstOrDefault();
+                Assert.IsNotNull(symbolId, $"Title block '{titleBlock.Name}' must have at least one symbol.");
+                FamilySymbol symbol = (FamilySymbol)projDoc.GetElement(symbolId!);
+                Assert.IsNotNull(
+                    symbol.LookupParameter(markerParamName),
+                    $"Expected parameter '{markerParamName}' to be present after unlocking and reloading '{titleBlock.Name}' from disk.");
+            }
+
+            string afterTempSnapshot = string.Join("|", Directory.GetDirectories(Path.GetTempPath(), "SyntheticFamilyEnforce_*"));
+            Assert.AreEqual(beforeTempSnapshot, afterTempSnapshot, "All temporary .rfa directories must be unlocked and deleted.");
+        }
+
+        [Test]
         public void Enforce_WithCategoryFilter_ProcessesOnlyMatchingFamilies()
         {
             Document projDoc = OpenIsolatedTestTemplateCopy();

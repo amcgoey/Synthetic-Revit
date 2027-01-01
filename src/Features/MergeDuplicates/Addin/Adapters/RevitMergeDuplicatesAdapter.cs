@@ -409,16 +409,11 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
                 return true;
             }
 
-            Document? famDoc = null;
             Family? loadedFamily = null;
             try
             {
-                famDoc = _doc.EditFamily(primFamily);
-                if (famDoc == null)
-                {
-                    errorMessage = $"EditFamily returned null for '{primFamily.Name}'.";
-                    return false;
-                }
+                using FamilyEditScope scope = _doc.EditFamilyScope(primFamily);
+                Document famDoc = scope.Document;
 
                 bool anyInjected = false;
                 famDoc.ExecuteTransaction(
@@ -451,13 +446,6 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
             {
                 errorMessage = $"Family parameter injection failed: {ex.Message}";
                 return false;
-            }
-            finally
-            {
-                if (famDoc != null && famDoc.IsValidObject)
-                {
-                    famDoc.Close(false);
-                }
             }
 
             Element? reloadedPrimary = (loadedFamily != null && loadedFamily.IsValidObject)
