@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using Autodesk.Revit.DB;
 
@@ -10,6 +11,47 @@ namespace Synthetic.Platform.Revit
     /// </summary>
     public static class DocumentTransactionExtensions
     {
+        // Managed Revit Document wrappers break ReferenceEquals while overriding Equals/GetHashCode,
+        // so track per-document nesting depth in a ThreadStatic Dictionary (never ConditionalWeakTable)
+        // and remove entries at depth 0 (and prune invalidated wrappers) to avoid retaining strong references.
+        [ThreadStatic]
+        private static Dictionary<Document, int>? _openTransactionGroupDepths;
+
+        /// <summary>
+        /// Returns <c>true</c> if <paramref name="doc"/> currently has an active <see cref="TransactionGroup"/>
+        /// opened via <see cref="ExecuteCommittedBatchGroup(Document, string, Action)"/> or
+        /// <see cref="ExecuteRolledBackGroup(Document, string, Action)"/> on the calling thread.
+        /// </summary>
+        /// <param name="doc">The Revit Document to inspect.</param>
+        /// <returns><c>true</c> when at least one managed transaction group is active for <paramref name="doc"/>; otherwise <c>false</c>.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="doc"/> is <c>null</c>.</exception>
+        public static bool HasOpenTransactionGroup(this Document doc)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+
+            Dictionary<Document, int>? depths = _openTransactionGroupDepths;
+            if (depths == null || depths.Count == 0)
+            {
+                return false;
+            }
+
+            if (!IsDocumentValid(doc))
+            {
+                RebuildDepths(docToDecrement: null, out _);
+                return false;
+            }
+
+            try
+            {
+                return depths.TryGetValue(doc, out int depth) && depth > 0;
+            }
+            catch (Autodesk.Revit.Exceptions.InvalidObjectException)
+            {
+                RebuildDepths(docToDecrement: null, out _);
+                depths = _openTransactionGroupDepths;
+                return depths != null && depths.TryGetValue(doc, out int depth) && depth > 0;
+            }
+        }
         /// <summary>
         /// Creates a new <see cref="Transaction"/> for the document with an explicit <see cref="IFailuresPreprocessor"/> policy.
         /// </summary>
@@ -298,6 +340,7 @@ namespace Synthetic.Platform.Revit
             using (var group = new TransactionGroup(doc, name))
             {
                 group.Start();
+                IncrementOpenTransactionGroupDepth(doc);
                 try
                 {
                     bool shouldAssimilate = action();
@@ -325,6 +368,10 @@ namespace Synthetic.Platform.Revit
                 {
                     TryRollBackGroupWithoutMasking(group, name);
                     throw;
+                }
+                finally
+                {
+                    DecrementOpenTransactionGroupDepth(doc);
                 }
             }
         }
@@ -370,6 +417,7 @@ namespace Synthetic.Platform.Revit
             {
                 group.Start();
                 bool actionSucceeded = false;
+                IncrementOpenTransactionGroupDepth(doc);
                 try
                 {
                     action();
@@ -377,16 +425,23 @@ namespace Synthetic.Platform.Revit
                 }
                 finally
                 {
-                    if (group.GetStatus() == TransactionStatus.Started)
+                    try
                     {
-                        if (actionSucceeded)
+                        if (group.GetStatus() == TransactionStatus.Started)
                         {
-                            group.RollBack();
+                            if (actionSucceeded)
+                            {
+                                group.RollBack();
+                            }
+                            else
+                            {
+                                TryRollBackGroupWithoutMasking(group, name);
+                            }
                         }
-                        else
-                        {
-                            TryRollBackGroupWithoutMasking(group, name);
-                        }
+                    }
+                    finally
+                    {
+                        DecrementOpenTransactionGroupDepth(doc);
                     }
                 }
             }
@@ -408,7 +463,7 @@ namespace Synthetic.Platform.Revit
             ExecuteRolledBackGroup(doc, name, () => action(doc));
         }
 
-        private static void EnsureDocumentWritableForEntry(Document doc, string operationName)
+        internal static void EnsureDocumentWritableForEntry(Document doc, string operationName)
         {
             if (doc.IsReadOnly)
             {
@@ -418,6 +473,172 @@ namespace Synthetic.Platform.Revit
             if (doc.IsModifiable)
             {
                 throw new InvalidOperationException($"Cannot start '{operationName}' while a transaction is already open on the document.");
+            }
+        }
+
+        private static void IncrementOpenTransactionGroupDepth(Document doc)
+        {
+            if (!IsDocumentValid(doc))
+            {
+                return;
+            }
+
+            Dictionary<Document, int>? depths = _openTransactionGroupDepths;
+            if (depths == null)
+            {
+                depths = new Dictionary<Document, int>();
+                _openTransactionGroupDepths = depths;
+            }
+
+            try
+            {
+                depths[doc] = depths.TryGetValue(doc, out int depth) ? depth + 1 : 1;
+            }
+            catch (Autodesk.Revit.Exceptions.InvalidObjectException)
+            {
+                RebuildDepths(docToDecrement: null, out _);
+                if (!IsDocumentValid(doc))
+                {
+                    return;
+                }
+
+                depths = _openTransactionGroupDepths ?? (_openTransactionGroupDepths = new Dictionary<Document, int>());
+                depths[doc] = depths.TryGetValue(doc, out int depth) ? depth + 1 : 1;
+            }
+        }
+
+        private static void DecrementOpenTransactionGroupDepth(Document doc)
+        {
+            Dictionary<Document, int>? depths = _openTransactionGroupDepths;
+            if (depths == null || depths.Count == 0)
+            {
+                _openTransactionGroupDepths = null;
+                return;
+            }
+
+            if (!IsDocumentValid(doc))
+            {
+                RebuildDepths(docToDecrement: null, out _);
+                return;
+            }
+
+            try
+            {
+                if (depths.TryGetValue(doc, out int depth))
+                {
+                    if (depth <= 1)
+                    {
+                        depths.Remove(doc);
+                    }
+                    else
+                    {
+                        depths[doc] = depth - 1;
+                    }
+
+                    if (depths.Count == 0)
+                    {
+                        _openTransactionGroupDepths = null;
+                        return;
+                    }
+
+                    PruneIfAnyInvalid(depths);
+                    return;
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.InvalidObjectException)
+            {
+                RebuildDepths(docToDecrement: doc, out _);
+                return;
+            }
+
+            PruneIfAnyInvalid(depths);
+        }
+
+        private static void PruneIfAnyInvalid(Dictionary<Document, int> depths)
+        {
+            foreach (KeyValuePair<Document, int> entry in depths)
+            {
+                if (!IsDocumentValid(entry.Key) || entry.Value <= 0)
+                {
+                    RebuildDepths(docToDecrement: null, out _);
+                    return;
+                }
+            }
+        }
+
+        private static void RebuildDepths(Document? docToDecrement, out bool decremented)
+        {
+            decremented = false;
+            Dictionary<Document, int>? depths = _openTransactionGroupDepths;
+            if (depths == null || depths.Count == 0)
+            {
+                _openTransactionGroupDepths = null;
+                return;
+            }
+
+            bool docToDecrementValid = docToDecrement != null && IsDocumentValid(docToDecrement);
+            Dictionary<Document, int>? retained = null;
+
+            foreach (KeyValuePair<Document, int> entry in depths)
+            {
+                if (!IsDocumentValid(entry.Key) || entry.Value <= 0)
+                {
+                    continue;
+                }
+
+                int value = entry.Value;
+                if (!decremented && docToDecrementValid && AreSameDocument(entry.Key, docToDecrement!))
+                {
+                    decremented = true;
+                    value -= 1;
+                    if (value <= 0)
+                    {
+                        continue;
+                    }
+                }
+
+                retained ??= new Dictionary<Document, int>();
+                try
+                {
+                    if (retained.TryGetValue(entry.Key, out int existing))
+                    {
+                        retained[entry.Key] = existing + value;
+                    }
+                    else
+                    {
+                        retained[entry.Key] = value;
+                    }
+                }
+                catch (Autodesk.Revit.Exceptions.InvalidObjectException)
+                {
+                    // Wrapper invalidated during rebuild; omit stale entry.
+                }
+            }
+
+            _openTransactionGroupDepths = retained;
+        }
+
+        private static bool IsDocumentValid(Document doc)
+        {
+            try
+            {
+                return doc.IsValidObject;
+            }
+            catch (Autodesk.Revit.Exceptions.InvalidObjectException)
+            {
+                return false;
+            }
+        }
+
+        private static bool AreSameDocument(Document left, Document right)
+        {
+            try
+            {
+                return ReferenceEquals(left, right) || left.Equals(right);
+            }
+            catch (Autodesk.Revit.Exceptions.InvalidObjectException)
+            {
+                return false;
             }
         }
 
