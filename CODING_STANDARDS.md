@@ -2,7 +2,7 @@
 
 Authoritative architecture, design, and review rules across `Synthetic.Core` (`net48;net8.0-windows8.0;net10.0-windows8.0`, C# 9.0), `Synthetic<Year>` (`2023–2027`), and `tests/` (see [GLOSSARY.md](GLOSSARY.md) for domain vocabulary and [revit-config.md](docs/agents/revit-config.md) for `CURRENT_LATEST_VERSION`).
 
-## 1. Canonical Patterns (9)
+## 1. Canonical Patterns (10)
 
 For 4-category Revit dependency deepening and worked C# seam examples (`Harvest -> Pure Plan -> Atomic Apply`, `Seam CQS`, `Typed Outcome Object`), read [seam-patterns.md](docs/agents/seam-patterns.md).
 
@@ -14,7 +14,7 @@ For 4-category Revit dependency deepening and worked C# seam examples (`Harvest 
 - **Direct Slices** (`Diagnostics`, `ViewManagement`, `Worksets`, `FamilyManagement`, `MaterialManagement`) execute in `Addin/Commands/` + `Addin/Utilities/` (plus slice settings tabs in `Addin/Settings/`) without pass-through adapters.
 - **Interactive Slices** (`DetailItemFactory`, `MergeDuplicates`, `MultiModelPdfExport`, `SheetIndex`, `SharedCoordinates`, `ShadowStudy`, `StandardsManagement`, migrating slices) isolate all Revit API access behind one narrow `I<Slice>Adapter` in `Core/Adapters/`, implemented by `Revit<Slice>Adapter` (`Addin/`) and `Fake<Slice>Adapter` (`tests/Fixtures/Shared/`).
 - Enforce the 4-band acyclic DAG (`Features` -> `Domain` -> `RevitDOM` -> `Platform/{Settings, UI, Revit, IO}`), isolate `Platform/Host`, and graduate shared code to `src/Domain/` only when `>= 2` sub-modules each serve `>= 2` slices.
-- Route Revit ID and built-in enum conversions through [ElementIdExtensions.cs](src/Platform/Revit/Addin/ElementIdExtensions.cs), [WorksetIdExtensions.cs](src/Platform/Revit/Addin/WorksetIdExtensions.cs), and [BuiltInIdHelper.cs](src/Platform/Revit/Addin/BuiltInIdHelper.cs) (enforced by Rule 14) instead of writing `#if REVIT2023` `.IntegerValue` or `new ElementId(...)` branches.
+- Route shared Revit SDK primitives and multi-version conversions through `src/Platform/Revit/` per **Pattern 10** (ID/enum conversions enforced by Rule 14).
 
 ### 2. Harvest -> Pure Plan -> Atomic Apply
 ([ADR 0021](docs/adr/0021-decouple-mergeanalysisengine-into-pure-poco-engine-and-duplicate-candidate-harvesting.md), [ADR 0023](docs/adr/0023-transform-based-shared-site-link-repositioning-and-single-adapter-seam.md), [ADR 0025](docs/adr/0025-non-mutating-shadow-study-export-and-base-ratio-multiply-compositing.md))
@@ -68,6 +68,14 @@ For 4-category Revit dependency deepening and worked C# seam examples (`Harvest 
 - Persist project-stored **Firmwide Settings** (`ISettingModule` with parameterless headless `IsValid()`) through `SyntheticSettingsJsonSchema` (`JsonData` + `ModuleKey` string fields on `DataStorage`).
 - Maintain 1-to-1 `ModuleKey` parity across concrete `ISettingModule` types, `HostSettingsRegistrar`, and `SyntheticSettings.template.json` (`SyncSettings` excluded from template).
 - Store machine-local **Local User Preferences** (last folder, pixel widths, toggles) under `%APPDATA%\Synthetic\` (`ShadowStudyUserPrefsStore`) outside the model so normal runs leave Undo history clean.
+
+### 10. Platform/Revit Extension Helpers
+([revit-platform-helpers](.agents/plugins/revit-development/skills/revit-platform-helpers/SKILL.md))
+
+- Inspect `src/Platform/Revit/{Core,Addin}/` live before authoring Revit SDK helpers (zero cached method lists); route `ElementId`, `WorksetId`, and built-in enum conversions through [ElementIdExtensions.cs](src/Platform/Revit/Addin/ElementIdExtensions.cs), [WorksetIdExtensions.cs](src/Platform/Revit/Addin/WorksetIdExtensions.cs), and [BuiltInIdHelper.cs](src/Platform/Revit/Addin/BuiltInIdHelper.cs) (Rule 14).
+- Default to receiver-based `*Extensions` on Revit SDK types (reserve static `*Helper` when extending BCL primitives would pollute IntelliSense; keep distinct `Core/` vs. `Addin/` static names to prevent `CS0433`) using the 3-tier fail-fast contract: **bare** (unqualified) = strict throwing (no `*Strict` suffix), **`*OrDefault`** = nullable/cancel-safe, and **`Try*`** (`bool` + `out`) = non-throwing conversions/parses.
+- Build `N = 1` slice-agnostic helpers modularly under `Features/<Slice>/` and graduate to `src/Platform/Revit/` at `N >= 2`; fast-track directly to `Platform/Revit` at `N = 1` (or `N = 0` ahead-of-features) for `#if REVIT*` shims, Roslyn-guarded SDK hazards, or explicitly authorized Platform specs / Rung 2 blueprints / documented multi-slice consumer notes (overriding Speculative Generality).
+- **`/code-review` Standards trigger:** Load [revit-platform-helpers](.agents/plugins/revit-development/skills/revit-platform-helpers/SKILL.md) whenever reviewing diffs touching `src/Platform/Revit/`, new Revit SDK helpers or `#if REVIT*` shims, or legacy `*Util` call sites (3-Tier Boy-Scout Trigger Rule principles applied by analogy; §4 itself scopes `DormantBoyScoutAllowlist`).
 
 ## 2. Guardrail Anti-Patterns (12)
 
