@@ -76,7 +76,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                 return new AnnotationReinsertOutcome();
             }
 
-            if (!FamilyBatchHelper.TryCheckoutFamilyWorksets(doc, eligibleFamilies, out string? checkoutError))
+            if (!doc.TryCheckoutFamilyWorksets(eligibleFamilies, out string? checkoutError))
             {
                 return new AnnotationReinsertOutcome(worksetCheckoutError: checkoutError);
             }
@@ -162,7 +162,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                         }
                         finally
                         {
-                            FamilyBatchHelper.CloseAndDisposeFamilyDocument(familyDoc);
+                            familyDoc.CloseAndDispose();
 
                             if (!wasCancelled)
                             {

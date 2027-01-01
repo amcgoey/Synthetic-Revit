@@ -62,16 +62,7 @@ namespace Synthetic.Features.StandardsManagement
             if (doc.IsWorkshared && familiesToProcess.Count > 0)
             {
                 reportProgress("Consolidate Project Standards", "Checking out family worksets...", dbResults.Count);
-                List<WorksetId> worksetIds = familiesToProcess
-                    .Select(f => f.WorksetId)
-                    .Distinct()
-                    .Where(id => id != WorksetId.InvalidWorksetId)
-                    .ToList();
-
-                if (worksetIds.Count > 0)
-                {
-                    WorksharingUtils.CheckoutWorksets(doc, worksetIds);
-                }
+                doc.CheckoutFamilyWorksets(familiesToProcess);
             }
 
             List<string> familyNamesToProcess = familiesToProcess
