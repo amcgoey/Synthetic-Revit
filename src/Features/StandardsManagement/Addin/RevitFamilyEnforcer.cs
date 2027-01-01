@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -225,8 +226,11 @@ namespace Synthetic.Features.StandardsManagement
                     }
                 });
 
-                // Mark dirty outside any host transaction (SetIsChanged manages its own familyDoc transactions).
-                Synthetic.Platform.Revit.FamilyUtil.SetIsChanged(parentDoc, familyDoc);
+                // Mark dirty outside any host transaction (MarkChanged manages its own familyDoc transaction group).
+                if (!familyDoc.MarkChanged())
+                {
+                    Trace.WriteLine($"[StandardsManagement] MarkChanged returned false for family '{familyName}'; continuing reload.");
+                }
 
                 string tempDir = Path.Combine(Path.GetTempPath(), "SyntheticFamilyEnforce_" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempDir);
