@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using Autodesk.Revit.DB;
@@ -135,7 +136,10 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                                 familyDoc = familyScope.Document;
                             }
 
-                            Synthetic.Platform.Revit.FamilyUtil.SetIsChanged(doc, familyDoc);
+                            if (!familyDoc.MarkChanged())
+                            {
+                                Trace.WriteLine($"[FamilyManagement] MarkChanged returned false for family '{familyName}'; continuing reload.");
+                            }
 
                             Family? loadedFamily = null;
                             EventHandler<FailuresProcessingEventArgs> warningsHandler = ResolveWarnings;
