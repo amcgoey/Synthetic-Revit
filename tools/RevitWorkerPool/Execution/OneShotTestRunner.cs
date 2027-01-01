@@ -476,7 +476,11 @@ public sealed class OneShotTestRunner
         string[] searchDirs = string.IsNullOrWhiteSpace(assemblyDir)
             ? Array.Empty<string>()
             : new[] { assemblyDir };
-        return RicaunBundleLease.Acquire(testAdapterSearchDirectories: searchDirs);
+        string? expectedVersion = RicaunBundleLease.TryResolvePinnedTestAdapterVersion(
+            TestExecutionHelper.ResolveProjectRoot(null, assemblyDir));
+        return RicaunBundleLease.Acquire(
+            testAdapterSearchDirectories: searchDirs,
+            expectedVersion: expectedVersion);
     }
 
     private static OneShotRunResult FailureResult(

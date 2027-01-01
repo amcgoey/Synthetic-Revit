@@ -3892,7 +3892,11 @@ public sealed class WorkerPoolSupervisor : IAsyncDisposable, IDisposable
         }
 
         searchDirs.Add(AppContext.BaseDirectory);
-        return RicaunBundleLease.Acquire(testAdapterSearchDirectories: searchDirs);
+        string? expectedVersion = RicaunBundleLease.TryResolvePinnedTestAdapterVersion(
+            ResolveRunProjectRoot(null, assemblyDir));
+        return RicaunBundleLease.Acquire(
+            testAdapterSearchDirectories: searchDirs,
+            expectedVersion: expectedVersion);
     }
 
     private string ResolveRunProjectRoot(string? runProjectRoot, string? assemblyPath)
