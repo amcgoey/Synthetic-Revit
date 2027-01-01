@@ -128,7 +128,7 @@ namespace Synthetic.Features.StandardsManagement
             if (family == null || !family.IsEditable) return;
 
             string familyName = family.Name;
-            Document? familyDoc = null;
+            FamilyEditScope? familyScope = null;
             CompositeFailuresPreprocessor editPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(failureReport);
             editPreprocessor.SetContext($"EditFamily:{familyName}");
             EventHandler<FailuresProcessingEventArgs> editFailuresHandler = (_, args) =>
@@ -139,7 +139,7 @@ namespace Synthetic.Features.StandardsManagement
             parentDoc.Application.FailuresProcessing += editFailuresHandler;
             try
             {
-                familyDoc = parentDoc.EditFamily(family);
+                familyScope = parentDoc.EditFamilyScope(family);
             }
             catch (OperationCanceledException)
             {
@@ -155,14 +155,9 @@ namespace Synthetic.Features.StandardsManagement
                 parentDoc.Application.FailuresProcessing -= editFailuresHandler;
             }
 
-            if (familyDoc == null)
-            {
-                RecordFamilyFailure(dbResults, familyName, $"EditFamily returned null for {familyName}.");
-                return;
-            }
-
             try
             {
+                Document familyDoc = familyScope.Document;
                 IList<Family> nestedFamilies = new FilteredElementCollector(familyDoc)
                     .OfClass(typeof(Family))
                     .Cast<Family>()
@@ -240,9 +235,8 @@ namespace Synthetic.Features.StandardsManagement
                     string tempPath = Path.Combine(tempDir, $"{sanitizedName}.rfa");
                     familyDoc.SaveAs(tempPath, new SaveAsOptions { OverwriteExistingFile = true });
 
-                    // Close before loading from disk so the .rfa file is unlocked.
-                    familyDoc.Close(false);
-                    familyDoc = null;
+                    // Close and dispose before loading from disk so the .rfa file is unlocked.
+                    familyScope.CloseAndDispose();
 
                     CompositeFailuresPreprocessor loadPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(failureReport);
                     loadPreprocessor.SetContext($"LoadFamily:{familyName}");
@@ -258,17 +252,7 @@ namespace Synthetic.Features.StandardsManagement
             }
             finally
             {
-                if (familyDoc != null)
-                {
-                    try
-                    {
-                        familyDoc.Close(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Failed closing family doc {familyName}: {ex.Message}");
-                    }
-                }
+                familyScope.Dispose();
             }
         }
 

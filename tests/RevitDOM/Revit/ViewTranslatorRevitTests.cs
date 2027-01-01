@@ -939,5 +939,123 @@ namespace SyntheticTests.RevitDOM
                     "NonControlledParameterIds must be canonically sorted by (BuiltInParameterName, SharedGuid, Name, Id < -1 ? Id : 0).");
             });
         }
+
+        [Test]
+        public void ViewSheet_InjectSheetSettings_MissingTitleBlock_ActivatesAndPlacesTitleBlock()
+        {
+            WithRolledBackDocument(doc =>
+            {
+                string tempDir = System.IO.Path.Combine(
+                    System.IO.Path.GetTempPath(),
+                    "SyntheticTBTest_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                System.IO.Directory.CreateDirectory(tempDir);
+
+                FamilySymbol? targetTbSymbol = null;
+                try
+                {
+                    // Export a fresh TitleBlock family from TestTemplate and load it into MetricProject.
+                    // Note: Revit may mark newly loaded 2D OST_TitleBlocks symbols active immediately on load
+                    // (unlike 3D model families); ViewTranslator still calls EnsureActivated(regenerate: true)
+                    // before NewFamilyInstance regardless of initial IsActive state.
+                    string templateCopyDir = System.IO.Path.Combine(tempDir, "template");
+                    Document templateDoc = RevitIsolatedDocumentFixture.OpenIsolatedModelCopy(
+                        App,
+                        RevitIsolatedDocumentFixture.GetTestTemplatePath(App),
+                        templateCopyDir);
+                    string tempRfaPath = System.IO.Path.Combine(tempDir, $"TitleBlock_{Guid.NewGuid():N}.rfa");
+                    try
+                    {
+                        FamilySymbol seedTb = new FilteredElementCollector(templateDoc)
+                            .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                            .WhereElementIsElementType()
+                            .OfClass(typeof(FamilySymbol))
+                            .Cast<FamilySymbol>()
+                            .First(s => s.Family != null && s.Family.IsEditable);
+
+                        Document? famDoc = templateDoc.EditFamily(seedTb.Family);
+                        Assert.IsNotNull(famDoc);
+                        try
+                        {
+                            famDoc!.SaveAs(tempRfaPath);
+                        }
+                        finally
+                        {
+                            if (famDoc != null && famDoc.IsValidObject)
+                            {
+                                famDoc.Close(false);
+                            }
+
+                            famDoc?.Dispose();
+                        }
+                    }
+                    finally
+                    {
+                        if (templateDoc.IsValidObject)
+                        {
+                            templateDoc.Close(false);
+                        }
+
+                        templateDoc.Dispose();
+                    }
+
+                    ViewSheet targetSheet = null!;
+                    doc.ExecuteTransaction("Load TitleBlock and Create Blank Sheet", FailurePipelines.ObserveOnly(), () =>
+                    {
+                        Assert.IsTrue(doc.LoadFamily(tempRfaPath, out Family? loadedTbFamily));
+                        Assert.IsNotNull(loadedTbFamily);
+
+                        var loadedSymbols = loadedTbFamily!.GetFamilySymbolIds()
+                            .Select(id => id.ToElement<FamilySymbol>(doc))
+                            .ToList();
+                        targetTbSymbol = loadedSymbols.FirstOrDefault(s => !s.IsActive) ?? loadedSymbols.First();
+
+                        targetSheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                        targetSheet.SheetNumber = "TB-ACT-01";
+                        targetSheet.Name = "TitleBlock Placement Sheet";
+                    });
+
+                    var engine = new StandardSerializationEngine();
+                    ViewModel sheetModel = engine.ByRevit(new Element[] { targetSheet }, doc, isTemplate: false)
+                        .OfType<ViewModel>()
+                        .First();
+
+                    sheetModel.SheetSettings!.TitleBlockTypeId = new ElementIdModel
+                    {
+                        Id = targetTbSymbol!.Id.ToLong(),
+                        UniqueId = targetTbSymbol.UniqueId,
+                        Name = targetTbSymbol.Name,
+                        FamilyName = targetTbSymbol.FamilyName,
+                        Category = targetTbSymbol.Category?.Name ?? string.Empty,
+                        Class = "Autodesk.Revit.DB.FamilySymbol"
+                    };
+
+                    var results = engine.ToRevit(new ObjectModel[] { sheetModel }, doc).ToList();
+                    Assert.IsTrue(results.All(r => r.Success), string.Join("; ", results.Select(r => r.Message)));
+                    Assert.AreEqual("Updated", results[0].Action);
+                    Assert.IsTrue(targetTbSymbol.IsActive, "ViewTranslator must ensure the TitleBlock FamilySymbol is active.");
+
+                    Element? placedTitleBlock = new FilteredElementCollector(doc, targetSheet.Id)
+                        .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                        .WhereElementIsNotElementType()
+                        .FirstOrDefault();
+                    Assert.IsNotNull(placedTitleBlock, "ViewTranslator must place the TitleBlock instance on the sheet.");
+                    Assert.AreEqual(targetTbSymbol.Id, placedTitleBlock!.GetTypeId());
+                }
+                finally
+                {
+                    if (System.IO.Directory.Exists(tempDir))
+                    {
+                        try
+                        {
+                            System.IO.Directory.Delete(tempDir, recursive: true);
+                        }
+                        catch
+                        {
+                            // Best-effort temp cleanup
+                        }
+                    }
+                }
+            });
+        }
     }
 }

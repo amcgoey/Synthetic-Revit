@@ -442,5 +442,276 @@ namespace SyntheticTests.Platform.Revit
         }
 
         #endregion
+
+        #region FamilyEditScope Tests
+
+        [Test]
+        public void EditFamilyScope_NullInvalidNonEditableAndInPlace_ThrowExpectedExceptionsWithoutLeaking()
+        {
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Family editableFamily = FindEditableFamilyWithSymbol(doc);
+            int docsBefore = App.Documents.Size;
+
+            // Null arguments -> ArgumentNullException
+            Assert.Throws<ArgumentNullException>(() => ((Document)null!).EditFamilyScope(editableFamily));
+            Assert.Throws<ArgumentNullException>(() => doc.EditFamilyScope(null!));
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+
+            // Non-editable family -> InvalidOperationException (if present in fixture)
+            Family? nonEditableFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => !f.IsEditable && !f.IsInPlace);
+            Assert.IsNotNull(nonEditableFamily, "Precondition: fixture must contain a non-editable, non-in-place family.");
+            Assert.Throws<InvalidOperationException>(() => doc.EditFamilyScope(nonEditableFamily!));
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+
+            // In-place family -> InvalidOperationException (if present in fixture or template)
+            Family? inPlaceFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .FirstOrDefault(f => f.IsInPlace);
+            if (inPlaceFamily != null)
+            {
+                Assert.Throws<InvalidOperationException>(() => doc.EditFamilyScope(inPlaceFamily));
+                Assert.AreEqual(docsBefore, App.Documents.Size);
+            }
+
+            // Invalid family (deleted inside a committed transaction on isolated copy) -> InvalidOperationException
+            Family deletedFamily = new FilteredElementCollector(doc)
+                .OfClass(typeof(Family))
+                .Cast<Family>()
+                .First(f => f.IsEditable && !f.IsInPlace && f.Id != editableFamily.Id);
+            doc.ExecuteTransaction("Delete Family For Invalid Test", FailurePipelines.ObserveOnly(), () =>
+            {
+                doc.Delete(deletedFamily.Id);
+            });
+            Assert.IsFalse(deletedFamily.IsValidObject, "Precondition: deleted family reference must be invalid.");
+            Assert.Throws<InvalidOperationException>(() => doc.EditFamilyScope(deletedFamily));
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+
+            // Invalid host document (closed isolated copy) -> InvalidOperationException
+            Document closedDoc = OpenIsolatedFamilyFixtureCopy();
+            Family familyFromClosedDoc = FindEditableFamilyWithSymbol(closedDoc);
+            Assert.IsTrue(closedDoc.Close(false));
+            Assert.IsFalse(closedDoc.IsValidObject, "Precondition: closed document must be invalid.");
+            Assert.Throws<InvalidOperationException>(() => closedDoc.EditFamilyScope(familyFromClosedDoc));
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+        }
+
+        [Test]
+        public void EditFamilyScope_EarlyCloseAndDispose_UnlocksSavedRfaForDiskReloadAndIsIdempotent()
+        {
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(doc);
+            ElementId symbolId = family.GetFamilySymbolIds().First();
+            string symbolName = ((FamilySymbol)doc.GetElement(symbolId)).Name;
+            int docsBefore = App.Documents.Size;
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "SyntheticEditScopeTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string safeFamilyFileName = string.Concat(family.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            string tempRfaPath = Path.Combine(tempDir, $"{safeFamilyFileName}.rfa");
+
+            try
+            {
+                FamilyEditScope capturedScope;
+                using (FamilyEditScope scope = doc.EditFamilyScope(family))
+                {
+                    capturedScope = scope;
+                    Assert.IsFalse(scope.IsDisposed);
+                    Assert.IsTrue(scope.Document.IsValidObject);
+                    Assert.AreEqual(docsBefore + 1, App.Documents.Size);
+
+                    scope.Document.ExecuteTransaction("Set Description Before Save", FailurePipelines.ObserveOnly(), () =>
+                    {
+                        FamilyManager fm = scope.Document.FamilyManager;
+                        FamilyType? matchType = fm.Types.Cast<FamilyType>().FirstOrDefault(t => t.Name == symbolName)
+                            ?? fm.CurrentType;
+                        Assert.IsNotNull(matchType, "Precondition: family document must contain a matching FamilyType.");
+                        fm.CurrentType = matchType;
+
+                        FamilyParameter? descParam = fm.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION);
+                        Assert.IsNotNull(descParam, "Precondition: family document must expose ALL_MODEL_DESCRIPTION.");
+                        fm.Set(descParam!, "ReloadedAfterEarlyClose");
+                    });
+
+                    scope.Document.SaveAs(tempRfaPath, new SaveAsOptions { OverwriteExistingFile = true });
+
+                    // Early CloseAndDispose unlocks the .rfa before disk LoadFamily.
+                    scope.CloseAndDispose();
+                    Assert.IsTrue(scope.IsDisposed);
+                    Assert.AreEqual(docsBefore, App.Documents.Size);
+                    Assert.Throws<ObjectDisposedException>(() => _ = scope.Document);
+
+                    Family? reloaded = null;
+                    doc.ExecuteTransaction("Reload Unlocked Family", FailurePipelines.ObserveOnly(), () =>
+                    {
+                        bool loaded = doc.LoadFamily(tempRfaPath, FamilyLoadOptions.OverwriteParameters, out reloaded);
+                        Assert.IsTrue(loaded, "LoadFamily from saved .rfa must succeed after early CloseAndDispose.");
+                    });
+
+                    Assert.IsNotNull(reloaded);
+                    FamilySymbol reloadedSymbol = (FamilySymbol)doc.GetElement(symbolId);
+                    Assert.AreEqual(
+                        "ReloadedAfterEarlyClose",
+                        reloadedSymbol.get_Parameter(BuiltInParameter.ALL_MODEL_DESCRIPTION)!.AsString());
+
+                    // File handle must be unlocked for deletion.
+                    File.Delete(tempRfaPath);
+                    Assert.IsFalse(File.Exists(tempRfaPath));
+                }
+
+                // Trailing using Dispose() and extra CloseAndDispose() must be safe idempotent no-ops.
+                Assert.IsTrue(capturedScope.IsDisposed);
+                Assert.DoesNotThrow(() => capturedScope.Dispose());
+                Assert.DoesNotThrow(() => capturedScope.CloseAndDispose());
+                Assert.Throws<ObjectDisposedException>(() => _ = capturedScope.Document);
+                Assert.AreEqual(docsBefore, App.Documents.Size);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Test]
+        public void EditFamilyScope_AfterUsingDispose_ThrowsObjectDisposedExceptionAndRestoresDocumentCount()
+        {
+            Document doc = OpenIsolatedFamilyFixtureCopy();
+            Family family = FindEditableFamilyWithSymbol(doc);
+            int docsBefore = App.Documents.Size;
+
+            FamilyEditScope capturedScope;
+            using (FamilyEditScope scope = doc.EditFamilyScope(family))
+            {
+                capturedScope = scope;
+                Assert.IsFalse(scope.IsDisposed);
+                Assert.IsTrue(scope.Document.IsValidObject);
+                Assert.AreEqual(docsBefore + 1, App.Documents.Size);
+            }
+
+            Assert.IsTrue(capturedScope.IsDisposed);
+            Assert.Throws<ObjectDisposedException>(() => _ = capturedScope.Document);
+            Assert.AreEqual(docsBefore, App.Documents.Size);
+        }
+
+        #endregion
+
+        [Test]
+        public void EnsureActivated_GuardsAndDefaultRegenerate_FollowsContract()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+
+            // Null symbol throws ArgumentNullException
+            FamilySymbol nullSymbol = null!;
+            Assert.Throws<ArgumentNullException>(() => nullSymbol.EnsureActivated());
+
+            // Non-modifiable document throws InvalidOperationException
+            FamilySymbol existingSymbol = new FilteredElementCollector(doc)
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .First();
+            Assert.IsFalse(doc.IsModifiable);
+            Assert.Throws<InvalidOperationException>(() => existingSymbol.EnsureActivated());
+
+            // Invalid (deleted) symbol throws InvalidOperationException
+            FamilySymbol duplicatedToDelete = null!;
+            doc.ExecuteTransaction("Create and delete symbol", FailurePipelines.ObserveOnly(), () =>
+            {
+                duplicatedToDelete = (FamilySymbol)existingSymbol.Duplicate("ToDelete_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                doc.Delete(duplicatedToDelete.Id);
+            });
+            Assert.IsFalse(duplicatedToDelete.IsValidObject);
+            Assert.Throws<InvalidOperationException>(() => duplicatedToDelete.EnsureActivated());
+
+            // Inactive symbol activates with default regenerate=true and returns true; subsequent call returns false
+            FamilySymbol inactiveSymbol = AcquireInactiveSymbol(doc);
+            Assert.IsFalse(inactiveSymbol.IsActive, "Test setup requires an inactive FamilySymbol.");
+
+            doc.ExecuteTransaction("Activate symbol via EnsureActivated", FailurePipelines.ObserveOnly(), () =>
+            {
+                bool activated = inactiveSymbol.EnsureActivated();
+                Assert.IsTrue(activated, "EnsureActivated must return true when activating an inactive symbol.");
+                Assert.IsTrue(inactiveSymbol.IsActive, "FamilySymbol.IsActive must be true after EnsureActivated.");
+
+                bool secondCall = inactiveSymbol.EnsureActivated();
+                Assert.IsFalse(secondCall, "EnsureActivated must return false when symbol is already active.");
+            });
+        }
+
+        [Test]
+        public void EnsureActivated_RegenerateFalse_ActivatesSymbolAndReturnsTrue()
+        {
+            Document doc = OpenIsolatedTestTemplateCopy();
+            FamilySymbol inactiveSymbol = AcquireInactiveSymbol(doc);
+            Assert.IsFalse(inactiveSymbol.IsActive, "Test setup requires an inactive FamilySymbol.");
+
+            doc.ExecuteTransaction("Activate symbol with regenerate=false", FailurePipelines.ObserveOnly(), () =>
+            {
+                bool activated = inactiveSymbol.EnsureActivated(regenerate: false);
+                Assert.IsTrue(activated, "EnsureActivated(regenerate: false) must return true when activating an inactive symbol.");
+                Assert.IsTrue(inactiveSymbol.IsActive, "FamilySymbol.IsActive must be true after EnsureActivated(regenerate: false).");
+
+                bool secondCall = inactiveSymbol.EnsureActivated(regenerate: false);
+                Assert.IsFalse(secondCall, "EnsureActivated(regenerate: false) must return false when symbol is already active.");
+            });
+        }
+
+        private FamilySymbol AcquireInactiveSymbol(Document doc)
+        {
+            FamilySymbol? inactiveInTemplate = new FilteredElementCollector(doc)
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .FirstOrDefault(s => s != null && s.IsValidObject && !s.IsActive);
+            if (inactiveInTemplate != null)
+            {
+                return inactiveInTemplate;
+            }
+
+            FamilySymbol seedSymbol = new FilteredElementCollector(doc)
+                .OfClass(typeof(FamilySymbol))
+                .Cast<FamilySymbol>()
+                .First(s => s.Family != null && s.Family.IsEditable && !s.Family.IsInPlace);
+
+            FamilySymbol? duplicated = null;
+            doc.ExecuteTransaction("Duplicate symbol for inactive check", FailurePipelines.ObserveOnly(), () =>
+            {
+                duplicated = (FamilySymbol)seedSymbol.Duplicate("InactiveCheck_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            });
+
+            if (duplicated != null && !duplicated.IsActive)
+            {
+                return duplicated;
+            }
+
+            // Fallback: save a copy of an editable family under a new name and load it fresh.
+            string tempRfaPath = GetTempFilePath($"FreshFamily_{Guid.NewGuid():N}.rfa");
+            Document? famDoc = doc.EditFamily(seedSymbol.Family);
+            Assert.IsNotNull(famDoc);
+            try
+            {
+                famDoc!.SaveAs(tempRfaPath);
+            }
+            finally
+            {
+                famDoc.CloseAndDispose();
+            }
+
+            Family? loadedFamily = null;
+            doc.ExecuteTransaction("Load fresh family for inactive symbol", FailurePipelines.ObserveOnly(), () =>
+            {
+                Assert.IsTrue(doc.LoadFamily(tempRfaPath, out loadedFamily));
+            });
+
+            Assert.IsNotNull(loadedFamily);
+            ElementId symbolId = loadedFamily!.GetFamilySymbolIds().First();
+            FamilySymbol freshSymbol = symbolId.ToElement<FamilySymbol>(doc);
+            Assert.IsFalse(freshSymbol.IsActive, "Newly loaded family symbol must start inactive.");
+            return freshSymbol;
+        }
     }
 }

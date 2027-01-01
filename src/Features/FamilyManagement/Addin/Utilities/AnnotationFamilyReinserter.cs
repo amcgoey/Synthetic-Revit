@@ -102,6 +102,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                         ElementId familyId = family.Id;
                         string familyName = family.Name ?? string.Empty;
                         Document? familyDoc = null;
+                        FamilyEditScope? familyScope = null;
                         try
                         {
                             Family? currentFamily = doc.GetElement(familyId) as Family;
@@ -118,15 +119,21 @@ namespace Synthetic.Features.FamilyManagement.Utilities
 
                             familyName = currentFamily.Name ?? familyName;
 
-                            familyDoc = editFamilyOverride != null
-                                ? editFamilyOverride(doc, currentFamily)
-                                : doc.EditFamily(currentFamily);
-                            if (familyDoc == null || !familyDoc.IsValidObject)
+                            if (editFamilyOverride != null)
                             {
-                                errors.Add(new AnnotationReinsertError(
-                                    familyName,
-                                    "EditFamily returned null or an invalid family document."));
-                                continue;
+                                familyDoc = editFamilyOverride(doc, currentFamily);
+                                if (familyDoc == null || !familyDoc.IsValidObject)
+                                {
+                                    errors.Add(new AnnotationReinsertError(
+                                        familyName,
+                                        "EditFamily returned null or an invalid family document."));
+                                    continue;
+                                }
+                            }
+                            else
+                            {
+                                familyScope = doc.EditFamilyScope(currentFamily);
+                                familyDoc = familyScope.Document;
                             }
 
                             if (!familyDoc.MarkChanged())
@@ -166,7 +173,14 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                         }
                         finally
                         {
-                            FamilyBatchHelper.CloseAndDisposeFamilyDocument(familyDoc);
+                            if (familyScope != null)
+                            {
+                                familyScope.Dispose();
+                            }
+                            else
+                            {
+                                familyDoc.CloseAndDispose();
+                            }
 
                             if (!wasCancelled)
                             {
