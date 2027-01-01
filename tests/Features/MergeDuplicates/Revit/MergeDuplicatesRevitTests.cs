@@ -70,7 +70,7 @@ namespace SyntheticTests.Features.MergeDuplicates
                 FailurePipelines.ObserveOnly(),
                 () =>
                 {
-                    bool loaded = doc.LoadFamily(savedPath, new MergeFamilyLoadOptions(), out duplicatedFamily);
+                    bool loaded = doc.LoadFamily(savedPath, FamilyLoadOptions.OverwriteParameters, out duplicatedFamily);
                     if (!loaded || duplicatedFamily == null)
                     {
                         throw new InvalidOperationException("Failed to load duplicated family.");
@@ -558,7 +558,7 @@ namespace SyntheticTests.Features.MergeDuplicates
             doc.ExecuteTransaction(
                 "Reload Modified Family",
                 FailurePipelines.ObserveOnly(),
-                () => doc.LoadFamily(tempPath, new MergeFamilyLoadOptions(), out duplicatedFamily));
+                () => doc.LoadFamily(tempPath, FamilyLoadOptions.OverwriteParameters, out duplicatedFamily));
 
             RevitMergeDuplicatesAdapter adapter = CreateAdapter(doc, null, out _, out _);
             IReadOnlyList<ElementModel> candidates = adapter.HarvestAllCandidates(CancellationToken.None);

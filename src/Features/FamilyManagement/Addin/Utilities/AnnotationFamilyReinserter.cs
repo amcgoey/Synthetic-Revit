@@ -84,7 +84,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
             var reloadedFamilies = new List<string>();
             var errors = new List<AnnotationReinsertError>();
             bool wasCancelled = false;
-            IFamilyLoadOptions loadOptions = new ForceReinsertFamilyLoadOptions();
+            IFamilyLoadOptions loadOptions = FamilyLoadOptions.OverwriteParameters;
 
             try
             {
@@ -215,26 +215,6 @@ namespace Synthetic.Features.FamilyManagement.Utilities
             }
 
             e.SetProcessingResult(deletedAny ? FailureProcessingResult.ProceedWithCommit : FailureProcessingResult.Continue);
-        }
-
-        private sealed class ForceReinsertFamilyLoadOptions : IFamilyLoadOptions
-        {
-            public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-            {
-                overwriteParameterValues = true;
-                return true;
-            }
-
-            public bool OnSharedFamilyFound(
-                Family sharedFamily,
-                bool familyInUse,
-                out FamilySource source,
-                out bool overwriteParameterValues)
-            {
-                source = FamilySource.Family;
-                overwriteParameterValues = true;
-                return true;
-            }
         }
     }
 }

@@ -253,7 +253,7 @@ namespace Synthetic.Features.FamilyManagement
                             doc,
                             purgePreprocessor!,
                             $"LoadFamily:{familyName}",
-                            () => familyDoc.LoadFamily(doc, new SafeFamilyLoadOptions()));
+                            () => familyDoc.LoadFamily(doc, FamilyLoadOptions.PreserveParameters));
 
                         if (loadedFamily == null)
                         {
