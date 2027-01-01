@@ -262,3 +262,15 @@ _Avoid_: Sync popup, coordinate conflict modal, location alert
 **Safe Frame**:
 An optional darkened letterbox or pillarbox framing overlay in the **3D Tiles Viewer** viewport that previews the exact WYSIWYG crop boundaries of a fixed or custom export resolution without changing the live camera or appearing in exported images.
 _Avoid_: Crop box, letterbox mask, export frame
+
+**View Filter Schema**:
+A named, reusable definition that derives a coordinated series of Revit View Filters and graphic overrides from shared base criteria and a single varying parameter for linked **Canvas Views** and **View Templates**.
+_Avoid_: View filter scheme, filter color scheme, parameter filter color scheme, view filter group, parametric filter group
+
+**Schema Rule**:
+A single entry within a **View Filter Schema** representing one discrete parameter value (harvested, custom, or empty) or one **Range Bucket**, paired with its own generated View Filter, display label, sort order, and graphic override settings for Legend-ready presentation.
+_Avoid_: Scheme item, scheme entry, filter row
+
+**Range Bucket**:
+A stepped numeric or unit interval **Schema Rule** within a **View Filter Schema** spanning from an inclusive lower bound up to an exclusive upper bound so adjacent intervals partition values continuously without gaps or overlaps.
+_Avoid_: Value bin, numeric step, interval band
