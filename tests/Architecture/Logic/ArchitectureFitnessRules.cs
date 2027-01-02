@@ -1679,13 +1679,59 @@ namespace SyntheticTests.Architecture
             return MatchesBaseTypePredicateInternal(typeEntry, typesByFullName, predicate, visited);
         }
 
+        private static string BuildTypeVisitKey(TypeEntry typeEntry)
+        {
+            string symbols = string.Join(",", typeEntry.Variant.PreprocessorSymbols);
+            return $"{typeEntry.File.RelativeToRepoPath}|{typeEntry.Type.FullName}|{typeEntry.Type.LineNumber}|{symbols}";
+        }
+
+        private static bool TryGetTypeCandidates(
+            IReadOnlyDictionary<string, List<TypeEntry>> typesByFullName,
+            string candidate,
+            out List<TypeEntry> matches)
+        {
+            string normalizedDot = candidate.Replace('+', '.');
+            if (typesByFullName.TryGetValue(normalizedDot, out List<TypeEntry>? dotMatch))
+            {
+                matches = dotMatch;
+                return true;
+            }
+
+            if (typesByFullName.TryGetValue(candidate, out List<TypeEntry>? exactMatch))
+            {
+                matches = exactMatch;
+                return true;
+            }
+
+            int dotIndex = normalizedDot.LastIndexOf('.');
+            if (dotIndex > 0)
+            {
+                char[] chars = normalizedDot.ToCharArray();
+                while (dotIndex > 0)
+                {
+                    chars[dotIndex] = '+';
+                    string plusCandidate = new string(chars);
+                    if (typesByFullName.TryGetValue(plusCandidate, out List<TypeEntry>? plusMatch))
+                    {
+                        matches = plusMatch;
+                        return true;
+                    }
+
+                    dotIndex = normalizedDot.LastIndexOf('.', dotIndex - 1);
+                }
+            }
+
+            matches = null!;
+            return false;
+        }
+
         private static bool MatchesBaseTypePredicateInternal(
             TypeEntry typeEntry,
             IReadOnlyDictionary<string, List<TypeEntry>> typesByFullName,
             Func<TypeEntry, string, bool> predicate,
             HashSet<string> visited)
         {
-            if (!visited.Add(typeEntry.Type.FullName))
+            if (!visited.Add(BuildTypeVisitKey(typeEntry)))
             {
                 return false;
             }
@@ -1697,7 +1743,7 @@ namespace SyntheticTests.Architecture
                     return true;
                 }
 
-                if (typesByFullName.TryGetValue(baseType, out List<TypeEntry>? baseCandidates))
+                if (TryGetTypeCandidates(typesByFullName, baseType, out List<TypeEntry> baseCandidates))
                 {
                     foreach (TypeEntry baseEntry in baseCandidates)
                     {
@@ -1709,10 +1755,37 @@ namespace SyntheticTests.Architecture
                 }
                 else
                 {
+                    bool matchedEnclosing = false;
+                    string enclosingPrefix = typeEntry.Type.FullName;
+                    int lastPlus = enclosingPrefix.LastIndexOf('+');
+                    while (lastPlus > 0)
+                    {
+                        enclosingPrefix = enclosingPrefix.Substring(0, lastPlus);
+                        string enclosingCandidate = enclosingPrefix + "+" + baseType;
+                        if (TryGetTypeCandidates(typesByFullName, enclosingCandidate, out List<TypeEntry> enclosingCandidates))
+                        {
+                            matchedEnclosing = true;
+                            foreach (TypeEntry baseEntry in enclosingCandidates)
+                            {
+                                if (MatchesBaseTypePredicateInternal(baseEntry, typesByFullName, predicate, visited))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+
+                        lastPlus = enclosingPrefix.LastIndexOf('+');
+                    }
+
+                    if (matchedEnclosing)
+                    {
+                        continue;
+                    }
+
                     if (!string.IsNullOrEmpty(typeEntry.Type.Namespace))
                     {
                         string sameNs = typeEntry.Type.Namespace + "." + baseType;
-                        if (typesByFullName.TryGetValue(sameNs, out List<TypeEntry>? sameNsCandidates))
+                        if (TryGetTypeCandidates(typesByFullName, sameNs, out List<TypeEntry> sameNsCandidates))
                         {
                             foreach (TypeEntry baseEntry in sameNsCandidates)
                             {
@@ -1732,7 +1805,7 @@ namespace SyntheticTests.Architecture
                         }
 
                         string candidate = u.NormalizedTarget + "." + baseType;
-                        if (typesByFullName.TryGetValue(candidate, out List<TypeEntry>? usingCandidates))
+                        if (TryGetTypeCandidates(typesByFullName, candidate, out List<TypeEntry> usingCandidates))
                         {
                             foreach (TypeEntry baseEntry in usingCandidates)
                             {
@@ -2986,10 +3059,18 @@ namespace SyntheticTests.Architecture
             "Autodesk.Revit.DB.ElementId"
         };
 
+        private static readonly HashSet<string> CheckoutWorksetsTargets = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "WorksharingUtils.CheckoutWorksets",
+            "Autodesk.Revit.DB.WorksharingUtils.CheckoutWorksets"
+        };
+
         /// <summary>
         /// Enforces Rule #14 (<see cref="FitnessRule.PlatformRevitHelperGuard"/>):
-        /// prohibits regular, chained, and null-conditional <c>.IntegerValue</c> accesses (excluding <c>nameof(...)</c>)
-        /// and direct <c>new ElementId(...)</c> object creations across all <c>#if</c> syntax variants
+        /// prohibits regular, chained, and null-conditional <c>.IntegerValue</c> accesses (excluding <c>nameof(...)</c>),
+        /// direct <c>new ElementId(...)</c> object creations, <c>IFamilyLoadOptions</c> implementations
+        /// (direct, qualified, aliased, partial, conditional, nested, or transitive), and raw
+        /// <c>WorksharingUtils.CheckoutWorksets</c> invocations across all <c>#if</c> syntax variants
         /// in <c>src/</c> and <c>tests/</c> outside <c>src/Platform/Revit/Addin/</c> and dormant <c>src/Features/AutoTagger/</c>.
         /// </summary>
         public static IReadOnlyList<string> EvaluatePlatformRevitHelperGuard(ArchitectureWorkspaceSnapshot snapshot)
@@ -2997,17 +3078,47 @@ namespace SyntheticTests.Architecture
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
 
             var violations = new List<string>();
+            Dictionary<string, List<TypeEntry>> mergedTypesByFullName = MergeTypeIndexes(
+                snapshot.SrcTypesByFullName,
+                snapshot.TestTypesByFullName);
+
+            foreach (TypeEntry typeEntry in snapshot.AllSrcTypes.Concat(snapshot.AllTestTypes))
+            {
+                if (IsPlatformRevitHelperGuardExcludedPath(typeEntry.File.RelativeToRepoPath))
+                {
+                    continue;
+                }
+
+                if (ImplementsOrInherits(
+                        typeEntry,
+                        "Autodesk.Revit.DB.IFamilyLoadOptions",
+                        "IFamilyLoadOptions",
+                        "Autodesk.Revit.DB",
+                        mergedTypesByFullName))
+                {
+                    violations.Add(FitnessRule.PlatformRevitHelperGuard.FormatViolation(
+                        $"{typeEntry.File.RelativeToRepoPath}:{typeEntry.Type.LineNumber} type '{typeEntry.Type.FullName}' implements 'IFamilyLoadOptions' directly; use FamilyLoadOptions presets or FamilyLoadOptions.Create(...)."));
+                }
+            }
 
             foreach (WorkspaceSourceFile file in snapshot.SourceFiles)
             {
-                if (file.RelativeToRepoPath.StartsWith("src/Platform/Revit/Addin/", StringComparison.OrdinalIgnoreCase) ||
-                    file.RelativeToRepoPath.StartsWith("src/Features/AutoTagger/", StringComparison.OrdinalIgnoreCase))
+                if (IsPlatformRevitHelperGuardExcludedPath(file.RelativeToRepoPath))
                 {
                     continue;
                 }
 
                 foreach (ParsedSyntaxVariant variant in file.Variants)
                 {
+                    foreach (InvocationRecord invocation in variant.Invocations)
+                    {
+                        if (IsWorksharingCheckoutWorksetsInvocation(invocation, variant))
+                        {
+                            violations.Add(FitnessRule.PlatformRevitHelperGuard.FormatViolation(
+                                $"{file.RelativeToRepoPath}:{invocation.LineNumber} invokes 'WorksharingUtils.CheckoutWorksets' directly; use FamilyDocumentExtensions.CheckoutFamilyWorksets() or TryCheckoutFamilyWorksets()."));
+                        }
+                    }
+
                     foreach (SyntaxNode node in variant.Root.DescendantNodes())
                     {
                         switch (node)
@@ -3049,6 +3160,55 @@ namespace SyntheticTests.Architecture
             }
 
             return violations.Distinct(StringComparer.Ordinal).ToList();
+        }
+
+        private static bool IsPlatformRevitHelperGuardExcludedPath(string relativeToRepoPath)
+        {
+            return relativeToRepoPath.StartsWith("src/Platform/Revit/Addin/", StringComparison.OrdinalIgnoreCase) ||
+                   relativeToRepoPath.StartsWith("src/Features/AutoTagger/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static Dictionary<string, List<TypeEntry>> MergeTypeIndexes(
+            IReadOnlyDictionary<string, List<TypeEntry>> srcTypesByFullName,
+            IReadOnlyDictionary<string, List<TypeEntry>> testTypesByFullName)
+        {
+            var merged = new Dictionary<string, List<TypeEntry>>(StringComparer.Ordinal);
+            void AddIndex(IReadOnlyDictionary<string, List<TypeEntry>> source)
+            {
+                foreach (KeyValuePair<string, List<TypeEntry>> pair in source)
+                {
+                    string normalizedKey = pair.Key.Replace('+', '.');
+                    if (!merged.TryGetValue(normalizedKey, out List<TypeEntry>? bucket))
+                    {
+                        bucket = new List<TypeEntry>();
+                        merged[normalizedKey] = bucket;
+                    }
+
+                    bucket.AddRange(pair.Value);
+                }
+            }
+
+            AddIndex(srcTypesByFullName);
+            AddIndex(testTypesByFullName);
+            return merged;
+        }
+
+        private static bool IsWorksharingCheckoutWorksetsInvocation(InvocationRecord invocation, ParsedSyntaxVariant variant)
+        {
+            if (!string.Equals(invocation.MethodName, "CheckoutWorksets", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (CheckoutWorksetsTargets.Contains(invocation.NormalizedTarget))
+            {
+                return true;
+            }
+
+            return string.Equals(invocation.NormalizedTarget, "CheckoutWorksets", StringComparison.Ordinal) &&
+                   variant.Usings.Any(u =>
+                       u.IsStatic &&
+                       string.Equals(u.NormalizedTarget, "Autodesk.Revit.DB.WorksharingUtils", StringComparison.Ordinal));
         }
 
         private static bool IsInsideNameofArgument(SyntaxNode node)

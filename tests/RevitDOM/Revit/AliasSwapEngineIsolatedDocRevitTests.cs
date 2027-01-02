@@ -48,10 +48,7 @@ namespace SyntheticTests.RevitDOM
 
                     symbol2 = (FamilySymbol)symbol1.Duplicate("DuplicatedSymbol_" + Guid.NewGuid().ToString().Substring(0, 8));
 
-                    if (!symbol1.IsActive)
-                    {
-                        symbol1.Activate();
-                    }
+                    symbol1.EnsureActivated();
 
                     instance = new FilteredElementCollector(doc)
                         .OfClass(typeof(FamilyInstance))

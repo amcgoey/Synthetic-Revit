@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -558,6 +559,233 @@ namespace SyntheticTests.Platform.Revit
                 Assert.Throws<ArgumentException>(() => doc.ExecuteTransaction("   ", preprocessor, () => { }));
 #pragma warning restore CS8625
             });
+        }
+
+        [Test]
+        public void HasOpenTransactionGroup_GuardsNullAndClosedDocuments()
+        {
+            Document nullDoc = null!;
+#pragma warning disable CS8625
+            Assert.Throws<ArgumentNullException>(() => nullDoc.HasOpenTransactionGroup());
+#pragma warning restore CS8625
+
+            Document tempDoc = App.NewProjectDocument(UnitSystem.Metric);
+            try
+            {
+                Assert.IsFalse(tempDoc.HasOpenTransactionGroup(), "Freshly opened document must not report an open TransactionGroup.");
+            }
+            finally
+            {
+                if (tempDoc.IsValidObject)
+                {
+                    tempDoc.Close(false);
+                }
+            }
+
+            Assert.IsFalse(tempDoc.HasOpenTransactionGroup(), "Closed document wrapper must return false without throwing.");
+            tempDoc.Dispose();
+            Assert.IsFalse(tempDoc.HasOpenTransactionGroup(), "Disposed document wrapper must return false without throwing.");
+        }
+
+        [Test]
+        public void HasOpenTransactionGroup_TracksNestedCommittedAndRolledBackGroups()
+        {
+            Document doc = EnsureBaselineDocument();
+            Assert.IsFalse(doc.HasOpenTransactionGroup(), "Document must report false outside any managed TransactionGroup.");
+
+            bool sawOuterCommitted = false;
+            bool sawNestedRolledBack = false;
+            bool sawAfterNestedRolledBack = false;
+
+            doc.ExecuteCommittedBatchGroup("Outer Committed", () =>
+            {
+                sawOuterCommitted = doc.HasOpenTransactionGroup();
+
+                doc.ExecuteRolledBackGroup("Inner RolledBack", () =>
+                {
+                    sawNestedRolledBack = doc.HasOpenTransactionGroup();
+                });
+
+                sawAfterNestedRolledBack = doc.HasOpenTransactionGroup();
+            });
+
+            Assert.IsTrue(sawOuterCommitted);
+            Assert.IsTrue(sawNestedRolledBack);
+            Assert.IsTrue(sawAfterNestedRolledBack, "Closing inner group must keep outer group reported as open.");
+            Assert.IsFalse(doc.HasOpenTransactionGroup(), "Closing outer committed group must reset depth to false.");
+
+            bool sawOuterRolledBack = false;
+            bool sawNestedCommittedTrue = false;
+            bool sawAfterNestedCommittedTrue = false;
+            bool sawNestedCommittedFalse = false;
+            bool sawAfterNestedCommittedFalse = false;
+
+            doc.ExecuteRolledBackGroup("Outer RolledBack", () =>
+            {
+                sawOuterRolledBack = doc.HasOpenTransactionGroup();
+
+                bool assimilated = doc.ExecuteCommittedBatchGroup("Inner Committed True", () =>
+                {
+                    sawNestedCommittedTrue = doc.HasOpenTransactionGroup();
+                    return true;
+                });
+                Assert.IsTrue(assimilated);
+                sawAfterNestedCommittedTrue = doc.HasOpenTransactionGroup();
+
+                bool rolledBack = doc.ExecuteCommittedBatchGroup("Inner Committed False", () =>
+                {
+                    sawNestedCommittedFalse = doc.HasOpenTransactionGroup();
+                    return false;
+                });
+                Assert.IsFalse(rolledBack);
+                sawAfterNestedCommittedFalse = doc.HasOpenTransactionGroup();
+            });
+
+            Assert.IsTrue(sawOuterRolledBack);
+            Assert.IsTrue(sawNestedCommittedTrue);
+            Assert.IsTrue(sawAfterNestedCommittedTrue);
+            Assert.IsTrue(sawNestedCommittedFalse);
+            Assert.IsTrue(sawAfterNestedCommittedFalse);
+            Assert.IsFalse(doc.HasOpenTransactionGroup(), "Closing outer rolled-back group must reset depth to false.");
+        }
+
+        [Test]
+        public void HasOpenTransactionGroup_UnwindsCleanlyOnInnerExceptions()
+        {
+            Document doc = EnsureBaselineDocument();
+            Assert.IsFalse(doc.HasOpenTransactionGroup());
+
+            bool sawInsideCommitted = false;
+            Assert.Throws<ApplicationException>(() =>
+            {
+                doc.ExecuteCommittedBatchGroup("Throwing Committed Group", () =>
+                {
+                    sawInsideCommitted = doc.HasOpenTransactionGroup();
+                    throw new ApplicationException("Committed boom");
+                });
+            });
+            Assert.IsTrue(sawInsideCommitted);
+            Assert.IsFalse(doc.HasOpenTransactionGroup(), "Exception escaping ExecuteCommittedBatchGroup must restore false.");
+
+            bool sawInsideRolledBack = false;
+            Assert.Throws<ApplicationException>(() =>
+            {
+                doc.ExecuteRolledBackGroup("Throwing RolledBack Group", () =>
+                {
+                    sawInsideRolledBack = doc.HasOpenTransactionGroup();
+                    throw new ApplicationException("RolledBack boom");
+                });
+            });
+            Assert.IsTrue(sawInsideRolledBack);
+            Assert.IsFalse(doc.HasOpenTransactionGroup(), "Exception escaping ExecuteRolledBackGroup must restore false.");
+
+            // Caught inner exception must preserve outer depth and still unwind outer to false.
+            bool sawAfterCaughtInner = false;
+            doc.ExecuteCommittedBatchGroup("Outer Surviving Caught Inner", () =>
+            {
+                Assert.Throws<ApplicationException>(() =>
+                {
+                    doc.ExecuteRolledBackGroup("Inner Throwing Group", () =>
+                    {
+                        Assert.IsTrue(doc.HasOpenTransactionGroup());
+                        throw new ApplicationException("Inner caught boom");
+                    });
+                });
+
+                sawAfterCaughtInner = doc.HasOpenTransactionGroup();
+            });
+            Assert.IsTrue(sawAfterCaughtInner, "Outer group must remain reported open after catching inner exception.");
+            Assert.IsFalse(doc.HasOpenTransactionGroup());
+
+            // Uncaught exception traversing nested groups must reset depth cleanly to false.
+            Assert.Throws<ApplicationException>(() =>
+            {
+                doc.ExecuteRolledBackGroup("Outer Propagating", () =>
+                {
+                    doc.ExecuteCommittedBatchGroup("Inner Propagating", () =>
+                    {
+                        Assert.IsTrue(doc.HasOpenTransactionGroup());
+                        throw new ApplicationException("Nested boom");
+                    });
+                });
+            });
+            Assert.IsFalse(doc.HasOpenTransactionGroup(), "Exception unwinding nested groups must restore false.");
+        }
+
+        [Test]
+        public void HasOpenTransactionGroup_IsolatesFamilyDocumentFromParentDocument()
+        {
+            string tempRoot = RevitIsolatedDocumentFixture.CreateIsolatedRunDirectory();
+            Document? parentDoc = null;
+            Document? familyDoc = null;
+            try
+            {
+                string templatePath = RevitIsolatedDocumentFixture.GetTestTemplatePath(App);
+                parentDoc = RevitIsolatedDocumentFixture.OpenIsolatedModelCopy(
+                    App,
+                    templatePath,
+                    tempRoot,
+                    detachFromCentral: true);
+
+                Family? editableFamily = new FilteredElementCollector(parentDoc)
+                    .OfClass(typeof(Family))
+                    .Cast<Family>()
+                    .FirstOrDefault(f => f.IsEditable && !f.IsInPlace);
+                Assert.IsNotNull(editableFamily, "TestTemplate must contain at least one editable non-in-place family.");
+
+                familyDoc = parentDoc.EditFamily(editableFamily!);
+                Assert.IsNotNull(familyDoc);
+                Assert.IsTrue(familyDoc!.IsFamilyDocument);
+
+                Assert.IsFalse(parentDoc.HasOpenTransactionGroup());
+                Assert.IsFalse(familyDoc.HasOpenTransactionGroup());
+
+                // Group open only on parentDoc must not report open on familyDoc.
+                parentDoc.ExecuteRolledBackGroup("Parent Only Group", () =>
+                {
+                    Assert.IsTrue(parentDoc.HasOpenTransactionGroup());
+                    Assert.IsFalse(familyDoc.HasOpenTransactionGroup());
+
+                    familyDoc.ExecuteCommittedBatchGroup("Family Nested Inside Parent", () =>
+                    {
+                        Assert.IsTrue(parentDoc.HasOpenTransactionGroup());
+                        Assert.IsTrue(familyDoc.HasOpenTransactionGroup());
+                        return false;
+                    });
+
+                    Assert.IsTrue(parentDoc.HasOpenTransactionGroup());
+                    Assert.IsFalse(familyDoc.HasOpenTransactionGroup());
+                });
+
+                Assert.IsFalse(parentDoc.HasOpenTransactionGroup());
+                Assert.IsFalse(familyDoc.HasOpenTransactionGroup());
+
+                // Group open only on familyDoc must not report open on parentDoc.
+                familyDoc.ExecuteRolledBackGroup("Family Only Group", () =>
+                {
+                    Assert.IsTrue(familyDoc.HasOpenTransactionGroup());
+                    Assert.IsFalse(parentDoc.HasOpenTransactionGroup());
+                });
+
+                Assert.IsFalse(parentDoc.HasOpenTransactionGroup());
+                Assert.IsFalse(familyDoc.HasOpenTransactionGroup());
+            }
+            finally
+            {
+                familyDoc.CloseAndDispose();
+                parentDoc.CloseAndDispose();
+                try
+                {
+                    if (Directory.Exists(tempRoot))
+                    {
+                        Directory.Delete(tempRoot, recursive: true);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.WriteLine($"[DocumentTransactionExtensionsRevitTests] Failed to delete temp directory '{tempRoot}': {ex.Message}");
+                }
+            }
         }
 
         private static IReadOnlyList<string> GetProjectLocationNames(Document doc)

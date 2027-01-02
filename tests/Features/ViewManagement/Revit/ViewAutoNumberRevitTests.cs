@@ -266,10 +266,7 @@ namespace SyntheticTests.Features.ViewManagement
 
             doc.ExecuteTransaction("Configure test origin symbol", FailurePipelines.ObserveOnly(), () =>
             {
-                if (!chosen!.IsActive)
-                {
-                    chosen.Activate();
-                }
+                chosen!.EnsureActivated();
 
                 doubleParams![0].Set(xSpacing);
                 doubleParams[1].Set(ySpacing);

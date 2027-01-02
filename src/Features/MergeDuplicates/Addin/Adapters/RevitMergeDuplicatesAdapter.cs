@@ -22,31 +22,6 @@ using Synthetic.RevitDOM.Translation;
 namespace Synthetic.Features.MergeDuplicates.Adapters
 {
     /// <summary>
-    /// Standard family load options for duplicate merging, overwriting parameter values on reload.
-    /// </summary>
-    public sealed class MergeFamilyLoadOptions : IFamilyLoadOptions
-    {
-        /// <inheritdoc />
-        public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = true;
-            return true;
-        }
-
-        /// <inheritdoc />
-        public bool OnSharedFamilyFound(
-            Family sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = true;
-            return true;
-        }
-    }
-
-    /// <summary>
     /// Concrete Revit adapter implementing <see cref="IMergeDuplicatesAdapter"/>.
     /// Isolates Duplicate Candidate Harvesting and atomic merge execution behind pure POCO seams.
     /// </summary>
@@ -170,6 +145,21 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
                     failureRecords: batchFailureReport.Records,
                     step6LogPath: null,
                     deletionErrorLogPath: null);
+            }
+
+            List<Family> eligibleFamilies = CollectEligibleFamiliesForCheckout(request.Clusters);
+            if (eligibleFamilies.Count > 0
+                && !_doc.TryCheckoutFamilyWorksets(eligibleFamilies, out string? checkoutError))
+            {
+                return new MergeBatchOutcome(
+                    succeeded: false,
+                    wasCancelled: false,
+                    succeededClusterKeys: Array.Empty<string>(),
+                    clusterReports: Array.Empty<MergeExecutionReport>(),
+                    failureRecords: Array.Empty<FailureRecord>(),
+                    step6LogPath: null,
+                    deletionErrorLogPath: null,
+                    errorMessage: checkoutError);
             }
 
             try
@@ -408,6 +398,63 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
             return report.ExecutionSuccessStatus;
         }
 
+        private List<Family> CollectEligibleFamiliesForCheckout(IReadOnlyList<DuplicateClusterModel> clusters)
+        {
+            var eligibleFamilies = new List<Family>();
+            var seenFamilyIds = new HashSet<ElementId>();
+
+            foreach (DuplicateClusterModel cluster in clusters)
+            {
+                DuplicateItemModel? primaryItem = cluster.SelectedPrimary;
+                if (primaryItem == null || primaryItem.RevitElementId == null)
+                {
+                    continue;
+                }
+
+                Element? primElement = _doc.GetElement(primaryItem.RevitElementId.ToElementId());
+                if (TryGetEligibleFamilyForParameterInjection(cluster, primElement, out Family? primFamily, out _)
+                    && primFamily != null
+                    && seenFamilyIds.Add(primFamily.Id))
+                {
+                    eligibleFamilies.Add(primFamily);
+                }
+            }
+
+            return eligibleFamilies;
+        }
+
+        private static bool TryGetEligibleFamilyForParameterInjection(
+            DuplicateClusterModel cluster,
+            Element? primElement,
+            out Family? primFamily,
+            out IReadOnlyList<string> parametersToInject)
+        {
+            primFamily = null;
+            parametersToInject = Array.Empty<string>();
+
+            if (!(primElement is Family fam) || !fam.IsValidObject || !fam.IsEditable || fam.IsInPlace)
+            {
+                return false;
+            }
+
+            List<string> resolvedParameters = cluster.TypeMappings
+                .Where(m => m.RecommendedAction != RecommendedAction.Exclude)
+                .SelectMany(m => m.ParameterResolutions)
+                .Where(r => r.InjectParameter && !string.IsNullOrWhiteSpace(r.ParameterName))
+                .Select(r => r.ParameterName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (resolvedParameters.Count == 0)
+            {
+                return false;
+            }
+
+            primFamily = fam;
+            parametersToInject = resolvedParameters;
+            return true;
+        }
+
         private bool TryInjectMissingFamilyParameters(
             DuplicateClusterModel cluster,
             ref ElementId primaryId,
@@ -416,34 +463,21 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
             out string? errorMessage)
         {
             errorMessage = null;
-            if (RevitMergeDataCollector.IsSystemElement(primElement) || !(primElement is Family primFamily))
+            if (!TryGetEligibleFamilyForParameterInjection(
+                cluster,
+                primElement,
+                out Family? primFamily,
+                out IReadOnlyList<string> parametersToInject)
+                || primFamily == null)
             {
                 return true;
             }
 
-            List<string> parametersToInject = cluster.TypeMappings
-                .Where(m => m.RecommendedAction != RecommendedAction.Exclude)
-                .SelectMany(m => m.ParameterResolutions)
-                .Where(r => r.InjectParameter && !string.IsNullOrWhiteSpace(r.ParameterName))
-                .Select(r => r.ParameterName)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (parametersToInject.Count == 0)
-            {
-                return true;
-            }
-
-            Document? famDoc = null;
             Family? loadedFamily = null;
             try
             {
-                famDoc = _doc.EditFamily(primFamily);
-                if (famDoc == null)
-                {
-                    errorMessage = $"EditFamily returned null for '{primFamily.Name}'.";
-                    return false;
-                }
+                using FamilyEditScope scope = _doc.EditFamilyScope(primFamily);
+                Document famDoc = scope.Document;
 
                 bool anyInjected = false;
                 famDoc.ExecuteTransaction(
@@ -469,20 +503,13 @@ namespace Synthetic.Features.MergeDuplicates.Adapters
 
                 if (anyInjected)
                 {
-                    loadedFamily = famDoc.LoadFamily(_doc, new MergeFamilyLoadOptions());
+                    loadedFamily = famDoc.LoadFamily(_doc, FamilyLoadOptions.OverwriteParameters);
                 }
             }
             catch (Exception ex)
             {
                 errorMessage = $"Family parameter injection failed: {ex.Message}";
                 return false;
-            }
-            finally
-            {
-                if (famDoc != null && famDoc.IsValidObject)
-                {
-                    famDoc.Close(false);
-                }
             }
 
             Element? reloadedPrimary = (loadedFamily != null && loadedFamily.IsValidObject)

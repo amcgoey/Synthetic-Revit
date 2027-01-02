@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using Autodesk.Revit.DB;
@@ -76,7 +77,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                 return new AnnotationReinsertOutcome();
             }
 
-            if (!FamilyBatchHelper.TryCheckoutFamilyWorksets(doc, eligibleFamilies, out string? checkoutError))
+            if (!doc.TryCheckoutFamilyWorksets(eligibleFamilies, out string? checkoutError))
             {
                 return new AnnotationReinsertOutcome(worksetCheckoutError: checkoutError);
             }
@@ -84,7 +85,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
             var reloadedFamilies = new List<string>();
             var errors = new List<AnnotationReinsertError>();
             bool wasCancelled = false;
-            IFamilyLoadOptions loadOptions = new ForceReinsertFamilyLoadOptions();
+            IFamilyLoadOptions loadOptions = FamilyLoadOptions.OverwriteParameters;
 
             try
             {
@@ -101,6 +102,7 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                         ElementId familyId = family.Id;
                         string familyName = family.Name ?? string.Empty;
                         Document? familyDoc = null;
+                        FamilyEditScope? familyScope = null;
                         try
                         {
                             Family? currentFamily = doc.GetElement(familyId) as Family;
@@ -117,18 +119,27 @@ namespace Synthetic.Features.FamilyManagement.Utilities
 
                             familyName = currentFamily.Name ?? familyName;
 
-                            familyDoc = editFamilyOverride != null
-                                ? editFamilyOverride(doc, currentFamily)
-                                : doc.EditFamily(currentFamily);
-                            if (familyDoc == null || !familyDoc.IsValidObject)
+                            if (editFamilyOverride != null)
                             {
-                                errors.Add(new AnnotationReinsertError(
-                                    familyName,
-                                    "EditFamily returned null or an invalid family document."));
-                                continue;
+                                familyDoc = editFamilyOverride(doc, currentFamily);
+                                if (familyDoc == null || !familyDoc.IsValidObject)
+                                {
+                                    errors.Add(new AnnotationReinsertError(
+                                        familyName,
+                                        "EditFamily returned null or an invalid family document."));
+                                    continue;
+                                }
+                            }
+                            else
+                            {
+                                familyScope = doc.EditFamilyScope(currentFamily);
+                                familyDoc = familyScope.Document;
                             }
 
-                            Synthetic.Platform.Revit.FamilyUtil.SetIsChanged(doc, familyDoc);
+                            if (!familyDoc.MarkChanged())
+                            {
+                                Trace.WriteLine($"[FamilyManagement] MarkChanged returned false for family '{familyName}'; continuing reload.");
+                            }
 
                             Family? loadedFamily = null;
                             EventHandler<FailuresProcessingEventArgs> warningsHandler = ResolveWarnings;
@@ -162,7 +173,14 @@ namespace Synthetic.Features.FamilyManagement.Utilities
                         }
                         finally
                         {
-                            FamilyBatchHelper.CloseAndDisposeFamilyDocument(familyDoc);
+                            if (familyScope != null)
+                            {
+                                familyScope.Dispose();
+                            }
+                            else
+                            {
+                                familyDoc.CloseAndDispose();
+                            }
 
                             if (!wasCancelled)
                             {
@@ -215,26 +233,6 @@ namespace Synthetic.Features.FamilyManagement.Utilities
             }
 
             e.SetProcessingResult(deletedAny ? FailureProcessingResult.ProceedWithCommit : FailureProcessingResult.Continue);
-        }
-
-        private sealed class ForceReinsertFamilyLoadOptions : IFamilyLoadOptions
-        {
-            public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-            {
-                overwriteParameterValues = true;
-                return true;
-            }
-
-            public bool OnSharedFamilyFound(
-                Family sharedFamily,
-                bool familyInUse,
-                out FamilySource source,
-                out bool overwriteParameterValues)
-            {
-                source = FamilySource.Family;
-                overwriteParameterValues = true;
-                return true;
-            }
         }
     }
 }

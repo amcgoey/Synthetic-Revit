@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -59,19 +60,14 @@ namespace Synthetic.Features.StandardsManagement
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (doc.IsWorkshared && familiesToProcess.Count > 0)
+            if (familiesToProcess.Count > 0)
             {
-                reportProgress("Consolidate Project Standards", "Checking out family worksets...", dbResults.Count);
-                List<WorksetId> worksetIds = familiesToProcess
-                    .Select(f => f.WorksetId)
-                    .Distinct()
-                    .Where(id => id != WorksetId.InvalidWorksetId)
-                    .ToList();
-
-                if (worksetIds.Count > 0)
+                if (doc.IsWorkshared)
                 {
-                    WorksharingUtils.CheckoutWorksets(doc, worksetIds);
+                    reportProgress("Consolidate Project Standards", "Checking out family worksets...", dbResults.Count);
                 }
+
+                doc.CheckoutFamilyWorksets(familiesToProcess);
             }
 
             List<string> familyNamesToProcess = familiesToProcess
@@ -127,7 +123,7 @@ namespace Synthetic.Features.StandardsManagement
             if (family == null || !family.IsEditable) return;
 
             string familyName = family.Name;
-            Document? familyDoc = null;
+            FamilyEditScope? familyScope = null;
             CompositeFailuresPreprocessor editPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(failureReport);
             editPreprocessor.SetContext($"EditFamily:{familyName}");
             EventHandler<FailuresProcessingEventArgs> editFailuresHandler = (_, args) =>
@@ -138,7 +134,7 @@ namespace Synthetic.Features.StandardsManagement
             parentDoc.Application.FailuresProcessing += editFailuresHandler;
             try
             {
-                familyDoc = parentDoc.EditFamily(family);
+                familyScope = parentDoc.EditFamilyScope(family);
             }
             catch (OperationCanceledException)
             {
@@ -154,14 +150,9 @@ namespace Synthetic.Features.StandardsManagement
                 parentDoc.Application.FailuresProcessing -= editFailuresHandler;
             }
 
-            if (familyDoc == null)
-            {
-                RecordFamilyFailure(dbResults, familyName, $"EditFamily returned null for {familyName}.");
-                return;
-            }
-
             try
             {
+                Document familyDoc = familyScope.Document;
                 IList<Family> nestedFamilies = new FilteredElementCollector(familyDoc)
                     .OfClass(typeof(Family))
                     .Cast<Family>()
@@ -225,8 +216,11 @@ namespace Synthetic.Features.StandardsManagement
                     }
                 });
 
-                // Mark dirty outside any host transaction (SetIsChanged manages its own familyDoc transactions).
-                Synthetic.Platform.Revit.FamilyUtil.SetIsChanged(parentDoc, familyDoc);
+                // Mark dirty outside any host transaction (MarkChanged manages its own familyDoc transaction group).
+                if (!familyDoc.MarkChanged())
+                {
+                    Trace.WriteLine($"[StandardsManagement] MarkChanged returned false for family '{familyName}'; continuing reload.");
+                }
 
                 string tempDir = Path.Combine(Path.GetTempPath(), "SyntheticFamilyEnforce_" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempDir);
@@ -236,15 +230,14 @@ namespace Synthetic.Features.StandardsManagement
                     string tempPath = Path.Combine(tempDir, $"{sanitizedName}.rfa");
                     familyDoc.SaveAs(tempPath, new SaveAsOptions { OverwriteExistingFile = true });
 
-                    // Close before loading from disk so the .rfa file is unlocked.
-                    familyDoc.Close(false);
-                    familyDoc = null;
+                    // Close and dispose before loading from disk so the .rfa file is unlocked.
+                    familyScope.CloseAndDispose();
 
                     CompositeFailuresPreprocessor loadPreprocessor = FailurePipelines.DeleteAllWarningsRecorded(failureReport);
                     loadPreprocessor.SetContext($"LoadFamily:{familyName}");
                     parentDoc.ExecuteTransaction("Load Family", loadPreprocessor, () =>
                     {
-                        parentDoc.LoadFamily(tempPath, new ImportFamilyLoadOptions(), out _);
+                        parentDoc.LoadFamily(tempPath, FamilyLoadOptions.OverwriteParameters, out _);
                     });
                 }
                 finally
@@ -254,17 +247,7 @@ namespace Synthetic.Features.StandardsManagement
             }
             finally
             {
-                if (familyDoc != null)
-                {
-                    try
-                    {
-                        familyDoc.Close(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Failed closing family doc {familyName}: {ex.Message}");
-                    }
-                }
+                familyScope.Dispose();
             }
         }
 
@@ -320,24 +303,6 @@ namespace Synthetic.Features.StandardsManagement
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[StandardsManagement] Failed cleaning up temp family directory {directoryPath}: {ex.Message}");
-            }
-        }
-
-
-
-        private class ImportFamilyLoadOptions : IFamilyLoadOptions
-        {
-            public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-            {
-                overwriteParameterValues = true;
-                return true;
-            }
-
-            public bool OnSharedFamilyFound(Family sharedFamily, bool familyInUse, out FamilySource source, out bool overwriteParameterValues)
-            {
-                source = FamilySource.Family;
-                overwriteParameterValues = true;
-                return true;
             }
         }
     }
