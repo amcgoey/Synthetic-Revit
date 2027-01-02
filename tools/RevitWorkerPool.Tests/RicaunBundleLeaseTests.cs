@@ -152,4 +152,110 @@ public class RicaunBundleLeaseTests
             RicaunBundleLease.FindRicaunTestAdapterDll(nugetPackagesDirectory: nugetRoot),
             Is.EqualTo(dllByTfm["net45"]));
     }
+
+    [Test]
+    public void FindRicaunTestAdapterDll_WithExpectedVersion_SelectsPinnedVersionAndNeverFallsBack()
+    {
+        string nugetRoot = Path.Combine(_tempAppData, "nuget");
+        string pkgRoot = Path.Combine(nugetRoot, "ricaun.revittest.testadapter");
+        string v111Dir = Path.Combine(pkgRoot, "1.11.1", "lib", "net8.0");
+        string v113Dir = Path.Combine(pkgRoot, "1.13.0", "lib", "net8.0");
+        Directory.CreateDirectory(v111Dir);
+        Directory.CreateDirectory(v113Dir);
+
+        string v111Dll = Path.Combine(v111Dir, "ricaun.RevitTest.TestAdapter.dll");
+        string v113Dll = Path.Combine(v113Dir, "ricaun.RevitTest.TestAdapter.dll");
+        File.WriteAllBytes(v111Dll, Array.Empty<byte>());
+        File.WriteAllBytes(v113Dll, Array.Empty<byte>());
+
+        Assert.That(
+            RicaunBundleLease.FindRicaunTestAdapterDll(nugetPackagesDirectory: nugetRoot, expectedVersion: "1.11.1"),
+            Is.EqualTo(v111Dll));
+
+        Assert.That(
+            RicaunBundleLease.FindRicaunTestAdapterDll(nugetPackagesDirectory: nugetRoot, expectedVersion: "1.99.0"),
+            Is.Null);
+    }
+
+    [Test]
+    public void TryResolvePinnedTestAdapterVersion_ResolvesFromRepoLayoutAndParentDirectories()
+    {
+        string repoRoot = Path.Combine(_tempAppData, "repo");
+        string projDir = Path.Combine(repoRoot, "tests", "Projects", "Synthetic.RevitTests.2027");
+        string nestedDir = Path.Combine(repoRoot, "tests", "Projects", "Synthetic.RevitTests.2027", "bin", "Debug");
+        Directory.CreateDirectory(projDir);
+        Directory.CreateDirectory(nestedDir);
+
+        string csprojPath = Path.Combine(projDir, "Synthetic.RevitTests.2027.csproj");
+        File.WriteAllText(
+            csprojPath,
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <PackageReference Include="ricaun.RevitTest.TestAdapter" Version="1.11.1" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        Assert.That(
+            RicaunBundleLease.TryResolvePinnedTestAdapterVersion(repoRoot, revitVersion: 2027),
+            Is.EqualTo("1.11.1"));
+        Assert.That(
+            RicaunBundleLease.TryResolvePinnedTestAdapterVersion(repoRoot, revitVersion: null),
+            Is.EqualTo("1.11.1"));
+        Assert.That(
+            RicaunBundleLease.TryResolvePinnedTestAdapterVersion(nestedDir, revitVersion: 2027),
+            Is.EqualTo("1.11.1"));
+    }
+
+    [Test]
+    public void Acquire_WhenInstalledBundleVersionIsStale_ReseedsPinnedVersion()
+    {
+        string? adapterDll111 = RicaunBundleLease.FindRicaunTestAdapterDll(expectedVersion: "1.11.1");
+        Assert.That(adapterDll111, Is.Not.Null.And.Exist, "ricaun.RevitTest.TestAdapter.dll 1.11.1 must exist in local NuGet cache.");
+
+        string bundleDir = Path.Combine(_tempAppData, "Autodesk", "ApplicationPlugins", RicaunBundleLease.BundleFolderName);
+        Directory.CreateDirectory(bundleDir);
+        string packageContentsPath = Path.Combine(bundleDir, "PackageContents.xml");
+        File.WriteAllText(
+            packageContentsPath,
+            """<?xml version="1.0" encoding="utf-8"?><ApplicationPackage AppVersion="1.13.0" />""");
+
+        string mutexName = $@"Local\Synthetic_RicaunBundleLease_ReseedTest_{Guid.NewGuid():N}";
+        using RicaunBundleLease lease = RicaunBundleLease.Acquire(
+            appDataDirectory: _tempAppData,
+            testAdapterDllPath: adapterDll111,
+            mutexName: mutexName,
+            expectedVersion: "1.11.1");
+
+        Assert.That(RicaunBundleLease.TryReadBundleAppVersion(lease.PackageContentsPath), Is.EqualTo("1.11.1"));
+    }
+
+    [Test]
+    public void Acquire_WhenStaleBundleIsPinnedByActiveLease_ThrowsInvalidOperationException()
+    {
+        string bundleDir = Path.Combine(_tempAppData, "Autodesk", "ApplicationPlugins", RicaunBundleLease.BundleFolderName);
+        Directory.CreateDirectory(bundleDir);
+        string packageContentsPath = Path.Combine(bundleDir, "PackageContents.xml");
+        File.WriteAllText(
+            packageContentsPath,
+            """<?xml version="1.0" encoding="utf-8"?><ApplicationPackage AppVersion="1.13.0" />""");
+
+        using var activeLease = new FileStream(
+            packageContentsPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite);
+
+        string mutexName = $@"Local\Synthetic_RicaunBundleLease_SkewLockTest_{Guid.NewGuid():N}";
+        InvalidOperationException? ex = Assert.Throws<InvalidOperationException>(() =>
+            RicaunBundleLease.Acquire(
+                appDataDirectory: _tempAppData,
+                mutexName: mutexName,
+                expectedVersion: "1.11.1"));
+
+        Assert.That(ex!.Message, Does.Contain("1.13.0"));
+        Assert.That(ex.Message, Does.Contain("1.11.1"));
+        Assert.That(ex.Message, Does.Contain("drain --force"));
+    }
 }

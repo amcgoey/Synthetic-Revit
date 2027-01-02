@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Threading;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace RevitWorkerPool.Containment;
 
@@ -43,8 +46,9 @@ public sealed class RicaunBundleLease : IDisposable
     public string PackageContentsPath { get; }
 
     /// <summary>
-    /// Seeds <c>ricaun.RevitTest.Application.bundle</c> if absent and acquires a shared-read
-    /// (no delete) lease handle on <c>PackageContents.xml</c>.
+    /// Seeds <c>ricaun.RevitTest.Application.bundle</c> if absent (or reseeds on version skew when
+    /// <paramref name="expectedVersion"/> is supplied) and acquires a shared-read (no delete) lease
+    /// handle on <c>PackageContents.xml</c>.
     /// </summary>
     public static RicaunBundleLease Acquire(
         string? appDataDirectory = null,
@@ -52,7 +56,8 @@ public sealed class RicaunBundleLease : IDisposable
         string? testAdapterDllPath = null,
         string mutexName = DefaultMutexName,
         string? nugetPackagesDirectory = null,
-        int mutexTimeoutMs = DefaultMutexTimeoutMs)
+        int mutexTimeoutMs = DefaultMutexTimeoutMs,
+        string? expectedVersion = null)
     {
         string resolvedAppData = !string.IsNullOrWhiteSpace(appDataDirectory)
             ? appDataDirectory
@@ -64,24 +69,87 @@ public sealed class RicaunBundleLease : IDisposable
             "ApplicationPlugins",
             BundleFolderName);
         string packageContentsPath = Path.Combine(bundleDir, "PackageContents.xml");
+        string? normalizedExpected = string.IsNullOrWhiteSpace(expectedVersion)
+            ? null
+            : expectedVersion.Trim();
 
         using var mutex = new Mutex(initiallyOwned: false, mutexName);
         AcquireMutex(mutex, mutexName, mutexTimeoutMs);
         try
         {
-            if (!File.Exists(packageContentsPath))
+            bool needsSeed = !File.Exists(packageContentsPath);
+            if (!needsSeed && normalizedExpected is not null)
+            {
+                string? installedVersion = TryReadBundleAppVersion(packageContentsPath);
+                if (!string.Equals(installedVersion, normalizedExpected, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Delete PackageContents.xml first so any active shared-read lease (without
+                    // FileShare.Delete) fails fast before we touch sibling bundle contents.
+                    try
+                    {
+                        File.Delete(packageContentsPath);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        string installedDisplay = string.IsNullOrWhiteSpace(installedVersion)
+                            ? "<unknown>"
+                            : installedVersion;
+                        throw new InvalidOperationException(
+                            $"Installed {BundleFolderName} AppVersion '{installedDisplay}' does not match "
+                            + $"expected '{normalizedExpected}', and '{packageContentsPath}' is locked by an "
+                            + "active Worker Pool lease. Run 'RevitWorkerPool.exe drain --force' before retrying.",
+                            ex);
+                    }
+
+                    if (Directory.Exists(bundleDir))
+                    {
+                        try
+                        {
+                            Directory.Delete(bundleDir, recursive: true);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            // Best-effort directory cleanup before reseeding.
+                        }
+                    }
+
+                    needsSeed = true;
+                }
+            }
+
+            if (needsSeed)
             {
                 string? adapterDll = !string.IsNullOrWhiteSpace(testAdapterDllPath)
                     ? testAdapterDllPath
-                    : FindRicaunTestAdapterDll(testAdapterSearchDirectories, nugetPackagesDirectory);
+                    : FindRicaunTestAdapterDll(
+                        testAdapterSearchDirectories,
+                        nugetPackagesDirectory,
+                        normalizedExpected);
 
                 if (string.IsNullOrWhiteSpace(adapterDll))
                 {
+                    string versionDetail = normalizedExpected is not null
+                        ? $" matching version '{normalizedExpected}'"
+                        : string.Empty;
                     throw new FileNotFoundException(
-                        "Could not locate ricaun.RevitTest.TestAdapter.dll in search directories or NuGet cache.");
+                        $"Could not locate ricaun.RevitTest.TestAdapter.dll{versionDetail} in search directories or NuGet cache.");
                 }
 
                 SeedBundleFromTestAdapter(adapterDll, bundleDir);
+
+                if (normalizedExpected is not null)
+                {
+                    string? seededVersion = TryReadBundleAppVersion(packageContentsPath);
+                    if (!string.Equals(seededVersion, normalizedExpected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string seededDisplay = string.IsNullOrWhiteSpace(seededVersion)
+                            ? "<unknown>"
+                            : seededVersion;
+                        throw new InvalidDataException(
+                            $"Seeded {BundleFolderName} AppVersion '{seededDisplay}' from '{adapterDll}' "
+                            + $"does not match expected '{normalizedExpected}'.");
+                    }
+                }
             }
 
             // CRITICAL: FileShare.ReadWrite allows concurrent readers/writers while excluding
@@ -101,12 +169,112 @@ public sealed class RicaunBundleLease : IDisposable
     }
 
     /// <summary>
+    /// Resolves the <c>ricaun.RevitTest.TestAdapter</c> package version pinned by
+    /// <c>tests/Projects/Synthetic.RevitTests.*.csproj</c>, walking up from <paramref name="projectRoot"/>
+    /// if needed. Returns <c>null</c> when not found or unreadable.
+    /// </summary>
+    public static string? TryResolvePinnedTestAdapterVersion(string? projectRoot, int? revitVersion = null)
+    {
+        if (string.IsNullOrWhiteSpace(projectRoot))
+        {
+            return null;
+        }
+
+        string startPath;
+        try
+        {
+            startPath = Path.GetFullPath(projectRoot);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+
+        DirectoryInfo? current = File.Exists(startPath)
+            ? new FileInfo(startPath).Directory
+            : new DirectoryInfo(startPath);
+
+        string? testsProjectsDir = null;
+        while (current is not null)
+        {
+            string candidate = Path.Combine(current.FullName, "tests", "Projects");
+            if (Directory.Exists(candidate))
+            {
+                testsProjectsDir = candidate;
+                break;
+            }
+
+            current = current.Parent;
+        }
+
+        if (testsProjectsDir is null)
+        {
+            return null;
+        }
+
+        string searchPattern = revitVersion.HasValue
+            ? $"Synthetic.RevitTests.{revitVersion.Value}.csproj"
+            : "Synthetic.RevitTests.*.csproj";
+
+        IEnumerable<string> csprojFiles;
+        try
+        {
+            csprojFiles = Directory
+                .EnumerateFiles(testsProjectsDir, searchPattern, SearchOption.AllDirectories)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        foreach (string csprojPath in csprojFiles)
+        {
+            string? version = TryReadPackageReferenceVersion(csprojPath, "ricaun.RevitTest.TestAdapter");
+            if (!string.IsNullOrWhiteSpace(version))
+            {
+                return version;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the <c>AppVersion</c> attribute from a bundle <c>PackageContents.xml</c> file.
+    /// Returns <c>null</c> when missing or malformed.
+    /// </summary>
+    public static string? TryReadBundleAppVersion(string packageContentsPath)
+    {
+        if (string.IsNullOrWhiteSpace(packageContentsPath) || !File.Exists(packageContentsPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            XDocument doc = XDocument.Load(packageContentsPath);
+            return ReadAppVersionFromDocument(doc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Locates <c>ricaun.RevitTest.TestAdapter.dll</c> in explicit directories or the local NuGet cache.
+    /// When <paramref name="expectedVersion"/> is supplied, only matching versions are returned.
     /// </summary>
     public static string? FindRicaunTestAdapterDll(
         IEnumerable<string>? searchDirectories = null,
-        string? nugetPackagesDirectory = null)
+        string? nugetPackagesDirectory = null,
+        string? expectedVersion = null)
     {
+        string? normalizedExpected = string.IsNullOrWhiteSpace(expectedVersion)
+            ? null
+            : expectedVersion.Trim();
+
         if (searchDirectories is not null)
         {
             foreach (string dir in searchDirectories)
@@ -117,7 +285,12 @@ public sealed class RicaunBundleLease : IDisposable
                 }
 
                 string candidate = Path.Combine(dir, "ricaun.RevitTest.TestAdapter.dll");
-                if (File.Exists(candidate))
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                if (normalizedExpected is null || AdapterMatchesExpectedVersion(candidate, normalizedExpected))
                 {
                     return candidate;
                 }
@@ -135,6 +308,24 @@ public sealed class RicaunBundleLease : IDisposable
             return null;
         }
 
+        string searchRoot = pkgDir;
+        if (normalizedExpected is not null)
+        {
+            string? matchingVersionDir = Directory
+                .EnumerateDirectories(pkgDir)
+                .FirstOrDefault(dir => string.Equals(
+                    Path.GetFileName(dir),
+                    normalizedExpected,
+                    StringComparison.OrdinalIgnoreCase));
+
+            if (matchingVersionDir is null)
+            {
+                return null;
+            }
+
+            searchRoot = matchingVersionDir;
+        }
+
         var tfmPriority = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
             ["net10.0"] = 4,
@@ -144,7 +335,7 @@ public sealed class RicaunBundleLease : IDisposable
         };
 
         var candidates = new List<(int Priority, string Root, string Path)>();
-        foreach (string dllPath in Directory.EnumerateFiles(pkgDir, "ricaun.RevitTest.TestAdapter.dll", SearchOption.AllDirectories))
+        foreach (string dllPath in Directory.EnumerateFiles(searchRoot, "ricaun.RevitTest.TestAdapter.dll", SearchOption.AllDirectories))
         {
             string parentDir = Path.GetDirectoryName(dllPath) ?? string.Empty;
             string tfm = Path.GetFileName(parentDir);
@@ -349,6 +540,153 @@ public sealed class RicaunBundleLease : IDisposable
             }
 
             mutex?.Dispose();
+        }
+    }
+
+    private static string? TryReadPackageReferenceVersion(string csprojPath, string packageId)
+    {
+        try
+        {
+            XDocument doc = XDocument.Load(csprojPath);
+            foreach (XElement element in doc.Descendants())
+            {
+                if (!string.Equals(element.Name.LocalName, "PackageReference", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string? include = element.Attribute("Include")?.Value;
+                if (!string.Equals(include, packageId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string? attrVersion = element.Attribute("Version")?.Value?.Trim();
+                if (!string.IsNullOrWhiteSpace(attrVersion))
+                {
+                    return attrVersion;
+                }
+
+                string? childVersion = element.Elements()
+                    .FirstOrDefault(e => string.Equals(e.Name.LocalName, "Version", StringComparison.OrdinalIgnoreCase))
+                    ?.Value
+                    ?.Trim();
+                if (!string.IsNullOrWhiteSpace(childVersion))
+                {
+                    return childVersion;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    private static string? ReadAppVersionFromDocument(XDocument doc)
+    {
+        XElement? root = doc.Root;
+        if (root is null || !string.Equals(root.Name.LocalName, "ApplicationPackage", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        string? version = root.Attribute("AppVersion")?.Value?.Trim();
+        return string.IsNullOrWhiteSpace(version) ? null : version;
+    }
+
+    private static bool AdapterMatchesExpectedVersion(string dllPath, string expectedVersion)
+    {
+        string? embeddedVersion = TryReadEmbeddedBundleAppVersion(dllPath);
+        if (!string.IsNullOrWhiteSpace(embeddedVersion))
+        {
+            return string.Equals(embeddedVersion, expectedVersion, StringComparison.OrdinalIgnoreCase);
+        }
+
+        try
+        {
+            FileVersionInfo info = FileVersionInfo.GetVersionInfo(dllPath);
+            return VersionMatchesPrefix(info.ProductVersion, expectedVersion)
+                   || VersionMatchesPrefix(info.FileVersion, expectedVersion);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static bool VersionMatchesPrefix(string? actualVersion, string expectedVersion)
+    {
+        string? actual = actualVersion?.Trim();
+        if (string.IsNullOrWhiteSpace(actual)
+            || !actual.StartsWith(expectedVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (actual.Length == expectedVersion.Length)
+        {
+            return true;
+        }
+
+        return !char.IsDigit(actual[expectedVersion.Length]);
+    }
+
+    private static string? TryReadEmbeddedBundleAppVersion(string testAdapterDllPath)
+    {
+        try
+        {
+            byte[] adapterBytes = File.ReadAllBytes(testAdapterDllPath);
+            using ZipArchive? outerZip = ExtractTrailingZip(adapterBytes);
+            if (outerZip is null)
+            {
+                return null;
+            }
+
+            byte[]? consoleBytes = null;
+            foreach (string entryName in new[] { "ricaun.RevitTest.Console.dll", "ricaun.RevitTest.Console.exe" })
+            {
+                ZipArchiveEntry? entry = outerZip.GetEntry(entryName);
+                if (entry is null)
+                {
+                    continue;
+                }
+
+                using Stream entryStream = entry.Open();
+                using var ms = new MemoryStream();
+                entryStream.CopyTo(ms);
+                consoleBytes = ms.ToArray();
+                break;
+            }
+
+            if (consoleBytes is null)
+            {
+                return null;
+            }
+
+            using ZipArchive? bundleZip = ExtractTrailingZip(consoleBytes);
+            if (bundleZip is null)
+            {
+                return null;
+            }
+
+            string targetEntry = $"{BundleFolderName}/PackageContents.xml";
+            ZipArchiveEntry? packageContentsEntry = bundleZip.Entries.FirstOrDefault(e =>
+                string.Equals(e.FullName.Replace('\\', '/'), targetEntry, StringComparison.OrdinalIgnoreCase));
+            if (packageContentsEntry is null)
+            {
+                return null;
+            }
+
+            using Stream xmlStream = packageContentsEntry.Open();
+            XDocument doc = XDocument.Load(xmlStream);
+            return ReadAppVersionFromDocument(doc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or XmlException)
+        {
+            return null;
         }
     }
 
